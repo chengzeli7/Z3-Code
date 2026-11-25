@@ -4173,6 +4173,48 @@ it.effect("reports a desktop tab's load failure from before the server connected
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("lets an agent close a popup it opens from an unclaimed tab", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, browser } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      const opener = yield* manager.open({ threadId: scope.thread.threadId, runtime: "server" });
+      yield* browser.attachViewer(viewerInput(opener.tabId, false));
+      const context = contexts.at(-1)!;
+      const popup = makeContext();
+      const send = context.sessions[0]!.send;
+      const original = send.getMockImplementation()!;
+      send.mockImplementation(async (method, params) => {
+        if (
+          method === "Runtime.evaluate" &&
+          (params as { expression?: string }).expression === "openPopup()"
+        ) {
+          context.page.emit("popup", popup.page);
+          return { result: { value: "popup opened" } };
+        }
+        return original(method, params);
+      });
+      const events = yield* manager.subscribeEvents;
+      const opened = yield* broker.invoke({
+        scope,
+        tabId: PreviewTabId.make(opener.tabId),
+        operation: "evaluate",
+        input: { expression: "openPopup()" },
+      });
+      expect(opened).toBe("popup opened");
+      let event = yield* PubSub.take(events);
+      while (event.type !== "opened") event = yield* PubSub.take(events);
+      yield* broker.invoke({
+        scope,
+        tabId: PreviewTabId.make(event.tabId),
+        operation: "close",
+        input: {},
+      });
+      expect(popup.page.isClosed()).toBe(true);
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("a popup opens in its opener's appearance", () =>
   Effect.scoped(
     Effect.gen(function* () {

@@ -61,6 +61,7 @@ const layerElectronApp = Layer.succeed(ElectronApp.ElectronApp, {
 
 interface MenuServices {
   readonly checkResult?: DesktopUpdateCheckResult;
+  readonly pasteAndMatchStyle?: Effect.Effect<void>;
   readonly shownMessageBox?: Deferred.Deferred<Electron.MessageBoxOptions>;
 }
 
@@ -114,10 +115,12 @@ const layerDesktopWindow = (selectedAction: Deferred.Deferred<string>) =>
 
 const layerElectronMenu = (
   applicationMenuTemplate: Deferred.Deferred<readonly Electron.MenuItemConstructorOptions[]>,
+  pasteAndMatchStyle: Effect.Effect<void> = Effect.void,
 ) =>
   Layer.succeed(ElectronMenu.ElectronMenu, {
     setApplicationMenu: (template) =>
       Deferred.succeed(applicationMenuTemplate, template).pipe(Effect.asVoid),
+    pasteAndMatchStyle,
     popupTemplate: () => Effect.void,
     showContextMenu: () => Effect.succeedNone,
   } satisfies ElectronMenu.ElectronMenu["Service"]);
@@ -134,7 +137,7 @@ const configureMenu = (
   }).pipe(
     Effect.provide(
       DesktopApplicationMenu.layer.pipe(
-        Layer.provideMerge(layerElectronMenu(applicationMenuTemplate)),
+        Layer.provideMerge(layerElectronMenu(applicationMenuTemplate, services.pasteAndMatchStyle)),
         Layer.provideMerge(layerDesktopWindow(selectedAction)),
         Layer.provideMerge(layerDesktopUpdates(services)),
         Layer.provideMerge(layerElectronDialog(services)),
@@ -197,13 +200,23 @@ const checkForUpdatesFromMacMenu = (state: Partial<DesktopUpdateState>) =>
   });
 
 describe("DesktopApplicationMenu", () => {
-  it.effect("leaves the accelerator to Chromium instead of injecting a paste", () =>
+  it.effect.each(["darwin", "linux"] as const)("routes paste as text once on %s", (platform) =>
     Effect.gen(function* () {
       const selectedAction = yield* Deferred.make<string>();
       const applicationMenuTemplate =
         yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
 
-      yield* configureMenu(selectedAction, applicationMenuTemplate);
+      let nativePastes = 0;
+      yield* configureMenu(
+        selectedAction,
+        applicationMenuTemplate,
+        { platform },
+        {
+          pasteAndMatchStyle: Effect.sync(() => {
+            nativePastes++;
+          }),
+        },
+      );
 
       const template = yield* Deferred.await(applicationMenuTemplate);
       const editMenu = template.find((item) => item.label === "Edit");
@@ -223,6 +236,7 @@ describe("DesktopApplicationMenu", () => {
         } as unknown as KeyboardEvent,
       );
       assert.isFalse(yield* Deferred.isDone(selectedAction));
+      assert.equal(nativePastes, platform === "darwin" ? 1 : 0);
     }),
   );
 

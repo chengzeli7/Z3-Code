@@ -1053,7 +1053,7 @@ function PhoneConnectLink({ environmentId }: { readonly environmentId: Environme
     link !== null &&
     link.linked &&
     link.linkRevoked !== true &&
-    link.cloudUserId === userId &&
+    (!isSignedIn || link.cloudUserId === userId) &&
     link.managedTunnelActive !== false;
   // The server checks the tunnel on its own; until it has, the result is unknown.
   const reachability = shared ? link.reachability?.status : undefined;
@@ -1079,7 +1079,7 @@ function PhoneConnectLink({ environmentId }: { readonly environmentId: Environme
       </>
     );
   }
-  if (isSignedIn && reachability === "reachable") {
+  if (reachability === "reachable") {
     return (
       <p className="flex gap-1.5 text-sm text-foreground">
         <CheckIcon className="mt-0.5 size-4 shrink-0 text-success-foreground" />
@@ -1087,14 +1087,14 @@ function PhoneConnectLink({ environmentId }: { readonly environmentId: Environme
       </p>
     );
   }
-  if (isSignedIn && shared && reachability === undefined) {
+  if (shared && reachability === undefined) {
     return (
       <p className="text-sm text-foreground">
         <T>T3 Connect is on for this computer. Sign in to the app with the same account.</T>
       </p>
     );
   }
-  if (isSignedIn) {
+  if (isSignedIn || shared) {
     // Signing in alone does not share this computer, for example after "Not now".
     return (
       <>

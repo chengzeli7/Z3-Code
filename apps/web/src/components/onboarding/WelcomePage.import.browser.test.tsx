@@ -814,3 +814,33 @@ it("says the phone is set up only once this computer is shared with the signed-i
   await vi.waitFor(() => expect(pageText()).toContain("Your phone can reach this computer."));
   expect(pageText()).not.toContain("Check T3 Connect");
 });
+
+it("shows a CLI-linked phone connection when the desktop is signed out", async () => {
+  using _now = setup();
+  state.cloud = true;
+  state.auth = { isLoaded: true, isSignedIn: false, userId: null };
+  appAtomRegistry.set(
+    sessionAtom(primaryId),
+    AsyncResult.success(
+      session([AuthOrchestrationOperateScope, AuthRelayReadScope, AuthRelayWriteScope]),
+    ),
+  );
+  appAtomRegistry.set(state.linkState as Atom.Writable<EnvironmentCloudLinkStateResult | null>, {
+    linked: true,
+    cloudUserId: "user_1",
+    relayUrl: null,
+    relayIssuer: null,
+    managedTunnelActive: true,
+    publishAgentActivity: false,
+    reachability: {
+      status: "reachable",
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      readyConnections: 4,
+      protocol: "quic",
+    },
+  });
+  await using _screen = await mountWelcome();
+  await click("Set up");
+  await vi.waitFor(() => expect(pageText()).toContain("Your phone can reach this computer."));
+  expect(pageText()).not.toContain("Sign in to T3 Connect here");
+});
