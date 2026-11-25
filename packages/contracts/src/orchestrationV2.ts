@@ -3944,7 +3944,7 @@ export const OrchestrationV2SubscribePromptSuggestionInput = Schema.Struct({
   threadId: ThreadId,
 });
 
-/** Unpersisted predicted next prompt for the run that produced it; null when there is none. */
+/** Predicted next prompt for the run that produced it; null when there is none. */
 export const OrchestrationV2PromptSuggestion = Schema.NullOr(
   Schema.Struct({ runId: RunId, text: Schema.String }),
 );

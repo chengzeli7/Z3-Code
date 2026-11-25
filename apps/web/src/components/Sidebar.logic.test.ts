@@ -1690,7 +1690,9 @@ describe("resolveSidebarFolderDot", () => {
       resolveSidebarFolderDot([{ ...unread, runtime: { ...runtime, status: "idle" as const } }]),
     ).toBeNull();
     expect(resolveSidebarFolderDot([idle, working])).toBe("working");
-    expect(resolveSidebarFolderDot([working, unread])).toBe("unread");
+    expect(resolveSidebarFolderDot([working, unread])).toBe("working");
+    expect(resolveSidebarFolderDot([idle, unread])).toBe("unread");
+    expect(resolveSidebarFolderDot([working, limited])).toBe("attention");
     expect(resolveSidebarFolderDot([unread, limited])).toBe("attention");
   });
 });

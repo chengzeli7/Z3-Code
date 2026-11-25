@@ -17,6 +17,7 @@ import {
   withMessageContext,
   deriveAvailableRevertTurnCounts,
   deriveThreadPendingBackgroundTasks,
+  shouldOpenProactiveTurnDiff,
 } from "./ChatView.logic";
 import {
   isThreadEnvironmentLocked,
@@ -1676,4 +1677,17 @@ describe("threadErrorIsServerRuntime", () => {
       }),
     ).toBe(false);
   });
+});
+
+it("opens the proactive diff only for a run observed before it completed", () => {
+  const runId = RunId.make("completed-run");
+  const completed = {
+    runningTurnId: null,
+    settledTurnId: runId,
+    turnCompleted: true,
+  };
+  expect(shouldOpenProactiveTurnDiff({ ...completed, previousRunningTurnId: undefined })).toBe(
+    false,
+  );
+  expect(shouldOpenProactiveTurnDiff({ ...completed, previousRunningTurnId: runId })).toBe(true);
 });

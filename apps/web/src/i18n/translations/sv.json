@@ -2552,8 +2552,6 @@
   "3260b22f72f7effb": "{tooltipLead}: {title}",
   "feac8e54b30c5a03": "Terminalprocess körs",
   "fc2c9a91f498ad6b": "{count, plural, one {{count} terminalprocess körs. Öppna terminalen} other {{count} terminalprocesser körs. Öppna terminalen}}",
-  "643c4b50feadc874": "Worktree: {path} ({branch})",
-  "fb7c44da0f0825ea": "Worktree: {path}",
   "56f37ff8ca568059": "stack",
   "6831e9a46cbd8939": "kedja",
   "9aa9e74a3b7eee91": "Lägg till i chatten",
@@ -3098,10 +3096,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "på datorn som öppnade den här sidan"
-      ]
+      "c": [" ", "på datorn som öppnade den här sidan"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3113,10 +3108,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· den som kör den får den här åtkomsten"
-      ]
+      "c": [" ", "· den som kör den får den här åtkomsten"]
     }
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
@@ -12209,5 +12201,11 @@
   "27d76249d09eb69f": "Granskningsguiden är klar",
   "faa3bb26abb39c93": "Granskningsguiden misslyckades",
   "b7df38b7d8792d78": "Öppna guiden",
-  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide"
+  "9e91e9a77b664e4e": "Kunde inte starta en granskningsguide",
+  "9520e92c2fdeabab": "Ännu snabbare, men dyrare",
+  "fabfb7d30b40d27f": "Ingen",
+  "370a88da055c62c1": "Ultra",
+  "30930b2beb4025b7": "Cyberåtkomst",
+  "c41284d89ad790d7": "Tjänstenivå",
+  "045741aa62df51f8": "Alla"
 }

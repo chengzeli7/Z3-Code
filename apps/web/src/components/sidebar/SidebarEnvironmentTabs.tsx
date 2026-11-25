@@ -1,102 +1,93 @@
 import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
-import type { ReactNode } from "react";
 
-import { cn } from "~/lib/utils";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useEnvironmentIdentities } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 
-// Ze Code: the sidebar lists one machine's threads at a time, picked from tabs.
-const SIDEBAR_ENVIRONMENT_TAB_KEY = "zecode:sidebar:environment-tab:v1";
-const StoredEnvironmentTab = Schema.NullOr(Schema.String);
+const SIDEBAR_ENVIRONMENT_KEY = "zecode:sidebar:environment-picker:v2";
+const ALL_ENVIRONMENTS = "all-environments";
 
-export interface SidebarEnvironmentTabState {
+interface SidebarEnvironmentSelection {
   readonly environments: ReadonlyArray<{
     readonly environmentId: EnvironmentId;
     readonly label: string;
   }>;
-  /** Null lists every machine's threads. */
   readonly selectedEnvironmentId: EnvironmentId | null;
   readonly select: (environmentId: EnvironmentId | null) => void;
 }
 
-export function useSidebarEnvironmentTab(): SidebarEnvironmentTabState {
+export function useSidebarEnvironmentSelection(
+  primaryEnvironmentId: EnvironmentId | null,
+): SidebarEnvironmentSelection {
   const environments = useEnvironmentIdentities();
-  const [storedEnvironmentId, setStoredEnvironmentId] = useLocalStorage(
-    SIDEBAR_ENVIRONMENT_TAB_KEY,
-    null,
-    StoredEnvironmentTab,
+  const [stored, setStored] = useLocalStorage(SIDEBAR_ENVIRONMENT_KEY, "", Schema.String);
+  const selected = environments.find((environment) => environment.environmentId === stored);
+  const primary = environments.find(
+    (environment) => environment.environmentId === primaryEnvironmentId,
   );
-  // A removed machine, or a single machine, reads as "All" without clearing the stored tab.
-  const selected =
-    environments.length > 1
-      ? (environments.find((environment) => environment.environmentId === storedEnvironmentId)
-          ?.environmentId ?? null)
-      : null;
   return {
     environments,
-    selectedEnvironmentId: selected,
-    select: (environmentId) => setStoredEnvironmentId(environmentId),
+    selectedEnvironmentId:
+      environments.length < 2 || stored === ALL_ENVIRONMENTS
+        ? null
+        : ((selected ?? primary)?.environmentId ?? null),
+    select: (environmentId) => setStored(environmentId ?? ALL_ENVIRONMENTS),
   };
 }
 
-function TabButton(props: {
-  readonly selected: boolean;
-  readonly onClick: () => void;
-  readonly children: ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={props.selected}
-      onClick={props.onClick}
-      className={cn(
-        "inline-flex h-6 min-w-0 max-w-40 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-        props.selected
-          ? "bg-sidebar-row-selected font-medium text-sidebar-foreground"
-          : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
-      )}
-    >
-      {props.children}
-    </button>
-  );
-}
-
-export function SidebarEnvironmentTabs(props: {
-  readonly tab: SidebarEnvironmentTabState;
+export function SidebarEnvironmentPicker(props: {
+  readonly selection: SidebarEnvironmentSelection;
   readonly machineByEnvironmentId: ReadonlyMap<EnvironmentId, EnvironmentMachineKind>;
   readonly onSelect: (environmentId: EnvironmentId | null) => void;
 }) {
   const gt = useGT();
-  const { environments, selectedEnvironmentId } = props.tab;
+  const { environments, selectedEnvironmentId } = props.selection;
   if (environments.length < 2) return null;
   const allLabel = gt("All");
+  const selected = environments.find(
+    (environment) => environment.environmentId === selectedEnvironmentId,
+  );
+  const machineIcon = (environmentId: EnvironmentId) => (
+    <EnvironmentMachineIcon
+      aria-hidden
+      kind={props.machineByEnvironmentId.get(environmentId) ?? "server"}
+      className="size-3 shrink-0"
+    />
+  );
   return (
-    <div
-      role="tablist"
-      aria-label={gt("Devices")}
-      className="-mx-0.5 mb-1.5 flex min-w-0 items-center gap-0.5 overflow-x-auto px-0.5 [scrollbar-width:none]"
+    <Select
+      value={selected?.environmentId ?? ALL_ENVIRONMENTS}
+      onValueChange={(value) => {
+        if (value === ALL_ENVIRONMENTS) {
+          props.onSelect(null);
+          return;
+        }
+        const option = environments.find((environment) => environment.environmentId === value);
+        if (option) props.onSelect(option.environmentId);
+      }}
     >
-      <TabButton selected={selectedEnvironmentId === null} onClick={() => props.onSelect(null)}>
-        {allLabel}
-      </TabButton>
-      {environments.map((environment) => (
-        <TabButton
-          key={environment.environmentId}
-          selected={selectedEnvironmentId === environment.environmentId}
-          onClick={() => props.onSelect(environment.environmentId)}
-        >
-          <EnvironmentMachineIcon
-            aria-hidden
-            kind={props.machineByEnvironmentId.get(environment.environmentId) ?? "server"}
-            className="size-3 shrink-0"
-          />
-          <span className="min-w-0 truncate">{environment.label}</span>
-        </TabButton>
-      ))}
-    </div>
+      <SelectTrigger
+        size="compact"
+        variant="ghost"
+        className="mb-1.5 w-full min-w-0"
+        aria-label={gt("Devices")}
+        title={selected?.label ?? allLabel}
+      >
+        {selected ? machineIcon(selected.environmentId) : null}
+        <SelectValue>{selected?.label ?? allLabel}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup alignItemWithTrigger={false}>
+        <SelectItem value={ALL_ENVIRONMENTS}>{allLabel}</SelectItem>
+        {environments.map((environment) => (
+          <SelectItem key={environment.environmentId} value={environment.environmentId}>
+            {machineIcon(environment.environmentId)}
+            <span className="truncate">{environment.label}</span>
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
   );
 }

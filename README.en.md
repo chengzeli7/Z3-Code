@@ -16,12 +16,12 @@ It is a personal fork of [T3 Code](https://github.com/pingdotgg/t3code). All day
 
 ## How it differs from upstream
 
-| Area | Ze Code |
-| --- | --- |
-| Interface | Simplified Chinese, dark mode and the Aurora Sky theme (carried over from T3 Code) |
-| Multi-device sidebar | Device tabs at the top; each tab lists only that machine's threads, and rows no longer show the machine name |
-| Data directory | Separate `~/.ze-code`, independent of the official T3 Code |
-| Updates | In-app auto-update is off; upstream stable releases are announced, summarized and synced by hand |
+| Area                 | Ze Code                                                                                             |
+| -------------------- | --------------------------------------------------------------------------------------------------- |
+| Interface            | Simplified Chinese, dark mode and the Aurora Sky theme (carried over from T3 Code)                  |
+| Multi-device sidebar | A device picker defaults to the local machine and can switch to another machine or show all threads |
+| Data directory       | Separate `~/.ze-code`, independent of the official T3 Code                                          |
+| Updates              | In-app auto-update is off; upstream stable releases are announced, summarized and synced by hand    |
 
 ## Running on macOS
 

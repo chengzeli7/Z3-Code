@@ -1006,12 +1006,12 @@ export function resolveSidebarFolderDot(
     return "attention";
   }
   if (statuses.has("failed")) return "failed";
+  if (statuses.has("working") || statuses.has("preparing")) return "working";
   // Rows show Done only for ready threads, so the dot follows the same rule.
   const hasUnread = threads.some(
     (thread) => resolveSidebarRowStatus(thread) === "ready" && hasUnseenCompletion(thread),
   );
   if (hasUnread) return "unread";
-  if (statuses.has("working") || statuses.has("preparing")) return "working";
   return null;
 }
 

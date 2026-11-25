@@ -1014,7 +1014,6 @@ function ComposerPromptEditorTiptapInner(
   const citationRequestRef = useRef<ComposerCitationCommentRequest | null>(null);
   const [openCitation, setOpenCitation] = useState<OpenCitationComment | null>(null);
   const citationDraftRef = useRef<{ key: string; comment: string } | null>(null);
-  const [isEmpty, setIsEmpty] = useState(value.length === 0);
 
   const citationCommentActions = {
     openComment: openCitation,
@@ -1052,7 +1051,6 @@ function ComposerPromptEditorTiptapInner(
     };
     const previousSelectionRange = selectionRangeRef.current;
     selectionRangeRef.current = nextSelectionRange;
-    setIsEmpty(nextValue.length === 0);
     const previousSnapshot = snapshotRef.current;
     const snapshotChanged = !(
       previousSnapshot.value === nextValue &&
@@ -1653,7 +1651,6 @@ function ComposerPromptEditorTiptapInner(
       start: normalizedExpandedCursor,
       end: normalizedExpandedCursor,
     };
-    setIsEmpty(value.length === 0);
     const rootElement = editor.view.dom;
     const isFocused = Boolean(rootElement && document.activeElement === rootElement);
     if (!initialSelection && previousSnapshot.value === value && !isFocused) return;
@@ -1935,7 +1932,7 @@ function ComposerPromptEditorTiptapInner(
               onCopyCapture={(event) => handleCopyCut(event, false)}
               onCutCapture={(event) => handleCopyCut(event, true)}
             />
-            {isEmpty && contextRecords.size === 0 && placeholder ? (
+            {value.trim().length === 0 && placeholder ? (
               <div
                 className={cn(
                   "pointer-events-none absolute inset-0 leading-relaxed text-placeholder",

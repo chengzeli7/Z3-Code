@@ -5,6 +5,7 @@ import { assert, it } from "@effect/vitest";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import {
   EnvironmentId,
+  MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
@@ -44,7 +45,9 @@ import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import {
   CodexProviderCapabilitiesV2,
   normalizeCodexThreadLoadModelSelection,
@@ -3331,6 +3334,162 @@ it.effect(
 
       yield* effect.pipe(Effect.scoped, Effect.provide(layerTest({ state, idleTimeoutMs: 1_000 })));
     }),
+);
+
+it.effect("ProviderSessionManagerV2 restores an AI prompt suggestion after restart", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped();
+    const state = yield* Ref.make(emptyState);
+    const threadId = ThreadId.make("thread-persistent-suggestion");
+    const config = yield* ServerConfig.ServerConfig.pipe(
+      Effect.provide(ServerConfig.layerTest(root, root)),
+    );
+    const services = layerTest({ state, idleTimeoutMs: 1_000 }).pipe(
+      Layer.provide(Layer.succeed(ServerConfig.ServerConfig, config)),
+    );
+    const withThread = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const now = yield* DateTime.now;
+      const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
+      yield* eventSink.write({ events: [created] });
+      const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+      return { manager, idAllocator, runId };
+    });
+
+    const original = yield* Effect.gen(function* () {
+      const { manager, idAllocator, runId } = yield* withThread;
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      yield* manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+      const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId));
+      const suggestion = { runId, text: "Add tests for the failing branch" };
+      yield* Queue.offer(queue!, {
+        type: "prompt_suggestion.updated",
+        driver: CODEX_DRIVER,
+        threadId,
+        ...suggestion,
+      });
+      yield* manager.subscribePromptSuggestion(threadId).pipe(
+        Stream.filter((value) => value !== null),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      return suggestion;
+    }).pipe(Effect.provide(services));
+
+    yield* Effect.gen(function* () {
+      const { manager } = yield* withThread;
+      const items = yield* manager
+        .subscribePromptSuggestion(threadId)
+        .pipe(Stream.take(1), Stream.runCollect);
+      assert.deepEqual(items, [original]);
+    }).pipe(Effect.provide(services));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 generates a missing prompt suggestion from saved conversation",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped();
+      const state = yield* Ref.make(emptyState);
+      const threadId = ThreadId.make("thread-historical-suggestion");
+      const inputText = "The unit test failed because the file was missing.";
+      const expected = "Handle the missing file, then rerun the test.";
+      const calls = yield* Ref.make(0);
+      const services = layerTest({
+        state,
+        idleTimeoutMs: 1_000,
+        serverSettingsLayer: ServerSettings.layerTest({ promptSuggestionsEnabled: true }),
+      }).pipe(
+        Layer.provide(
+          Layer.merge(
+            ServerConfig.layerTest(root, root),
+            Layer.mock(TextGeneration)({
+              generatePromptSuggestion: (input) =>
+                Effect.sync(() => {
+                  assert.deepEqual(input.conversation, [{ role: "user", text: inputText }]);
+                  assert.deepEqual(input.modelSelection, modelSelection);
+                }).pipe(Effect.andThen(Ref.update(calls, (n) => n + 1)), Effect.as(expected)),
+            }),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        const created = yield* makeThreadCreatedEvent({ idAllocator, threadId, now });
+        const runId = idAllocator.derive.run({ threadId, ordinal: 1 });
+        const messageId = MessageId.make("historical-suggestion-message");
+        yield* eventSink.write({
+          events: [
+            created,
+            {
+              ...created,
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "run.created",
+              runId,
+              payload: {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: modelSelection.instanceId,
+                modelSelection,
+                providerThreadId: null,
+                userMessageId: messageId,
+                rootNodeId: null,
+                activeAttemptId: null,
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+            {
+              ...created,
+              id: yield* idAllocator.allocate.event({ threadId }),
+              type: "message.updated",
+              runId,
+              payload: {
+                id: messageId,
+                threadId,
+                runId,
+                nodeId: null,
+                role: "user",
+                text: inputText,
+                attachments: [],
+                streaming: false,
+                createdBy: "user",
+                creationSource: "web",
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+          ],
+        });
+        const read = (generateIfMissing: boolean) =>
+          manager.subscribePromptSuggestion(threadId, generateIfMissing).pipe(
+            Stream.filter((suggestion) => !generateIfMissing || suggestion !== null),
+            Stream.take(1),
+            Stream.runCollect,
+          );
+        assert.deepEqual(yield* read(false), [null]);
+        assert.deepEqual(yield* read(true), [{ runId, text: expected }]);
+        assert.deepEqual(yield* read(true), [{ runId, text: expected }]);
+        assert.equal(yield* Ref.get(calls), 1);
+      }).pipe(Effect.provide(services));
+    }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 const openSessionWithBackgroundCommand = (fixtureName: string) =>

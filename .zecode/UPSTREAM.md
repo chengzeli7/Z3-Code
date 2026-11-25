@@ -42,7 +42,7 @@ node scripts/zecode/upstream-sync.mjs --tag v0.1.12 \
 
 之后由 agent：
 
-- 逐个解决冲突，**保留 Ze Code 的定制**（品牌、中文文案、设备 Tab、侧栏不显示设备名等），不要直接取上游版本。
+- 逐个解决冲突，**保留 Ze Code 的定制**（品牌、中文文案、设备下拉框、侧栏不显示设备名等），不要直接取上游版本。
 - `pnpm install`，跑受影响包的 typecheck、lint 和定向测试。
 - 提交 `chore: sync upstream T3 Code <tag>`，推送并开 PR 到 `main`，向承泽汇报：采纳了什么、跳过了什么、冲突怎么处理的。
 - 承泽确认后再合并。合并后重启 Ze Code（`launchctl kickstart -k gui/$(id -u)/com.chengzeli7.zecode.dev`）。
@@ -54,5 +54,5 @@ node scripts/zecode/upstream-sync.mjs --tag v0.1.12 \
 同步时要保住这些改动。新增定制时顺手补到这里。
 
 - 品牌：名称、图标、`~/.ze-code` 数据目录、开发版 launchd 启动方式。
-- 侧栏：多设备时线程行不显示设备名；顶部设备 Tab 切换任务列表（`apps/web/src/components/sidebar/SidebarEnvironmentTabs.tsx`）。
+- 侧栏：多设备时线程行不显示设备名；顶部设备下拉框 切换任务列表（`apps/web/src/components/sidebar/SidebarEnvironmentTabs.tsx`）。
 - 上游同步：`.zecode/`、`scripts/zecode/`。

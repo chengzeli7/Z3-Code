@@ -229,8 +229,7 @@ export function shouldOpenProactiveTurnDiff(input: {
     input.runningTurnId === null &&
     input.turnCompleted &&
     input.settledTurnId !== null &&
-    (input.previousRunningTurnId === undefined ||
-      input.settledTurnId === input.previousRunningTurnId)
+    input.settledTurnId === input.previousRunningTurnId
   );
 }
 

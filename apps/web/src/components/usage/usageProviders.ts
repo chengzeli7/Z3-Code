@@ -13,7 +13,7 @@ type UsageProviderPresentation = {
 export const PROVIDER_PRESENTATION = {
   codex: {
     label: "Codex",
-    color: "var(--contrast-foreground)",
+    color: "#8178e0",
     driverKind: ProviderDriverKind.make("codex"),
   },
   claude: {
@@ -29,7 +29,7 @@ export const PROVIDER_PRESENTATION = {
   cursor: { label: "Cursor", color: "#8b8b8b", driverKind: ProviderDriverKind.make("cursor") },
   opencode: {
     label: "OpenCode",
-    color: "#5b9bbd",
+    color: "#4f9ebf",
     driverKind: ProviderDriverKind.make("opencode"),
   },
   antigravity: {

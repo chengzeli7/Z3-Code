@@ -27,6 +27,7 @@ import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { readLocalApi } from "../localApi";
+import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
@@ -137,6 +138,53 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
     title: `Thread ${index}`,
   });
 }
+
+it("moves project folders only when the drag starts with Command held", async () => {
+  using stack = new DisposableStack();
+  const previousSettings = getClientSettings();
+  const previousOrder = useUiStateStore.getState().projectOrder;
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  stack.defer(() => useUiStateStore.setState({ projectOrder: previousOrder }));
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    boringSidebarEnabled: true,
+    sidebarProjectSortOrder: "created_at",
+  });
+  const [alpha, beta] = [project("Alpha"), project("Beta")] as const;
+  vi.mocked(useProjects).mockReturnValue([alpha, beta]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([
+    threadShell(alpha.id, 10),
+    threadShell(beta.id, 11),
+  ]);
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  const folders = screen.getByTestId("sidebar-project-folder");
+  await vi.waitFor(() => expect(folders.nth(0).element().textContent).toContain("Alpha"));
+  await vi.waitFor(() => expect(folders.nth(1).element().textContent).toContain("Beta"));
+
+  function drag(metaKey: boolean) {
+    const from = folders.nth(0).element();
+    const to = folders.nth(1).element();
+    const dataTransfer = new DataTransfer();
+    const event = (type: string) =>
+      new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer, metaKey });
+    if (!from.dispatchEvent(event("dragstart"))) return;
+    to.dispatchEvent(event("dragover"));
+    to.dispatchEvent(event("drop"));
+    from.dispatchEvent(event("dragend"));
+  }
+
+  await act(() => drag(false));
+  await vi.waitFor(() => expect(folders.nth(0).element().textContent).toContain("Alpha"));
+  await act(() => drag(true));
+  await vi.waitFor(() => expect(folders.nth(0).element().textContent).toContain("Beta"));
+  await vi.waitFor(() => expect(folders.nth(1).element().textContent).toContain("Alpha"));
+  expect(getClientSettings().sidebarProjectSortOrder).toBe("manual");
+  expect(useUiStateStore.getState().projectOrder).toHaveLength(2);
+});
 
 describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads

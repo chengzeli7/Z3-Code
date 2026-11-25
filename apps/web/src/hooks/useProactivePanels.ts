@@ -69,6 +69,17 @@ export function useProactivePanels(input: {
   > | null>(null);
   const threadKey = threadRef ? scopedThreadKey(threadRef) : null;
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears diff visibility when leaving a thread and preserves its tabs
+  useEffect(() => {
+    if (threadRef === null) return;
+    return () => {
+      const panels = useRightPanelStore.getState();
+      if (selectActiveRightPanelSurface(panels.byThreadKey, threadRef)?.kind === "diff") {
+        panels.close(threadRef);
+      }
+    };
+  }, [threadRef]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens proactive surfaces in the right panel store as runs and linked PRs change
   useEffect(() => {
     if (threadKey === null || threadRef === null) {
@@ -171,7 +182,7 @@ export function useProactivePanels(input: {
       : "ignore";
     proactivePanelObservationRef.current = {
       ...proactivePanelObservationRef.current,
-      // Preserve first-entry eligibility while capabilities, checkpoint or repository load.
+      // Keep tracking the observed run while its checkpoint or repository data loads.
       runningTurnId:
         diffAction === "defer" || shouldDeferLink ? previousRunningTurnId : activeRunningTurnId,
     };

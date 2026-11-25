@@ -48,6 +48,10 @@ describe("offeredPromptSuggestion", () => {
     const steered = run(RunId.make("run-2"), 2, "cancelled", false);
     const suggestion = { runId: turn.id, text: "run the tests" };
 
+    expect(
+      offeredPromptSuggestion({ ...suggestion, text: "  " }, summary(turn), [turn]),
+    ).toBeNull();
+
     expect(offeredPromptSuggestion(suggestion, summary(steered), [turn, steered])).toBe(suggestion);
 
     // A later run that did start still replaces the earlier turn's suggestion.

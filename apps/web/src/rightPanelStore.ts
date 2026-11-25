@@ -99,7 +99,7 @@ export type RightPanelSurface =
   | { id: `side-chat:${string}`; kind: "side-chat"; threadId: ThreadId };
 
 const RIGHT_PANEL_STORAGE_KEY = "t3code:right-panel-state:v2";
-const RIGHT_PANEL_STORAGE_VERSION = 15;
+const RIGHT_PANEL_STORAGE_VERSION = 16;
 
 export const PULL_REQUESTS_PANEL_REF = scopeThreadRef(
   EnvironmentId.make("pull-requests-panel"),
@@ -679,7 +679,7 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
               return [
                 threadKey,
                 {
-                  isOpen,
+                  isOpen: isOpen && activeSurfaceId !== "diff",
                   surfaces,
                   activeSurfaceId,
                   ...(typeof validThreadState?.proactiveDiffTurnId === "string"
@@ -1302,7 +1302,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               : [
                   [
                     threadKey,
-                    { ...threadState, surfaces: threadState.surfaces.map(withoutReveal) },
+                    {
+                      ...threadState,
+                      isOpen: threadState.isOpen && threadState.activeSurfaceId !== "diff",
+                      surfaces: threadState.surfaces.map(withoutReveal),
+                    },
                   ],
                 ],
           ),

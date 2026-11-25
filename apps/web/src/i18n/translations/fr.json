@@ -2552,8 +2552,6 @@
   "3260b22f72f7effb": "{tooltipLead} : {title}",
   "feac8e54b30c5a03": "Processus du terminal en cours",
   "fc2c9a91f498ad6b": "{count, plural, one {{count} processus de terminal en cours. Ouvrir le terminal} other {{count} processus de terminal en cours. Ouvrir le terminal}}",
-  "643c4b50feadc874": "Worktree : {path} ({branch})",
-  "fb7c44da0f0825ea": "Worktree : {path}",
   "56f37ff8ca568059": "pile",
   "6831e9a46cbd8939": "chaîne",
   "9aa9e74a3b7eee91": "Ajouter à la discussion",
@@ -3098,10 +3096,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "sur l’ordinateur qui a ouvert cette page"
-      ]
+      "c": [" ", "sur l’ordinateur qui a ouvert cette page"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3113,10 +3108,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· quiconque l’exécute obtient cet accès"
-      ]
+      "c": [" ", "· quiconque l’exécute obtient cet accès"]
     }
   ],
   "c54cc9c75db9dc58": "N’approuvez qu’une connexion que vous venez de lancer.",
@@ -12202,5 +12194,11 @@
   "27d76249d09eb69f": "Guide de revue prêt",
   "faa3bb26abb39c93": "Échec du guide de revue",
   "b7df38b7d8792d78": "Ouvrir le guide",
-  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue"
+  "9e91e9a77b664e4e": "Impossible de démarrer un guide de revue",
+  "9520e92c2fdeabab": "Encore plus rapide, mais plus cher",
+  "fabfb7d30b40d27f": "Aucun",
+  "370a88da055c62c1": "Ultra",
+  "30930b2beb4025b7": "Accès cybersécurité",
+  "c41284d89ad790d7": "Niveau de service",
+  "045741aa62df51f8": "Tous"
 }

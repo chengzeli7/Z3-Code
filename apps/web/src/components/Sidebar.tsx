@@ -136,7 +136,7 @@ import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
-import { useClientSettings } from "../hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
@@ -256,7 +256,10 @@ import {
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
-import { SidebarEnvironmentTabs, useSidebarEnvironmentTab } from "./sidebar/SidebarEnvironmentTabs";
+import {
+  SidebarEnvironmentPicker,
+  useSidebarEnvironmentSelection,
+} from "./sidebar/SidebarEnvironmentTabs";
 import { TooltipProvider } from "./ui/tooltip";
 import {
   composerDraftHasUserContent,
@@ -1009,6 +1012,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const environmentMachineById = useEnvironmentMachines();
   const projectGroupsRef = useRef(projectGroups);
+  const draggingProjectRef = useRef<SidebarProjectSnapshot | null>(null);
+  const reorderProjectFolder = (target: SidebarProjectSnapshot) => {
+    const source = draggingProjectRef.current;
+    draggingProjectRef.current = null;
+    if (source === null || source.projectKey === target.projectKey) return;
+    const keys = (group: SidebarProjectSnapshot) =>
+      group.memberProjects.map((member) => member.physicalProjectKey);
+    const uiState = useUiStateStore.getState();
+    uiState.reorderProjects(projectGroups.flatMap(keys), keys(source), keys(target));
+    void updateClientSettings({ sidebarProjectSortOrder: "manual" });
+  };
+
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
   const [projectScopeMenuState, dispatchProjectScopeMenu] = useReducer(
@@ -1109,13 +1124,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
   const allThreads = useQuietThreadShells();
-  const sidebarEnvironmentTab = useSidebarEnvironmentTab();
+  const sidebarEnvironmentSelection = useSidebarEnvironmentSelection(primaryEnvironmentId);
   const threads =
-    sidebarEnvironmentTab.selectedEnvironmentId === null
+    sidebarEnvironmentSelection.selectedEnvironmentId === null
       ? allThreads
       : allThreads.filter(
           (thread) =>
-            thread.environmentId === sidebarEnvironmentTab.selectedEnvironmentId ||
+            thread.environmentId === sidebarEnvironmentSelection.selectedEnvironmentId ||
             (routeThreadKey !== null && threadShellKey(thread) === routeThreadKey),
         );
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
@@ -1190,10 +1205,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
   const threadSearch = useThreadSearch(
-    sidebarEnvironmentTab.selectedEnvironmentId === null
+    sidebarEnvironmentSelection.selectedEnvironmentId === null
       ? connectedEnvironmentIds
       : connectedEnvironmentIds.filter(
-          (environmentId) => environmentId === sidebarEnvironmentTab.selectedEnvironmentId,
+          (environmentId) => environmentId === sidebarEnvironmentSelection.selectedEnvironmentId,
         ),
     threadSearchQuery,
     scopedProjectGroups.length === 0
@@ -3001,12 +3016,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         className="min-h-full"
         fixedHeader={
           <SidebarGroup className="z-[1]">
-            <SidebarEnvironmentTabs
-              tab={sidebarEnvironmentTab}
+            <SidebarEnvironmentPicker
+              selection={sidebarEnvironmentSelection}
               machineByEnvironmentId={environmentMachineById}
               onSelect={(environmentId) => {
                 clearSelection();
-                sidebarEnvironmentTab.select(environmentId);
+                sidebarEnvironmentSelection.select(environmentId);
                 scrollSidebarToTop(sidebarContentRef.current);
               }}
             />
@@ -3567,6 +3582,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 group={folder.group}
                                 collapsed={folder.collapsed}
                                 hiddenThreads={folder.hiddenThreads}
+                                reorderable={!folder.group.archived}
+                                onDragStart={(event) => {
+                                  if (!event.metaKey || folder.group.archived) {
+                                    event.preventDefault();
+                                    return;
+                                  }
+                                  draggingProjectRef.current = folder.group;
+                                  event.dataTransfer.effectAllowed = "move";
+                                  event.dataTransfer.setData(
+                                    "application/x-ze-code-project",
+                                    folder.group.projectKey,
+                                  );
+                                }}
+                                onDragOver={(event) => {
+                                  if (draggingProjectRef.current === null || folder.group.archived)
+                                    return;
+                                  event.preventDefault();
+                                  event.dataTransfer.dropEffect = "move";
+                                }}
+                                onDrop={(event) => {
+                                  if (draggingProjectRef.current === null || folder.group.archived)
+                                    return;
+                                  event.preventDefault();
+                                  reorderProjectFolder(folder.group);
+                                }}
+                                onDragEnd={() => {
+                                  draggingProjectRef.current = null;
+                                }}
                                 onToggle={toggleProjectFolder}
                                 onNewThread={startThreadInProjectFolder}
                                 onContextMenu={handleProjectFolderContextMenu}
@@ -3664,7 +3707,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   workingThreads.length + snoozedThreads.length === 0 && "mt-auto",
                                 )}
                                 label={gt("Settled", { $context: "sidebar section" })}
-                                count={settledCount}
                                 dragging={from !== null}
                                 isDropTarget={dragTargetSection === "settled"}
                                 toggle={{
