@@ -1,18 +1,11 @@
 #!/usr/bin/env node
-// Ze Code: watch upstream T3 Code stable releases, summarize them against Ze Code's
-// customizations, and notify over Feishu. Never touches the working tree.
-//
-//   node scripts/zecode/upstream-watch.mjs            # daily launchd run
-//   node scripts/zecode/upstream-watch.mjs --dry-run  # print the report, send nothing
-//   node scripts/zecode/upstream-watch.mjs --tag v0.1.12 --force
-//   node scripts/zecode/upstream-watch.mjs --baseline v0.1.10 --tag v0.1.11 --force  # test run
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 
-const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
+const repo = NodePath.join(NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)), "../..");
 const argv = process.argv.slice(2);
 const flag = (name) => argv.includes(name);
 const option = (name) => {
@@ -23,15 +16,15 @@ const dryRun = flag("--dry-run");
 const force = flag("--force");
 const skipSummary = flag("--no-summary");
 
-const watchDir = join(homedir(), ".ze-code", "upstream-watch");
-const statePath = join(watchDir, "state.json");
-const configPath = join(watchDir, "config.json");
-mkdirSync(join(watchDir, "reports"), { recursive: true });
+const watchDir = NodePath.join(NodeOS.homedir(), ".ze-code", "upstream-watch");
+const statePath = NodePath.join(watchDir, "state.json");
+const configPath = NodePath.join(watchDir, "config.json");
+NodeFS.mkdirSync(NodePath.join(watchDir, "reports"), { recursive: true });
 
 const readJson = (path, fallback) =>
-  existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : fallback;
+  NodeFS.existsSync(path) ? JSON.parse(NodeFS.readFileSync(path, "utf8")) : fallback;
 const run = (command, args, options = {}) =>
-  execFileSync(command, args, {
+  NodeChildProcess.execFileSync(command, args, {
     cwd: repo,
     encoding: "utf8",
     maxBuffer: 256 * 1024 * 1024,
@@ -54,7 +47,7 @@ const compareVersions = (a, b) => {
   return 0;
 };
 
-const pinned = readJson(join(repo, ".zecode/upstream.json"), null);
+const pinned = readJson(NodePath.join(repo, ".zecode/upstream.json"), null);
 if (!pinned) throw new Error(".zecode/upstream.json is missing");
 const config = readJson(configPath, {});
 const state = readJson(statePath, { notified: {} });
@@ -165,13 +158,17 @@ ${rawReport.slice(0, 180_000)}`;
 
 let summary = null;
 if (!skipSummary) {
-  const claude = spawnSync("claude", ["-p", "--tools", "", "--output-format", "text"], {
-    cwd: watchDir,
-    input: summaryPrompt,
-    encoding: "utf8",
-    timeout: 15 * 60 * 1000,
-    maxBuffer: 16 * 1024 * 1024,
-  });
+  const claude = NodeChildProcess.spawnSync(
+    "claude",
+    ["-p", "--tools", "", "--output-format", "text"],
+    {
+      cwd: watchDir,
+      input: summaryPrompt,
+      encoding: "utf8",
+      timeout: 15 * 60 * 1000,
+      maxBuffer: 16 * 1024 * 1024,
+    },
+  );
   if (claude.status === 0 && claude.stdout.trim()) summary = claude.stdout.trim();
   else
     log(
@@ -180,8 +177,8 @@ if (!skipSummary) {
 }
 
 const reportName = `${tag}${option("--baseline") ? `-from-${baselineTag}` : ""}.md`;
-const reportPath = join(watchDir, "reports", reportName);
-writeFileSync(reportPath, `${summary ? `${summary}\n\n---\n\n` : ""}${rawReport}`);
+const reportPath = NodePath.join(watchDir, "reports", reportName);
+NodeFS.writeFileSync(reportPath, `${summary ? `${summary}\n\n---\n\n` : ""}${rawReport}`);
 log(`Report written to ${reportPath}`);
 
 const message = [
@@ -207,8 +204,8 @@ const openId = process.env.ZECODE_FEISHU_OPEN_ID ?? config.feishuOpenId;
 let delivered = false;
 if (openId) {
   const messagePath = `message-${reportName}`;
-  writeFileSync(join(watchDir, messagePath), message);
-  const send = spawnSync(
+  NodeFS.writeFileSync(NodePath.join(watchDir, messagePath), message);
+  const send = NodeChildProcess.spawnSync(
     "lark-cli",
     [
       "im",
@@ -233,13 +230,13 @@ if (openId) {
 } else {
   log(`No Feishu recipient; set feishuOpenId in ${configPath}.`);
 }
-spawnSync("osascript", [
+NodeChildProcess.spawnSync("osascript", [
   "-e",
   `display notification "Ze Code 基于 ${baselineTag}，报告已生成" with title "T3 Code ${tag} 稳定版已发布"`,
 ]);
 
 if (delivered && !option("--baseline")) {
   state.notified[tag] = { at: new Date().toISOString(), report: reportPath };
-  writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
+  NodeFS.writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
 }
 process.exit(delivered ? 0 : 1);
