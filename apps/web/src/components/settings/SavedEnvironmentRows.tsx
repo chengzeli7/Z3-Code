@@ -623,11 +623,13 @@ function ConfiguredCloudLinkRow({
   // sign-in button instead of its switch; the onboarding dialog that opens after
   // a fresh sign-in offers both linking and publishing.
   const signedOut = isSignedIn === false;
-  const signInButton = (
+  const desktopDev = window.desktopBridge?.getAppBranding?.()?.stageLabel === "Dev";
+  const showSignIn = signedOut && !desktopDev;
+  const signInButton = showSignIn ? (
     <Button size="sm" variant="outline" onClick={openAuthPrompt}>
       <T>Sign in</T>
     </Button>
-  );
+  ) : null;
   const refreshLinkState = useEffectEvent(cloudLinkState.refresh);
   // The server rechecks reachability when the tunnel's 30 s readiness poll changes.
   // Poll while mounted, so a failed read does not stop later ones.
@@ -725,7 +727,7 @@ function ConfiguredCloudLinkRow({
           description={
             connectDenial !== undefined && !managedTunnelActive
               ? connectDenial
-              : signedOut
+              : showSignIn
                 ? gt(
                     "Sign in to make this environment available to your other devices through T3 Connect.",
                   )
@@ -739,13 +741,15 @@ function ConfiguredCloudLinkRow({
                             "This environment is available to your other devices through T3 Connect.",
                           )
                         : gt("T3 Connect is on. Reachability has not been checked yet.")
-                    : managedTunnelOutOfSync
-                      ? gt(
-                          "T3 Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn T3 Connect on to repair it.",
-                        )
-                      : gt(
-                          "Make this environment available to your other devices through T3 Connect.",
-                        )
+                    : signedOut && desktopDev
+                      ? gt("Run `t3 connect link` on the host, then restart Ze Code there.")
+                      : managedTunnelOutOfSync
+                        ? gt(
+                            "T3 Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn T3 Connect on to repair it.",
+                          )
+                        : gt(
+                            "Make this environment available to your other devices through T3 Connect.",
+                          )
           }
           status={operationError ?? cloudLinkState.error ?? reachabilityStatus}
           managed={managedTunnelActive ? undefined : connectDenial}
@@ -779,7 +783,7 @@ function ConfiguredCloudLinkRow({
           description={gt("Run `t3 connect link` on the host, then restart Ze Code there.")}
         />
       )}
-      {signedOut && showSwitch ? null : (
+      {signedOut && (showSwitch || desktopDev) ? null : (
         <SettingsRow
           title={setting("publish-agent-activity").title}
           description={

@@ -9,6 +9,8 @@ import { T3_CONNECT_ACCOUNT_PAGES } from "./T3ConnectAccountPages";
 import { useT3ConnectAuthPrompt } from "./useT3ConnectAuthPrompt";
 
 export function T3ConnectSidebarSignIn() {
+  // The official OAuth client rejects the desktop development callback.
+  if (window.desktopBridge?.getAppBranding?.()?.stageLabel === "Dev") return null;
   if (!hasCloudPublicConfig()) return null;
 
   return <ConfiguredT3ConnectSidebarSignIn />;

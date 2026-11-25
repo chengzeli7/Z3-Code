@@ -13,7 +13,7 @@ const repoRoot = NodePath.resolve(desktopDir, "..", "..");
 const devBundleIdSuffix = NodePath.basename(repoRoot)
   .toLowerCase()
   .replaceAll(/[^a-z0-9]+/g, "");
-const APP_DISPLAY_NAME = isDevelopment ? "Ze Code (Dev)" : "Ze Code (Beta)";
+const APP_DISPLAY_NAME = isDevelopment ? "Ze Code" : "Ze Code (Beta)";
 const APP_BUNDLE_ID = isDevelopment
   ? `com.chengzeli7.zecode.dev.${devBundleIdSuffix || "local"}`
   : "com.chengzeli7.zecode";
