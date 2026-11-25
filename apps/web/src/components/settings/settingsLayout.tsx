@@ -313,6 +313,7 @@ function projectOverrides(
 export function SettingsRow({
   title,
   description,
+  descriptionWidth = "readable",
   status,
   resetAction,
   onResetOverride,
@@ -329,6 +330,7 @@ export function SettingsRow({
 }: Omit<ComponentPropsWithoutRef<"div">, "title"> & {
   title: ReactNode;
   description?: ReactNode;
+  descriptionWidth?: "readable" | "full";
   status?: ReactNode;
   resetAction?: ReactNode;
   onResetOverride?: () => void;
@@ -527,7 +529,7 @@ export function SettingsRow({
     <div
       {...rowProps}
       ref={targetRef}
-      tabIndex={rowProps.id ? -1 : rowProps.tabIndex}
+      tabIndex={rowProps.tabIndex ?? -1}
       data-slot="settings-row"
       className={cn(
         "group/settings-row @container/settings-row rounded-xl px-3 sm:px-4 aria-disabled:opacity-64 aria-disabled:[&_*]:text-muted-foreground",
@@ -557,7 +559,12 @@ export function SettingsRow({
             </span>
           </div>
           {description ? (
-            <p className="max-w-2xl text-pretty text-xs leading-normal text-muted-foreground">
+            <p
+              className={cn(
+                "text-pretty text-xs leading-normal text-muted-foreground",
+                descriptionWidth === "readable" && "max-w-2xl",
+              )}
+            >
               {description}
             </p>
           ) : null}
@@ -605,6 +612,11 @@ export function SettingResetButton({
             disabled={disabled}
             onClick={(event) => {
               event.stopPropagation();
+              // A reset usually unmounts this button. Keep focus beside the setting, or focus
+              // recovery sends it to the area's default control and scrolls that into view.
+              event.currentTarget.parentElement
+                ?.closest<HTMLElement>("[tabindex]")
+                ?.focus({ preventScroll: true });
               onClick();
             }}
           >
@@ -621,11 +633,15 @@ export function SettingsPageContainer({
   children,
   className,
   width = "readable",
+  showScope = true,
+  scrollFade = true,
   searchTargetFallbacks,
 }: {
   children: ReactNode;
   className?: string;
   width?: WorkspacePageWidth;
+  showScope?: boolean;
+  scrollFade?: boolean;
   searchTargetFallbacks?: Readonly<Record<string, string | undefined>>;
 }) {
   const navigate = useNavigate();
@@ -651,11 +667,14 @@ export function SettingsPageContainer({
       onTargetHandled={clearTargetHash}
     >
       <div
-        className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto"
+        className={cn(
+          "scrollbar-gutter-both flex-1 overflow-y-auto",
+          scrollFade && "topbar-scroll-fade",
+        )}
         data-settings-page-scroll
       >
         <WorkspacePageContainer width={width} className={cn("gap-8", className)}>
-          <SettingsScopeSentence />
+          {showScope ? <SettingsScopeSentence /> : null}
           {children}
         </WorkspacePageContainer>
       </div>

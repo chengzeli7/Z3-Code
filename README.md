@@ -72,4 +72,4 @@ node scripts/zecode/upstream-watch.mjs --dry-run   # 立即检查一次，只打
 
 ## 许可证
 
-Ze Code 基于 T3 Code `v0.1.11`（`59651c1761f6c63e9b6056839067066968e6a406`）。T3 Code 以 [MIT 许可证](./LICENSE)发布，原始版权声明随仓库保留。Ze Code 的品牌和定制由承泽在这个私有仓库中维护。
+Ze Code 基于 T3 Code `v0.1.12`（`ca81b7b97a1c4b91e5ac25768d0f6629f37732fd`）。T3 Code 以 [MIT 许可证](./LICENSE)发布，原始版权声明随仓库保留。Ze Code 的品牌和定制由承泽在这个私有仓库中维护。

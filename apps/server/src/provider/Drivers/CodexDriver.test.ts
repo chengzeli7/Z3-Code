@@ -37,9 +37,10 @@ import * as ModelManifest from "../ModelManifest.ts";
 import {
   createProviderVersionAdvisory,
   resolveLatestProviderVersion,
+  resolveProviderMaintenanceCapabilitiesEffect,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import { codexAppServerArgs } from "../codexLaunchArgs.ts";
-import { CodexDriver } from "./CodexDriver.ts";
+import { CodexDriver, makeCodexMaintenanceResolver } from "./CodexDriver.ts";
 import * as CodexAdapterV2 from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -370,7 +371,11 @@ it.layer(layerTest)("CodexDriver", (it) => {
           },
         });
 
-        const capabilities = yield* instance.snapshot.resolveMaintenance();
+        expect((yield* instance.snapshot.resolveMaintenance()).update).toBeNull();
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          makeCodexMaintenanceResolver(sharedHome),
+          { binaryPath },
+        );
         expect(capabilities.update).toMatchObject({
           executable: binaryPath,
           args: ["update"],
@@ -478,14 +483,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
           Effect.gen(function* () {
             const homePath = NodePath.join(tempDir, `home-${account}`);
             yield* fs.makeDirectory(homePath, { recursive: true });
-            const instance = yield* CodexDriver.create({
-              instanceId: ProviderInstanceId.make(account),
-              displayName: account,
-              enabled: false,
-              environment: [],
-              config: { ...CodexDriver.defaultConfig(), binaryPath, homePath },
-            });
-            return (yield* instance.snapshot.resolveMaintenance()).update;
+            return (yield* resolveProviderMaintenanceCapabilitiesEffect(
+              makeCodexMaintenanceResolver(homePath),
+              { binaryPath },
+            )).update;
           }),
         );
 
@@ -523,13 +524,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
         yield* fs.makeDirectory(NodePath.dirname(binaryPath), { recursive: true });
         yield* fs.writeFileString(binaryPath, "#!/bin/sh\n");
         yield* fs.chmod(binaryPath, 0o755);
-        const instance = yield* CodexDriver.create({
-          instanceId: ProviderInstanceId.make("codex-update-home"),
-          displayName: "Codex update home",
-          enabled: false,
-          environment: [],
-          config: { ...CodexDriver.defaultConfig(), binaryPath, homePath: tempDir },
-        }).pipe(
+        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          makeCodexMaintenanceResolver(tempDir),
+          { binaryPath },
+        ).pipe(
           // Virtualize only the executable target: these trees do not belong to this test.
           Effect.provideService(FileSystem.FileSystem, {
             ...fs,
@@ -537,7 +535,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
               path === binaryPath ? Effect.succeed(fixture.realPath) : fs.realPath(path),
           }),
         );
-        expect((yield* instance.snapshot.resolveMaintenance()).update?.env).toEqual({
+        expect(capabilities.update?.env).toEqual({
           CODEX_HOME: fixture.home,
         });
       }
@@ -602,7 +600,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
           ),
         );
         const capabilities = yield* instance.snapshot.resolveMaintenance();
-        expect(capabilities.update?.lockKey).toBe("codex-native");
+        expect(capabilities.update).toBeNull();
 
         const latestVersion = yield* resolveLatestProviderVersion(capabilities).pipe(
           Effect.provideServiceEffect(
@@ -714,19 +712,10 @@ it.layer(layerTest)("CodexDriver", (it) => {
         yield* fs.chmod(realBinaryPath, 0o755);
         yield* fs.symlink(realBinaryPath, binaryPath);
 
-        const instance = yield* CodexDriver.create({
-          instanceId: ProviderInstanceId.make("codex-installer"),
-          displayName: "Codex installer test",
-          enabled: false,
-          environment: [],
-          config: {
-            ...CodexDriver.defaultConfig(),
-            binaryPath,
-            homePath: NodePath.join(tempDir, "codex-home"),
-          },
-        });
-
-        const update = (yield* instance.snapshot.resolveMaintenance()).update;
+        const { update } = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          makeCodexMaintenanceResolver(NodePath.join(tempDir, "codex-home")),
+          { binaryPath },
+        );
         if (fixture.npmOwned) {
           expect(update).toMatchObject({
             executable: "npm",
@@ -886,10 +875,15 @@ it.layer(layerTest)("CodexDriver", (it) => {
           status: fixture.version === "0.153.4" ? "current" : "behind_latest",
           currentVersion: fixture.version,
           latestVersion: "0.153.4",
-          canUpdate: fixture.nodeFirst,
+          canUpdate: false,
         });
+        expect(capabilities.update).toBeNull();
+        const installation = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          makeCodexMaintenanceResolver(NodePath.join(tempDir, "codex-home")),
+          { binaryPath: fixture.commandName, env: { PATH: lookupPath } },
+        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, metadataSpawner));
         if (fixture.nodeFirst) {
-          expect(capabilities.update).toMatchObject({
+          expect(installation.update).toMatchObject({
             executable: "npm",
             args: expect.arrayContaining([
               "--prefix",
@@ -898,7 +892,7 @@ it.layer(layerTest)("CodexDriver", (it) => {
             ]),
           });
         } else {
-          expect(capabilities.update).toBeNull();
+          expect(installation.update).toBeNull();
         }
       }),
     { skip: windowsHost },

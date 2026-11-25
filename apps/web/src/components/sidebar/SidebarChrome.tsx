@@ -1,6 +1,13 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  CalendarClockIcon,
+  ChartNoAxesColumnIcon,
+  InboxIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
-import { T, useGT } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
@@ -227,9 +234,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
+  const resolve = useMessages();
   const { isMobile, setOpenMobile } = useSidebar();
-  const isOnUtilityPage = useLocation({
-    select: (location) => isSidebarUtilityPage(location.pathname),
+  const showBackButton = useLocation({
+    select: ({ pathname }) =>
+      isSidebarUtilityPage(pathname) &&
+      pathname !== "/scheduled-tasks" &&
+      pathname !== "/attention" &&
+      pathname !== "/pull-requests",
   });
   const pullRequestsSupported = usePullRequestsSupported();
   const closeMobileSidebar = () => {
@@ -263,7 +275,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 
   return (
     <SidebarMenu className="flex-row items-center">
-      {isOnUtilityPage ? (
+      {showBackButton ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
             <ArrowLeftIcon />
@@ -290,6 +302,22 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             icon={<ChartNoAxesColumnIcon />}
             label={gt("Usage")}
             onClick={handleUsageClick}
+          />
+          <SidebarUtilityItem
+            icon={<CalendarClockIcon />}
+            label={resolve(msg("Scheduled tasks"))}
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/scheduled-tasks" });
+            }}
+          />
+          <SidebarUtilityItem
+            icon={<InboxIcon />}
+            label={resolve(msg("Needs your attention"))}
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/attention" });
+            }}
           />
         </>
       )}

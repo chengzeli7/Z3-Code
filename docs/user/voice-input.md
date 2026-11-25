@@ -21,8 +21,15 @@ authenticated connection, transcribed there, and discarded. The choice is saved
 on this device only, so every computer and browser you use asks for it once.
 Set it back to **Off** at any time; a recording in progress is discarded.
 
-If the chosen environment goes offline, voice input waits for it. T3 Code never
+If the chosen environment goes offline, voice input waits for it. Ze Code never
 substitutes another environment.
+
+In the desktop app on macOS 26 or later, you can instead choose **Apple Speech**
+under **On this Mac**. Audio stays on the Mac and macOS transcribes it. The first
+recording in a language can take longer while macOS downloads its speech model.
+**Language** set to automatic uses your Mac's language. Silence filtering and
+filler-word removal are not available; the dictionary applies only when transcript
+cleanup is on.
 
 For cloud dictation, choose **OpenAI** or **Grok Voice Transcribe** via the environment
 you want to use. If it needs a key, enter one and choose **Save and enable**.
@@ -59,8 +66,8 @@ If another app already downloaded one of these models, you don’t need a second
 environment and uses a copy it finds there instead of downloading. For a copy anywhere
 else, on web or desktop, paste the path of the model file or its folder under the model
 list and choose **Use existing**. The path is on the environment
-that transcribes, not on the device you are using. T3 Code checks that the file is exactly a
-model from its list and then uses it in place. Removing the model in T3 Code leaves your file
+that transcribes, not on the device you are using. Ze Code checks that the file is exactly a
+model from its list and then uses it in place. Removing the model in Ze Code leaves your file
 alone; if the other app deletes it, download or link the model again. Files in another
 format, such as Core ML, ONNX, or MLX builds of the same model, can’t be used.
 
@@ -90,6 +97,8 @@ five minutes. Text is inserted at the cursor or replaces the selection you had
 when recording started, and the editor is read-only while dictation runs.
 Changes that reach the draft meanwhile, such as a cited message, are kept;
 the text then goes after your selection instead of replacing it.
+A file or thread you paste or drop in meanwhile can be removed by focusing its
+chip and pressing Backspace or Delete.
 
 Pressing Send while dictating finishes the recording and sends the draft once
 the transcript has been inserted. Cancelling also cancels that queued send. In
@@ -97,7 +106,7 @@ the other editors, Save, Comment, Reply, Submit review, or Attach works the
 same way, and the shortcut targets the editor that has focus, or the composer
 when none does. In the desktop browser's annotation editor, the microphone and
 the shortcut work while the page has focus; the page you are annotating never
-sees the recording, which runs in T3 Code itself.
+sees the recording, which runs in Ze Code itself.
 
 **Dictation shortcut** in Voice settings picks how the keybinding behaves:
 **Auto** tap-toggles or records while held, **Hold** records only while the keys

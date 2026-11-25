@@ -72,4 +72,4 @@ node scripts/zecode/upstream-watch.mjs --dry-run   # check now; print only, send
 
 ## License
 
-Ze Code is based on T3 Code `v0.1.11` (`59651c1761f6c63e9b6056839067066968e6a406`). T3 Code is released under the [MIT License](./LICENSE); the original copyright notice is kept in the repo. Ze Code's branding and customizations are maintained by Chengze in this private repository.
+Ze Code is based on T3 Code `v0.1.12` (`ca81b7b97a1c4b91e5ac25768d0f6629f37732fd`). T3 Code is released under the [MIT License](./LICENSE); the original copyright notice is kept in the repo. Ze Code's branding and customizations are maintained by Chengze in this private repository.
