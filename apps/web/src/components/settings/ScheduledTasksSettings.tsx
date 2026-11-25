@@ -89,6 +89,8 @@ import { resolvePastedPath } from "@t3tools/shared/path";
 import { useManagedPolicy } from "~/state/managedPolicy";
 import { ManagedNotice } from "../ManagedPolicy";
 import { readEnvironmentScope } from "~/state/session";
+import { isElectron } from "../../env";
+import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { EnvironmentRow, useEnvironmentTransportLabel } from "./EnvironmentRow";
 import { SettingsGroup } from "./SettingsGroup";
@@ -398,6 +400,7 @@ function statusVariant(status: ScheduledTask["lastRunStatus"]) {
 export function ScheduledTasksSettings(target: {
   readonly environmentId?: EnvironmentId;
   readonly taskId?: ScheduledTaskId | undefined;
+  readonly page?: "workspace";
 }) {
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -439,12 +442,13 @@ export function ScheduledTasksSettings(target: {
     setOpenedLinkTaskId(target.taskId);
     if (editor === null) setEditor({ environmentId: linkedEnvironmentId, task: linkedTask });
   }
-  const navigate = useNavigate({ from: "/settings/scheduled-tasks" });
+  const page = target.page === "workspace" ? "/scheduled-tasks" : "/settings/scheduled-tasks";
+  const navigate = useNavigate({ from: page });
   const closeEditor = () => {
     setEditor(null);
     if (target.taskId === undefined) return;
     void navigate({
-      to: "/settings/scheduled-tasks",
+      to: page,
       search: ({ taskId: _closed, ...rest }) => rest,
       replace: true,
     });
@@ -461,72 +465,89 @@ export function ScheduledTasksSettings(target: {
     permittedEnvironments.find(
       (entry) => entry.environmentId === defaultEnvironment?.environmentId,
     ) ?? permittedEnvironments[0];
+  const workspace = target.page === "workspace";
+  const section = setting("scheduled-tasks");
+  const createTaskButton = (
+    <Button
+      size="xs"
+      variant="ghost-muted"
+      disabled={!creationEnvironment}
+      onClick={() =>
+        creationEnvironment &&
+        setEditor({ environmentId: creationEnvironment.environmentId, task: null })
+      }
+    >
+      <PlusIcon className="size-3" />
+      <T>New task</T>
+    </Button>
+  );
   return (
-    <SettingsPageContainer>
-      <SettingsSection
-        {...setting("scheduled-tasks")}
-        variant="plain"
-        headerAction={
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            disabled={!creationEnvironment}
-            onClick={() =>
-              creationEnvironment &&
-              setEditor({ environmentId: creationEnvironment.environmentId, task: null })
-            }
-          >
-            <PlusIcon className="size-3" />
-            <T>New task</T>
-          </Button>
-        }
-      >
-        {scope.kind === "unavailable" ? (
-          <SettingsSection title={gt("Unavailable selection")}>
-            <SettingsRow title={scope.message} />
-          </SettingsSection>
-        ) : environments.length === 0 ? (
-          <Empty>
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Clock3Icon />
-              </EmptyMedia>
-              <EmptyTitle>
-                <T>No environments available</T>
-              </EmptyTitle>
-              <EmptyDescription>
-                <T>Connect an environment to manage scheduled tasks.</T>
-              </EmptyDescription>
-            </EmptyHeader>
-          </Empty>
-        ) : environments.length > 1 ? (
-          <ScheduledTaskEnvironmentList
-            environmentId={linkedEnvironmentId}
-            taskId={target.taskId}
-            onEdit={openForEdit}
-          />
-        ) : (
-          <div className="space-y-8">
-            {environments.map((entry) => (
-              <ScheduledTaskEnvironmentSection
-                key={entry.environmentId}
-                environment={entry}
-                taskId={linkedEnvironmentId === entry.environmentId ? target.taskId : undefined}
-                onEdit={openForEdit}
-              />
-            ))}
-          </div>
-        )}
-      </SettingsSection>
-      {editor ? (
-        <ScheduledTaskEditorDialog
-          key={`${editor.environmentId}:${editor.task?.id ?? "new"}`}
-          initialEnvironmentId={editor.environmentId}
-          task={editor.task}
-          onClose={closeEditor}
-        />
+    <>
+      {workspace ? (
+        <WorkspacePageHeader electron={isElectron}>
+          <h1 className="min-w-0 flex-1 truncate text-sm font-semibold">{section.title}</h1>
+          {createTaskButton}
+        </WorkspacePageHeader>
       ) : null}
-    </SettingsPageContainer>
+      <SettingsPageContainer
+        showScope={!workspace}
+        scrollFade={!workspace}
+        {...(workspace ? { className: "max-w-none px-4 pt-4 sm:px-5" } : {})}
+      >
+        <SettingsSection
+          {...section}
+          variant="plain"
+          hideTitle={workspace}
+          headerAction={workspace ? undefined : createTaskButton}
+        >
+          {scope.kind === "unavailable" ? (
+            <SettingsSection title={gt("Unavailable selection")}>
+              <SettingsRow title={scope.message} />
+            </SettingsSection>
+          ) : environments.length === 0 ? (
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Clock3Icon />
+                </EmptyMedia>
+                <EmptyTitle>
+                  <T>No environments available</T>
+                </EmptyTitle>
+                <EmptyDescription>
+                  <T>Connect an environment to manage scheduled tasks.</T>
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : environments.length > 1 ? (
+            <ScheduledTaskEnvironmentList
+              environmentId={linkedEnvironmentId}
+              taskId={target.taskId}
+              onEdit={openForEdit}
+            />
+          ) : (
+            <div className="space-y-8">
+              {environments.map((entry) => (
+                <ScheduledTaskEnvironmentSection
+                  key={entry.environmentId}
+                  environment={entry}
+                  taskId={linkedEnvironmentId === entry.environmentId ? target.taskId : undefined}
+                  workspace={workspace}
+                  onEdit={openForEdit}
+                />
+              ))}
+            </div>
+          )}
+        </SettingsSection>
+        {editor ? (
+          <ScheduledTaskEditorDialog
+            key={`${editor.environmentId}:${editor.task?.id ?? "new"}`}
+            initialEnvironmentId={editor.environmentId}
+            task={editor.task}
+            onClose={closeEditor}
+          />
+        ) : null}
+      </SettingsPageContainer>
+    </>
   );
 }
 
@@ -692,10 +713,12 @@ function ScheduledTaskEnvironmentSection({
   environment,
   taskId,
   onEdit,
+  workspace = false,
 }: {
   readonly environment: EnvironmentPresentation;
   readonly taskId?: ScheduledTaskId | undefined;
   readonly onEdit: (environmentId: EnvironmentId, task: ScheduledTask) => void;
+  readonly workspace?: boolean;
 }) {
   const gt = useGT();
   const { scope } = useSettingsScope();
@@ -748,10 +771,23 @@ function ScheduledTaskEnvironmentSection({
             />
           ) : null}
           {tasks.length === 0 ? (
-            <SettingsRow
-              title={gt("No scheduled tasks")}
-              description={gt("No tasks match this environment and project selection.")}
-            />
+            workspace ? (
+              <Empty size="compact">
+                <EmptyHeader>
+                  <EmptyMedia>
+                    <span className="grid size-12 place-items-center rounded-xl bg-muted/50 text-muted-foreground">
+                      <Clock3Icon aria-hidden className="size-5" />
+                    </span>
+                  </EmptyMedia>
+                  <EmptyTitle>{gt("No scheduled tasks")}</EmptyTitle>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <SettingsRow
+                title={gt("No scheduled tasks")}
+                description={gt("No tasks match this environment and project selection.")}
+              />
+            )
           ) : (
             tasks.map((task) => (
               <ScheduledTaskRow
@@ -829,7 +865,8 @@ function ScheduledTaskRow({
   return (
     <SettingsRow
       title={task.title}
-      description={<span className="line-clamp-2">{task.prompt}</span>}
+      description={<span className="line-clamp-2 wrap-anywhere">{task.prompt}</span>}
+      descriptionWidth="full"
       status={
         <div className="flex flex-wrap items-center gap-2">
           <span>
