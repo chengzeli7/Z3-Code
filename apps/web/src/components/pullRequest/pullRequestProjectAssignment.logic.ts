@@ -18,6 +18,14 @@ export interface AssignableProject {
     | undefined;
 }
 
+export function isZeCodePullRequestRepository(canonicalKey: string | undefined): boolean {
+  const key = canonicalKey?.toLowerCase();
+  return (
+    key === "github.com/flowgpt/emochi-android" ||
+    /^github\.com\/chengzeli7\/[^/]+$/.test(key ?? "")
+  );
+}
+
 export type PullRequestHostAvailability = ReadonlyMap<
   EnvironmentId,
   Pick<PullRequestHostRead, "hosts" | "projectHosts">
@@ -181,6 +189,7 @@ export function pullRequestProjectQueries(
   environmentIds: ReadonlyArray<EnvironmentId>,
   hostAvailability?: PullRequestHostAvailability,
   unreachableEnvironmentIds?: ReadonlySet<EnvironmentId>,
+  explicitProjectIds = false,
 ): ReadonlyArray<{
   readonly environmentId: EnvironmentId;
   readonly projectIds?: ReadonlyArray<ProjectId>;
@@ -198,7 +207,8 @@ export function pullRequestProjectQueries(
   return environmentIds.flatMap((environmentId) => {
     const projectIds = assignment.get(environmentId);
     if (projectIds === undefined) return [];
-    if (projectIds.length === totals.get(environmentId)) return [{ environmentId }];
+    if (!explicitProjectIds && projectIds.length === totals.get(environmentId))
+      return [{ environmentId }];
     const queries: Array<{ environmentId: EnvironmentId; projectIds: ReadonlyArray<ProjectId> }> =
       [];
     for (let offset = 0; offset < projectIds.length; offset += PULL_REQUEST_LIST_PROJECT_LIMIT) {

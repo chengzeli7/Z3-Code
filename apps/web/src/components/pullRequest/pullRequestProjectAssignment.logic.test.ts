@@ -10,6 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   assignProjectsToEnvironments,
+  isZeCodePullRequestRepository,
   rememberPullRequestHosts,
   resetPullRequestHosts,
   pullRequestProjectQueries,
@@ -29,6 +30,21 @@ const project = (
 });
 
 const envs = (...ids: ReadonlyArray<string>) => ids as ReadonlyArray<EnvironmentId>;
+
+it("queries only Emochi Android and personal GitHub projects even when they share a host", () => {
+  const projects = [
+    project("emochi", "desktop", "github.com/FlowGPT/emochi-android"),
+    project("personal", "desktop", "github.com/ChengZeLi7/ze-code"),
+    project("upstream", "desktop", "github.com/pingdotgg/t3code"),
+    project("company", "desktop", "github.com/FlowGPT/flow"),
+    project("unknown", "desktop"),
+  ].filter(({ repositoryIdentity }) =>
+    isZeCodePullRequestRepository(repositoryIdentity?.canonicalKey),
+  );
+  expect(pullRequestProjectQueries(projects, envs("desktop"), undefined, undefined, true)).toEqual([
+    { environmentId: "desktop", projectIds: ["emochi", "personal"] },
+  ]);
+});
 
 const plain = (assignment: Map<EnvironmentId, ProjectId[]>) =>
   Object.fromEntries([...assignment].map(([id, projectIds]) => [id, projectIds]));
