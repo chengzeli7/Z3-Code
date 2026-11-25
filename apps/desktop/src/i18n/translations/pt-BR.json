@@ -22,9 +22,6 @@
   "e632aac04674913c": "{origin} quer usar sua câmera e seu microfone",
   "379c230d24c9b5c5": "{origin} quer usar seu microfone",
   "576ac67fdb145936": "{origin} quer usar sua câmera",
-  "d8d5fbd2529b6bd3": "O macOS impediu o T3 Code de usar sua câmera e seu microfone",
-  "65dff766a75b43d5": "O macOS impediu o T3 Code de usar seu microfone",
-  "39e3d7326db9af25": "O macOS impediu o T3 Code de usar sua câmera",
   "565970a378986341": "Abrir",
   "00ad8aeed0a6c461": "Cancelar",
   "2107cc3e7c4ac833": "Abrir este link {protocol}?",
@@ -42,7 +39,6 @@
   "709219ff9ff49a4f": "{origin} quer saber sua localização",
   "8fc0b116123fb50b": "{origin} quer ver textos e imagens copiados para a área de transferência",
   "b6e5b31255e011c5": "OK",
-  "fb7c135eaced773b": "Permita o T3 Code em Ajustes do Sistema › Privacidade e Segurança e reinicie o T3 Code.",
   "c0f756221736393f": "Pré-visualização · {title}",
   "6994444f4fec4070": "Pré-visualização do navegador",
   "49de6209699eb616": "Chave de acesso sem nome",
@@ -128,5 +124,9 @@
   "5619a4f791e99d45": "O Ze Code {version} já está sendo baixado.",
   "89b26d2927e080eb": "Uma nova versão do Ze Code está pronta para instalar.",
   "172bdf6e371fc091": "O Ze Code {version} está pronto para instalar.",
-  "4e9c5574dcc1f925": "O Ze Code será reiniciado para instalá-la. As tarefas em execução serão interrompidas."
+  "4e9c5574dcc1f925": "O Ze Code será reiniciado para instalá-la. As tarefas em execução serão interrompidas.",
+  "432ba8d064393244": "O macOS impediu o Ze Code de usar sua câmera e seu microfone",
+  "c67c70bd7e226969": "O macOS impediu o Ze Code de usar seu microfone",
+  "6adc3a0c511aec62": "O macOS impediu o Ze Code de usar sua câmera",
+  "2438f35a3b8ffa41": "Permita o Ze Code em Ajustes do Sistema › Privacidade e Segurança e reinicie o Ze Code."
 }

@@ -74,6 +74,17 @@ vi.mock("./sidebar/SidebarChrome", () => ({
   SidebarChromeFooter: () => null,
 }));
 
+function freshDrafts(stack: DisposableStack) {
+  const previous = useComposerDraftStore.getState();
+  stack.defer(() => useComposerDraftStore.setState(previous, true));
+  useComposerDraftStore.setState({
+    draftsByThreadKey: {},
+    draftThreadsByThreadKey: {},
+    logicalProjectDraftThreadKeyByLogicalProjectKey: {},
+  });
+  return useComposerDraftStore.getState();
+}
+
 function project(id: string): Project {
   return {
     id: ProjectId.make(id),
@@ -201,9 +212,8 @@ describe("sidebar project folder new thread", () => {
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them
 describe("sidebar numbered jumps", () => {
   it("numbers the unsent draft at the top before the threads below it", async () => {
-    const initial = useComposerDraftStore.getState();
     using stack = new DisposableStack();
-    stack.defer(() => useComposerDraftStore.setState(initial, true));
+    const initial = freshDrafts(stack);
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -285,8 +295,7 @@ it("scopes projects, threads and unsent drafts to the selected device", async ()
   const remote = { ...project("Remote project"), environmentId: EnvironmentId.make("remote") };
   const localThread = threadShell(local.id, 1);
   const remoteThread = { ...threadShell(remote.id, 2), environmentId: remote.environmentId };
-  const draftStore = useComposerDraftStore.getState();
-  stack.defer(() => useComposerDraftStore.setState(draftStore, true));
+  const draftStore = freshDrafts(stack);
   for (const [project, prompt] of [
     [local, "Local device draft"],
     [remote, "Remote device draft"],
@@ -395,6 +404,7 @@ describe("sidebar render isolation", () => {
   // regression: #33100 Cmd+J re-rendered every sidebar row, which took hundreds of ms with many threads
   it("does not re-render thread rows when a quick Mod shortcut opens and focuses the terminal", async () => {
     using stack = new DisposableStack();
+    freshDrafts(stack);
     const activeProject = project("active");
     const threads = Array.from({ length: 5 }, (_, index) => threadShell(activeProject.id, index));
     const routeThreadRef: ScopedThreadRef = {
