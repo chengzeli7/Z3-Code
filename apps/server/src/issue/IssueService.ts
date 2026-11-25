@@ -878,14 +878,14 @@ const make = Effect.gen(function* () {
           return { ...found.resolved, issue: toDetail(found.served, read.success) };
         }
       }
-      return yield* (
+      const error =
         failure ??
         new IssueOperationError({
           operation: "resolveUrl",
           reason: "not-found",
           detail: "This issue URL does not belong to the connected workspace.",
-        })
-      );
+        });
+      return yield* error;
     },
   );
 
