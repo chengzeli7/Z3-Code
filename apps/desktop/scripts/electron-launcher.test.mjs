@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -134,6 +135,7 @@ async function runDevElectronStartup({
         spawnSync: spawnSync ?? (() => undefined),
         spawn: spawn ?? (() => new NodeEvents.EventEmitter()),
       },
+      NodeCrypto,
       NodeFS: { watch: () => ({ close: () => undefined }) },
       NodeOS: { platform: () => "linux" },
       NodePath,
@@ -204,6 +206,62 @@ function makeFakeClock() {
     },
   };
 }
+
+function runBundleWatchScenario({ waitForResources, readBundle }) {
+  const clock = makeFakeClock();
+  const watch = { listener: undefined, launches: 0 };
+  const startup = runDevElectronStartup({
+    ...clock,
+    console: { info() {}, warn() {} },
+    NodeFS: {
+      readFileSync: (path) => readBundle(path),
+      watch(directory, _options, listener) {
+        if (directory.endsWith("/dist-electron")) watch.listener = listener;
+        return { close() {} };
+      },
+    },
+    waitForResources,
+    spawn: () => {
+      watch.launches += 1;
+      const app = new NodeEvents.EventEmitter();
+      app.kill = (signal) => app.emit("exit", null, signal);
+      return app;
+    },
+  });
+  return { clock, watch, startup };
+}
+
+it("waits for the rebuilt entry before relaunching Electron", async () => {
+  const ready = Promise.withResolvers();
+  let readinessChecks = 0;
+  let bundle = "v1";
+  const { clock, watch, startup } = runBundleWatchScenario({
+    waitForResources: () => (++readinessChecks === 1 ? Promise.resolve() : ready.promise),
+    readBundle: () => bundle,
+  });
+  await startup;
+
+  assert.isFunction(watch.listener);
+  bundle = "v2";
+  watch.listener("rename", "main.cjs");
+  await clock.advance(1_000);
+  assert.equal(watch.launches, 1);
+  ready.resolve();
+  await clock.advance(0);
+  assert.equal(watch.launches, 2);
+});
+
+it("keeps Electron running when a rebuild leaves the bundle unchanged", async () => {
+  const { clock, watch, startup } = runBundleWatchScenario({
+    waitForResources: async () => undefined,
+    readBundle: (path) => `contents of ${path}`,
+  });
+  await startup;
+
+  watch.listener("change", "main.cjs");
+  await clock.advance(1_000);
+  assert.equal(watch.launches, 1);
+});
 
 it("dev supervisor stops Electron and exits once its parent process goes away", async () => {
   const clock = makeFakeClock();
