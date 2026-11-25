@@ -121,10 +121,18 @@ function AlertDialogFooter({
   );
 }
 
-function AlertDialogTitle({ className, ...props }: AlertDialogPrimitive.Title.Props) {
+function AlertDialogTitle({
+  className,
+  size = "default",
+  ...props
+}: AlertDialogPrimitive.Title.Props & { size?: "default" | "sm" }) {
   return (
     <AlertDialogPrimitive.Title
-      className={cn("wrap-anywhere shrink-0 font-semibold text-xl leading-snug", className)}
+      className={cn(
+        "wrap-anywhere shrink-0 font-semibold leading-snug",
+        size === "sm" ? "text-sm" : "text-xl",
+        className,
+      )}
       data-slot="alert-dialog-title"
       {...props}
     />

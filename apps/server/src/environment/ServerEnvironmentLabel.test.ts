@@ -65,6 +65,25 @@ const exitsWithFailure = ProcessRunner.ProcessRunner.of({
     }),
 });
 
+it.effect("uses the configured instance label before the computer name", () =>
+  Effect.gen(function* () {
+    const label = yield* resolveServerEnvironmentLabel({
+      cwdBaseName: "project",
+      labelPath: "/instance/environment-label",
+    }).pipe(
+      Effect.provideService(HostProcess.Platform, "darwin"),
+      Effect.provideService(HostProcess.Hostname, "macbook"),
+      Effect.provideService(ProcessRunner.ProcessRunner, exitsWithFailure),
+      Effect.provide(
+        FileSystem.layerNoop({
+          readFileString: () => Effect.succeed(" Ze Code\n"),
+        }),
+      ),
+    );
+    assert.equal(label, "Ze Code");
+  }),
+);
+
 it.effect("qualifies the inherited Windows hostname only inside WSL", () =>
   Effect.gen(function* () {
     const cases = [

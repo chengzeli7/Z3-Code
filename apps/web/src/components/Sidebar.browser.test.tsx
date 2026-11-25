@@ -22,6 +22,7 @@ import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
+import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
 import { useProjects, useServerConfigs, useQuietThreadShells } from "../state/entities";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -39,6 +40,7 @@ vi.mock(import("../state/olderSettledShelf"), async (original) => {
   return { ...actual, useOlderSettledShelf: vi.fn(actual.useOlderSettledShelf) };
 });
 vi.mock("../state/entities", { spy: true });
+vi.mock("../state/environments", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useNowMinute", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
@@ -138,6 +140,54 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
     title: `Thread ${index}`,
   });
 }
+
+it("scopes projects and the active thread to the selected device", async () => {
+  using stack = new DisposableStack();
+  const previousSettings = getClientSettings();
+  const pickerKey = "zecode:sidebar:environment-picker:v2";
+  const previousDevice = localStorage.getItem(pickerKey);
+  stack.defer(() => {
+    __setClientSettingsForTests(previousSettings);
+    if (previousDevice === null) localStorage.removeItem(pickerKey);
+    else localStorage.setItem(pickerKey, previousDevice);
+  });
+  localStorage.removeItem(pickerKey);
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+  const local = project("Local project");
+  const remote = { ...project("Remote project"), environmentId: EnvironmentId.make("remote") };
+  const localThread = threadShell(local.id, 1);
+  const remoteThread = { ...threadShell(remote.id, 2), environmentId: remote.environmentId };
+  vi.mocked(usePrimaryEnvironmentId).mockReturnValue(local.environmentId);
+  vi.mocked(useEnvironmentIdentities).mockReturnValue([
+    { environmentId: local.environmentId, label: "Local device" },
+    { environmentId: remote.environmentId, label: "Remote device" },
+  ]);
+  stack.defer(() => {
+    vi.mocked(usePrimaryEnvironmentId).mockReset();
+    vi.mocked(useEnvironmentIdentities).mockReset();
+  });
+  vi.mocked(useProjects).mockReturnValue([local, remote]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([localThread, remoteThread]);
+  vi.mocked(useThreadRouteTarget).mockReturnValue({
+    kind: "server",
+    threadRef: { environmentId: localThread.environmentId, threadId: localThread.id },
+  });
+  stack.defer(() => vi.mocked(useThreadRouteTarget).mockReset());
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  await expect.element(screen.getByText("Local project", { exact: true })).toBeVisible();
+  await userEvent.click(screen.getByRole("combobox", { name: "Devices" }));
+  await userEvent.click(screen.getByRole("option", { name: "Remote device" }));
+  await expect
+    .element(screen.getByRole("combobox", { name: "Devices" }))
+    .toHaveTextContent("Remote device");
+  await expect.element(screen.getByText("Remote project", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Local project", { exact: true })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Thread 1", { exact: true })).not.toBeInTheDocument();
+});
 
 it("moves project folders only when the drag starts with Command held", async () => {
   using stack = new DisposableStack();

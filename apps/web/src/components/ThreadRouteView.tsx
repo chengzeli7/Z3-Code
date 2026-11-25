@@ -17,6 +17,7 @@ import {
   useAnyEnvironmentHiding,
   useQuietThreadShell,
 } from "../state/entities";
+import { forgetLastDesktopThread, rememberLastDesktopThread } from "../lastDesktopThread";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
 import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../state/threads";
@@ -140,6 +141,19 @@ export function ThreadRouteView({
   });
   const environmentHasAnyThreads = environmentThreadRefs.length > 0 || environmentHasDraftThreads;
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remembers the foreground server thread across desktop sessions
+  useEffect(() => {
+    if (
+      serverThreadRef &&
+      !background &&
+      renderState === "ready" &&
+      !hiddenByTagFilter &&
+      !offShellBlocked
+    ) {
+      rememberLastDesktopThread(serverThreadRef);
+    }
+  }, [serverThreadRef, background, renderState, hiddenByTagFilter, offShellBlocked]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending file drops and navigates the router home once a server thread is confirmed missing
   useEffect(() => {
     if (target.kind !== "server" || !bootstrapComplete) {
@@ -148,7 +162,8 @@ export function ThreadRouteView({
     if (renderState === "missing") {
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
-      if (environmentHasAnyThreads && !background) {
+      const wasSaved = !background && forgetLastDesktopThread(target.threadRef);
+      if ((environmentHasAnyThreads || wasSaved) && !background) {
         void navigate({ to: "/", replace: true });
       }
     }

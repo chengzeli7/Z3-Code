@@ -340,6 +340,9 @@ function shouldBroadcastDownloadProgress(
   return nextStep !== previousStep || nextPercent === 100;
 }
 
+export const NO_UPDATE_FEED_REASON =
+  "Automatic updates are not available because no update feed is configured.";
+
 function getAutoUpdateDisabledReason(args: {
   policy: DesktopUpdatePolicy.UpdatePolicy;
   isDevelopment: boolean;
@@ -354,7 +357,7 @@ function getAutoUpdateDisabledReason(args: {
     return args.policy.message ?? "Updates are turned off on this machine.";
   }
   if (!args.hasUpdateFeedConfig) {
-    return "Automatic updates are not available because no update feed is configured.";
+    return NO_UPDATE_FEED_REASON;
   }
   if (args.isDevelopment || !args.isPackaged) {
     return "Automatic updates are only available in packaged production builds.";

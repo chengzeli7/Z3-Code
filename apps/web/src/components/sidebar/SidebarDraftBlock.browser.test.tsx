@@ -29,6 +29,7 @@ it("keeps draft previews current through edits, promotion and removal", async ()
         <SidebarDraftBlock
           projectByKey={new Map()}
           projectDisplayNameByKey={new Map()}
+          selectedEnvironmentId={environmentId}
           scopedProjectKeys={null}
           routeDraftId={null}
           onNavigateToDraft={vi.fn()}

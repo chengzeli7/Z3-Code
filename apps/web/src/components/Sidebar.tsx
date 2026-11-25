@@ -136,6 +136,7 @@ import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
+import { forgetLastDesktopThread, readLastDesktopThread } from "../lastDesktopThread";
 import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -813,13 +814,21 @@ function isOptimisticDropReleased(input: {
 }
 
 // Build maps in a hook so the compiler can prove they are frozen and cache them.
-function useSidebarLookups() {
+function useSidebarLookups(environmentId: EnvironmentId | null) {
   const gt = useGT();
-  const projects = useProjects();
+  const allProjects = useProjects();
+  const projects =
+    environmentId === null
+      ? allProjects
+      : allProjects.filter((project) => project.environmentId === environmentId);
   const environments = useEnvironmentIdentities();
-  const serverConfigs = useServerConfigs();
+  const allServerConfigs = useServerConfigs();
+  const serverConfigs =
+    environmentId === null
+      ? allServerConfigs
+      : new Map([...allServerConfigs].filter(([id]) => id === environmentId));
   const providerEntriesByEnvironment = useAtomValue(sidebarProviderEntriesAtom);
-  const projectGroups = useSidebarProjectGroups();
+  const projectGroups = useSidebarProjectGroups(environmentId);
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
@@ -912,6 +921,9 @@ function readRouteThreadKey(router: AnyRouter): string | null {
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const gt = useGT();
   const messages = useMessages();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const sidebarEnvironmentSelection = useSidebarEnvironmentSelection(primaryEnvironmentId);
+  const { selectedEnvironmentId } = sidebarEnvironmentSelection;
   const {
     projects,
     serverConfigs,
@@ -922,7 +934,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectDisplayNameByKey,
     projectGroupByScopeKey,
     projectScopeItems: lookupProjectScopeItems,
-  } = useSidebarLookups();
+  } = useSidebarLookups(selectedEnvironmentId);
   const delegatedUnderParent = useDelegatedUnderParent();
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
@@ -996,7 +1008,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
   const clearSelection = useThreadSelectionStore((s) => s.clearSelection);
   const setSelectionAnchor = useThreadSelectionStore((s) => s.setAnchor);
   const toggleThreadSelection = useThreadSelectionStore((s) => s.toggleThread);
@@ -1020,7 +1031,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const keys = (group: SidebarProjectSnapshot) =>
       group.memberProjects.map((member) => member.physicalProjectKey);
     const uiState = useUiStateStore.getState();
-    uiState.reorderProjects(projectGroups.flatMap(keys), keys(source), keys(target));
+    const visibleOrder = projectGroups.flatMap(keys);
+    const visibleKeys = new Set(visibleOrder);
+    const order =
+      selectedEnvironmentId === null
+        ? visibleOrder
+        : [...visibleOrder, ...uiState.projectOrder.filter((key) => !visibleKeys.has(key))];
+    uiState.reorderProjects(order, keys(source), keys(target));
     void updateClientSettings({ sidebarProjectSortOrder: "manual" });
   };
 
@@ -1124,15 +1141,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           ),
         );
   const allThreads = useQuietThreadShells();
-  const sidebarEnvironmentSelection = useSidebarEnvironmentSelection(primaryEnvironmentId);
   const threads =
-    sidebarEnvironmentSelection.selectedEnvironmentId === null
+    selectedEnvironmentId === null
       ? allThreads
-      : allThreads.filter(
-          (thread) =>
-            thread.environmentId === sidebarEnvironmentSelection.selectedEnvironmentId ||
-            (routeThreadKey !== null && threadShellKey(thread) === routeThreadKey),
-        );
+      : allThreads.filter((thread) => thread.environmentId === selectedEnvironmentId);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
   const listedThreads =
     promotingDraftThreadKeys.length === 0
@@ -1205,11 +1217,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
   const threadSearch = useThreadSearch(
-    sidebarEnvironmentSelection.selectedEnvironmentId === null
+    selectedEnvironmentId === null
       ? connectedEnvironmentIds
-      : connectedEnvironmentIds.filter(
-          (environmentId) => environmentId === sidebarEnvironmentSelection.selectedEnvironmentId,
-        ),
+      : connectedEnvironmentIds.filter((environmentId) => environmentId === selectedEnvironmentId),
     threadSearchQuery,
     scopedProjectGroups.length === 0
       ? {}
@@ -1219,6 +1229,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const visibleDraftSessionCount = useComposerDraftStore((store) => {
     let count = 0;
     for (const [draftKey, session] of Object.entries(store.draftThreadsByThreadKey)) {
+      if (selectedEnvironmentId !== null && session.environmentId !== selectedEnvironmentId) {
+        continue;
+      }
       if (session.promotedTo != null) {
         continue;
       }
@@ -3023,6 +3036,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 clearSelection();
                 sidebarEnvironmentSelection.select(environmentId);
                 scrollSidebarToTop(sidebarContentRef.current);
+                const lastThread = readLastDesktopThread();
+                if (
+                  environmentId !== null &&
+                  lastThread &&
+                  lastThread.environmentId !== environmentId
+                ) {
+                  forgetLastDesktopThread(lastThread);
+                }
+                if (
+                  environmentId !== null &&
+                  routeThreadRef !== null &&
+                  routeThreadRef.environmentId !== environmentId
+                ) {
+                  void router.navigate({ to: "/" });
+                }
               }}
             />
             <SidebarThreadHeader
@@ -3561,6 +3589,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           key="draft-sessions"
                           projectByKey={projectByKey}
                           projectDisplayNameByKey={projectDisplayNameByKey}
+                          selectedEnvironmentId={selectedEnvironmentId}
                           scopedProjectKeys={scopedProjectKeys}
                           routeDraftId={routeDraftIdForRows}
                           onNavigateToDraft={navigateToDraft}

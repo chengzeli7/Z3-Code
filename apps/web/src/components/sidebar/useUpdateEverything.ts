@@ -102,6 +102,12 @@ export function useUpdateEverything(
 
   return {
     hasUpdates: servers.length > 0 || providers.machines.length > 0,
+    hasLocalUpdates: providers.machines.some((providerMachine) =>
+      machines.some(
+        (machine) =>
+          machine.hostedByThisApp && machine.environmentId === providerMachine.environmentId,
+      ),
+    ),
     ...view,
     restarts,
     run: async ({

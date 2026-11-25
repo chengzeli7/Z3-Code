@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
   return {
     update: null as DesktopUpdateState | null,
     hasUpdates: false,
+    hasLocalUpdates: false,
     rows: [] as ReadonlyArray<UpdateEverythingRow>,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -38,6 +39,7 @@ vi.mock("../../env", async (importOriginal) => ({
 vi.mock("./useUpdateEverything", () => ({
   useUpdateEverything: () => ({
     hasUpdates: mocks.hasUpdates,
+    hasLocalUpdates: mocks.hasLocalUpdates,
     summary: "Update everything",
     version: null,
     providerCount: 0,
@@ -75,11 +77,17 @@ function setup(
   update: DesktopUpdateState | null,
   {
     hasUpdates = false,
+    hasLocalUpdates = hasUpdates,
     rows = [],
-  }: { hasUpdates?: boolean; rows?: ReadonlyArray<UpdateEverythingRow> } = {},
+  }: {
+    hasUpdates?: boolean;
+    hasLocalUpdates?: boolean;
+    rows?: ReadonlyArray<UpdateEverythingRow>;
+  } = {},
 ) {
   mocks.update = update;
   mocks.hasUpdates = hasUpdates;
+  mocks.hasLocalUpdates = hasLocalUpdates;
   mocks.rows = rows;
 }
 
@@ -126,6 +134,16 @@ describe("SidebarUpdatePill release notes", () => {
 });
 
 describe("SidebarUpdatePill update everything", () => {
+  it("shows the desktop update button only after a local update appears", async () => {
+    setup(null, { hasUpdates: true, hasLocalUpdates: false });
+    await using screen = await render(<SidebarUpdatePill />);
+    expect(screen.getByRole("button", { name: "Check for updates" }).query()).toBeNull();
+    expect(screen.getByRole("button", { name: "Update everything" }).query()).toBeNull();
+
+    await publish(nightlyUpdate([]));
+    await expect.element(screen.getByRole("button", { name: "Update everything" })).toBeVisible();
+  });
+
   it("does not refocus the update button after a pointer cancel", async () => {
     setup(null, { hasUpdates: true });
     await using screen = await render(<SidebarUpdatePill />);

@@ -75,14 +75,7 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
   const updateState = result.state;
 
   if (updateState.status === "up-to-date") {
-    yield* electronDialog.showMessageBox({
-      type: "info",
-      title: m(msg("You're up to date!")),
-      message: m(msg("Ze Code {version} is currently the newest version available."), {
-        version: updateState.currentVersion,
-      }),
-      buttons: [m(msg("OK"))],
-    });
+    yield* dispatchMenuAction("show-up-to-date");
   } else if (updateState.status === "available") {
     const { response } = yield* electronDialog.showMessageBox({
       type: "info",
@@ -148,6 +141,10 @@ const handleCheckForUpdatesMenuClick = Effect.gen(function* () {
     yield* logUpdaterInfo("manual update check requested, but updates are disabled", {
       disabledReason: disabledReason.value,
     });
+    if (disabledReason.value === DesktopUpdates.NO_UPDATE_FEED_REASON) {
+      yield* dispatchMenuAction("show-up-to-date");
+      return;
+    }
     yield* electronDialog.showMessageBox({
       type: "info",
       title: m(msg("Updates unavailable")),
