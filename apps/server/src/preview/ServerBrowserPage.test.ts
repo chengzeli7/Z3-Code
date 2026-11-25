@@ -376,7 +376,7 @@ describe("server browser element refs", () => {
 
   it("delivers mixed-case text literally to a focused terminal textarea", async () => {
     await page.setContent(
-      '<textarea aria-label="Terminal" oninput="this.dataset.input = event.data"></textarea>',
+      `<textarea aria-label="Terminal" data-input="" oninput="this.dataset.input += event.data"></textarea>`,
     );
     const terminal = page.getByRole("textbox", { name: "Terminal" });
     const text = "printf MiXeD_Case-123";
