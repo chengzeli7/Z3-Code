@@ -155,19 +155,23 @@ export function describeComposerEffort(
     suffix: (
       <span
         className={cn(
-          "flex shrink-0 items-center gap-1.5 text-muted-foreground group-hover/model-trigger:text-foreground group-data-pressed/model-trigger:text-foreground group-data-popup-open/model-trigger:text-foreground",
+          // Shrinks after the model name has truncated away, so the word truncates instead of overflowing.
+          "flex min-w-0 shrink items-center gap-1.5 text-muted-foreground group-hover/model-trigger:text-foreground group-data-pressed/model-trigger:text-foreground group-data-popup-open/model-trigger:text-foreground",
           // A word space after the model name: the regular trigger's gap is wider than one.
           size === "sm" && "-ms-0.5",
         )}
       >
         {wordLabel ? (
-          <span data-composer-control-label className="max-w-24 truncate">
+          <span data-composer-control-label className="min-w-0 max-w-24 truncate">
             {wordLabel}
           </span>
         ) : glyph ? (
           <EffortGlyph count={glyph.count} filled={glyph.filled} size={size} />
         ) : null}
-        {fast ? <FastBolt ultra={display.speedLabel === "Ultrafast"} /> : null}
+        {fast ? (
+          // Faster tiers cost more, so the bolt keeps its color instead of the muted suffix tone.
+          <FastBolt ultra={display.speedLabel === "Ultrafast"} className="text-info-foreground" />
+        ) : null}
         {display.ultracode ? (
           <WorkflowIcon aria-hidden="true" data-composer-control-icon className="size-3" />
         ) : null}

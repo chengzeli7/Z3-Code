@@ -4058,7 +4058,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton && !dictationTakesFooter ? (
-                  <div className="me-2">{composerAttachButton}</div>
+                  <div className="me-1.5 flex shrink-0 items-center gap-1.5">
+                    {composerAttachButton}
+                    <span aria-hidden="true" className="h-4 w-px bg-border" />
+                  </div>
                 ) : null}
                 <div
                   data-chat-composer-actions="right"
@@ -4073,7 +4076,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     data-chat-composer-controls="footer"
                     data-chat-composer-footer-controls="true"
                     className={cn(
-                      "relative flex min-w-0 flex-1 items-center justify-end gap-0.5",
+                      "relative flex min-w-0 flex-1 items-center justify-start gap-0.5",
                       dictationTakesFooter && "hidden",
                     )}
                   >

@@ -37,9 +37,14 @@ function providerModelPickerNaturalWidth(picker: HTMLElement): number {
           ) - label.clientWidth,
         )
       : 0;
+  // Trait labels such as the effort word truncate once the model name is gone.
+  let hiddenTraitWidth = 0;
+  for (const trait of picker.querySelectorAll<HTMLElement>("[data-composer-control-label]")) {
+    hiddenTraitWidth += Math.max(0, trait.scrollWidth - trait.clientWidth);
+  }
   const maxWidth = Number.parseFloat(style.maxWidth);
   const naturalWidth = Math.min(
-    renderedWidth + hiddenLabelWidth,
+    renderedWidth + hiddenLabelWidth + hiddenTraitWidth,
     Number.isFinite(maxWidth) ? maxWidth : Number.POSITIVE_INFINITY,
   );
   return naturalWidth + elementInlineMarginWidth(picker);
