@@ -647,6 +647,8 @@ describe("MessagesTimeline messages", () => {
       expect(viewport.scrollHeight).toBeGreaterThan(1000);
       expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(2);
     });
+    const scrolled = Promise.withResolvers<void>();
+    viewport.addEventListener("scroll", () => scrolled.resolve(), { once: true });
     await props.listRef.current!.scrollToOffset({
       offset:
         viewport.scrollTop +
@@ -655,7 +657,7 @@ describe("MessagesTimeline messages", () => {
         24,
       animated: false,
     });
-    viewport.dispatchEvent(new Event("scroll"));
+    await scrolled.promise;
     const before = target.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
     expect(Math.abs(before - 24)).toBeLessThan(2);
     for (const width of [500, 900]) {
@@ -854,9 +856,8 @@ describe("MessagesTimeline messages", () => {
     await vi.waitFor(() => {
       expect(screen.text()).toContain("Parent turn 29:");
       expect(end() - viewport.scrollTop).toBeLessThanOrEqual(1);
+      expect(shortfalls.length).toBeGreaterThan(0);
     });
-
-    expect(shortfalls.length).toBeGreaterThan(0);
     expect(shortfalls).toEqual(shortfalls.map(() => 0));
   });
 
