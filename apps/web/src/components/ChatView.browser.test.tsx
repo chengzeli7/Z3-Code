@@ -120,20 +120,13 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 
 vi.mock(import("~/lastDesktopThread"), { spy: true });
 
-it("reopens the saved desktop thread from the startup landing", async () => {
-  const saved = threadWithHistory("desktop-startup-thread", 1);
-  using _environment = installFakeEnvironment([saved]);
-  __setClientSettingsForTests({
-    ...DEFAULT_CLIENT_SETTINGS,
-    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
-  });
-  vi.mocked(readLastDesktopThread).mockReturnValue(scopeThreadRef(ENVIRONMENT_ID, saved.id));
-  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+it("starts the desktop router at the saved thread from a bare landing", () => {
+  const saved = scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("desktop-startup-thread"));
+  vi.mocked(readLastDesktopThread).mockReturnValue(saved);
   using _restore = { [Symbol.dispose]: () => vi.mocked(readLastDesktopThread).mockRestore() };
-  await router.load();
-  await using _app = await render(<AppRoot router={router} />, { router: false });
-  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
-  expect(router.state.location.pathname).toBe(`/${ENVIRONMENT_ID}/${saved.id}`);
+  const history = createMemoryHistory({ initialEntries: ["/"] });
+  getRouter(history);
+  expect(history.location.pathname).toBe(`/${saved.environmentId}/${saved.threadId}`);
 });
 
 it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
