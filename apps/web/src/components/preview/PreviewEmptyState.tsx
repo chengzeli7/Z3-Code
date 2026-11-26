@@ -1,5 +1,5 @@
 import { T } from "gt-react";
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { DiscoveredLocalServer, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { parseUrl } from "@t3tools/shared/url";
 import { Globe, History, RadioTower } from "lucide-react";
 
@@ -17,7 +17,7 @@ interface Props {
   configuredUrls?: ReadonlyArray<string> | undefined;
   recentEntries: ReadonlyArray<BrowserHistoryEntry>;
   onRemoveRecent: (url: string) => void;
-  onOpenUrl: (url: string) => void;
+  onOpenUrl: (url: string, server?: DiscoveredLocalServer) => void;
 }
 
 export function PreviewEmptyState({
@@ -91,7 +91,7 @@ export function PreviewEmptyState({
                   key={`${server.host}:${server.port}`}
                   threadRef={threadRef}
                   server={server}
-                  onOpen={() => onOpenUrl(server.requestedUrl)}
+                  onOpen={() => onOpenUrl(server.requestedUrl, server)}
                 />
               ))}
             </DiscoveryList>
