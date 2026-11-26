@@ -8,6 +8,7 @@ import {
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
+import "~/index.css";
 
 const SCRATCH_ROOT = "/home/user/.t3/scratch";
 
@@ -82,6 +83,7 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 });
 
 import { render } from "../../../test/render";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
@@ -208,6 +210,31 @@ it("offers no git controls in a No project thread, but shows its linked pull req
   await expect
     .element(page.getByRole("button", { name: "Initialize Git" }))
     .not.toBeInTheDocument();
+});
+
+it("hides empty inline details in drafts and started threads, and reveals linked pull requests", async () => {
+  using cleanup = new DisposableStack();
+  const settings = getClientSettings();
+  cleanup.defer(() => __setClientSettingsForTests(settings));
+  __setClientSettingsForTests({
+    ...settings,
+    threadDetailsItems: { environment: false },
+  });
+  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: `${SCRATCH_ROOT}/thread` });
+  await using screen = await render(<Panel fixture={fixture} draftEnvMode="local" />);
+  const details = page.getByRole("region", { name: "Thread details", includeHidden: true });
+  await expect.element(details).not.toBeVisible();
+
+  await screen.rerender(<Panel fixture={fixture} />);
+  await expect.element(details).not.toBeVisible();
+
+  using linkedFixture = setup({
+    workspaceRoot: SCRATCH_ROOT,
+    folder: `${SCRATCH_ROOT}/thread`,
+    pullRequests: [linkedPullRequest],
+  });
+  await screen.rerender(<Panel key="linked" fixture={linkedFixture} />);
+  await expect.element(details.getByText("#27513")).toBeVisible();
 });
 
 it("shows Current checkout where no worktree can come from, even when New worktree is the default", async () => {
