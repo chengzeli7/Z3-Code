@@ -4866,8 +4866,6 @@
   "3f5c37167aa5034f": "Der Browserspeicher hat das Schreiben abgelehnt, daher wurde das Eingabefeld unverändert gelassen. Gib Websitedaten frei und versuche es erneut.",
   "41ba6c0b5c5e8b22": "Abgelegter Prompt übersteht kein Neuladen",
   "94d7f150b3f7b291": "Der Browserspeicher ist nicht verfügbar, daher wird diese Ablage nur für diese Sitzung im Arbeitsspeicher gehalten.",
-  "f421c24666cd8c71": "Ältester abgelegter Prompt verworfen",
-  "1123f816ea2a6e3e": "Die Ablage fasst {max} Prompts; der älteste wurde entfernt, um Platz zu schaffen.",
   "c3a8f9b1b2e7d588": "Abgelegte Bilder wurden nicht gespeichert",
   "fc3feba263971bce": "Der Prompt wurde abgelegt, aber der Browserspeicher hat seine Bilder abgelehnt. Sie fehlen, wenn du neu lädst.",
   "9e36559d0fa0cca8": "Abgelegte Bilder wurden nicht angehängt",
@@ -12994,5 +12992,7 @@
   "eac06da142bf21b5": "Aufgabenschritte",
   "5726060c83806b78": "Abgeschlossen",
   "2a44cbcd2af01373": "In Bearbeitung",
-  "6ab475aa3c019e7d": "Ausstehend"
+  "6ab475aa3c019e7d": "Ausstehend",
+  "410dded6e21c280d": "Ablage ist voll",
+  "1af8d12ac21cb183": "Die Ablage fasst {max} Prompts. Stelle einen wieder her oder lösche einen, um Platz zu schaffen; das Eingabefeld wurde unverändert gelassen."
 }
