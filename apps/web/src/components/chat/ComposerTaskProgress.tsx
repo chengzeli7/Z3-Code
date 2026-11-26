@@ -40,7 +40,8 @@ export function ComposerTaskProgress({
             aria-hidden
             className={cn(
               "size-[5px] shrink-0 rounded-full",
-              status === "running" && "bg-info motion-safe:animate-task-progress-breathe",
+              status === "running" &&
+                "bg-info motion-safe:animate-task-progress-breathe motion-safe:will-change-[opacity]",
               status === "blocked" && "bg-warning",
               status === "failed" && "bg-destructive",
               (status === "pending" || status === "unfinished") && "bg-muted-foreground",
@@ -50,7 +51,9 @@ export function ComposerTaskProgress({
             {number}
           </span>
           {statusLabel !== null && <span className="shrink-0 text-xs">{statusLabel}</span>}
-          <span className="truncate text-xs">{truncateTaskTitle(step.text)}</span>
+          <span className="truncate text-xs text-foreground/75">
+            {truncateTaskTitle(step.text)}
+          </span>
         </PopoverTrigger>
         <PopoverPopup
           side="top"

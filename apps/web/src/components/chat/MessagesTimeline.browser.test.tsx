@@ -1664,6 +1664,16 @@ describe("MessagesTimeline agent messages", () => {
   });
 });
 
+it("shows completed response actions without hovering", async () => {
+  await page.viewport(1024, 768);
+  await using screen = await renderTimeline([message("Finished response", { role: "assistant" })]);
+  const copy = screen.getByRole("button", { name: "Copy message" });
+  await expect.element(copy).toBeVisible();
+  const actions = copy.element().closest(".tabular-nums");
+  expect(actions).not.toBeNull();
+  expect(getComputedStyle(actions!).opacity).toBe("1");
+});
+
 describe("MessagesTimeline attachments", () => {
   it.each(["image", "file"] as const)(
     "copies only matching context records for a wordless %s attachment",

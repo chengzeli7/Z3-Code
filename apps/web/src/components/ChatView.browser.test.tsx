@@ -898,6 +898,8 @@ it("shows live task progress above the composer and removes it when every step c
   const progress = page.getByRole("button", { name: /Step 2.*Check recovery after reconnect/ });
   await expect.element(progress).toHaveAttribute("aria-expanded", "false");
   await expect.element(progress.getByText("Check reco...")).toBeVisible();
+  const indicator = progress.element().querySelector("span[aria-hidden=true]")!;
+  expect(getComputedStyle(indicator).animationIterationCount).toBe("infinite");
   await progress.click();
   const popup = page.getByRole("dialog", { name: "Task steps" });
   await expect.element(popup.getByText("Check recovery after reconnect")).toBeVisible();
@@ -909,6 +911,7 @@ it("shows live task progress above the composer and removes it when every step c
     emitThreadEvent(history.id, { type: "run.updated", payload: { ...run, status: "waiting" } }),
   );
   await expect.element(progress.getByText("Blocked")).toBeVisible();
+  expect(getComputedStyle(indicator).animationName).toBe("none");
   await act(() =>
     emitThreadEvent(history.id, { type: "run.updated", payload: { ...run, status: "failed" } }),
   );
