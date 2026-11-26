@@ -38,12 +38,15 @@ export function buildRuntimeInstructions(runtime: {
   const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
-  const taskTitles =
-    "When using a task checklist, write each step title as a concrete action in at most 10 characters in the conversation language. Keep details outside the title and update the checklist when the current step changes.";
+  const taskChecklist = [
+    "When a task has multiple meaningful stages, use the native task checklist if available. Create it before starting implementation, without waiting for the user to ask. For example, a bug fix that requires diagnosis, a change, and verification should have a checklist.",
+    "Skip the checklist for simple questions, small edits, or when the user asks to skip it.",
+    "Write each step title as a concrete action in at most 10 characters in the conversation language. Mark the current step as in progress, and update the checklist as steps start or complete.",
+  ].join(" ");
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
   const linking = runtime.pullRequestLinking === false ? "" : PULL_REQUEST_LINKING_INSTRUCTIONS;
-  const guidance = [runtimeInfo, taskTitles, linking].filter(Boolean).join("\n\n");
+  const guidance = [runtimeInfo, taskChecklist, linking].filter(Boolean).join("\n\n");
   return [guidance + feedback, workspace].filter(Boolean).join("\n\n");
 }
 
