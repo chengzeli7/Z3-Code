@@ -3,6 +3,9 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import {
   EnvironmentId,
   IssueTrackerKind,
+  NodeId,
+  PlanId,
+  type OrchestrationV2PlanArtifact,
   ORCHESTRATION_V2_WS_METHODS,
   RunId,
   ThreadId,
@@ -49,6 +52,7 @@ import {
   hasPendingAssetUrl,
   installFakeEnvironment,
   rejectPendingCommand,
+  runningRun,
   threadWithHistory,
   threadWithQuestion,
   type FakeDriver,
@@ -853,6 +857,85 @@ it("opening a thread or returning to the window on a touch tablet does not focus
   vi.advanceTimersToNextFrame();
   vi.advanceTimersToNextFrame();
   expect(document.activeElement).not.toBe(composer.element());
+});
+
+it("shows live task progress above the composer and removes it when every step completes", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const history = threadWithHistory("task-progress", 1);
+  const run = runningRun(history.id, "task-progress-run", 2, "task-progress-user");
+  using _environment = installFakeEnvironment([{ ...history, runs: [...history.runs, run] }]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${history.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText("Answer 0 for task-progress.")).toBeVisible();
+
+  const plan = {
+    id: PlanId.make("task-progress-plan"),
+    threadId: history.id,
+    runId: run.id,
+    nodeId: NodeId.make("task-progress-node"),
+    kind: "todo_list",
+    status: "active",
+    steps: [
+      { id: "one", text: "Review", status: "completed" },
+      { id: "two", text: "Check recovery after reconnect", status: "running" },
+      { id: "three", text: "Report", status: "pending" },
+    ],
+  } satisfies OrchestrationV2PlanArtifact;
+  await act(() => emitThreadEvent(history.id, { type: "plan.updated", payload: plan }));
+  const progress = page.getByRole("button", { name: /Step 2.*Check recovery after reconnect/ });
+  await expect.element(progress).toHaveAttribute("aria-expanded", "false");
+  await expect.element(progress.getByText("Check reco...")).toBeVisible();
+  await progress.click();
+  const popup = page.getByRole("dialog", { name: "Task steps" });
+  await expect.element(popup.getByText("Check recovery after reconnect")).toBeVisible();
+  expect(getComputedStyle(popup.getByText("Review").element()).textDecorationLine).toBe(
+    "line-through",
+  );
+
+  await act(() =>
+    emitThreadEvent(history.id, { type: "run.updated", payload: { ...run, status: "waiting" } }),
+  );
+  await expect.element(progress.getByText("Blocked")).toBeVisible();
+  await act(() =>
+    emitThreadEvent(history.id, { type: "run.updated", payload: { ...run, status: "failed" } }),
+  );
+  await expect.element(progress.getByText("Ended unexpectedly")).toBeVisible();
+  await act(async () => {
+    await emitThreadEvent(history.id, { type: "run.updated", payload: run });
+    await emitThreadEvent(history.id, {
+      type: "plan.updated",
+      payload: {
+        ...plan,
+        steps: plan.steps.map((step) => ({
+          ...step,
+          status: step.id === "three" ? "running" : "completed",
+        })),
+      },
+    });
+  });
+  const nextProgress = page.getByRole("button", { name: /Step 3.*Report/ });
+  await expect.element(nextProgress).toHaveAttribute("aria-expanded", "true");
+  await act(() =>
+    emitThreadEvent(history.id, {
+      type: "plan.updated",
+      payload: { ...plan, steps: plan.steps.map((step) => ({ ...step, status: "completed" })) },
+    }),
+  );
+  await expect.element(nextProgress).not.toBeInTheDocument();
+  await expect.element(popup).not.toBeInTheDocument();
 });
 
 it("a mounted thread view lets go of the thread structures it has replaced", async () => {

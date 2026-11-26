@@ -1295,6 +1295,7 @@
   "603898508c61abb0": "{count} en réserve",
   "80813412d30e05f2": "{count, plural, one {{count} crédit de réinitialisation en réserve · le prochain expire dans {expires}} other {{count} crédits de réinitialisation en réserve · le prochain expire dans {expires}}}",
   "339a8b9c91c17917": "{count, plural, one {{count} crédit de réinitialisation en réserve} other {{count} crédits de réinitialisation en réserve}}",
+  "a2799d70de77cc5b": "{count, plural, one {{count} réinitialisation restante} other {{count} réinitialisations restantes}}",
   "a32fe113106964ca": "Utiliser une réinitialisation",
   "4a3009c018ce574b": "Cela utilise un crédit de votre compte et efface les fenêtres de limite de débit actuelles. Cette action est irréversible.",
   "b00abca6f215c94c": "réinitialisation maintenant",
@@ -12978,5 +12979,16 @@
   "f51956fc00bc615f": "Tous les fils archivés sont supprimés de Ze Code. Les sessions du fournisseur sont conservées.",
   "6f2894474fbf421f": "Cette session d’environnement n’est plus valide (invalid_credential). Actualisez la page ou quittez et rouvrez Ze Code.",
   "d60dc026280121af": "mettez à jour Ze Code sur cette machine",
-  "0fe5c13124e79882": "Environnement"
+  "0fe5c13124e79882": "Environnement",
+  "11d6c30655f073e3": "Étape {number}",
+  "bf4ad6835e3fc21d": "Bloqué",
+  "57866bc071a21c24": "Arrêt inattendu",
+  "24f9836bf57ab462": "Inachevé",
+  "08c96b87932a89af": "{number} · {title}",
+  "0254eaf71f273b26": "{number} · {status} · {title}",
+  "b1c58e947ec4632d": "Afficher les étapes",
+  "eac06da142bf21b5": "Étapes de la tâche",
+  "5726060c83806b78": "Terminé",
+  "2a44cbcd2af01373": "En cours",
+  "6ab475aa3c019e7d": "En attente"
 }

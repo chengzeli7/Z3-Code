@@ -103,3 +103,51 @@ describe("UsageLimitsPooled next refill", () => {
     await expect.element(screen.getByText(/^↻ \+\d+%$/)).not.toBeInTheDocument();
   });
 });
+
+it("shows pooled reset credits beside the provider heading only while credits remain", async () => {
+  function presentation(workCredits: number, personalCredits?: number) {
+    const account = (name: string, credits?: number): ServerProvider => ({
+      ...managedChatGpt(name, name),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "weekly",
+            label: "Weekly",
+            kind: "weekly",
+            usedPercent: 48,
+            resetsAt: "2026-10-29T16:00:00.000Z",
+          },
+        ],
+        ...(credits === undefined ? {} : { resetCredits: { availableCount: credits } }),
+      },
+    });
+    return new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [account("Work", workCredits), account("Personal", personalCredits)],
+          },
+        },
+      ],
+    ]);
+  }
+  const now = Date.parse(checkedAt);
+  await using screen = await render(
+    <UsageLimitsPooled presentations={presentation(1)} now={now} />,
+  );
+
+  const heading = screen.getByRole("heading", { name: "Codex" });
+  const count = screen.getByText("1 reset left", { exact: true });
+  await expect.element(count).toBeVisible();
+  expect(count.element().parentElement).toBe(heading.element().parentElement);
+
+  await screen.rerender(<UsageLimitsPooled presentations={presentation(1, 2)} now={now} />);
+  await expect.element(screen.getByText("3 resets left", { exact: true })).toBeVisible();
+
+  await screen.rerender(<UsageLimitsPooled presentations={presentation(0)} now={now} />);
+  await expect.element(screen.getByText(/\d+ resets? left/)).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Weekly", { exact: true })).toBeVisible();
+});

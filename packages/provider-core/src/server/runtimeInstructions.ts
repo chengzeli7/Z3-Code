@@ -38,13 +38,13 @@ export function buildRuntimeInstructions(runtime: {
   const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
+  const taskTitles =
+    "When using a task checklist, write each step title as a concrete action in at most 10 characters in the conversation language. Keep details outside the title and update the checklist when the current step changes.";
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
-  const linked =
-    runtime.pullRequestLinking === false
-      ? runtimeInfo
-      : `${runtimeInfo}\n\n${PULL_REQUEST_LINKING_INSTRUCTIONS}`;
-  return [linked + feedback, ...(workspace === "" ? [] : [workspace])].join("\n\n");
+  const linking = runtime.pullRequestLinking === false ? "" : PULL_REQUEST_LINKING_INSTRUCTIONS;
+  const guidance = [runtimeInfo, taskTitles, linking].filter(Boolean).join("\n\n");
+  return [guidance + feedback, workspace].filter(Boolean).join("\n\n");
 }
 
 function toSingleLine(value: string): string {
