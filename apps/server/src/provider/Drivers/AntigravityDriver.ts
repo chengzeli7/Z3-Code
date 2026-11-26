@@ -71,7 +71,9 @@ import {
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import { ProviderDriverError } from "../Errors.ts";
 import { makeAntigravityProvider } from "../AntigravityProvider.ts";
+import { readAntigravityCliQuota } from "../antigravityCliQuota.ts";
 import { makeAntigravityUsageProbe } from "../antigravityUsageLimits.ts";
+import * as NodePtyAdapter from "../../terminal/NodePtyAdapter.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
 import {
@@ -576,9 +578,27 @@ export const AntigravityDriver: ProviderDriver<
       };
     });
 
+    const platform = yield* HostProcess.Platform;
+    const readCliQuota = Effect.gen(function* () {
+      const executable = yield* installation.acquire(settings.binaryPath, processEnvironment);
+      return yield* readAntigravityCliQuota({
+        executablePath: executable.executablePath,
+        environment: processEnvironment,
+        userHome,
+      }).pipe(Effect.provide(NodePtyAdapter.layer));
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, path),
+      Effect.timeoutOption("12 seconds"),
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+      Effect.catchDefect(() => Effect.undefined),
+    );
     const usage = yield* makeAntigravityUsageProbe({
       profileDirectory,
       authMethod: auth.authMethod,
+      ...(platform === "darwin" ? { readCliQuota } : {}),
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),

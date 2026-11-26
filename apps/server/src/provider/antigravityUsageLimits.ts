@@ -16,6 +16,7 @@ import {
   makeUnavailableUsageLimits,
   makeUsageLimits,
 } from "@t3tools/provider-core/server/usageLimits";
+import type { AntigravityCliQuota } from "./antigravityCliQuota.ts";
 
 export function antigravityUserAgent(platform: NodeJS.Platform, architecture: NodeJS.Architecture) {
   return `antigravity/hub/2.24.0 (aidev_client; os_type=${platform}; arch=${architecture}; cl=963137146)`;
@@ -90,6 +91,9 @@ const Models = Schema.Struct({
 
 const decodeTokenFile = Schema.decodeEffect(Schema.fromJsonString(TokenFile));
 const decodeCliToken = Schema.decodeEffect(Schema.fromJsonString(CliToken));
+const decodeCliAuthState = Schema.decodeEffect(
+  Schema.fromJsonString(Schema.Struct({ methodId: Schema.String })),
+);
 const decodeTokenResponse = Schema.decodeUnknownEffect(TokenResponse);
 const decodeUserInfo = Schema.decodeUnknownEffect(UserInfo);
 const decodeSummary = Schema.decodeUnknownEffect(Summary);
@@ -317,10 +321,48 @@ function modelWindows(models: typeof Models.Type) {
   return [...windows.values()];
 }
 
+const readPersonalKeyringAccount = Effect.fn("readPersonalKeyringAccount")(function* (
+  acpDirectory: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const directory = path.join(acpDirectory, "log");
+  const entries = yield* fs.readDirectoryEntries(directory);
+  const latest = entries
+    .filter(
+      (entry) => entry.type === "File" && /^acp-server-\d{8}_\d{6}-\d+\.log$/.test(entry.name),
+    )
+    .map((entry) => entry.name)
+    .sort()
+    .at(-1);
+  if (!latest) return undefined;
+  const log = yield* fs.open(path.join(directory, latest), { flag: "r" });
+  const limit = 128 * 1024;
+  const { size } = yield* log.stat;
+  const bytes = yield* log.readAlloc(limit, {
+    position: size > BigInt(limit) ? size - BigInt(limit) : 0n,
+  });
+  if (Option.isNone(bytes)) return undefined;
+  const text = new TextDecoder().decode(bytes.value);
+  const start = text.lastIndexOf("] ACP authenticate:");
+  if (start < 0) return undefined;
+  const auth = text.slice(start);
+  if (
+    !auth.startsWith('] ACP authenticate: methodId="oauth-personal"') ||
+    !auth.includes("ChainedAuth: authenticated via keyring (effective: keyring)")
+  ) {
+    return undefined;
+  }
+  return /\] OAuth: authenticated successfully as ([^\s@]+@[^\s@]+)\s*$/m
+    .exec(auth)?.[1]
+    ?.toLowerCase();
+}, Effect.scoped);
+
 export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(function* (input: {
   readonly profileDirectory: string;
   readonly authMethod: AntigravitySettings["authMethod"];
   readonly readKeyringSecret?: Effect.Effect<string | undefined, AntigravityKeyringError>;
+  readonly readCliQuota?: Effect.Effect<AntigravityCliQuota | undefined>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -328,13 +370,19 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const crypto = yield* Digest.Digest;
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "acp_token.json");
-  const cliTokenPath = path.join(
-    input.profileDirectory,
-    "antigravity-acp",
-    "antigravity-oauth-token",
-  );
+  const acpDirectory = path.join(input.profileDirectory, "antigravity-acp");
+  const tokenPath = path.join(acpDirectory, "acp_token.json");
+  const cliTokenPath = path.join(acpDirectory, "antigravity-oauth-token");
+  const cliAuthStatePath = path.join(acpDirectory, "cache", "acp-auth-state.json");
   const readKeyringSecret = input.readKeyringSecret ?? readCliKeyringSecret(platform, architecture);
+  const [readCliQuota, clearCliQuota] = yield* Effect.cachedInvalidateWithTTL(
+    (input.readCliQuota ?? Effect.undefined).pipe(
+      Effect.flatMap((status) =>
+        Clock.currentTimeMillis.pipe(Effect.map((observedAt) => ({ status, observedAt }))),
+      ),
+    ),
+    "10 minutes",
+  );
   let cached:
     | { fingerprint: string; account: string; accessToken: string; expiresAt: number }
     | undefined;
@@ -366,6 +414,59 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
           ? yield* readKeyringSecret
           : undefined;
       if (stored === undefined) {
+        const authState = yield* fs
+          .readFileString(cliAuthStatePath)
+          .pipe(Effect.flatMap(decodeCliAuthState), Effect.option);
+        if (Option.isSome(authState) && authState.value.methodId === input.authMethod) {
+          if (input.authMethod === "oauth-personal" && input.readCliQuota) {
+            // The CLI's OS keyring is shared; only publish when the account matches this ACP profile.
+            const expected = yield* readPersonalKeyringAccount(acpDirectory).pipe(
+              Effect.provideService(FileSystem.FileSystem, fs),
+              Effect.provideService(Path.Path, path),
+              Effect.orElseSucceed(() => undefined),
+            );
+            const quota = expected ? yield* readCliQuota : undefined;
+            if (quota?.status && quota.status.email.toLowerCase() !== expected) {
+              return makeUnavailableUsageLimits({
+                checkedAt,
+                reason: "unsupported",
+                message: "Antigravity CLI is signed in with a different Google account.",
+              });
+            }
+            if (quota?.status) {
+              const windows = summaryWindows(
+                {
+                  buckets: Object.entries(quota.status.quota).map(([bucketId, bucket]) => ({
+                    bucketId,
+                    window: bucketId.endsWith("-weekly")
+                      ? "weekly"
+                      : bucketId.endsWith("-5h")
+                        ? "5h"
+                        : undefined,
+                    remainingFraction: bucket.remaining_fraction,
+                    resetTime: bucket.reset_time,
+                    disabled: bucket.disabled,
+                  })),
+                },
+                quota.observedAt,
+              );
+              if (windows.length > 0) {
+                return {
+                  ...makeUsageLimits({
+                    checkedAt: DateTime.formatIso(DateTime.makeUnsafe(quota.observedAt)),
+                    windows,
+                  }),
+                  credentialFingerprint: yield* sha256(`antigravity-cli-email\0${expected}`),
+                };
+              }
+            }
+          }
+          return makeUnavailableUsageLimits({
+            checkedAt,
+            reason: "probeFailed",
+            message: "Antigravity quota data is unavailable for this sign-in.",
+          });
+        }
         return makeUnavailableUsageLimits({
           checkedAt,
           reason: "unsupported",
@@ -494,12 +595,19 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         });
       }),
     ),
+    Effect.tap((limits) =>
+      Effect.annotateCurrentSpan({
+        "antigravity.quota.window_count": limits.windows.length,
+        "antigravity.quota.unavailable": limits.unavailable?.reason ?? "none",
+      }),
+    ),
+    Effect.withSpan("AntigravityUsageProbe.read"),
   );
   return {
     probe,
     clear: Effect.sync(() => {
       cached = undefined;
       generation++;
-    }),
+    }).pipe(Effect.andThen(clearCliQuota)),
   };
 });

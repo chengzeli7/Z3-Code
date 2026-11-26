@@ -16,6 +16,7 @@ import {
   makeAntigravityUsageProbe,
   readWindowsCliCredential,
 } from "./antigravityUsageLimits.ts";
+import type { AntigravityCliQuota } from "./antigravityCliQuota.ts";
 
 const summary = {
   groups: [
@@ -72,6 +73,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
     missingToken?: boolean;
     authMethod?: "oauth-personal" | "oauth-business" | "gemini-api-key";
     keyringSecret?: string;
+    readCliQuota?: Effect.Effect<AntigravityCliQuota | undefined>;
     /** Reads the OS keyring instead of `keyringSecret`. */
     nativeKeyring?: boolean;
   } = {},
@@ -141,6 +143,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
     profileDirectory,
     authMethod: options.authMethod ?? "oauth-personal",
     ...(options.nativeKeyring ? {} : { readKeyringSecret: Effect.succeed(options.keyringSecret) }),
+    ...(options.readCliQuota ? { readCliQuota: options.readCliQuota } : {}),
   }).pipe(Effect.provideService(HttpClient.HttpClient, http));
   return { ...usage, requests, writeToken, tokenPath };
 });
@@ -724,6 +727,104 @@ describe("Antigravity subscription limits", () => {
       });
       expect((yield* expired.probe).unavailable?.reason).toBe("probeFailed");
       expect(expired.requests).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("distinguishes a saved Google sign-in without readable quota credentials", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { probe, tokenPath, requests } = yield* fixture({ missingToken: true });
+      const cacheDirectory = path.join(path.dirname(tokenPath), "cache");
+      const statePath = path.join(cacheDirectory, "acp-auth-state.json");
+      yield* fs.makeDirectory(cacheDirectory);
+      yield* fs.writeFileString(statePath, '{"methodId":"oauth-personal"}');
+
+      const limits = yield* probe;
+      expect(limits).toMatchObject({
+        windows: [],
+        unavailable: {
+          reason: "probeFailed",
+          message: "Antigravity quota data is unavailable for this sign-in.",
+        },
+      });
+
+      for (const state of ['{"methodId":"oauth-business"}', "invalid JSON"]) {
+        yield* fs.writeFileString(statePath, state);
+        expect((yield* probe).unavailable?.message).toBe(
+          "Sign in with Google to see Antigravity limits.",
+        );
+      }
+      expect(requests).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("uses CLI quota only for the Google account authenticated in this profile", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      let email = "someone@example.com";
+      let reads = 0;
+      const { probe, clear, tokenPath, requests } = yield* fixture({
+        missingToken: true,
+        readCliQuota: Effect.sync(() => {
+          reads++;
+          return {
+            email,
+            quota: {
+              "gemini-weekly": {
+                remaining_fraction: 0.75,
+                reset_time: "2026-10-11T12:00:00Z",
+              },
+              "3p-5h": { remaining_fraction: 0.5 },
+              "gemini-carbon-weekly": { remaining_fraction: 1, disabled: true },
+            },
+          };
+        }),
+      });
+      const directory = path.dirname(tokenPath);
+      const cache = path.join(directory, "cache");
+      const logs = path.join(directory, "log");
+      yield* fs.makeDirectory(cache);
+      yield* fs.makeDirectory(logs);
+      yield* fs.writeFileString(
+        path.join(cache, "acp-auth-state.json"),
+        '{"methodId":"oauth-personal"}',
+      );
+      expect((yield* probe).windows).toEqual([]);
+      expect(reads).toBe(0);
+
+      yield* fs.writeFileString(
+        path.join(logs, "acp-server-20261009_120000-123.log"),
+        [
+          'I1009 12:00:01.000000 1 manager.go:819] ACP authenticate: methodId="oauth-personal" meta=map[]',
+          "I1009 12:00:01.000001 1 auth.go:157] ChainedAuth: authenticated via keyring (effective: keyring)",
+          "I1009 12:00:01.000002 1 server_oauth.go:226] OAuth: authenticated successfully as Someone@example.com",
+        ].join("\n"),
+      );
+      const limits = yield* probe;
+      expect(limits.unavailable).toBeUndefined();
+      expect(limits.windows).toMatchObject([
+        { id: "3p-5h", kind: "session", usedPercent: 50 },
+        {
+          id: "gemini-weekly",
+          kind: "weekly",
+          usedPercent: 25,
+          resetsAt: "2026-10-11T12:00:00.000Z",
+        },
+      ]);
+      expect(JSON.stringify(limits)).not.toContain(email);
+      expect(yield* probe).toMatchObject({ windows: limits.windows });
+      expect(reads).toBe(1);
+
+      email = "another@example.com";
+      yield* clear;
+      expect(yield* probe).toMatchObject({
+        windows: [],
+        unavailable: { reason: "unsupported" },
+      });
+      expect(reads).toBe(2);
+      expect(requests).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
