@@ -67,6 +67,10 @@ The most common defect in this repo is a change that works on the path you teste
 
 ## Dev servers and test data
 
+When the everyday Ze Code window is running from the main checkout, treat that checkout as read-only for coding tasks. Use an isolated worktree for source edits and Git operations that can rewrite files, including commits that temporarily hide unstaged changes. For development servers in those worktrees, use their own state and a separate port offset. Keep the everyday instance running.
+
+After a change passes verification in its worktree, fast-forward the local main checkout when the promotion scope is clear. Verify the running instance separately. If loading the new version requires a restart, coordinate a window that preserves active sessions.
+
 See [00_development.md](docs/operations/00_development.md) for setup, ports, seeding (`vp run migrate-dev-db`), and [reusable dev auth](docs/operations/00_development.md#reusable-dev-credential). Agent-specific rules:
 
 - **Worktree setup:** Wait while `.t3/setup-running` names a live PID; do not run `vp i` concurrently. If no `.t3/setup-*` marker exists, run `vp i` yourself.
@@ -91,7 +95,7 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 - Never make a PR unless the developer explicitly asks you to do so.
 - `origin` is not always GitHub. Check `git remote get-url origin` before your first forge command and use that forge's CLI and skill. See [Forge mirror](docs/operations/00_development.md#forge-mirror-optional).
 - Conventional commit titles, plain language: `fix(web): new threads no longer spike CPU`.
-- Body: the problem in a sentence or two, then how you fixed it. End with the model and harness that did the work.
+- Describe the problem in a sentence or two, then explain the fix. Do not add AI attribution, model or tool signatures, or AI co-author trailers to commits, PRs, issues, reviews, or comments.
 - UI changes need before/after images; motion or timing needs a short video. Upload PR evidence to GitHub—never commit PR-only screenshots or assets.
 - One request is one PR. Split only when asked. Outside contributions follow [CONTRIBUTING.md](CONTRIBUTING.md#one-problem).
 - When babysitting: call `watch_pull_request` and end your turn. Do not poll or sleep. Verify each bot finding against the source, fix real ones, dismiss false positives with a written reason. Stay quiet when nothing is new; stop when bots are green on the latest commit.
