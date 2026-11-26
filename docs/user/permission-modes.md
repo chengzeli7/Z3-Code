@@ -15,7 +15,7 @@ and modes you choose in a draft keep their permissions.
 | **Supervised**        | Requests approval for commands and file changes.                                      |
 | **Auto-accept edits** | Approves file edits automatically; other actions can still require approval.          |
 | **Auto**              | Uses the provider's automatic review to approve routine actions and ask about others. |
-| **Full access**       | Allows commands and edits without approval prompts.                                   |
+| **Full access**       | Skips routine approvals. Providers can still ask about specific actions.              |
 
 An administrator can cap the modes available on a machine with a
 [managed policy](./managed-policy.md#permission-modes); modes above the cap show who manages them.
@@ -30,6 +30,10 @@ Providers enforce permissions differently. Some read-only actions can proceed in
 **Auto** uses automatic review on Codex, Claude, Cursor, Grok, Antigravity, and fx; providers without
 an equivalent, including OpenCode, fall back to asking. On Grok and Antigravity, actions their review
 does not approve come to you for approval. On fx, prompts it still sends also come to you.
+
+In **Full access**, Codex can still ask before running a command it flags as potentially
+destructive, such as `rm -f`. For a shell script, the request covers the whole script, including
+cleanup commands scheduled to run when it exits.
 
 Antigravity offers **Auto** only when your Antigravity sign-in provides its Auto mode; some accounts,
 including some personal Google accounts, do not. Without it, an Antigravity thread already set to
