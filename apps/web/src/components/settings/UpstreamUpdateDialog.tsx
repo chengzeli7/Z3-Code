@@ -4,6 +4,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
+  repositoryGroupingKeyOf,
   type ServerCheckUpstreamUpdateResult,
 } from "@t3tools/contracts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -37,7 +38,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
-const ZE_CODE_REPOSITORY = { owner: "chengzeli7", name: "ze-code" };
+const ZE_CODE_REPOSITORY_KEY = "github.com/chengzeli7/ze-code";
 
 const stripTag = (tag: string) => tag.replace(/^v/, "");
 
@@ -57,18 +58,19 @@ function buildUpstreamUpdatePrompt(result: ServerCheckUpstreamUpdateResult): str
 }
 
 function findZeCodeProject(environmentId: EnvironmentId, repositoryRoot: string | null) {
-  const projects = readProjects().filter(
-    (project) => project.environmentId === environmentId && !project.archivedAt,
+  const candidates = readProjects().filter(
+    (project) =>
+      project.environmentId === environmentId &&
+      !project.archivedAt &&
+      (project.workspaceRoot === repositoryRoot ||
+        (project.repositoryIdentity != null &&
+          repositoryGroupingKeyOf(project.repositoryIdentity) === ZE_CODE_REPOSITORY_KEY)),
   );
+  // Prefer the checkout this server runs from, then a project rooted at a repository's top.
   return (
-    (repositoryRoot === null
-      ? undefined
-      : projects.find((project) => project.workspaceRoot === repositoryRoot)) ??
-    projects.find(
-      (project) =>
-        project.repositoryIdentity?.owner === ZE_CODE_REPOSITORY.owner &&
-        project.repositoryIdentity.name === ZE_CODE_REPOSITORY.name,
-    )
+    candidates.find((project) => project.workspaceRoot === repositoryRoot) ??
+    candidates.find((project) => project.workspaceRoot === project.repositoryIdentity?.rootPath) ??
+    candidates[0]
   );
 }
 
