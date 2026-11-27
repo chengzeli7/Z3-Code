@@ -15,6 +15,7 @@ import {
   type ResetCreditChoice,
   paceOf,
   paceRemainingPercent,
+  SHOW_USAGE_PACE_MARK,
   remainingPercent,
   resetCountdown,
 } from "@t3tools/shared/usageLimits";
@@ -68,7 +69,7 @@ function WindowRow(props: {
   const resetsIn = resetLabels(window, now, m)?.full;
   const [barWidth, setBarWidth] = useState(0);
   const tickX =
-    timeLeft === null || barWidth < 6
+    !SHOW_USAGE_PACE_MARK || timeLeft === null || barWidth < 6
       ? null
       : Math.min(Math.max((barWidth * timeLeft) / 100, 3), barWidth - 3);
   const bar = (

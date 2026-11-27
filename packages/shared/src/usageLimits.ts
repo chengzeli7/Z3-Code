@@ -802,6 +802,9 @@ export function elapsedShare(window: ServerProviderUsageWindow, now: number): nu
   return Math.max(0, Math.min(1, (length - (resetsAt - now)) / length));
 }
 
+// Ze Code keeps pace in tooltips and labels but draws no pace mark on quota bars.
+export const SHOW_USAGE_PACE_MARK = false;
+
 // Bars show quota remaining, so even pace tracks time remaining.
 export function paceRemainingPercent(
   window: ServerProviderUsageWindow,

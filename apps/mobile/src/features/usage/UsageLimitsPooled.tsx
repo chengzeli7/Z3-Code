@@ -9,6 +9,7 @@ import {
   collectLimitPools,
   displayLimitWindows,
   paceRemainingPercent,
+  SHOW_USAGE_PACE_MARK,
   remainingPercent,
   type LimitAccount,
   type LimitPoolWindow,
@@ -88,7 +89,7 @@ function PaceGap({
 }) {
   const [width, setWidth] = useState(0);
   const tickX =
-    timeLeft === null || width < 6
+    !SHOW_USAGE_PACE_MARK || timeLeft === null || width < 6
       ? null
       : Math.min(Math.max((width * timeLeft) / 100, 3), width - 3);
   return (
