@@ -617,7 +617,7 @@ describe("sidebar thread menu", () => {
   });
 });
 
-it("lists five threads per project folder until Show more reveals the rest", async () => {
+it("lists five threads per project folder until Show all reveals the rest", async () => {
   using stack = new DisposableStack();
   const previousSettings = getClientSettings();
   stack.defer(() => __setClientSettingsForTests(previousSettings));
@@ -634,7 +634,7 @@ it("lists five threads per project folder until Show more reveals the rest", asy
   );
   const rows = screen.getByText(/^Thread \d+$/);
   await vi.waitFor(() => expect(rows.all()).toHaveLength(5));
-  await userEvent.click(screen.getByRole("button", { name: "Show 2 more", exact: true }));
+  await userEvent.click(screen.getByRole("button", { name: "Show all", exact: true }));
   await vi.waitFor(() => expect(rows.all()).toHaveLength(7));
   await userEvent.click(screen.getByRole("button", { name: "Show less", exact: true }));
   await vi.waitFor(() => expect(rows.all()).toHaveLength(5));

@@ -3818,12 +3818,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                     ) : (
                                       <ChevronUpIcon aria-hidden className="size-4 shrink-0" />
                                     )}
-                                    {folder.moreCount > 0
-                                      ? gt(
-                                          "{count, plural, one {Show {count} more} other {Show {count} more}}",
-                                          { count: folder.moreCount },
-                                        )
-                                      : gt("Show less")}
+                                    {folder.moreCount > 0 ? gt("Show all") : gt("Show less")}
                                   </button>
                                 </li>,
                               );
