@@ -46,10 +46,8 @@ import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
-  canCheckForUpdate,
   getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
-  getDesktopUpdateDisabledReason,
   getDesktopUpdateInstallConfirmationMessage,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
@@ -133,6 +131,7 @@ import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
+import { UpstreamUpdateDialog, useUpstreamUpdateCheck } from "./UpstreamUpdateDialog";
 import { canUpdateServer } from "../ServerUpdateAction";
 import { downloadLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { useUpdateEverythingRun } from "../sidebar/updateEverythingRun";
@@ -190,6 +189,8 @@ function AboutVersionSection() {
   // A second run would replace the first run's progress and local download.
   const updateRun = useUpdateEverythingRun();
   const checkProviderUpdates = useCheckProviderUpdates();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const upstreamUpdate = useUpstreamUpdateCheck(primaryEnvironmentId);
 
   const hasDesktopBridge = typeof window !== "undefined" && Boolean(window.desktopBridge);
   const selectedUpdateChannel = updateState?.channel ?? "latest";
@@ -224,16 +225,14 @@ function AboutVersionSection() {
 
   const handleButtonClick = async () => {
     const bridge = window.desktopBridge;
-    if (!bridge) return;
-
     const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
 
-    if (action === "download") {
+    if (bridge && action === "download") {
       void downloadLocalUpdate(bridge, { notifyDownloaded: false });
       return;
     }
 
-    if (action === "install") {
+    if (bridge && action === "install") {
       if (isUpdateActionPending) return;
       setIsUpdateActionPending(true);
       let confirmed = false;
@@ -290,59 +289,23 @@ function AboutVersionSection() {
       return;
     }
 
-    if (typeof bridge.checkForUpdate !== "function") return;
+    // Ze Code has no update feed of its own; it checks T3 Code's stable releases instead.
     void checkProviderUpdates();
-    void bridge
-      .checkForUpdate()
-      .then((result) => {
-        if (!result.checked) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: gt("Could not check for updates"),
-              description:
-                updatesDenial ??
-                result.state.message ??
-                gt("Automatic updates are not available in this build."),
-            }),
-          );
-        }
-      })
-      .catch((error: unknown) => {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt("Could not check for updates"),
-            description:
-              error instanceof Error
-                ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-                : gt("Update check failed."),
-          }),
-        );
-      });
+    void upstreamUpdate.run();
   };
 
   const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
   const buttonTooltip = updateState ? getDesktopUpdateButtonTooltip(updateState, messages) : null;
   const buttonDisabled =
-    action === "none"
-      ? !canCheckForUpdate(updateState)
-      : isDesktopUpdateButtonDisabled(updateState);
+    action === "none" ? upstreamUpdate.checking : isDesktopUpdateButtonDisabled(updateState);
 
   const actionLabel: Record<string, string> = { download: gt("Download"), install: gt("Install") };
-  const statusLabel: Record<string, string> = {
-    checking: gt("Checking…"),
-    downloading: gt("Downloading…"),
-    // Off its track, "up to date" only means no switch is pending; Review moves it.
-    ...(appOffTrack ? {} : { "up-to-date": gt("Up to Date") }),
-  };
   const buttonLabel =
-    actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt("Check for Updates");
+    actionLabel[action] ?? (upstreamUpdate.checking ? gt("Checking…") : gt("Check for Updates"));
   const description =
     action === "download" || action === "install"
       ? gt("Update available.")
-      : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
-        gt("Current version of the application."));
+      : gt("Ze Code follows T3 Code stable releases.");
 
   return (
     <>
@@ -478,6 +441,11 @@ function AboutVersionSection() {
       {switchChannel === null ? null : (
         <UpdateTrackSwitchDialog channel={switchChannel} onClose={() => setSwitchChannel(null)} />
       )}
+      <UpstreamUpdateDialog
+        environmentId={primaryEnvironmentId}
+        result={upstreamUpdate.result}
+        onClose={upstreamUpdate.close}
+      />
     </>
   );
 }

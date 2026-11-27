@@ -9806,7 +9806,6 @@
   "132b21b672824737": "업데이트를 확인할 수 없습니다",
   "d1c62f207937d80b": "업데이트 확인에 실패했습니다.",
   "5004547dc22a40db": "다운로드",
-  "7d04c4f0bdb67741": "최신 상태",
   "943047215ad556d5": "업데이트 확인",
   "a474bef3f2ff5815": "업데이트가 있습니다.",
   "8bf01d9bb1aee8ad": "애플리케이션의 현재 버전입니다.",
@@ -12925,5 +12924,19 @@
   "2a44cbcd2af01373": "진행 중",
   "6ab475aa3c019e7d": "대기 중",
   "410dded6e21c280d": "임시 저장함이 가득 찼습니다",
-  "1af8d12ac21cb183": "임시 저장함에는 프롬프트를 {max}개까지 저장할 수 있습니다. 공간을 만들려면 하나를 복원하거나 삭제하세요. 입력란은 그대로 두었습니다."
+  "1af8d12ac21cb183": "임시 저장함에는 프롬프트를 {max}개까지 저장할 수 있습니다. 공간을 만들려면 하나를 복원하거나 삭제하세요. 입력란은 그대로 두었습니다.",
+  "9459dbc8cdcbdbd4": "Ze Code follows T3 Code stable releases.",
+  "303797dcdc1f3d6f": "Add the Ze Code repository as a project first, then try again.",
+  "b63b27881f724144": "No provider is ready to start a thread on this machine.",
+  "77d77c0843f006d6": "Sync T3 Code {tag}",
+  "cf86d40f0fe8270a": "Preparing the update notes…",
+  "5282ef6a96d84dec": "Ze Code is up to date",
+  "123e818f9a9e3526": "Version {current}. The latest T3 Code stable release is {latest}.",
+  "cab264599042a767": "T3 Code stable release",
+  "a49320e10d5f198c": "New version {tag} available",
+  "560344fb01778bc1": "Released {date}",
+  "51ce80c64617e441": "Ze Code could not prepare notes for this release. Open the release page to read what changed.",
+  "28463b9fbdd69434": "Update opens a new thread in the Ze Code project, where an agent reviews this release and lists what to sync before it changes anything.",
+  "340ee540506a17c8": "Release page",
+  "19c5ee192102d618": "Update"
 }
