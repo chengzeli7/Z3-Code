@@ -71,6 +71,7 @@ import {
 import {
   CheckIcon,
   ChevronDownIcon,
+  ChevronUpIcon,
   FolderIcon,
   FolderPlusIcon,
   PlusIcon,
@@ -349,6 +350,7 @@ const EMPTY_THREADS: readonly EnvironmentThreadShell[] = [];
 const EMPTY_DRAFT_IDS: readonly DraftId[] = [];
 
 const SETTLED_TAIL_INITIAL_COUNT = 10;
+const PROJECT_FOLDER_PREVIEW_COUNT = 5;
 const SETTLED_TAIL_PAGE_COUNT = 25;
 const SETTLED_SHELF_EXPANDED_KEY = "t3code:sidebar:settled-expanded";
 const SNOOZED_SHELF_EXPANDED_KEY = "t3code:sidebar:snoozed-expanded";
@@ -491,6 +493,10 @@ function useSidebarThreads(input: {
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
+  // Not persisted: every launch starts with folders trimmed to their preview.
+  const [expandedFolderKeys, setExpandedFolderKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
   const [settledTail, setSettledTail] = useState({
     scopeKey: projectScopeKey,
     count: SETTLED_TAIL_INITIAL_COUNT,
@@ -555,13 +561,30 @@ function useSidebarThreads(input: {
             projectExpandedById,
             sidebarFolderExpansionKeys(folder.group),
           );
+          const showAll =
+            expandedFolderKeys.has(folder.group.projectKey) ||
+            folder.threads.length <= PROJECT_FOLDER_PREVIEW_COUNT;
+          const previewThreads = showAll
+            ? folder.threads
+            : folder.threads.slice(0, PROJECT_FOLDER_PREVIEW_COUNT);
+          const routeThread =
+            showAll || routeRowThreadKey === null
+              ? undefined
+              : folder.threads
+                  .slice(PROJECT_FOLDER_PREVIEW_COUNT)
+                  .find((thread) => threadShellKey(thread) === routeRowThreadKey);
+          const shownThreads =
+            routeThread === undefined ? previewThreads : [...previewThreads, routeThread];
           return {
             group: folder.group,
             collapsed,
             // A closed folder still shows the open thread, and hints at the rest.
-            threads: collapsed
-              ? routeThreadOnly(folder.threads, routeRowThreadKey)
-              : folder.threads,
+            threads: collapsed ? routeThreadOnly(folder.threads, routeRowThreadKey) : shownThreads,
+            moreCount: collapsed ? 0 : folder.threads.length - shownThreads.length,
+            canShowLess:
+              !collapsed &&
+              expandedFolderKeys.has(folder.group.projectKey) &&
+              folder.threads.length > PROJECT_FOLDER_PREVIEW_COUNT,
             hiddenThreads: collapsed
               ? folder.threads.filter((thread) => threadShellKey(thread) !== routeRowThreadKey)
               : EMPTY_THREADS,
@@ -613,6 +636,13 @@ function useSidebarThreads(input: {
     workingShelfExpanded,
     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
     projectFolders,
+    setProjectFolderShowAll: (projectKey: string, showAll: boolean) =>
+      setExpandedFolderKeys((current) => {
+        const next = new Set(current);
+        if (showAll) next.add(projectKey);
+        else next.delete(projectKey);
+        return next;
+      }),
     toggleProjectFolder: (group: SidebarProjectSnapshot) => {
       const keys = sidebarFolderExpansionKeys(group);
       setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
@@ -1398,6 +1428,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     workingShelfExpanded,
     toggleWorkingShelf,
     projectFolders,
+    setProjectFolderShowAll,
     toggleProjectFolder,
     renderedSettledThreads,
     visibleSnoozedThreads,
@@ -3767,6 +3798,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   "active",
                                   sidebarFolderRowId(folder.group.projectKey),
                                 ),
+                              );
+                            }
+                            if (folder.moreCount > 0 || folder.canShowLess) {
+                              const projectKey = folder.group.projectKey;
+                              items.push(
+                                <li key={`project-folder-more:${projectKey}`} className="list-none">
+                                  <button
+                                    type="button"
+                                    data-sidebar-row={`${sidebarFolderRowId(projectKey)}:more`}
+                                    data-sidebar-parent={sidebarFolderRowId(projectKey)}
+                                    onClick={() =>
+                                      setProjectFolderShowAll(projectKey, folder.moreCount > 0)
+                                    }
+                                    className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                                  >
+                                    {folder.moreCount > 0 ? (
+                                      <ChevronDownIcon aria-hidden className="size-4 shrink-0" />
+                                    ) : (
+                                      <ChevronUpIcon aria-hidden className="size-4 shrink-0" />
+                                    )}
+                                    {folder.moreCount > 0
+                                      ? gt(
+                                          "{count, plural, one {Show {count} more} other {Show {count} more}}",
+                                          { count: folder.moreCount },
+                                        )
+                                      : gt("Show less")}
+                                  </button>
+                                </li>,
                               );
                             }
                           }

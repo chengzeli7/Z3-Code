@@ -617,6 +617,29 @@ describe("sidebar thread menu", () => {
   });
 });
 
+it("lists five threads per project folder until Show more reveals the rest", async () => {
+  using stack = new DisposableStack();
+  const previousSettings = getClientSettings();
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+  const alpha = project("Alpha");
+  vi.mocked(useProjects).mockReturnValue([alpha]);
+  vi.mocked(useQuietThreadShells).mockReturnValue(
+    Array.from({ length: 7 }, (_, index) => threadShell(alpha.id, index + 1)),
+  );
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  const rows = screen.getByText(/^Thread \d+$/);
+  await vi.waitFor(() => expect(rows.all()).toHaveLength(5));
+  await userEvent.click(screen.getByRole("button", { name: "Show 2 more", exact: true }));
+  await vi.waitFor(() => expect(rows.all()).toHaveLength(7));
+  await userEvent.click(screen.getByRole("button", { name: "Show less", exact: true }));
+  await vi.waitFor(() => expect(rows.all()).toHaveLength(5));
+});
+
 describe("sidebar settled pagination", () => {
   it("keeps the viewport in place when showing more settled threads", async () => {
     using stack = new DisposableStack();
