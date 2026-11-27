@@ -76,6 +76,7 @@ describe("Antigravity subscription limits", () => {
       const limits = yield* probe;
       expect(limits.unavailable).toBeUndefined();
       expect(limits.windows).toMatchObject([
+        { id: "3p-5h", label: "Claude & GPT (shared) · 5-hour", kind: "session", usedPercent: 50 },
         {
           id: "gemini-weekly",
           label: "Gemini · Weekly",
@@ -83,7 +84,6 @@ describe("Antigravity subscription limits", () => {
           usedPercent: 25,
           resetsAt: "2026-10-11T12:00:00.000Z",
         },
-        { id: "3p-5h", label: "Claude & GPT (shared) · 5-hour", kind: "session", usedPercent: 50 },
       ]);
       expect(JSON.stringify(limits)).not.toContain(email);
       expect(yield* probe).toMatchObject({ windows: limits.windows });
