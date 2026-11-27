@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -9,25 +10,40 @@ export class ThreadViewers extends Context.Service<
     /** Counts a client viewing `threadId` until the enclosing scope closes. */
     readonly view: (threadId: string) => Effect.Effect<void, never, Scope.Scope>;
     readonly isViewed: (threadId: string) => boolean;
+    /**
+     * Epoch millis since nobody has viewed `threadId`, or null while someone does.
+     * A thread nobody viewed since the server started counts from the start.
+     */
+    readonly unviewedSince: (threadId: string) => number | null;
   }
 >()("t3/orchestration-v2/ThreadViewers") {}
 
-export const layer = Layer.sync(ThreadViewers, () => {
-  const viewers = new Map<string, number>();
-  return ThreadViewers.of({
-    view: Effect.fn("ThreadViewers.view")(function* (threadId: string) {
-      yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          viewers.set(threadId, (viewers.get(threadId) ?? 0) + 1);
-        }),
-        () =>
+export const layer = Layer.effect(
+  ThreadViewers,
+  Effect.gen(function* () {
+    const startedAt = yield* Clock.currentTimeMillis;
+    const viewers = new Map<string, number>();
+    const leftAt = new Map<string, number>();
+    return ThreadViewers.of({
+      view: Effect.fn("ThreadViewers.view")(function* (threadId: string) {
+        yield* Effect.acquireRelease(
           Effect.sync(() => {
-            const remaining = (viewers.get(threadId) ?? 1) - 1;
-            if (remaining > 0) viewers.set(threadId, remaining);
-            else viewers.delete(threadId);
+            viewers.set(threadId, (viewers.get(threadId) ?? 0) + 1);
           }),
-      );
-    }),
-    isViewed: (threadId) => viewers.has(threadId),
-  });
-});
+          () =>
+            Clock.currentTimeMillis.pipe(
+              Effect.map((now) => {
+                const remaining = (viewers.get(threadId) ?? 1) - 1;
+                if (remaining > 0) viewers.set(threadId, remaining);
+                else viewers.delete(threadId);
+                leftAt.set(threadId, now);
+              }),
+            ),
+        );
+      }),
+      isViewed: (threadId) => viewers.has(threadId),
+      unviewedSince: (threadId) =>
+        viewers.has(threadId) ? null : (leftAt.get(threadId) ?? startedAt),
+    });
+  }),
+);
