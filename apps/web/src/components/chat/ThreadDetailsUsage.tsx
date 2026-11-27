@@ -10,6 +10,7 @@ import {
   type LimitPoolWindow,
   paceOf,
   paceRemainingPercent,
+  SHOW_USAGE_PACE_MARK,
   remainingPercent,
 } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
@@ -203,7 +204,7 @@ function LimitRow({
       label={window.label}
       fill={left}
       tone={limitTone(left)}
-      tick={timeLeft}
+      tick={SHOW_USAGE_PACE_MARK ? timeLeft : null}
       value={`${left}%`}
       ariaValue={gt("{left}% left", { left })}
       opensUsage

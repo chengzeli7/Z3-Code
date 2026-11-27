@@ -14,6 +14,7 @@ import {
   type LimitPace,
   paceOf,
   paceRemainingPercent,
+  SHOW_USAGE_PACE_MARK,
   remainingPercent,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
@@ -118,7 +119,7 @@ export function usePaceMark(timeLeft: number | null) {
     measure();
     return observeResize(bar, measure);
   }, [bar]);
-  return [setBar, roomy ? paceMarkStyles(timeLeft) : null] as const;
+  return [setBar, roomy && SHOW_USAGE_PACE_MARK ? paceMarkStyles(timeLeft) : null] as const;
 }
 
 function WindowBar({

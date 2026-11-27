@@ -261,7 +261,7 @@ export function canCheckForUpdate(state: DesktopUpdateState | null): boolean {
 }
 
 /** `managedDenial` is this machine's policy refusing updates (`managedUpdatesDenial`); it wins. */
-export function getDesktopUpdateDisabledReason(
+function getDesktopUpdateDisabledReason(
   state: Pick<DesktopUpdateState, "enabled" | "status" | "message"> | null,
   managedDenial?: string,
   resolve: MessageResolver = m,
