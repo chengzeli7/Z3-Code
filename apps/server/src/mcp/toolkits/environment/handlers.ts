@@ -13,6 +13,8 @@ export function preferences(settings: ServerSettings) {
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
+    enableExternalUsageProbes,
+    enableExternalSessionScanning,
     backgroundActivity,
     sourceControlWritingStyle,
   } = settings;
@@ -21,6 +23,8 @@ export function preferences(settings: ServerSettings) {
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
+    enableExternalUsageProbes,
+    enableExternalSessionScanning,
     backgroundActivity: { profile: backgroundActivity.profile },
     sourceControlWritingStyle: {
       ...sourceControlWritingStyle,

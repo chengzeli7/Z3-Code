@@ -1080,6 +1080,9 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           }
           return replay.execute(request);
         });
+        const hostSettings = yield* TestProviderHost.TestProviderHostSettings;
+        yield* hostSettings.set({ ...DEFAULT_SERVER_SETTINGS, enableExternalUsageProbes: true });
+        yield* Effect.addFinalizer(() => hostSettings.set(DEFAULT_SERVER_SETTINGS));
         const instance = yield* create(
           { serverUrl: "https://remote.example", serverPassword: "secret" },
           server,
@@ -1210,13 +1213,14 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
             settings: scenario.intervalOff
               ? {
                   ...DEFAULT_SERVER_SETTINGS,
+                  enableExternalUsageProbes: true,
                   backgroundActivity: {
                     ...DEFAULT_SERVER_SETTINGS.backgroundActivity,
                     profile: "custom",
                     overrides: { providerHealthRefreshInterval: Duration.zero },
                   },
                 }
-              : DEFAULT_SERVER_SETTINGS,
+              : { ...DEFAULT_SERVER_SETTINGS, enableExternalUsageProbes: true },
           }),
         ),
         Effect.provideService(HttpClient.HttpClient, server),
@@ -1334,7 +1338,11 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
         enabled: true,
         config: OpenCodeDriver.defaultConfig(),
       }).pipe(
-        Effect.provide(TestProviderHost.layer()),
+        Effect.provide(
+          TestProviderHost.layer({
+            settings: { ...DEFAULT_SERVER_SETTINGS, enableExternalUsageProbes: true },
+          }),
+        ),
         Effect.provideService(HttpClient.HttpClient, server),
         Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
       );
@@ -1354,6 +1362,39 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       );
       assert.strictEqual(goUsageReads, 1);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("does not probe external Go usage endpoints by default", () =>
+    Effect.gen(function* () {
+      let goUsageReads = 0;
+      const server = HttpClient.make((request) => {
+        if (request.url === "https://opencode.ai/zen/go/v1/usage") {
+          goUsageReads += 1;
+        }
+        return Effect.die(`Unexpected external HTTP call: ${request.url}`);
+      });
+      const instance = yield* OpenCodeDriver.create({
+        instanceId: ProviderInstanceId.make("opencode-go-disabled"),
+        displayName: undefined,
+        environment: [
+          {
+            name: "OPENCODE_AUTH_CONTENT",
+            sensitive: true,
+            value: JSON.stringify({ "opencode-go": { type: "api", key: "test-go-key" } }),
+          },
+          { name: "OPENCODE_API_KEY", sensitive: true, value: "" },
+        ],
+        enabled: true,
+        config: OpenCodeDriver.defaultConfig(),
+      }).pipe(
+        Effect.provide(TestProviderHost.layer({ runBackgroundWork: false })),
+        Effect.provideService(HttpClient.HttpClient, server),
+        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCode2Runtime),
+      );
+      const snapshot = yield* instance.snapshot.refresh;
+      assert.strictEqual(snapshot.usageLimits?.unavailable?.reason, "unsupported");
+      assert.strictEqual(goUsageReads, 0);
+    }).pipe(Effect.scoped),
   );
 });
 

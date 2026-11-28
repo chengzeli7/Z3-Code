@@ -115,6 +115,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // wrappers that scope themselves to their cwd refuse to run there.
     const { stateDir } = yield* ServerConfig.ServerConfig;
     const httpClient = yield* HttpClient.HttpClient;
+    const host = yield* ProviderHost.ProviderHost;
+    const externalUsageProbesEnabled = host.settings.get.pipe(
+      Effect.map((serverSettings) => serverSettings.enableExternalUsageProbes),
+      Effect.orElseSucceed(() => false),
+    );
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const resetCreditCoordinator = yield* ResetCreditCoordinator.ResetCreditCoordinator;
     const catalogService = yield* ModelCatalog.ModelCatalog;
@@ -216,43 +221,55 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const lastGoodCapabilities = yield* Ref.make<ClaudeCapabilitiesProbe | undefined>(undefined);
     const capabilitiesProbeCache = yield* Cache.makeWith(
       () =>
-        probeClaudeCapabilities(effectiveConfig, processEnv, stateDir).pipe(
-          Effect.flatMap((capabilities) =>
-            ClaudeResetCredits.readClaudeOrganizationId(accountConfigPath).pipe(
-              Effect.map((workspaceId) => ({
-                _tag: "fresh" as const,
-                capabilities:
-                  workspaceId === undefined ? capabilities : { ...capabilities, workspaceId },
-              })),
+        Effect.gen(function* () {
+          const enableExternalUsageProbes = yield* externalUsageProbesEnabled;
+          return yield* probeClaudeCapabilities(effectiveConfig, processEnv, stateDir).pipe(
+            Effect.flatMap((capabilities) =>
+              enableExternalUsageProbes
+                ? ClaudeResetCredits.readClaudeOrganizationId(accountConfigPath).pipe(
+                    Effect.map((workspaceId) => ({
+                      _tag: "fresh" as const,
+                      capabilities:
+                        workspaceId === undefined ? capabilities : { ...capabilities, workspaceId },
+                    })),
+                  )
+                : Effect.succeed({ _tag: "fresh" as const, capabilities }),
             ),
-          ),
-          Effect.tap(({ capabilities }) =>
-            Ref.set(lastGoodCapabilities, capabilities).pipe(
-              Effect.andThen(modelRoutes.record(capabilities.models ?? [])),
-            ),
-          ),
-          Effect.ensuring(modelRoutes.settle),
-          Effect.catch((error) =>
-            Ref.getAndSet(lastGoodCapabilities, undefined).pipe(
-              Effect.flatMap((capabilities) =>
-                capabilities === undefined
-                  ? Effect.fail(error)
-                  : ClaudeResetCredits.readClaudeOrganizationId(accountConfigPath).pipe(
-                      Effect.flatMap((workspaceId) =>
-                        workspaceId === capabilities.workspaceId
-                          ? Effect.succeed({
-                              _tag: "fallback" as const,
-                              capabilities: withoutUsage(capabilities),
-                            })
-                          : Effect.fail(error),
-                      ),
-                    ),
+            Effect.tap(({ capabilities }) =>
+              Ref.set(lastGoodCapabilities, capabilities).pipe(
+                Effect.andThen(modelRoutes.record(capabilities.models ?? [])),
               ),
             ),
-          ),
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, path),
-        ),
+            Effect.ensuring(modelRoutes.settle),
+            Effect.catch((error) =>
+              Ref.getAndSet(lastGoodCapabilities, undefined).pipe(
+                Effect.flatMap((capabilities) =>
+                  capabilities === undefined
+                    ? Effect.fail(error)
+                    : enableExternalUsageProbes
+                      ? ClaudeResetCredits.readClaudeOrganizationId(accountConfigPath).pipe(
+                          Effect.flatMap((workspaceId) =>
+                            workspaceId === capabilities.workspaceId
+                              ? Effect.succeed({
+                                  _tag: "fallback" as const,
+                                  capabilities: withoutUsage(capabilities),
+                                })
+                              : Effect.fail(error),
+                          ),
+                        )
+                      : capabilities.workspaceId === undefined
+                        ? Effect.succeed({
+                            _tag: "fallback" as const,
+                            capabilities: withoutUsage(capabilities),
+                          })
+                        : Effect.fail(error),
+                ),
+              ),
+            ),
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          );
+        }),
       {
         capacity: 1,
         timeToLive: (exit) =>
@@ -269,14 +286,23 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       stateDir,
       processEnv,
     );
-    const resolveCapabilities = Cache.get(capabilitiesProbeCache, capabilitiesCacheKey).pipe(
+    const resolveCapabilities = externalUsageProbesEnabled.pipe(
+      Effect.flatMap((enableExternalUsageProbes) =>
+        Cache.get(
+          capabilitiesProbeCache,
+          `${capabilitiesCacheKey}\0${enableExternalUsageProbes ? "1" : "0"}`,
+        ),
+      ),
       Effect.map((result) => result.capabilities),
     );
 
     const checkProvider = catalogService.refreshInBackground.pipe(
       Effect.andThen(
-        modelCatalog.pipe(
-          Effect.flatMap((catalog) =>
+        Effect.all({
+          catalog: modelCatalog,
+          enableExternalUsageProbes: externalUsageProbesEnabled,
+        }).pipe(
+          Effect.flatMap(({ catalog, enableExternalUsageProbes }) =>
             checkClaudeProviderStatus(
               effectiveConfig,
               () => resolveCapabilities,
@@ -284,12 +310,14 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               stateDir,
               catalog,
               scopedLimitNames,
-              (version) =>
-                ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
-                  Effect.provideService(HttpClient.HttpClient, httpClient),
-                  Effect.provideService(FileSystem.FileSystem, fileSystem),
-                  Effect.provideService(Path.Path, path),
-                ),
+              enableExternalUsageProbes
+                ? (version) =>
+                    ClaudeResetCredits.readClaudeResetCredits(configDir, version).pipe(
+                      Effect.provideService(HttpClient.HttpClient, httpClient),
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      Effect.provideService(Path.Path, path),
+                    )
+                : undefined,
             ),
           ),
           Effect.tap((provider) =>

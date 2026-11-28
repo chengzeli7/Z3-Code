@@ -27,6 +27,7 @@ export class AntigravityUsage extends Context.Service<
     readonly scan: (input: {
       readonly instances: ReadonlyArray<ProviderUsageInstance<AntigravitySettings>>;
       readonly windowStartMs: number;
+      readonly includeExternalDataRoots?: boolean;
     }) => Effect.Effect<ReadonlyArray<ProviderUsageScan>, UsageReadError>;
   }
 >()("t3/provider/Drivers/AntigravityUsage") {}
@@ -65,9 +66,12 @@ const make = Effect.gen(function* () {
   const scan: AntigravityUsage["Service"]["scan"] = Effect.fn("AntigravityUsage.scan")(function* ({
     instances,
     windowStartMs,
+    includeExternalDataRoots = false,
   }) {
     const roots: Array<string> = [];
-    for (const instance of instances) roots.push(...(yield* dataRoots(instance.environment)));
+    if (includeExternalDataRoots) {
+      for (const instance of instances) roots.push(...(yield* dataRoots(instance.environment)));
+    }
     for (const { instanceId } of instances) {
       const directories = yield* resolveAntigravityInstanceDirectories(
         host.paths.stateDir,
@@ -128,6 +132,14 @@ export const antigravityUsageReader: ProviderUsageReader<AntigravitySettings, An
   kind: "scan",
   provider: "antigravity",
   rateModel: antigravityRateModel,
-  scan: ({ instances, windowStartMs }) =>
-    AntigravityUsage.pipe(Effect.flatMap((usage) => usage.scan({ instances, windowStartMs }))),
+  scan: ({ instances, settings, windowStartMs }) =>
+    AntigravityUsage.pipe(
+      Effect.flatMap((usage) =>
+        usage.scan({
+          instances,
+          windowStartMs,
+          includeExternalDataRoots: settings.enableExternalSessionScanning,
+        }),
+      ),
+    ),
 };

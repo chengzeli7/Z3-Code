@@ -1010,6 +1010,7 @@ it.effect("repeated imports reach linked-worktree sessions behind the scan budge
           Layer.mergeAll(
             ServerConfig.layerTest(claudeHome, { prefix: "t3-import-budget-config-" }),
             ServerSettings.layerTest({
+              enableExternalSessionScanning: true,
               providerInstances: {
                 [ProviderInstanceId.make("claudeAgent")]: {
                   driver: ProviderDriverKind.make("claudeAgent"),

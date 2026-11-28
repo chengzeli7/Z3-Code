@@ -859,6 +859,28 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
   },
   {
+    id: "external-usage-probes",
+    title: msg("Provider quota probes"),
+    to: "/settings/maintenance",
+    searchTerms: [
+      msg(
+        "privacy external credentials usage limits quota billing claude grok opencode antigravity",
+      ),
+    ],
+    scope: "environment-defaults",
+  },
+  {
+    id: "external-session-scanning",
+    title: msg("Scan external AI tool history"),
+    to: "/settings/maintenance",
+    searchTerms: [
+      msg(
+        "privacy external transcripts usage history import claude codex pi grok opencode antigravity",
+      ),
+    ],
+    scope: "environment-defaults",
+  },
+  {
     id: "continue-threads-after-server-update",
     title: msg("Continue threads after restarts"),
     to: "/settings/maintenance",

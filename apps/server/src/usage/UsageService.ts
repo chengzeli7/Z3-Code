@@ -45,12 +45,7 @@ import {
   usageTimestampFilter,
   UsageAggregator,
 } from "./usageAggregation.ts";
-import {
-  createOverrideRateTable,
-  isUnlistedModel,
-  parseRateTable,
-  type RateTable,
-} from "./usagePricing.ts";
+import { createOverrideRateTable, parseRateTable, type RateTable } from "./usagePricing.ts";
 import {
   DESKTOP_HOST_SCOPE_ENV,
   listTranscriptFiles,
@@ -327,24 +322,6 @@ export const make = Effect.gen(function* () {
 
   const ensureRates = (force: boolean) => ratesLock.withPermit(loadRates(force));
 
-  // Rates are kept for RATES_TTL_MS, so a model released after the table was fetched would stay unpriced
-  // that long. A scan that meets a model the table does not list refetches early: once per model against
-  // a fresh table, with loadRates keeping RATES_REFRESH_FLOOR_MS between attempts.
-  const checkedUnlistedModels = new Set<string>();
-  const refreshForUnlistedModels = Effect.fn("UsageService.refreshForUnlistedModels")(function* (
-    models: ReadonlySet<string>,
-  ) {
-    const unlisted = [...models].filter(
-      (model) => !checkedUnlistedModels.has(model) && isUnlistedModel(rates, model),
-    );
-    if (unlisted.length === 0) return;
-    yield* ensureRates(true);
-    const now = yield* Clock.currentTimeMillis;
-    // A failed fetch leaves the models unchecked, so a later scan tries again.
-    if (ratesFetchedAtMs === null || now - ratesFetchedAtMs >= RATES_REFRESH_FLOOR_MS) return;
-    for (const model of unlisted) checkedUnlistedModels.add(model);
-  });
-
   const refreshRates = ensureRates(true).pipe(
     Effect.map(pricing),
     Effect.withSpan("UsageService.refreshRates"),
@@ -398,13 +375,21 @@ export const make = Effect.gen(function* () {
     const dirs: Array<TranscriptSource> = [];
     const pending: Array<ScannedDir> = [];
     const seen = new Set<string>();
+    const resolvedBaseDir = path.resolve(config.baseDir);
     for (const { driver, reader } of transcriptReaders) {
       const { provider, format } = reader;
+      if (!settings.enableExternalSessionScanning && provider === "muse") continue;
       const directories = yield* Effect.forEach(
         yield* usageInstances(driver, settings),
         (instance) => reader.directories(instance, { awaitRefresh }),
       );
       for (const { dir: directory, fileName, refreshing } of directories.flat()) {
+        if (
+          !settings.enableExternalSessionScanning &&
+          !isWithinDirectory(path.resolve(directory), resolvedBaseDir)
+        ) {
+          continue;
+        }
         if (refreshing) {
           const key = `${provider}\0${directory}`;
           if (seen.has(key)) continue;
@@ -417,6 +402,12 @@ export const make = Effect.gen(function* () {
         const dir = yield* fileSystem
           .realPath(directory)
           .pipe(Effect.orElseSucceed(() => previous?.dir ?? directory));
+        if (
+          !settings.enableExternalSessionScanning &&
+          !isWithinDirectory(path.resolve(dir), resolvedBaseDir)
+        ) {
+          continue;
+        }
         const currentVolumeId = yield* Effect.promise(() => readDirectoryVolumeId(dir));
         const hasRetainedHistory = fileCache
           .entries()
@@ -789,8 +780,14 @@ export const make = Effect.gen(function* () {
   ) {
     const scans = Effect.forEach(
       scanReaders,
-      ({ driver, reader }) =>
-        usageInstances(driver, settings).pipe(
+      ({ driver, reader }) => {
+        if (reader.provider === "opencode" && !settings.enableExternalSessionScanning) {
+          return Effect.succeed<ReadonlyArray<ScannedDir>>([]);
+        }
+        if (reader.provider === "cursor" && !settings.enableExternalUsageProbes) {
+          return Effect.succeed<ReadonlyArray<ScannedDir>>([]);
+        }
+        return usageInstances(driver, settings).pipe(
           Effect.flatMap((instances) =>
             reader.scan({ instances, settings, windowStartMs, retentionCutoffMs, awaitRefresh }),
           ),
@@ -815,7 +812,8 @@ export const make = Effect.gen(function* () {
             ),
           ),
           Effect.provideContext(readerContext),
-        ),
+        );
+      },
       { concurrency: "unbounded" },
     );
 
@@ -903,7 +901,7 @@ export const make = Effect.gen(function* () {
         );
       const [, scanned] = yield* Effect.all(
         [
-          fromMemory ? loadSavedRates : provisional ? ensureRates(false) : Effect.void,
+          loadSavedRates,
           collectDirs(
             resolved,
             windowStartMs,
@@ -917,10 +915,9 @@ export const make = Effect.gen(function* () {
       );
       return { scannedDirs: scanned, fromMemory };
     });
-    const [{ scannedDirs, fromMemory }] = yield* Effect.all(
-      [collect, provisional ? Effect.void : ensureRates(false)],
-      { concurrency: 2 },
-    );
+    const [{ scannedDirs, fromMemory }] = yield* Effect.all([collect, loadSavedRates], {
+      concurrency: 2,
+    });
 
     const priceOverrides = createOverrideRateTable(settings.usagePriceOverrides);
     const modelAliases = resolveModelAliases(settings.usageModelAliases);
@@ -1011,9 +1008,6 @@ export const make = Effect.gen(function* () {
         }
       }
     }
-    // A saved answer prices with saved rates and the full scan after it refetches.
-    if (!fromMemory) yield* refreshForUnlistedModels(rateModels);
-
     const summaryPricing = pricing();
 
     const aggregator = new UsageAggregator({

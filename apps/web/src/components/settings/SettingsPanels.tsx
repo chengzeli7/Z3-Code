@@ -585,6 +585,13 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.enableProviderUpdateChecks !== DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks
       ? [gt("Provider update checks")]
       : []),
+    ...(settings.enableExternalUsageProbes !== DEFAULT_UNIFIED_SETTINGS.enableExternalUsageProbes
+      ? [gt("Provider quota probes")]
+      : []),
+    ...(settings.enableExternalSessionScanning !==
+    DEFAULT_UNIFIED_SETTINGS.enableExternalSessionScanning
+      ? [gt("Scan external AI tool history")]
+      : []),
     ...(settings.continueThreadsAfterServerUpdate !==
     DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate
       ? [gt("Continue threads after restarts")]
@@ -720,6 +727,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
+      enableExternalUsageProbes: DEFAULT_UNIFIED_SETTINGS.enableExternalUsageProbes,
+      enableExternalSessionScanning: DEFAULT_UNIFIED_SETTINGS.enableExternalSessionScanning,
       continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
       backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
       keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
@@ -2429,6 +2438,72 @@ export function MaintenanceSettingsPanel() {
                 updateSettings({ continueThreadsAfterServerUpdate: Boolean(checked) })
               }
               aria-label={gt("Continue threads after restarts")}
+            />
+          }
+        />
+      </SettingsSection>
+
+      <SettingsSection id="privacy" title={gt("Privacy & external tools")}>
+        <SettingsRow
+          serverScoped
+          settingKeys={["enableExternalUsageProbes"]}
+          {...setting("external-usage-probes")}
+          description={gt(
+            "Read external provider account credentials to check subscription limits and reset credits during health checks.",
+          )}
+          resetAction={
+            settings.enableExternalUsageProbes !==
+            DEFAULT_UNIFIED_SETTINGS.enableExternalUsageProbes ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset provider quota probes to default")}
+                onClick={() =>
+                  updateSettings({
+                    enableExternalUsageProbes: DEFAULT_UNIFIED_SETTINGS.enableExternalUsageProbes,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["enableExternalUsageProbes"]}
+              checked={settings.enableExternalUsageProbes}
+              onCheckedChange={(checked) =>
+                updateSettings({ enableExternalUsageProbes: Boolean(checked) })
+              }
+              aria-label={gt("Provider quota probes")}
+            />
+          }
+        />
+        <SettingsRow
+          serverScoped
+          settingKeys={["enableExternalSessionScanning"]}
+          {...setting("external-session-scanning")}
+          description={gt(
+            "Scan local session and usage histories written by external AI coding tools outside Ze Code.",
+          )}
+          resetAction={
+            settings.enableExternalSessionScanning !==
+            DEFAULT_UNIFIED_SETTINGS.enableExternalSessionScanning ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset external tool session scanning to default")}
+                onClick={() =>
+                  updateSettings({
+                    enableExternalSessionScanning:
+                      DEFAULT_UNIFIED_SETTINGS.enableExternalSessionScanning,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["enableExternalSessionScanning"]}
+              checked={settings.enableExternalSessionScanning}
+              onCheckedChange={(checked) =>
+                updateSettings({ enableExternalSessionScanning: Boolean(checked) })
+              }
+              aria-label={gt("Scan external AI tool history")}
             />
           }
         />

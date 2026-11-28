@@ -107,3 +107,16 @@ it("keeps agent feedback out of the preferences agents read and write", () => {
     Object.keys(EnvironmentToolkit.tools.t3_environment_preferences_update.parametersSchema.fields),
   ).not.toContain("agentFeedback");
 });
+
+it("exposes hardened privacy defaults and lets agents toggle external probes and session scanning", () => {
+  const preferences = EnvironmentHandlers.preferences(DEFAULT_SERVER_SETTINGS);
+  expect(preferences.enableProviderUpdateChecks).toBe(false);
+  expect(preferences.enableExternalUsageProbes).toBe(false);
+  expect(preferences.enableExternalSessionScanning).toBe(false);
+  const updateFields = Object.keys(
+    EnvironmentToolkit.tools.t3_environment_preferences_update.parametersSchema.fields,
+  );
+  expect(updateFields).toContain("enableProviderUpdateChecks");
+  expect(updateFields).toContain("enableExternalUsageProbes");
+  expect(updateFields).toContain("enableExternalSessionScanning");
+});

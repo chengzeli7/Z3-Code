@@ -4,6 +4,7 @@ import { expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -278,5 +279,59 @@ it.layer(layerTest)("GrokDriver", (it) => {
       });
       expect((yield* instance.snapshot.resolveMaintenance()).update).toBeNull();
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawner)),
+  );
+
+  it.effect(
+    "does not read ~/.grok/auth.json or probe Grok usage endpoints when external usage probes are disabled",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-grok-privacy-" });
+        const grokDir = path.join(home, ".grok");
+        const binaryPath = path.join(home, "grok");
+        yield* fs.makeDirectory(grokDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(grokDir, "auth.json"),
+          JSON.stringify({ accessToken: "secret-token", email: "user@example.com" }),
+        );
+        yield* fs.writeFileString(binaryPath, "#!/bin/sh\n");
+
+        const authReads: string[] = [];
+        const trackedFs = FileSystem.FileSystem.of({
+          ...fs,
+          readFileString: (filePath, encoding) => {
+            if (filePath.includes(".grok")) authReads.push(filePath);
+            return fs.readFileString(filePath, encoding);
+          },
+        });
+        const spawner = stdoutSpawner((_command, args) =>
+          args.includes("--version") ? "1.0.52\n" : "[]",
+        );
+
+        const instance = yield* GrokDriver.create({
+          instanceId: ProviderInstanceId.make("grok-privacy"),
+          displayName: "Grok test",
+          enabled: true,
+          environment: [{ name: "XAI_API_KEY", value: "xai-test-key", sensitive: true }],
+          config: { ...GrokDriver.defaultConfig(), binaryPath },
+        }).pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(FileSystem.FileSystem, trackedFs),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        );
+
+        const enriched = yield* instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.usageLimits !== undefined),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* instance.snapshot.refresh;
+        const [snapshot] = Array.from(yield* Fiber.join(enriched));
+        expect(snapshot?.auth.email).toBeUndefined();
+        expect(snapshot?.usageLimits?.unavailable?.reason).toBe("unsupported");
+        expect(authReads).toEqual([]);
+      }),
   );
 });
