@@ -857,6 +857,7 @@ it("opening a thread or returning to the window on a touch tablet does not focus
 });
 
 it("shows live task progress above the composer and removes it when every step completes", async () => {
+  await page.viewport(1280, 800);
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
@@ -889,6 +890,11 @@ it("shows live task progress above the composer and removes it when every step c
       { id: "one", text: "Review", status: "completed" },
       { id: "two", text: "Check recovery after reconnect", status: "running" },
       { id: "three", text: "Report", status: "pending" },
+      { id: "four", text: "Verify logs", status: "pending" },
+      { id: "five", text: "Check retries", status: "pending" },
+      { id: "six", text: "Run unit tests", status: "pending" },
+      { id: "seven", text: "Inspect diff", status: "pending" },
+      { id: "eight", text: "Publish summary", status: "pending" },
     ],
   } satisfies OrchestrationV2PlanArtifact;
   await act(() => emitThreadEvent(history.id, { type: "plan.updated", payload: plan }));
@@ -903,6 +909,12 @@ it("shows live task progress above the composer and removes it when every step c
   expect(getComputedStyle(popup.getByText("Review").element()).textDecorationLine).toBe(
     "line-through",
   );
+  const stepList = popup.element().querySelector<HTMLElement>("ol")!;
+  const popoverViewport = popup
+    .element()
+    .querySelector<HTMLElement>('[data-slot="popover-viewport"]')!;
+  expect(stepList.scrollHeight).toBeGreaterThan(stepList.clientHeight);
+  expect(popoverViewport.scrollHeight).toBeLessThanOrEqual(popoverViewport.clientHeight);
 
   await act(() =>
     emitThreadEvent(history.id, { type: "run.updated", payload: { ...run, status: "waiting" } }),

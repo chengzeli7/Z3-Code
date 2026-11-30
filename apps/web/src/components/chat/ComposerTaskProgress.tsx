@@ -62,7 +62,8 @@ export function ComposerTaskProgress({
           padding="compact"
           aria-label={gt("Task steps")}
         >
-          <ol className="grid max-h-44 list-none gap-0.5 overflow-auto overscroll-contain text-xs">
+          {/* Anchor sr-only step status labels inside the list scroller so they cannot overflow PopoverViewport. */}
+          <ol className="relative grid max-h-44 list-none gap-0.5 overflow-auto overscroll-contain text-xs">
             {plan.steps.map((item, itemIndex) => {
               const done = item.status === "completed";
               const current = itemIndex === index;
