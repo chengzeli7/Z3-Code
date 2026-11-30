@@ -59,10 +59,21 @@ import {
   resolveEnvironmentMachineKind,
   type ScopedProjectRef,
 } from "@t3tools/contracts";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import {
+  type EnvironmentProject,
+  threadRuntimeIsActive,
+} from "@t3tools/client-runtime/state/shell";
+import {
+  activeTurnsSinceContextBoundary,
+  isEligibleForLongThreadHandoff,
+  latestHandoffSummaryRun,
+  LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS,
+  THREAD_HANDOFF_REQUEST_PROMPT,
+} from "@t3tools/client-runtime/state/long-thread-handoff";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
+  ArrowUpRightIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -108,6 +119,9 @@ import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstra
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOpenPanelPullRequestUrl } from "../hooks/useOpenPanelPullRequestUrl";
 import { copyThreadReference } from "../lib/copyThreadReference";
+import { openHandoffNewThread } from "../lib/openHandoffNewThread";
+import { newMessageId } from "../lib/utils";
+import { DEFAULT_INTERACTION_MODE } from "../types";
 import { moveDraftToProject } from "../lib/moveDraftToProject";
 import {
   queueWorkspaceFocusFromPalette,
@@ -146,11 +160,13 @@ import {
   usePrimaryEnvironmentId,
 } from "../state/environments";
 import {
+  readAssistantMessageText,
   useAnyEnvironmentHiding,
   useDelegatedUnderParent,
   useHiddenThreadKeys,
   useEnvironmentThreadRefs,
   useProjects,
+  useQuietThreadProjection,
   useServerConfigs,
   useVisibleThreadShells,
   waitForProject,
@@ -506,6 +522,9 @@ function OpenCommandPaletteDialog(props: {
   const stopThreadSession = useAtomCommand(threadEnvironment.stopSession, {
     reportFailure: false,
   });
+  const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
+    reportFailure: false,
+  });
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
@@ -515,6 +534,14 @@ function OpenCommandPaletteDialog(props: {
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
+  const activeThreadRef = activeThread
+    ? scopeThreadRef(activeThread.environmentId, activeThread.id)
+    : null;
+  const activeThreadProjection = useQuietThreadProjection(activeThreadRef)?.projection ?? null;
+  const canOperateActiveThread = useEnvironmentScope(
+    activeThread?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
   const paletteRouteTarget = useThreadRouteTarget();
   const projects = useProjects();
   const referenceThreadRef =
@@ -1581,6 +1608,100 @@ function OpenCommandPaletteDialog(props: {
         openGuestShareDialog(threadRef);
       },
     });
+  }
+
+  if (
+    activeThread !== null &&
+    activeThreadRef !== null &&
+    activeThreadProjection !== null &&
+    isEligibleForLongThreadHandoff(activeThreadProjection.thread)
+  ) {
+    const thread = activeThread;
+    const threadRef = activeThreadRef;
+    const handoffTurns = activeTurnsSinceContextBoundary(activeThreadProjection);
+    const handoffSummaryRun = latestHandoffSummaryRun(activeThreadProjection);
+    if (handoffSummaryRun?.status === "ready") {
+      const { assistantItemId } = handoffSummaryRun;
+      actionItems.push({
+        kind: "action",
+        value: "action:continue-in-new-thread-with-summary",
+        searchTerms: ["handoff", "summary", "continue", "new thread", "fresh", "总结", "新会话"],
+        title: gt("Continue in new thread with summary"),
+        description: gt("Opens a fresh draft thread pre-filled with the latest handoff summary."),
+        icon: <ArrowUpRightIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          const summary = readAssistantMessageText(threadRef, assistantItemId);
+          if (!summary || summary.trim().length === 0) {
+            toastManager.add({
+              type: "error",
+              title: gt("Handoff summary unavailable"),
+              description: gt("Wait for the summary reply to finish loading and try again."),
+            });
+            return;
+          }
+          const opened = await openHandoffNewThread({
+            handleNewThread,
+            sourceThread: thread,
+            summary,
+          });
+          if (opened?.fellBackToRoot) {
+            toastManager.add({
+              type: "info",
+              title: gt("Opened on project root"),
+              description: gt(
+                "The previous thread was settled, so the new draft uses the project root.",
+              ),
+            });
+          }
+        },
+      });
+    } else if (handoffTurns >= LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS) {
+      const hasQueuedRuns = activeThreadProjection.runs.some((run) => run.status === "queued");
+      actionItems.push({
+        kind: "action",
+        value: "action:summarize-and-continue-new-thread",
+        searchTerms: [
+          "handoff",
+          "summary",
+          "continue",
+          "new thread",
+          "fresh",
+          "compact",
+          "总结",
+          "新会话",
+        ],
+        title: gt("Summarize & continue in new thread"),
+        description: gt(
+          "Generate a compact handoff summary so you can continue in a fresh thread.",
+        ),
+        icon: <ArrowUpRightIcon className={ITEM_ICON_CLASS} />,
+        disabled:
+          !canOperateActiveThread ||
+          handoffSummaryRun?.status === "summarizing" ||
+          threadRuntimeIsActive(thread.runtime) ||
+          thread.hasPendingApprovals ||
+          thread.hasPendingUserInput ||
+          hasQueuedRuns,
+        run: async () => {
+          const result = await startThreadTurn({
+            environmentId: thread.environmentId,
+            input: {
+              threadId: thread.id,
+              message: {
+                messageId: newMessageId(),
+                role: "user",
+                text: THREAD_HANDOFF_REQUEST_PROMPT,
+                attachments: [],
+              },
+              modelSelection: thread.modelSelection,
+              runtimeMode: thread.runtimeMode,
+              interactionMode: DEFAULT_INTERACTION_MODE,
+            },
+          });
+          if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+        },
+      });
+    }
   }
 
   if (activeThread !== null) {

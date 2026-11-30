@@ -185,6 +185,7 @@ import { PendingApprovalCard } from "./PendingApprovalCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
+import { LongThreadHandoffNotice } from "./LongThreadHandoffNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
 import { PendingUserInputCard } from "./PendingUserInputCard";
@@ -1764,6 +1765,18 @@ function ThreadDetailBody(
                     ))}
                     {freshSessionAvailable ? (
                       <FreshSessionNotice threadKey={selectedThreadKey} />
+                    ) : null}
+                    {!props.draftMode &&
+                    props.activePendingApproval === null &&
+                    props.activePendingUserInput === null ? (
+                      <LongThreadHandoffNotice
+                        threadKey={selectedThreadKey}
+                        threadRef={props.selectedThreadDetailRef}
+                        thread={props.selectedThread}
+                        canOperateThread={props.canOperateThread}
+                        busy={props.activeThreadBusy}
+                        hasQueuedMessages={props.selectedThreadQueueCount > 0}
+                      />
                     ) : null}
                     {props.canOperateThread ? (
                       <ManagedRuntimeModeNotice

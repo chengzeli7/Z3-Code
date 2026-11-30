@@ -269,6 +269,11 @@ export function useAssistantMessageText(
   );
 }
 
+/** Imperatively reads one assistant message's text without subscribing the caller to stream ticks. */
+export function readAssistantMessageText(ref: ScopedThreadRef, itemId: string): string | null {
+  return appAtomRegistry.get(environmentThreadDetails.assistantMessageTextAtom(ref, itemId));
+}
+
 /** Visible turn items without their streamed text; see ThreadStructure. */
 export function useQuietThreadVisibleTurnItems(
   ref: ScopedThreadRef | null,

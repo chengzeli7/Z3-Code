@@ -60,6 +60,17 @@ import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
+import { longThreadHandoffBannerItem } from "./chat/LongThreadHandoffBanner";
+import {
+  dismissLongThreadHandoffMilestone,
+  dismissLongThreadHandoffReadyRun,
+  useLongThreadHandoffDismissal,
+} from "./chat/longThreadHandoffDismissStore";
+import {
+  deriveLongThreadHandoffState,
+  THREAD_HANDOFF_REQUEST_PROMPT,
+} from "@t3tools/client-runtime/state/long-thread-handoff";
+import { openHandoffNewThread } from "../lib/openHandoffNewThread";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
 import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./chat/freshSessionArms";
 import { cancelHeldComposerSend, useComposerSendHeld } from "./chat/preparingComposerImages";
@@ -81,6 +92,7 @@ import {
   type ModelSelection,
   type PreviewAnnotationPayload,
   ProviderInstanceId,
+  type RunId,
   type ServerProvider,
   type ScopedThreadRef,
   type ThreadId,
@@ -288,6 +300,7 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import {
+  readAssistantMessageText,
   resolveThreadDetailRef,
   useEnvironmentSupportsServerBrowser,
   useProject,
@@ -2727,6 +2740,104 @@ export default function ChatView(props: ChatViewProps) {
   };
   const toggleKeepFullHistoryStable = useStableCallback(toggleKeepFullHistory);
   const armFreshSessionStable = useStableCallback(() => armFreshSession(routeThreadKey));
+  const longThreadHandoffDismissal = useLongThreadHandoffDismissal(
+    isServerThread ? routeThreadKey : null,
+  );
+  const [isRequestingThreadHandoff, setIsRequestingThreadHandoff] = useState(false);
+  const hasQueuedServerRuns =
+    serverProjection?.runs.some((run) => run.status === "queued") ?? false;
+  const threadHandoffSummarizeDisabled =
+    isRequestingThreadHandoff ||
+    !canOperateThread ||
+    !isServerThread ||
+    activeThread === null ||
+    activeProject === null ||
+    isWorking ||
+    isRevertingCheckpoint ||
+    threadDetailLoading ||
+    isPreparingWorktree ||
+    activeEnvironmentUnavailable ||
+    feedbackUploading ||
+    pendingApprovals.length > 0 ||
+    pendingUserInputs.length > 0 ||
+    hasQueuedServerRuns;
+  const longThreadHandoffState =
+    isServerThread && activePendingApproval === null && pendingUserInputs.length === 0
+      ? deriveLongThreadHandoffState({
+          projection: serverProjection,
+          canOperateThread,
+          dismissedMilestone: longThreadHandoffDismissal.milestone,
+          dismissedReadyRunId: longThreadHandoffDismissal.readyRunId,
+        })
+      : { kind: "none" as const, turnCount: 0 };
+  const handleRequestThreadHandoffSummary = async () => {
+    if (threadHandoffSummarizeDisabled || activeThreadId === null || !activeThread) return;
+    setIsRequestingThreadHandoff(true);
+    const result = await startThreadTurn({
+      environmentId,
+      input: {
+        threadId: activeThreadId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text: THREAD_HANDOFF_REQUEST_PROMPT,
+          attachments: [],
+        },
+        modelSelection:
+          composerRef.current?.getSendContext().selectedModelSelection ??
+          activeThread.modelSelection,
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+      },
+    });
+    setIsRequestingThreadHandoff(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt("Could not generate handoff summary"),
+        description: thrownErrorMessage(error, messages) ?? gt("Failed to start summary turn."),
+      });
+    }
+  };
+  const handleRequestThreadHandoffSummaryStable = useStableCallback(
+    handleRequestThreadHandoffSummary,
+  );
+  const handleContinueInNewThreadWithSummary = async (assistantItemId: string, runId: RunId) => {
+    if (!activeThread || !isServerThread) return;
+    const summary = readAssistantMessageText(routeThreadRef, assistantItemId);
+    if (!summary || summary.trim().length === 0) {
+      toastManager.add({
+        type: "error",
+        title: gt("Handoff summary unavailable"),
+        description: gt("Wait for the summary reply to finish loading and try again."),
+      });
+      return;
+    }
+    const sendContext = composerRef.current?.getSendContext();
+    const opened = await openHandoffNewThread({
+      handleNewThread,
+      sourceThread: activeThread,
+      summary,
+      followUpDraft: sendContext?.prompt,
+      modelSelectionOverride: sendContext?.selectedModelSelection ?? activeThread.modelSelection,
+      runtimeModeOverride: runtimeMode,
+      interactionModeOverride: activeThread.interactionMode,
+    });
+    if (opened !== null) {
+      dismissLongThreadHandoffReadyRun(routeThreadKey, runId);
+    }
+    if (opened?.fellBackToRoot) {
+      toastManager.add({
+        type: "info",
+        title: gt("Opened on project root"),
+        description: gt("The previous thread was settled, so the new draft uses the project root."),
+      });
+    }
+  };
+  const handleContinueInNewThreadWithSummaryStable = useStableCallback(
+    handleContinueInNewThreadWithSummary,
+  );
   const handleRestoreThreadBranch = () => {
     if (!canWriteSourceControl) return;
     if (gitStatusQuery.data?.hasWorkingTreeChanges) {
@@ -2835,6 +2946,25 @@ export default function ChatView(props: ChatViewProps) {
       freshSessionPending && activePendingApproval === null
         ? [freshSessionBannerItem(() => disarmFreshSession(routeThreadKey), messages)]
         : [];
+    const longThreadHandoffBanner =
+      !freshSessionPending && activePendingApproval === null
+        ? longThreadHandoffBannerItem(
+            {
+              state: longThreadHandoffState,
+              summarizeDisabled: threadHandoffSummarizeDisabled,
+              continueDisabled: !activeThread || !activeProject,
+              onSummarize: () => void handleRequestThreadHandoffSummaryStable(),
+              onContinueInNewThread: (assistantItemId, runId) =>
+                void handleContinueInNewThreadWithSummaryStable(assistantItemId, runId),
+              onDismissOffer: (milestone) =>
+                dismissLongThreadHandoffMilestone(routeThreadKey, milestone),
+              onDismissReady: (runId) => dismissLongThreadHandoffReadyRun(routeThreadKey, runId),
+            },
+            messages,
+          )
+        : null;
+    const longThreadHandoffItems =
+      longThreadHandoffBanner === null ? [] : [longThreadHandoffBanner];
     const heldSendItems = composerSendHeld
       ? [
           heldComposerSendBannerItem(
@@ -2852,6 +2982,7 @@ export default function ChatView(props: ChatViewProps) {
         ...usageLimitsItems,
         ...projectCloneItems,
         ...freshSessionItems,
+        ...longThreadHandoffItems,
         ...heldSendItems,
         ...systemComposerBannerItems,
       ];
@@ -2864,6 +2995,7 @@ export default function ChatView(props: ChatViewProps) {
       ...usageLimitsItems,
       ...projectCloneItems,
       ...freshSessionItems,
+      ...longThreadHandoffItems,
       ...heldSendItems,
       ...systemComposerBannerItems,
       branchMismatchBannerItem(
