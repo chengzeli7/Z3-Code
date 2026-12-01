@@ -345,6 +345,61 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     }).pipe(Effect.provide(layerKeybindings())),
   );
 
+  it.effect("migrates the old default mod+shift+n chat.newLocal binding once", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      const keybindings = yield* Keybindings.Keybindings;
+      const previous = {
+        key: "mod+shift+n",
+        command: "chat.newLocal",
+        when: "!terminalFocus",
+      } as const;
+      const next = {
+        key: "mod+shift+n",
+        command: "chat.newInProject",
+        when: "!terminalFocus",
+      } as const;
+      const readNewInProjectRules = Effect.map(
+        readKeybindingsConfig(keybindingsConfigPath),
+        (rules) =>
+          rules.filter(
+            (entry) => entry.command === "chat.newInProject" || entry.command === "chat.newLocal",
+          ),
+      );
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [previous]);
+
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      assert.deepStrictEqual(yield* readNewInProjectRules, [next]);
+
+      // Respect a user who explicitly switches back to chat.newLocal after migration ran once.
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [previous]);
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      assert.deepStrictEqual(yield* readNewInProjectRules, [previous]);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
+  it.effect("leaves a customized mod+shift+n binding untouched during migration", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      const keybindings = yield* Keybindings.Keybindings;
+      const custom = {
+        key: "mod+shift+n",
+        command: "sidebar.toggle",
+        when: "!terminalFocus",
+      } as const;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [custom]);
+
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
+      assert.isTrue(
+        persisted.some(
+          (entry) => entry.key === "mod+shift+n" && entry.command === "sidebar.toggle",
+        ),
+      );
+      assert.isFalse(persisted.some((entry) => entry.command === "chat.newInProject"));
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
   it.effect("skips conflicting default keybindings on startup and logs a detailed warning", () => {
     const messages: string[] = [];
     const logger = Logger.make(({ message }) => {
@@ -547,20 +602,24 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
       yield* writeKeybindingsConfig(keybindingsConfigPath, scriptBindingsAtChatNewCutoff(1));
 
       const target = { key: "mod+shift+o", command: "chat.new", when: "!terminalFocus" } as const;
-      const local = { ...target, key: "mod+shift+n", command: "chat.newLocal" } as const;
+      const inProject = {
+        ...target,
+        key: "mod+shift+n",
+        command: "chat.newInProject",
+      } as const;
       const relevant = (rule: { readonly command: KeybindingCommand }) =>
-        rule.command === target.command || rule.command === local.command;
+        rule.command === target.command || rule.command === inProject.command;
       const before = yield* keybindings.getSnapshot;
       assert.deepEqual(
         before.keybindings.filter(relevant),
-        SharedKeybindings.compileResolvedKeybindingsConfig([target, local]),
+        SharedKeybindings.compileResolvedKeybindingsConfig([target, inProject]),
       );
 
       const replacement = { ...target, key: "f8" };
       const saved = yield* keybindings.upsertKeybindingRule({ ...replacement, replace: target });
       assert.deepEqual(
         saved.keybindings.filter(relevant),
-        SharedKeybindings.compileResolvedKeybindingsConfig([local, replacement]),
+        SharedKeybindings.compileResolvedKeybindingsConfig([inProject, replacement]),
       );
     }).pipe(Effect.provide(layerKeybindings())),
   );

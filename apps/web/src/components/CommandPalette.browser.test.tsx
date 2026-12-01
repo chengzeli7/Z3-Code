@@ -9,6 +9,7 @@ import { dispatchCommandPalette, useCommandPaletteStore } from "../commandPalett
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
 import { removeLocalStorageItem } from "../hooks/useLocalStorage";
 import { makeThreadFixture } from "../test-fixtures";
+import { useUiStateStore } from "../uiStateStore";
 import type { Project, Thread } from "../types";
 import { CommandPalette } from "./CommandPalette";
 
@@ -18,6 +19,8 @@ const entities = vi.hoisted(() => ({
   activeThread: undefined as Thread | undefined,
   delegatedUnderParent: new Set<string>() as ReadonlySet<string>,
   handleNewThread: vi.fn(async () => undefined),
+  scratchEnvironmentId: null as EnvironmentId | null,
+  startScratchThread: vi.fn(async () => undefined),
 }));
 vi.mock("../state/server", async (original) => {
   const actual = await original<typeof import("../state/server")>();
@@ -44,6 +47,18 @@ vi.mock("../hooks/useHandleNewThread", async (original) => {
     }),
   };
 });
+vi.mock("../hooks/useScratchProject", async (original) => {
+  const actual = await original<typeof import("../hooks/useScratchProject")>();
+  return {
+    ...actual,
+    useScratchProject: () => ({
+      ...actual.useScratchProject(),
+      scratchWorkspaceRootFor: () => (entities.scratchEnvironmentId ? "/scratch" : null),
+      scratchEnvironmentId: () => entities.scratchEnvironmentId,
+      startScratchThread: entities.startScratchThread,
+    }),
+  };
+});
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => entities.projects,
@@ -56,11 +71,14 @@ function setup(state: Partial<typeof entities> = {}) {
   // that is not listed here hides the default "New thread in <project>" row.
   removeLocalStorageItem(LAST_USED_PROJECT_STORAGE_KEY);
   useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
+  useUiStateStore.setState({ sidebarProjectScopeKeys: [] });
   entities.projects = state.projects ?? [];
   entities.threads = state.threads ?? [];
   entities.activeThread = state.activeThread;
   entities.delegatedUnderParent = state.delegatedUnderParent ?? new Set();
+  entities.scratchEnvironmentId = state.scratchEnvironmentId ?? null;
   entities.handleNewThread.mockClear();
+  entities.startScratchThread.mockClear();
 }
 
 function makeProject(title: string): Project {
@@ -161,7 +179,7 @@ describe("CommandPalette open intents", () => {
     await expect
       .element(page.getByPlaceholder("Search commands, projects, and threads..."))
       .toHaveFocus();
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
     await expect
       .element(page.getByRole("option", { name: /^New thread in\.\.\./ }))
       .toHaveAttribute("data-highlighted");
@@ -316,7 +334,7 @@ describe("CommandPalette open intents", () => {
     openCommandPalette({});
     const rootInput = page.getByPlaceholder("Search commands, projects, and threads...");
     await expect.element(rootInput).toHaveFocus();
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
     await expect
       .element(page.getByRole("option", { name: /^New thread in\.\.\./ }))
       .toHaveAttribute("data-highlighted");
@@ -383,5 +401,52 @@ describe("CommandPalette open intents", () => {
 
     await userEvent.keyboard("{Escape}");
     await expect.element(palette).not.toBeInTheDocument();
+  });
+
+  it("targets the active thread's project or starts without a project when none is active", async () => {
+    const zeCode = makeProject("ze-code");
+    const imageOpt = makeProject("image-opt");
+    const zeCodeThread = makeThreadFixture({
+      id: ThreadId.make("thread-ze"),
+      environmentId: zeCode.environmentId,
+      projectId: zeCode.id,
+      title: "Work in ze-code",
+    });
+
+    setup({
+      projects: [zeCode, imageOpt],
+      threads: [zeCodeThread],
+      activeThread: zeCodeThread,
+      scratchEnvironmentId: zeCode.environmentId,
+    });
+    {
+      await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+      openCommandPalette({});
+      const directRow = page.getByRole("option", { name: /^New thread in ze-code/ });
+      await expect.element(directRow).toBeVisible();
+      await userEvent.click(directRow);
+      expect(entities.handleNewThread).toHaveBeenCalledExactlyOnceWith({
+        environmentId: zeCode.environmentId,
+        projectId: zeCode.id,
+      });
+    }
+
+    setup({
+      projects: [zeCode, imageOpt],
+      threads: [zeCodeThread],
+      activeThread: undefined,
+      scratchEnvironmentId: zeCode.environmentId,
+    });
+    {
+      await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+      openCommandPalette({});
+      await expect
+        .element(page.getByRole("option", { name: /^New thread in ze-code/ }))
+        .not.toBeInTheDocument();
+      const scratchRow = page.getByRole("option", { name: /^New thread without a project/ });
+      await expect.element(scratchRow).toBeVisible();
+      await userEvent.click(scratchRow);
+      expect(entities.startScratchThread).toHaveBeenCalledExactlyOnceWith(zeCode.environmentId);
+    }
   });
 });

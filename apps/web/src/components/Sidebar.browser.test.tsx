@@ -1,5 +1,9 @@
 import appCss from "../index.css?inline";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
+import {
+  deriveLogicalProjectKeyFromSettings,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import * as shelfHooks from "../state/olderSettledShelf";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../lib/workspaceFocus";
@@ -21,6 +25,7 @@ import { openCommandPalette } from "../commandPaletteBus";
 import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { makeThreadFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
+import { useScratchProject } from "../hooks/useScratchProject";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
@@ -48,6 +53,7 @@ vi.mock(import("../state/olderSettledShelf"), async (original) => {
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
+vi.mock("../hooks/useScratchProject", { spy: true });
 vi.mock("../hooks/useNowMinute", { spy: true });
 vi.mock("../hooks/useThreadRouteTarget", { spy: true });
 vi.mock("./sidebar/SidebarThreadRow", { spy: true });
@@ -101,11 +107,61 @@ function project(id: string): Project {
 
 describe("sidebar header new thread", () => {
   it.each([
-    { mode: "normal", count: 2, shift: false, picker: true },
-    { mode: "boring", count: 2, shift: false, picker: true },
-    { mode: "boring", count: 2, shift: true, picker: false },
-    { mode: "boring", count: 1, shift: false, picker: false },
-  ] as const)("$mode sidebar, $count projects, shift=$shift: picker=$picker", async (scenario) => {
+    {
+      name: "starts in the active thread's project on normal click",
+      mode: "normal" as const,
+      hasActiveThread: true,
+      scopedProject: false,
+      scratchAvailable: true,
+      shift: false,
+      expected: "active" as const,
+    },
+    {
+      name: "starts in the active thread's project in boring sidebar",
+      mode: "boring" as const,
+      hasActiveThread: true,
+      scopedProject: false,
+      scratchAvailable: true,
+      shift: false,
+      expected: "active" as const,
+    },
+    {
+      name: "starts in the single scoped sidebar project when no thread is open",
+      mode: "normal" as const,
+      hasActiveThread: false,
+      scopedProject: true,
+      scratchAvailable: true,
+      shift: false,
+      expected: "scoped" as const,
+    },
+    {
+      name: "starts without a project when no thread or single filter is active",
+      mode: "normal" as const,
+      hasActiveThread: false,
+      scopedProject: false,
+      scratchAvailable: true,
+      shift: false,
+      expected: "scratch" as const,
+    },
+    {
+      name: "falls back to the project picker when scratch is unavailable",
+      mode: "normal" as const,
+      hasActiveThread: false,
+      scopedProject: false,
+      scratchAvailable: false,
+      shift: false,
+      expected: "picker" as const,
+    },
+    {
+      name: "opens the project picker on Shift+click",
+      mode: "normal" as const,
+      hasActiveThread: true,
+      scopedProject: false,
+      scratchAvailable: true,
+      shift: true,
+      expected: "picker" as const,
+    },
+  ])("$name", async (scenario) => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
@@ -113,21 +169,44 @@ describe("sidebar header new thread", () => {
       ...DEFAULT_CLIENT_SETTINGS,
       boringSidebarEnabled: scenario.mode === "boring",
     });
-    const projects = [project("active"), project("idle")].slice(0, scenario.count);
-    const currentProjectRef = {
-      environmentId: projects[0]!.environmentId,
-      projectId: projects[0]!.id,
-    };
+    const previousUi = useUiStateStore.getState();
+    stack.defer(() => useUiStateStore.setState(previousUi, true));
+    const activeProject = project("active");
+    const idleProject = project("idle");
+    const projects = [activeProject, idleProject];
+    const idleProjectKey = deriveLogicalProjectKeyFromSettings(
+      idleProject,
+      selectProjectGroupingSettings(DEFAULT_CLIENT_SETTINGS),
+      { groupScratchProjects: true },
+    );
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: scenario.scopedProject ? [idleProjectKey] : [],
+    });
+    const activeProjectRef = scopeProjectRef(activeProject.environmentId, activeProject.id);
+    const idleProjectRef = scopeProjectRef(idleProject.environmentId, idleProject.id);
     const startThread = vi.fn().mockResolvedValue(null);
+    const startScratchThread = vi.fn().mockResolvedValue(undefined);
     vi.mocked(useProjects).mockReturnValue(projects);
     vi.mocked(useHandleNewThread).mockReturnValue({
       activeDraftThread: null,
-      activeThread: null,
-      defaultProjectRef: currentProjectRef,
+      activeThread: scenario.hasActiveThread
+        ? makeThreadFixture({
+            id: ThreadId.make("thread-active"),
+            environmentId: activeProject.environmentId,
+            projectId: activeProject.id,
+          })
+        : null,
+      defaultProjectRef: activeProjectRef,
       defaultProjectFallbackReady: true,
       handleNewThread: startThread,
       routeDraftId: null,
       routeThreadRef: null,
+    });
+    vi.mocked(useScratchProject).mockReturnValue({
+      scratchWorkspaceRootFor: () => (scenario.scratchAvailable ? "/scratch" : null),
+      scratchEnvironmentId: () => (scenario.scratchAvailable ? activeProject.environmentId : null),
+      openScratchProject: vi.fn().mockResolvedValue(null),
+      startScratchThread,
     });
     vi.mocked(openCommandPalette).mockClear();
     await using screen = await render(
@@ -140,12 +219,20 @@ describe("sidebar header new thread", () => {
       modifiers: scenario.shift ? ["Shift"] : [],
     });
 
-    if (scenario.picker) {
+    if (scenario.expected === "picker") {
       expect(openCommandPalette).toHaveBeenCalledExactlyOnceWith({ open: "new-thread-in" });
       expect(startThread).not.toHaveBeenCalled();
+      expect(startScratchThread).not.toHaveBeenCalled();
+    } else if (scenario.expected === "scratch") {
+      expect(openCommandPalette).not.toHaveBeenCalled();
+      expect(startThread).not.toHaveBeenCalled();
+      expect(startScratchThread).toHaveBeenCalledExactlyOnceWith(activeProject.environmentId);
     } else {
       expect(openCommandPalette).not.toHaveBeenCalled();
-      expect(startThread).toHaveBeenCalledExactlyOnceWith(currentProjectRef);
+      expect(startScratchThread).not.toHaveBeenCalled();
+      expect(startThread).toHaveBeenCalledExactlyOnceWith(
+        scenario.expected === "active" ? activeProjectRef : idleProjectRef,
+      );
     }
   });
 });

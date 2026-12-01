@@ -2,7 +2,7 @@ import type { EnvironmentId, EnvironmentMachineKind } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import * as Schema from "effect/Schema";
 
-import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { getLocalStorageItem, useLocalStorage } from "../../hooks/useLocalStorage";
 import { useEnvironmentIdentities } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -19,21 +19,48 @@ interface SidebarEnvironmentSelection {
   readonly select: (environmentId: EnvironmentId | null) => void;
 }
 
+function resolveSelectedSidebarEnvironmentId(input: {
+  readonly environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+  readonly stored: string | null;
+}): EnvironmentId | null {
+  if (input.environments.length < 2 || input.stored === ALL_ENVIRONMENTS) {
+    return null;
+  }
+  const selected = input.environments.find(
+    (environment) => environment.environmentId === input.stored,
+  );
+  const primary = input.environments.find(
+    (environment) => environment.environmentId === input.primaryEnvironmentId,
+  );
+  return (selected ?? primary)?.environmentId ?? null;
+}
+
+export function readSelectedSidebarEnvironmentId(
+  environments: ReadonlyArray<{ readonly environmentId: EnvironmentId }>,
+  primaryEnvironmentId: EnvironmentId | null,
+): EnvironmentId | null {
+  let stored: string | null = null;
+  try {
+    stored = getLocalStorageItem(SIDEBAR_ENVIRONMENT_KEY, Schema.String);
+  } catch {
+    stored = null;
+  }
+  return resolveSelectedSidebarEnvironmentId({ environments, primaryEnvironmentId, stored });
+}
+
 export function useSidebarEnvironmentSelection(
   primaryEnvironmentId: EnvironmentId | null,
 ): SidebarEnvironmentSelection {
   const environments = useEnvironmentIdentities();
   const [stored, setStored] = useLocalStorage(SIDEBAR_ENVIRONMENT_KEY, "", Schema.String);
-  const selected = environments.find((environment) => environment.environmentId === stored);
-  const primary = environments.find(
-    (environment) => environment.environmentId === primaryEnvironmentId,
-  );
   return {
     environments,
-    selectedEnvironmentId:
-      environments.length < 2 || stored === ALL_ENVIRONMENTS
-        ? null
-        : ((selected ?? primary)?.environmentId ?? null),
+    selectedEnvironmentId: resolveSelectedSidebarEnvironmentId({
+      environments,
+      primaryEnvironmentId,
+      stored,
+    }),
     select: (environmentId) => setStored(environmentId ?? ALL_ENVIRONMENTS),
   };
 }

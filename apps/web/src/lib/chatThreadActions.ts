@@ -1,5 +1,8 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import type {
+  EnvironmentProject,
+  EnvironmentThreadShell,
+} from "@t3tools/client-runtime/state/shell";
 import type {
   EnvironmentId,
   ModelSelection,
@@ -111,4 +114,90 @@ export async function startNewThreadFromContext(
 
   await context.handleNewThread(projectRef);
   return true;
+}
+
+export interface ScopedProjectGroupLike {
+  readonly environmentId: EnvironmentId;
+  readonly id: ProjectId;
+  readonly memberProjectRefs: ReadonlyArray<ScopedProjectRef>;
+}
+
+export interface ContextualNewThreadTargetInput {
+  readonly activeDraftThread: ThreadContextLike | null;
+  readonly activeThread: ThreadContextLike | undefined;
+  readonly projects: ReadonlyArray<Pick<EnvironmentProject, "environmentId" | "id" | "archivedAt">>;
+  readonly scopedProjectGroups?: ReadonlyArray<ScopedProjectGroupLike>;
+}
+
+/**
+ * Resolves the direct target project for New Thread:
+ * 1. The active thread or draft's project (when still unarchived).
+ * 2. The single active sidebar project filter (when no live thread project applies).
+ * 3. Otherwise `null`, letting the caller start a thread without a project.
+ */
+export function resolveContextualNewThreadProjectRef(
+  input: ContextualNewThreadTargetInput,
+): ScopedProjectRef | null {
+  const findLiveProject = (environmentId: EnvironmentId, projectId: ProjectId) =>
+    input.projects.find(
+      (candidate) =>
+        candidate.environmentId === environmentId &&
+        candidate.id === projectId &&
+        candidate.archivedAt == null,
+    );
+
+  const viewed = input.activeThread ?? input.activeDraftThread;
+  if (viewed) {
+    const project = findLiveProject(viewed.environmentId, viewed.projectId);
+    if (project) {
+      return scopeProjectRef(project.environmentId, project.id);
+    }
+  }
+
+  const scopedGroups = input.scopedProjectGroups ?? [];
+  if (scopedGroups.length === 1) {
+    const group = scopedGroups[0]!;
+    const primary = findLiveProject(group.environmentId, group.id);
+    if (primary) {
+      return scopeProjectRef(primary.environmentId, primary.id);
+    }
+    for (const memberRef of group.memberProjectRefs) {
+      const member = findLiveProject(memberRef.environmentId, memberRef.projectId);
+      if (member) {
+        return scopeProjectRef(member.environmentId, member.id);
+      }
+    }
+  }
+
+  return null;
+}
+
+export interface ContextualNewThreadActionContext extends ContextualNewThreadTargetInput {
+  readonly preferredEnvironmentId?: EnvironmentId | null;
+  readonly handleNewThread: NewThreadHandler;
+  readonly resolveScratchEnvironmentId: (fallback: EnvironmentId | null) => EnvironmentId | null;
+  readonly startScratchThread: (environmentId: EnvironmentId) => Promise<unknown>;
+}
+
+export async function startContextualNewThread(
+  context: ContextualNewThreadActionContext,
+): Promise<boolean> {
+  const projectRef = resolveContextualNewThreadProjectRef(context);
+  if (projectRef) {
+    await context.handleNewThread(projectRef);
+    return true;
+  }
+
+  const scratchEnvironmentId = context.resolveScratchEnvironmentId(
+    context.activeThread?.environmentId ??
+      context.activeDraftThread?.environmentId ??
+      context.preferredEnvironmentId ??
+      null,
+  );
+  if (scratchEnvironmentId !== null) {
+    await context.startScratchThread(scratchEnvironmentId);
+    return true;
+  }
+
+  return false;
 }

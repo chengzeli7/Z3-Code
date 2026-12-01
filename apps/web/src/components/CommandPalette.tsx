@@ -174,7 +174,9 @@ import {
 } from "../state/entities";
 import { isShownUnderParent, visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import {
+  resolveContextualNewThreadProjectRef,
   resolveThreadActionProjectRef,
+  startContextualNewThread,
   startNewThreadFromContext,
   threadHasStarted,
 } from "../lib/chatThreadActions";
@@ -310,7 +312,12 @@ import {
   isPickableProjectMember,
   pickableProjectGroups,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
+import {
+  buildSidebarProjectPickerEntries,
+  resolveActiveScopedProjectGroups,
+} from "../sidebarProjectGrouping";
+import { useUiStateStore } from "../uiStateStore";
+import { useSidebarEnvironmentSelection } from "./sidebar/SidebarEnvironmentTabs";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
@@ -532,6 +539,9 @@ function OpenCommandPaletteDialog(props: {
   const { environments } = useEnvironments();
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const { selectedEnvironmentId: sidebarEnvironmentId } =
+    useSidebarEnvironmentSelection(primaryEnvironmentId);
+  const sidebarProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
   const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
     useHandleNewThread();
@@ -640,6 +650,25 @@ function OpenCommandPaletteDialog(props: {
   const [isRemoteProjectCloning, setIsRemoteProjectCloning] = useState(false);
   const { environmentLabelById, projectEnvironmentLocationById } = useEnvironmentLookups();
   const projectGroups = useSortedProjectGroups(environmentLabelById);
+  const sidebarScopedProjectGroups = resolveActiveScopedProjectGroups({
+    groups:
+      sidebarEnvironmentId === null
+        ? projectGroups
+        : projectGroups.filter((group) =>
+            group.memberProjectRefs.some(
+              (projectRef) => projectRef.environmentId === sidebarEnvironmentId,
+            ),
+          ),
+    keys: sidebarProjectScopeKeys,
+    settings: clientSettings,
+    canClearMissingScope: false,
+  });
+  const contextualDirectProjectRef = resolveContextualNewThreadProjectRef({
+    activeDraftThread,
+    activeThread: activeThread ?? undefined,
+    projects,
+    scopedProjectGroups: sidebarScopedProjectGroups,
+  });
   const contextualProjectRef = resolveThreadActionProjectRef({
     activeDraftThread,
     activeThread: activeThread ?? undefined,
@@ -648,7 +677,7 @@ function OpenCommandPaletteDialog(props: {
   });
   const projectPickerEntries = buildSidebarProjectPickerEntries({
     groups: pickableProjectGroups(projectGroups),
-    preferredProjectRef: contextualProjectRef,
+    preferredProjectRef: contextualDirectProjectRef ?? contextualProjectRef,
   });
   const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
     ...targetProject,
@@ -1647,10 +1676,27 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (projects.length > 0) {
+  const directProject =
+    contextualDirectProjectRef === null
+      ? null
+      : (projects.find(
+          (project) =>
+            project.environmentId === contextualDirectProjectRef.environmentId &&
+            project.id === contextualDirectProjectRef.projectId,
+        ) ?? null);
+  const directProjectIsScratch =
+    directProject !== null &&
+    isScratchProject(directProject, scratchWorkspaceRootFor(directProject.environmentId));
+  const directNewThreadUsesScratch =
+    directProjectIsScratch ||
+    (contextualDirectProjectRef === null && scratchTargetEnvironmentId !== null);
+
+  if (contextualDirectProjectRef !== null && !directProjectIsScratch) {
     const activeProjectTitle =
-      projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
-      currentProject?.title ??
+      projectGroupByTargetKey.get(
+        `${contextualDirectProjectRef.environmentId}:${contextualDirectProjectRef.projectId}`,
+      )?.displayName ??
+      directProject?.title ??
       null;
 
     if (activeProjectTitle) {
@@ -1668,17 +1714,30 @@ function OpenCommandPaletteDialog(props: {
         ),
         searchTitle: gt("New thread in {project}", { project: activeProjectTitle }),
         icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
-        shortcutCommand: "chat.newLocal",
+        shortcutCommand: "chat.new",
         run: async () => {
-          await startNewThreadFromContext({
-            activeDraftThread,
-            activeThread: activeThread ?? undefined,
-            defaultProjectRef,
-            handleNewThread,
-          });
+          await handleNewThread(contextualDirectProjectRef);
         },
       });
     }
+  } else if (directNewThreadUsesScratch) {
+    createAndCodeItems.push({
+      kind: "action",
+      value: "action:new-thread",
+      searchTerms: ["new thread", "no project", "without project", "none", "chat", "draft"],
+      title: gt("New thread without a project"),
+      icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.new",
+      run: async () => {
+        if (contextualDirectProjectRef !== null) {
+          await handleNewThread(contextualDirectProjectRef);
+          return;
+        }
+        if (scratchTargetEnvironmentId !== null) {
+          await startScratchThread(scratchTargetEnvironmentId);
+        }
+      },
+    });
   }
 
   createAndCodeItems.push({
@@ -1715,6 +1774,7 @@ function OpenCommandPaletteDialog(props: {
       title: gt("New thread in..."),
       icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
       addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
+      shortcutCommand: "chat.newInProject",
       groups: [{ value: NEW_THREAD_IN_GROUP, label: gt("Projects"), items: projectThreadItems }],
     });
   }
@@ -2014,7 +2074,7 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
-  if (scratchTargetEnvironmentId !== null) {
+  if (scratchTargetEnvironmentId !== null && !directNewThreadUsesScratch) {
     projectAndSettingsItems.push({
       kind: "action",
       value: "action:new-thread-without-project",
@@ -2913,6 +2973,7 @@ function OpenCommandPaletteDialog(props: {
       !event.nativeEvent.isComposing &&
       event.keyCode !== 229 &&
       (command === "chat.new" ||
+        command === "chat.newInProject" ||
         command === "chat.newLocal" ||
         command === "chat.newWithoutProject");
     const matchingItem =
@@ -2928,6 +2989,48 @@ function OpenCommandPaletteDialog(props: {
       if (matchingItem) {
         executeItem(matchingItem);
       }
+      return;
+    }
+    if (isNewThread) {
+      (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+      event.preventDefault();
+      event.stopPropagation();
+      if (command === "chat.newInProject") {
+        dispatchCommandPalette({ _tag: "OpenNewThreadIn" });
+        return;
+      }
+      if (command === "chat.newWithoutProject") {
+        if (scratchTargetEnvironmentId !== null) {
+          setOpen(false);
+          void startScratchThread(scratchTargetEnvironmentId);
+        }
+        return;
+      }
+      if (command === "chat.newLocal") {
+        setOpen(false);
+        void startNewThreadFromContext({
+          activeDraftThread,
+          activeThread: activeThread ?? undefined,
+          defaultProjectRef,
+          handleNewThread,
+        }).then((started) => {
+          if (!started) dispatchCommandPalette({ _tag: "OpenNewThreadIn" });
+        });
+        return;
+      }
+      setOpen(false);
+      void startContextualNewThread({
+        activeDraftThread,
+        activeThread: activeThread ?? undefined,
+        projects,
+        scopedProjectGroups: sidebarScopedProjectGroups,
+        preferredEnvironmentId: sidebarEnvironmentId,
+        handleNewThread,
+        resolveScratchEnvironmentId: scratchEnvironmentId,
+        startScratchThread,
+      }).then((started) => {
+        if (!started) dispatchCommandPalette({ _tag: "OpenNewThreadIn" });
+      });
       return;
     }
     if (command === "thread.copyReference") {

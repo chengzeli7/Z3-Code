@@ -10,15 +10,30 @@ import { Kbd, KbdGroup } from "./ui/kbd";
  * left there by the removed input. Claim it so typing cannot reach the composer
  * behind the modal. On first open the dialog's own initial focus handles it.
  */
-function claimFocusInOpenDialog(input: HTMLInputElement) {
-  const active = input.ownerDocument.activeElement;
-  if (
-    active === null ||
-    active === input.ownerDocument.body ||
-    input.closest('[role="dialog"]')?.contains(active)
-  ) {
-    input.focus();
-  }
+function claimFocusInOpenDialog(input: HTMLInputElement): (() => void) | undefined {
+  const claim = () => {
+    if (!input.isConnected || input.disabled) return;
+    const active = input.ownerDocument.activeElement;
+    if (
+      active === null ||
+      active === input.ownerDocument.body ||
+      input.closest('[role="dialog"]')?.contains(active)
+    ) {
+      input.focus();
+    }
+  };
+  claim();
+  // Base UI's restoreFocus="popup" schedules a rAF popup focus when the previous view's
+  // input unmounts; re-claim if focus gets pulled back to the dialog container on that frame.
+  const dialog = input.closest('[role="dialog"]');
+  const win = input.ownerDocument.defaultView;
+  if (!dialog || !win) return undefined;
+  const frame = win.requestAnimationFrame(() => {
+    if (input.ownerDocument.activeElement === dialog) {
+      claim();
+    }
+  });
+  return () => win.cancelAnimationFrame(frame);
 }
 
 export interface PendingInputSelection {
@@ -75,7 +90,7 @@ export function CommandPaletteContent({
             ref={(input) => {
               if (!input) return;
               restorePendingSelection(input, pendingSelectionRef);
-              claimFocusInOpenDialog(input);
+              return claimFocusInOpenDialog(input);
             }}
           />
           {inputAccessory}

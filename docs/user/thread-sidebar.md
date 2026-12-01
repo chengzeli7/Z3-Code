@@ -16,14 +16,15 @@ and leaves it hidden. The sidebar toggle and shortcut still keep it open.
 
 ## Start a thread
 
-On web and desktop, **New thread** opens the project picker when you have more than one
-open project in the default or project-grouped sidebar. Archived projects don't count. **Shift-click** to start in
-the current project, or use a project's own new-thread action. A new thread carries
-your model and mode selections, unless the destination project has its own model default.
-Its branch and workspace mode come from your configured defaults. To continue in
-an existing worktree, use **New thread in this worktree** from the branch toolbar.
-While the sidebar is filtered to one project, the sidebar's **New thread** button
-starts the thread in that project instead of asking which project to use.
+On web and desktop, **New thread** (and `mod+n`) opens a new thread directly in
+the current thread's project. When no thread is open, it uses the single project
+selected in the sidebar filter, or starts without a project when no single
+project is active. **Shift-click** (or `mod+shift+n`) opens the project picker
+instead, and you can also switch projects directly from the new-thread heading.
+A new thread carries your model and mode selections, unless the destination
+project has its own model default. Its branch and workspace mode come from your
+configured defaults. To continue in an existing worktree, use **New thread in
+this worktree** from the branch toolbar.
 
 On mobile, **New thread** starts in the current thread's project, or else in the
 project the thread list is filtered to, or else in the last project you opened
