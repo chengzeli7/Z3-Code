@@ -5,6 +5,7 @@ import type { Thread } from "../types";
 import { makeThreadFixture } from "../test-fixtures";
 import {
   newThreadNoProjectIndex,
+  buildRootGroups,
   buildNestedSearchItems,
   resolveCommandPaletteProject,
   buildThreadActionItems,
@@ -985,5 +986,109 @@ describe("newThreadNoProjectIndex", () => {
   it("keeps a pinned or current scratch project in its own place", () => {
     expect(newThreadNoProjectIndex([entry(false, true, true), entry()])).toBe(0);
     expect(newThreadNoProjectIndex([entry(true), entry(true, false, true), entry()])).toBe(1);
+  });
+});
+
+describe("grouped root actions and search-only items", () => {
+  const makeAction = (value: string, title: string, searchTerms: string[] = []) => ({
+    kind: "action" as const,
+    value,
+    title,
+    searchTerms,
+    icon: null,
+    run: async () => {},
+  });
+
+  it("orders Current thread, Create & code, Recent Threads, then Projects & settings", () => {
+    const groups = buildRootGroups({
+      currentThreadItems: [makeAction("action:handoff", "Summarize & continue in new thread")],
+      createAndCodeItems: [makeAction("action:new-thread", "New thread in ze-code")],
+      recentThreadItems: [makeAction("thread:1", "Recent work")],
+      projectAndSettingsItems: [makeAction("action:settings", "Open settings")],
+    });
+    expect(groups.map((group) => [group.value, group.label])).toEqual([
+      ["current-thread", "Current thread"],
+      ["create-and-code", "Create & code"],
+      ["recent-threads", "Recent Threads"],
+      ["projects-and-settings", "Projects & settings"],
+    ]);
+
+    const withoutThread = buildRootGroups({
+      currentThreadItems: [],
+      createAndCodeItems: [makeAction("action:new-thread", "New thread in ze-code")],
+      recentThreadItems: [],
+      projectAndSettingsItems: [makeAction("action:settings", "Open settings")],
+    });
+    expect(withoutThread.map((group) => group.value)).toEqual([
+      "create-and-code",
+      "projects-and-settings",
+    ]);
+  });
+
+  it("hides search-only actions by default, surfaces them on search, and keeps > mode working", () => {
+    const rootGroups = buildRootGroups({
+      currentThreadItems: [makeAction("action:handoff", "Summarize & continue in new thread")],
+      createAndCodeItems: [makeAction("action:new-thread", "New thread in ze-code")],
+      recentThreadItems: [makeAction("thread:1", "Recent work")],
+      projectAndSettingsItems: [makeAction("action:settings", "Open settings")],
+    });
+    const searchOnlyActionItems = [
+      makeAction("action:triage", "Triage an issue", ["bug"]),
+      makeAction("action:focus-next", "Focus Next Workspace Area", ["F6"]),
+    ];
+
+    const defaultView = filterCommandPaletteGroups({
+      activeGroups: rootGroups,
+      query: "",
+      isInSubmenu: false,
+      searchOnlyActionItems,
+      projectSearchItems: [],
+      threadSearchItems: [],
+    });
+    expect(defaultView.flatMap((group) => group.items.map((item) => item.value))).toEqual([
+      "action:handoff",
+      "action:new-thread",
+      "thread:1",
+      "action:settings",
+    ]);
+
+    const searchTriage = filterCommandPaletteGroups({
+      activeGroups: rootGroups,
+      query: "triage",
+      isInSubmenu: false,
+      searchOnlyActionItems,
+      projectSearchItems: [],
+      threadSearchItems: [],
+    });
+    expect(searchTriage.flatMap((group) => group.items.map((item) => item.value))).toEqual([
+      "action:triage",
+    ]);
+
+    const actionsOnlyEmpty = filterCommandPaletteGroups({
+      activeGroups: rootGroups,
+      query: ">",
+      isInSubmenu: false,
+      searchOnlyActionItems,
+      projectSearchItems: [],
+      threadSearchItems: [],
+    });
+    expect(actionsOnlyEmpty.map((group) => group.value)).toEqual([
+      "current-thread",
+      "create-and-code",
+      "projects-and-settings",
+      "more-actions",
+    ]);
+
+    const actionsOnlyF6 = filterCommandPaletteGroups({
+      activeGroups: rootGroups,
+      query: ">F6",
+      isInSubmenu: false,
+      searchOnlyActionItems,
+      projectSearchItems: [],
+      threadSearchItems: [],
+    });
+    expect(actionsOnlyF6.flatMap((group) => group.items.map((item) => item.value))).toEqual([
+      "action:focus-next",
+    ]);
   });
 });

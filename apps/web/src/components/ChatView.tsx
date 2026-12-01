@@ -67,7 +67,11 @@ import {
   useLongThreadHandoffDismissal,
 } from "./chat/longThreadHandoffDismissStore";
 import {
+  activeTurnsSinceContextBoundary,
   deriveLongThreadHandoffState,
+  isEligibleForLongThreadHandoff,
+  latestHandoffSummaryRun,
+  LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS,
   THREAD_HANDOFF_REQUEST_PROMPT,
 } from "@t3tools/client-runtime/state/long-thread-handoff";
 import { openHandoffNewThread } from "../lib/openHandoffNewThread";
@@ -3084,6 +3088,38 @@ export default function ChatView(props: ChatViewProps) {
       ...threadLifecycleShortcuts,
       "thread.copyReference": ({ event }) => {
         if (!event.repeat) copyActiveThreadReference();
+      },
+      "thread.handoff": ({ event }) => {
+        if (event.repeat) return;
+        if (
+          !isServerThread ||
+          serverProjection === null ||
+          !isEligibleForLongThreadHandoff(serverProjection.thread)
+        ) {
+          return false;
+        }
+        const summaryRun = latestHandoffSummaryRun(serverProjection);
+        if (summaryRun?.status === "ready") {
+          void handleContinueInNewThreadWithSummaryStable(
+            summaryRun.assistantItemId,
+            summaryRun.runId,
+          );
+          return;
+        }
+        const turns = activeTurnsSinceContextBoundary(serverProjection);
+        if (turns < LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS) return false;
+        if (threadHandoffSummarizeDisabled || summaryRun?.status === "summarizing") {
+          toastManager.add({
+            type: "info",
+            title: gt("Handoff summary unavailable right now"),
+            description:
+              summaryRun?.status === "summarizing"
+                ? gt("A handoff summary is already being generated.")
+                : gt("Wait for the current reply or pending request to finish."),
+          });
+          return;
+        }
+        void handleRequestThreadHandoffSummaryStable();
       },
       "chat.find": () => {
         if (!isServerThread || serverConfig?.threadFind !== true || activeThreadKey === null)

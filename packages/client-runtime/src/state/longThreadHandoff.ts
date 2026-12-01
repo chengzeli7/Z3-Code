@@ -9,7 +9,7 @@ import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
 
 export const LONG_THREAD_HANDOFF_TURN_THRESHOLD = 40;
 const LONG_THREAD_HANDOFF_REMINDER_STEP = 20;
-export const LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS = 2;
+export const LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS = 1;
 
 const THREAD_HANDOFF_REQUEST_PREFIX =
   "Prepare a concise handoff summary for continuing this work in a fresh thread.";

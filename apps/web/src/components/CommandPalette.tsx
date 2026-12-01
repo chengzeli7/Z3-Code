@@ -68,6 +68,7 @@ import {
   isEligibleForLongThreadHandoff,
   latestHandoffSummaryRun,
   LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS,
+  LONG_THREAD_HANDOFF_TURN_THRESHOLD,
   THREAD_HANDOFF_REQUEST_PROMPT,
 } from "@t3tools/client-runtime/state/long-thread-handoff";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -1397,221 +1398,13 @@ function OpenCommandPaletteDialog(props: {
     if (firstOption) startNewProject(firstOption.environmentId, null);
   };
 
-  const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
-
-  if (projects.length > 0) {
-    const activeProjectTitle =
-      projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
-      currentProject?.title ??
-      null;
-
-    if (activeProjectTitle) {
-      actionItems.push({
-        kind: "action",
-        value: "action:new-thread",
-        searchTerms: ["new thread", "chat", "create", "draft"],
-        title: (
-          <T>
-            New thread in{" "}
-            <span className="font-semibold">
-              <Var>{activeProjectTitle}</Var>
-            </span>
-          </T>
-        ),
-        searchTitle: gt("New thread in {project}", { project: activeProjectTitle }),
-        icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
-        shortcutCommand: "chat.newLocal",
-        run: async () => {
-          await startNewThreadFromContext({
-            activeDraftThread,
-            activeThread: activeThread ?? undefined,
-            defaultProjectRef,
-            handleNewThread,
-          });
-        },
-      });
-    }
-
-    actionItems.push({
-      kind: "submenu",
-      value: "action:new-thread-in",
-      searchTerms: ["new thread", "project", "pick", "choose", "select"],
-      title: gt("New thread in..."),
-      icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
-      addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
-      groups: [{ value: NEW_THREAD_IN_GROUP, label: gt("Projects"), items: projectThreadItems }],
-    });
-  }
-
-  if (scratchTargetEnvironmentId !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:new-thread-without-project",
-      searchTerms: ["new thread", "no project", "without project", "none", "chat"],
-      title: gt("New thread without a project"),
-      icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "chat.newWithoutProject",
-      run: () => startScratchThread(scratchTargetEnvironmentId),
-    });
-  }
-
-  if (triageEnvironmentId !== null && canTriage) {
-    actionItems.push({
-      kind: "action",
-      value: "action:triage",
-      searchTerms: ["triage", "bug", "issue", "report", "broken", "debug", "help", "support"],
-      title: gt("Triage an issue"),
-      description: gt("An agent investigates a Ze Code problem and helps file an issue"),
-      icon: <BugIcon className={ITEM_ICON_CLASS} />,
-      run: () => startTriage(triageEnvironmentId),
-    });
-  }
-
-  if (activeThreadKey !== null && supportsThreadFind) {
-    actionItems.push({
-      kind: "action",
-      value: "find-current-thread",
-      title: gt("Find in current thread"),
-      searchTerms: ["find", "search", "messages", "plans"],
-      icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "chat.find",
-      run: async () => {
-        openThreadFind(activeThreadKey);
-      },
-    });
-  }
-
-  if (activeThreadPreviewOpen && previewBridge) {
-    actionItems.push({
-      kind: "action",
-      value: "find-in-browser-page",
-      title: gt("Find on page in browser"),
-      searchTerms: ["find", "search", "browser", "preview", "page"],
-      icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "preview.find",
-      run: async () => {
-        dispatchPreviewAction("find");
-      },
-    });
-  }
-
-  if (portForwardItem) actionItems.push(portForwardItem);
-
-  const promptLinkTarget = paletteRouteTarget
-    ? paletteRouteTarget.kind === "server"
-      ? paletteRouteTarget.threadRef
-      : paletteRouteTarget.draftId
-    : null;
-  const promptLinkProjectRef = activeThread ?? activeDraftThread;
-  const promptLinkInput =
-    promptLinkTarget === null
-      ? null
-      : {
-          target: promptLinkTarget,
-          project: projects.find(
-            (project) =>
-              project.environmentId === promptLinkProjectRef?.environmentId &&
-              project.id === promptLinkProjectRef.projectId,
-          ),
-          providers:
-            (promptLinkProjectRef
-              ? providersByEnvironment.get(promptLinkProjectRef.environmentId)
-              : undefined) ?? [],
-          threadModelSelection: activeThread?.modelSelection ?? null,
-          threadStarted: threadHasStarted(activeThread),
-        };
-  const plainPromptLink = promptLinkInput
-    ? composerPromptLink({ ...promptLinkInput, withContext: false })
-    : null;
-  if (promptLinkInput !== null && plainPromptLink !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:copy-prompt-link",
-      searchTerms: ["copy", "share", "prompt", "link"],
-      title: gt("Copy prompt link"),
-      icon: <LinkIcon className={ITEM_ICON_CLASS} />,
-      run: () => copyPromptLink(plainPromptLink),
-    });
-    if (promptLinkRepositoryOf(promptLinkInput.project) !== null) {
-      const contextLink = composerPromptLink({ ...promptLinkInput, withContext: true });
-      if (contextLink !== null) {
-        actionItems.push({
-          kind: "action",
-          value: "action:copy-prompt-link-with-context",
-          searchTerms: ["copy", "share", "prompt", "link", "repository", "model"],
-          title: gt("Copy prompt link with repo and model"),
-          icon: <LinkIcon className={ITEM_ICON_CLASS} />,
-          run: () => copyPromptLink(contextLink),
-        });
-      }
-    }
-  }
-
-  if (activeThreadReferenceCopyTarget !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:copy-thread-reference",
-      searchTerms:
-        activeThreadReferenceCopyTarget.kind === "pull-request"
-          ? ["copy", "pull request", "link", "reference"]
-          : ["copy", "thread", "thread id", "reference"],
-      title:
-        activeThreadReferenceCopyTarget.kind === "pull-request"
-          ? gt("Copy PR link")
-          : gt("Copy thread"),
-      description: activeThreadReferenceCopyTarget.description,
-      icon: <LinkIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "thread.copyReference",
-      run: copyActiveThreadReference,
-    });
-  }
+  const currentThreadItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+  const createAndCodeItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+  const projectAndSettingsItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+  const searchOnlyActionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
 
   if (
-    activeThread !== null &&
-    threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !== "unsupported"
-  ) {
-    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    actionItems.push({
-      kind: "action",
-      value: "action:link-pull-request",
-      searchTerms: ["link", "pull request", "pr", "attach", "stack"],
-      title: gt("Link pull request to thread"),
-      icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        openLinkPullRequestDialog(threadRef);
-      },
-    });
-    actionItems.push({
-      kind: "action",
-      value: "action:open-thread-pull-requests",
-      searchTerms: ["pull requests", "issues", "linked", "stack", "prs"],
-      title: gt("Show linked items"),
-      disabled:
-        visibleThreadPullRequests(activeThread.pullRequests).length === 0 &&
-        !activeThread.issues?.length,
-      icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        useRightPanelStore.getState().open(threadRef, "pull-requests");
-      },
-    });
-  }
-
-  if (activeThread !== null && canShareActiveThreadWithGuest) {
-    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    actionItems.push({
-      kind: "action",
-      value: "action:share-thread-with-guest",
-      searchTerms: ["share", "guest", "invite", "link", "teammate"],
-      title: gt("Share with guest"),
-      icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        openGuestShareDialog(threadRef);
-      },
-    });
-  }
-
-  if (
-    activeThread !== null &&
+    activeThread != null &&
     activeThreadRef !== null &&
     activeThreadProjection !== null &&
     isEligibleForLongThreadHandoff(activeThreadProjection.thread)
@@ -1622,13 +1415,26 @@ function OpenCommandPaletteDialog(props: {
     const handoffSummaryRun = latestHandoffSummaryRun(activeThreadProjection);
     if (handoffSummaryRun?.status === "ready") {
       const { assistantItemId } = handoffSummaryRun;
-      actionItems.push({
+      currentThreadItems.push({
         kind: "action",
         value: "action:continue-in-new-thread-with-summary",
-        searchTerms: ["handoff", "summary", "continue", "new thread", "fresh", "总结", "新会话"],
+        searchTerms: [
+          "handoff",
+          "summary",
+          "continue",
+          "new thread",
+          "fresh",
+          "总结",
+          "接力",
+          "新会话",
+          "摘要",
+        ],
         title: gt("Continue in new thread with summary"),
-        description: gt("Opens a fresh draft thread pre-filled with the latest handoff summary."),
+        titleTrailingContent: (
+          <span className="shrink-0 text-xs font-medium text-success">{gt("Summary ready")}</span>
+        ),
         icon: <ArrowUpRightIcon className={ITEM_ICON_CLASS} />,
+        shortcutCommand: "thread.handoff",
         run: async () => {
           const summary = readAssistantMessageText(threadRef, assistantItemId);
           if (!summary || summary.trim().length === 0) {
@@ -1657,7 +1463,37 @@ function OpenCommandPaletteDialog(props: {
       });
     } else if (handoffTurns >= LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS) {
       const hasQueuedRuns = activeThreadProjection.runs.some((run) => run.status === "queued");
-      actionItems.push({
+      const isSummarizing = handoffSummaryRun?.status === "summarizing";
+      const isReplying = threadRuntimeIsActive(thread.runtime);
+      const handoffDisabled =
+        !canOperateActiveThread ||
+        isSummarizing ||
+        isReplying ||
+        thread.hasPendingApprovals ||
+        thread.hasPendingUserInput ||
+        hasQueuedRuns;
+      const handoffStatusTrailing = isSummarizing ? (
+        <span className="shrink-0 text-xs font-medium text-info">{gt("Summarizing…")}</span>
+      ) : thread.hasPendingApprovals ? (
+        <span className="shrink-0 text-xs text-muted-foreground/80">{gt("Needs approval")}</span>
+      ) : thread.hasPendingUserInput ? (
+        <span className="shrink-0 text-xs text-muted-foreground/80">{gt("Needs input")}</span>
+      ) : isReplying ? (
+        <span className="shrink-0 text-xs text-muted-foreground/80">{gt("Replying")}</span>
+      ) : hasQueuedRuns ? (
+        <span className="shrink-0 text-xs text-muted-foreground/80">{gt("Queued")}</span>
+      ) : !canOperateActiveThread ? (
+        <span className="shrink-0 text-xs text-muted-foreground/80">{gt("Read-only")}</span>
+      ) : handoffTurns >= LONG_THREAD_HANDOFF_TURN_THRESHOLD ? (
+        <span className="shrink-0 text-xs font-medium tabular-nums text-warning">
+          {gt("{count} turns · Handoff suggested", { count: handoffTurns })}
+        </span>
+      ) : (
+        <span className="shrink-0 text-xs tabular-nums text-muted-foreground/75">
+          {gt("{count} turns", { count: handoffTurns })}
+        </span>
+      );
+      currentThreadItems.push({
         kind: "action",
         value: "action:summarize-and-continue-new-thread",
         searchTerms: [
@@ -1668,20 +1504,14 @@ function OpenCommandPaletteDialog(props: {
           "fresh",
           "compact",
           "总结",
+          "接力",
           "新会话",
         ],
         title: gt("Summarize & continue in new thread"),
-        description: gt(
-          "Generate a compact handoff summary so you can continue in a fresh thread.",
-        ),
+        titleTrailingContent: handoffStatusTrailing,
         icon: <ArrowUpRightIcon className={ITEM_ICON_CLASS} />,
-        disabled:
-          !canOperateActiveThread ||
-          handoffSummaryRun?.status === "summarizing" ||
-          threadRuntimeIsActive(thread.runtime) ||
-          thread.hasPendingApprovals ||
-          thread.hasPendingUserInput ||
-          hasQueuedRuns,
+        shortcutCommand: "thread.handoff",
+        disabled: handoffDisabled,
         run: async () => {
           const result = await startThreadTurn({
             environmentId: thread.environmentId,
@@ -1704,9 +1534,23 @@ function OpenCommandPaletteDialog(props: {
     }
   }
 
-  if (activeThread !== null) {
+  if (activeThreadKey !== null && supportsThreadFind) {
+    currentThreadItems.push({
+      kind: "action",
+      value: "find-current-thread",
+      title: gt("Find in current thread"),
+      searchTerms: ["find", "search", "messages", "plans"],
+      icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.find",
+      run: async () => {
+        openThreadFind(activeThreadKey);
+      },
+    });
+  }
+
+  if (activeThread != null) {
     const thread = activeThread;
-    actionItems.push({
+    currentThreadItems.push({
       kind: "action",
       value: "action:restart-agent-session",
       searchTerms: ["restart", "reset", "reload", "agent", "session", "skills", "plugins", "mcp"],
@@ -1741,9 +1585,103 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  actionItems.push(...currentThreadActionItems);
+  if (activeThreadPreviewOpen && previewBridge) {
+    currentThreadItems.push({
+      kind: "action",
+      value: "find-in-browser-page",
+      title: gt("Find on page in browser"),
+      searchTerms: ["find", "search", "browser", "preview", "page"],
+      icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "preview.find",
+      run: async () => {
+        dispatchPreviewAction("find");
+      },
+    });
+  }
 
-  actionItems.push({
+  if (portForwardItem) currentThreadItems.push(portForwardItem);
+
+  const primaryThreadMenuActionValues = new Set([
+    "thread-action:pin",
+    "thread-action:unpin",
+    "thread-action:settle",
+    "thread-action:unsettle",
+  ]);
+  for (const item of currentThreadActionItems) {
+    if (primaryThreadMenuActionValues.has(item.value)) {
+      currentThreadItems.push(item);
+    } else {
+      searchOnlyActionItems.push(item);
+    }
+  }
+
+  if (
+    activeThread != null &&
+    threadPullRequestLinkMode(activeThreadServerConfig?.environment.capabilities) !== "unsupported"
+  ) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    const hasLinkedItems =
+      visibleThreadPullRequests(activeThread.pullRequests).length > 0 ||
+      Boolean(activeThread.issues?.length);
+    if (hasLinkedItems) {
+      currentThreadItems.push({
+        kind: "action",
+        value: "action:open-thread-pull-requests",
+        searchTerms: ["pull requests", "issues", "linked", "stack", "prs"],
+        title: gt("Show linked items"),
+        icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          useRightPanelStore.getState().open(threadRef, "pull-requests");
+        },
+      });
+    }
+    searchOnlyActionItems.push({
+      kind: "action",
+      value: "action:link-pull-request",
+      searchTerms: ["link", "pull request", "pr", "attach", "stack"],
+      title: gt("Link pull request to thread"),
+      icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openLinkPullRequestDialog(threadRef);
+      },
+    });
+  }
+
+  if (projects.length > 0) {
+    const activeProjectTitle =
+      projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
+      currentProject?.title ??
+      null;
+
+    if (activeProjectTitle) {
+      createAndCodeItems.push({
+        kind: "action",
+        value: "action:new-thread",
+        searchTerms: ["new thread", "chat", "create", "draft"],
+        title: (
+          <T>
+            New thread in{" "}
+            <span className="font-semibold">
+              <Var>{activeProjectTitle}</Var>
+            </span>
+          </T>
+        ),
+        searchTitle: gt("New thread in {project}", { project: activeProjectTitle }),
+        icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
+        shortcutCommand: "chat.newLocal",
+        run: async () => {
+          await startNewThreadFromContext({
+            activeDraftThread,
+            activeThread: activeThread ?? undefined,
+            defaultProjectRef,
+            handleNewThread,
+          });
+        },
+      });
+    }
+  }
+
+  createAndCodeItems.push({
     kind: "action",
     value: "action:open-file-picker",
     searchTerms: ["go to file", "open file", "file picker", "find file", "quick open"],
@@ -1756,7 +1694,7 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
-  actionItems.push({
+  createAndCodeItems.push({
     kind: "action",
     value: "action:search-project-contents",
     searchTerms: ["search project", "find in files", "grep", "content search", "text search"],
@@ -1769,8 +1707,185 @@ function OpenCommandPaletteDialog(props: {
     },
   });
 
+  if (projects.length > 0) {
+    createAndCodeItems.push({
+      kind: "submenu",
+      value: "action:new-thread-in",
+      searchTerms: ["new thread", "project", "pick", "choose", "select"],
+      title: gt("New thread in..."),
+      icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
+      addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
+      groups: [{ value: NEW_THREAD_IN_GROUP, label: gt("Projects"), items: projectThreadItems }],
+    });
+  }
+
+  if (triageEnvironmentId !== null && canTriage) {
+    searchOnlyActionItems.push({
+      kind: "action",
+      value: "action:triage",
+      searchTerms: ["triage", "bug", "issue", "report", "broken", "debug", "help", "support"],
+      title: gt("Triage an issue"),
+      description: gt("An agent investigates a Ze Code problem and helps file an issue"),
+      icon: <BugIcon className={ITEM_ICON_CLASS} />,
+      run: () => startTriage(triageEnvironmentId),
+    });
+  }
+
+  const promptLinkTarget = paletteRouteTarget
+    ? paletteRouteTarget.kind === "server"
+      ? paletteRouteTarget.threadRef
+      : paletteRouteTarget.draftId
+    : null;
+  const promptLinkProjectRef = activeThread ?? activeDraftThread;
+  const promptLinkInput =
+    promptLinkTarget === null
+      ? null
+      : {
+          target: promptLinkTarget,
+          project: projects.find(
+            (project) =>
+              project.environmentId === promptLinkProjectRef?.environmentId &&
+              project.id === promptLinkProjectRef.projectId,
+          ),
+          providers:
+            (promptLinkProjectRef
+              ? providersByEnvironment.get(promptLinkProjectRef.environmentId)
+              : undefined) ?? [],
+          threadModelSelection: activeThread?.modelSelection ?? null,
+          threadStarted: threadHasStarted(activeThread),
+        };
+  const plainPromptLink = promptLinkInput
+    ? composerPromptLink({ ...promptLinkInput, withContext: false })
+    : null;
+  if (promptLinkInput !== null && plainPromptLink !== null) {
+    searchOnlyActionItems.push({
+      kind: "action",
+      value: "action:copy-prompt-link",
+      searchTerms: ["copy", "share", "prompt", "link"],
+      title: gt("Copy prompt link"),
+      icon: <LinkIcon className={ITEM_ICON_CLASS} />,
+      run: () => copyPromptLink(plainPromptLink),
+    });
+    if (promptLinkRepositoryOf(promptLinkInput.project) !== null) {
+      const contextLink = composerPromptLink({ ...promptLinkInput, withContext: true });
+      if (contextLink !== null) {
+        searchOnlyActionItems.push({
+          kind: "action",
+          value: "action:copy-prompt-link-with-context",
+          searchTerms: ["copy", "share", "prompt", "link", "repository", "model"],
+          title: gt("Copy prompt link with repo and model"),
+          icon: <LinkIcon className={ITEM_ICON_CLASS} />,
+          run: () => copyPromptLink(contextLink),
+        });
+      }
+    }
+  }
+
+  if (activeThreadReferenceCopyTarget !== null) {
+    searchOnlyActionItems.push({
+      kind: "action",
+      value: "action:copy-thread-reference",
+      searchTerms:
+        activeThreadReferenceCopyTarget.kind === "pull-request"
+          ? ["copy", "pull request", "link", "reference"]
+          : ["copy", "thread", "thread id", "reference"],
+      title:
+        activeThreadReferenceCopyTarget.kind === "pull-request"
+          ? gt("Copy PR link")
+          : gt("Copy thread"),
+      description: activeThreadReferenceCopyTarget.description,
+      icon: <LinkIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "thread.copyReference",
+      run: copyActiveThreadReference,
+    });
+  }
+
+  if (activeThread != null && canShareActiveThreadWithGuest) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    searchOnlyActionItems.push({
+      kind: "action",
+      value: "action:share-thread-with-guest",
+      searchTerms: ["share", "guest", "invite", "link", "teammate"],
+      title: gt("Share with guest"),
+      icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openGuestShareDialog(threadRef);
+      },
+    });
+  }
+
+  if (environments.some((environment) => environment.serverConfig !== null)) {
+    projectAndSettingsItems.push({
+      kind: "action",
+      value: "action:pull-requests",
+      searchTerms: [
+        ...new Set(
+          sourceControlClients.definitions.flatMap((definition) => {
+            const shortLabel = definition.changeRequest.shortLabel.toLowerCase();
+            return [
+              definition.changeRequest.plural,
+              `${shortLabel}s`,
+              shortLabel,
+              ...definition.label.toLowerCase().split(/[^a-z0-9]+/u),
+            ].filter(Boolean);
+          }),
+        ),
+        "review",
+        "merge",
+        "branch",
+      ],
+      title: gt("Open pull requests"),
+      icon: <PullRequestGlyph.pullRequest className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/pull-requests", search: readPullRequestListPreferences() });
+      },
+    });
+  }
+
+  if (
+    environments.some(
+      (environment) => environment.serverConfig?.environment.capabilities.issues === true,
+    )
+  ) {
+    projectAndSettingsItems.push({
+      kind: "action",
+      value: "action:issues",
+      searchTerms: ["issues", "issue", "bugs", "tracker", "github", "triage"],
+      title: gt("Open issues"),
+      icon: <IssueGlyph.issue className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/issues", search: readIssueListPreferences() });
+      },
+    });
+  }
+
+  projectAndSettingsItems.push({
+    kind: "action",
+    value: "action:usage",
+    searchTerms: ["usage", "use", "tokens", "cost", "spend", "limits", "stats", "analytics"],
+    title: gt("Open usage"),
+    icon: <ChartNoAxesColumnIcon className={ITEM_ICON_CLASS} />,
+    shortcutCommand: "usage.open",
+    run: async () => {
+      await navigate({ to: "/usage" });
+    },
+  });
+
+  if (workflowsReachable) {
+    projectAndSettingsItems.push({
+      kind: "action",
+      value: "action:workflows",
+      searchTerms: ["workflows", "workflow", "runs", "automation", "definitions", "schedule"],
+      title: gt("Open workflows"),
+      icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/workflows" });
+      },
+    });
+  }
+
   if (newProjectEnvironmentOptions.length > 0) {
-    actionItems.push({
+    projectAndSettingsItems.push({
       kind: "action",
       value: "action:new-project",
       searchTerms: ["new project", "create project", "empty", "repository", "repo", "git init"],
@@ -1812,10 +1927,10 @@ function OpenCommandPaletteDialog(props: {
       openAddProjectFlow();
     },
   };
-  actionItems.push(addProjectAction);
+  projectAndSettingsItems.push(addProjectAction);
 
   if (wslAddProjectEnvironmentOption) {
-    actionItems.push({
+    projectAndSettingsItems.push({
       kind: "action",
       value: "action:add-project:wsl-folder",
       searchTerms: ["add project", "open", "wsl", "linux", "folder", "directory"],
@@ -1829,135 +1944,8 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  actionItems.push(changeThemeItem);
-  actionItems.push(changeAppearanceItem);
-
-  actionItems.push(themeEditorItem);
-
-  if (environments.some((environment) => environment.serverConfig !== null)) {
-    actionItems.push({
-      kind: "action",
-      value: "action:pull-requests",
-      searchTerms: [
-        ...new Set(
-          sourceControlClients.definitions.flatMap((definition) => {
-            const shortLabel = definition.changeRequest.shortLabel.toLowerCase();
-            return [
-              definition.changeRequest.plural,
-              `${shortLabel}s`,
-              shortLabel,
-              ...definition.label.toLowerCase().split(/[^a-z0-9]+/u),
-            ].filter(Boolean);
-          }),
-        ),
-        "review",
-        "merge",
-        "branch",
-      ],
-      title: gt("Open pull requests"),
-      icon: <PullRequestGlyph.pullRequest className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        await navigate({ to: "/pull-requests", search: readPullRequestListPreferences() });
-      },
-    });
-  }
-
-  if (
-    environments.some(
-      (environment) => environment.serverConfig?.environment.capabilities.issues === true,
-    )
-  ) {
-    actionItems.push({
-      kind: "action",
-      value: "action:issues",
-      searchTerms: ["issues", "issue", "bugs", "tracker", "github", "triage"],
-      title: gt("Open issues"),
-      icon: <IssueGlyph.issue className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        await navigate({ to: "/issues", search: readIssueListPreferences() });
-      },
-    });
-  }
-
-  actionItems.push({
-    kind: "action",
-    value: "action:use-in-another-app",
-    searchTerms: [
-      "mcp",
-      "connector",
-      "another app",
-      "poke",
-      "claude",
-      "chatgpt",
-      "grok",
-      "muse",
-      "instinct",
-      "openclaw",
-      "hermes",
-    ],
-    title: gt("Use Ze Code in another app (MCP)"),
-    icon: <PlugIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      openUseInAnotherApp(
-        currentProjectEnvironmentId ??
-          (paletteRouteTarget?.kind === "server"
-            ? paletteRouteTarget.threadRef.environmentId
-            : null),
-      );
-    },
-  });
-
-  if (workflowsReachable) {
-    actionItems.push({
-      kind: "action",
-      value: "action:workflows",
-      searchTerms: ["workflows", "workflow", "runs", "automation", "definitions", "schedule"],
-      title: gt("Open workflows"),
-      icon: <WorkflowIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        await navigate({ to: "/workflows" });
-      },
-    });
-  }
-
-  actionItems.push({
-    kind: "action",
-    value: "action:usage",
-    searchTerms: ["usage", "use", "tokens", "cost", "spend", "limits", "stats", "analytics"],
-    title: gt("Open usage"),
-    icon: <ChartNoAxesColumnIcon className={ITEM_ICON_CLASS} />,
-    shortcutCommand: "usage.open",
-    run: async () => {
-      await navigate({ to: "/usage" });
-    },
-  });
-
-  for (const direction of [1, -1] as const) {
-    const title =
-      direction === 1 ? gt("Focus Next Workspace Area") : gt("Focus Previous Workspace Area");
-    actionItems.push({
-      kind: "action",
-      value: `action:workspace-focus:${direction}`,
-      title,
-      searchTerms: [title, "accessibility", "navigation", "focus", "F6"],
-      icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: direction === 1 ? "workspace.focusNext" : "workspace.focusPrevious",
-      run: async () => {
-        queueWorkspaceFocusFromPalette(direction);
-      },
-    });
-  }
-
-  actionItems.push({
-    kind: "action",
-    value: "action:settings",
-    searchTerms: ["settings", "preferences", "configuration", "keybindings"],
-    title: gt("Open settings"),
-    icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      await navigate({ to: "/settings" });
-    },
-  });
+  projectAndSettingsItems.push(changeThemeItem);
+  projectAndSettingsItems.push(changeAppearanceItem);
 
   // Every group, so an archived project's thread still opens its own settings.
   const currentProjectGroup =
@@ -1971,7 +1959,7 @@ function OpenCommandPaletteDialog(props: {
         )
       : null) ?? null;
   if (currentProjectGroup && canPinProjectGroup(currentProjectGroup)) {
-    actionItems.push({
+    projectAndSettingsItems.push({
       kind: "action",
       value: "action:project-pin",
       searchTerms: ["pin", "unpin", "project", "favorite"],
@@ -1987,7 +1975,7 @@ function OpenCommandPaletteDialog(props: {
   }
   const contextualProjectGroup = currentProjectGroup ?? projectGroups[0] ?? null;
   if (contextualProjectGroup) {
-    actionItems.push({
+    projectAndSettingsItems.push({
       kind: "action",
       value: "action:project-settings",
       searchTerms: [
@@ -2015,7 +2003,90 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);
+  projectAndSettingsItems.push({
+    kind: "action",
+    value: "action:settings",
+    searchTerms: ["settings", "preferences", "configuration", "keybindings"],
+    title: gt("Open settings"),
+    icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      await navigate({ to: "/settings" });
+    },
+  });
+
+  if (scratchTargetEnvironmentId !== null) {
+    projectAndSettingsItems.push({
+      kind: "action",
+      value: "action:new-thread-without-project",
+      searchTerms: ["new thread", "no project", "without project", "none", "chat"],
+      title: gt("New thread without a project"),
+      icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "chat.newWithoutProject",
+      run: () => startScratchThread(scratchTargetEnvironmentId),
+    });
+  }
+
+  projectAndSettingsItems.push(themeEditorItem);
+
+  projectAndSettingsItems.push({
+    kind: "action",
+    value: "action:use-in-another-app",
+    searchTerms: [
+      "mcp",
+      "connector",
+      "another app",
+      "poke",
+      "claude",
+      "chatgpt",
+      "grok",
+      "muse",
+      "instinct",
+      "openclaw",
+      "hermes",
+    ],
+    title: gt("Use Ze Code in another app (MCP)"),
+    icon: <PlugIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      openUseInAnotherApp(
+        currentProjectEnvironmentId ??
+          (paletteRouteTarget?.kind === "server"
+            ? paletteRouteTarget.threadRef.environmentId
+            : null),
+      );
+    },
+  });
+
+  for (const direction of [1, -1] as const) {
+    const title =
+      direction === 1 ? gt("Focus Next Workspace Area") : gt("Focus Previous Workspace Area");
+    searchOnlyActionItems.push({
+      kind: "action",
+      value: `action:workspace-focus:${direction}`,
+      title,
+      searchTerms: [title, "accessibility", "navigation", "focus", "F6"],
+      icon: <MonitorIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: direction === 1 ? "workspace.focusNext" : "workspace.focusPrevious",
+      run: async () => {
+        queueWorkspaceFocusFromPalette(direction);
+      },
+    });
+  }
+
+  const allActionItems = [
+    ...currentThreadItems,
+    ...createAndCodeItems,
+    ...projectAndSettingsItems,
+    ...searchOnlyActionItems,
+  ];
+  const rootGroups = buildRootGroups(
+    {
+      currentThreadItems,
+      createAndCodeItems,
+      projectAndSettingsItems,
+      recentThreadItems,
+    },
+    messages,
+  );
   const sourceSelectionViewValue =
     addProjectEnvironmentId === null ? null : `sources:${addProjectEnvironmentId}`;
   const activeGroups =
@@ -2056,10 +2127,11 @@ function OpenCommandPaletteDialog(props: {
         ? {
             allOptions: {
               rootGroups,
-              nestedItems: buildNestedSearchItems(actionItems, deferredQuery),
+              nestedItems: buildNestedSearchItems(allActionItems, deferredQuery),
             },
           }
         : {}),
+      searchOnlyActionItems,
       projectSearchItems: projectSearchItems,
       settingsSearchItems,
       threadSearchItems:
