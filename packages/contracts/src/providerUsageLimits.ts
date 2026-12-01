@@ -40,6 +40,8 @@ export const ServerProviderResetCredits = Schema.Struct({
   nextCreditId: Schema.optional(TrimmedNonEmptyString),
   /** Present when resets differ in what they refill; redeem one by its `creditId`. */
   options: Schema.optional(ForwardCompatibleArray(ServerProviderResetCreditOption)),
+  /** Each banked credit that expires, soonest first; credits without an expiry are only counted. */
+  expiries: Schema.optional(ForwardCompatibleArray(Schema.Struct({ expiresAt: IsoDateTime }))),
 });
 export type ServerProviderResetCredits = typeof ServerProviderResetCredits.Type;
 

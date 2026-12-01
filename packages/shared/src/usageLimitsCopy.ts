@@ -39,6 +39,28 @@ const CURSOR_USAGE_WINDOW_COPY: Readonly<
   },
 };
 
+// Servers label windows in English, e.g. "Gemini · 5-hour"; clients translate the common parts.
+const USAGE_WINDOW_LABEL_PARTS = new Map<string, string>([
+  ["Session", msg("Session", { $context: "usage limit window" })],
+  ["5-hour", msg("5-hour", { $context: "usage limit window" })],
+  ["Weekly", msg("Weekly", { $context: "usage limit window" })],
+  ["Monthly", msg("Monthly", { $context: "usage limit window" })],
+  ["Monthly credit limit", msg("Monthly credit limit")],
+  ["Quota", msg("Quota", { $context: "usage limit window" })],
+  ["Subscription", msg("Subscription", { $context: "usage limit window" })],
+]);
+
+/** @public */
+export function usageWindowLabel(label: string, resolve: MFunctionType = mFallback): string {
+  return label
+    .split(" · ")
+    .map((part) => {
+      const copy = USAGE_WINDOW_LABEL_PARTS.get(part);
+      return copy ? resolve(copy) : part;
+    })
+    .join(" · ");
+}
+
 /** @public */
 export function cursorUsageWindowDetails(
   id: string,

@@ -7,6 +7,9 @@ import {
   type UsageLimitSourceAccount,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { mFallback } from "gt-i18n";
+import type { MFunctionType } from "gt-i18n/types";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -25,8 +28,9 @@ import {
   paceRemainingPercent,
   usesChatGptSharing,
   resolveNewThreadModelSelection,
+  resetCreditExpiries,
 } from "./usageLimits.ts";
-import { collectLimitNotices } from "./usageLimitsCopy.ts";
+import { collectLimitNotices, usageWindowLabel } from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
@@ -2035,5 +2039,81 @@ describe("ChatGPT sharing presentation", () => {
         auth: { status: "unauthenticated", subscriptionSharing: true },
       }),
     ).toBe(false);
+  });
+});
+
+describe("resetCreditExpiries", () => {
+  const now = Date.parse("2026-12-01T00:00:00.000Z");
+  const hours = (count: number) => DateTime.formatIso(DateTime.makeUnsafe(now + count * 3_600_000));
+
+  it("lists live credits soonest first and flags the ones about to lapse", () => {
+    expect(
+      resetCreditExpiries(
+        {
+          availableCount: 4,
+          expiries: [
+            { expiresAt: hours(24 * 20) },
+            { expiresAt: hours(24 * 5) },
+            { expiresAt: hours(-1) },
+            { expiresAt: hours(12) },
+          ],
+        },
+        now,
+      ).map(({ expiresAt, tone }) => ({ expiresAt, tone })),
+    ).toEqual([
+      { expiresAt: hours(12), tone: "urgent" },
+      { expiresAt: hours(24 * 5), tone: "soon" },
+      { expiresAt: hours(24 * 20), tone: "normal" },
+    ]);
+  });
+
+  it("falls back to per-kind and next expiries from servers without the list", () => {
+    expect(
+      resetCreditExpiries(
+        {
+          availableCount: 2,
+          nextExpiresAt: hours(100),
+          options: [
+            {
+              creditId: "weekly",
+              label: "Weekly reset",
+              description: "Refills your weekly limit.",
+              availableCount: 1,
+              expiresAt: hours(300),
+            },
+            {
+              creditId: "session",
+              label: "5-hour reset",
+              description: "Refills your 5-hour limit.",
+              availableCount: 0,
+              expiresAt: hours(10),
+            },
+          ],
+        },
+        now,
+      ).map(({ label, expiresAt }) => ({ label, expiresAt })),
+    ).toEqual([{ label: "Weekly reset", expiresAt: hours(300) }]);
+    expect(
+      resetCreditExpiries({ availableCount: 1, nextExpiresAt: hours(100) }, now).map(
+        (expiry) => expiry.expiresAt,
+      ),
+    ).toEqual([hours(100)]);
+    expect(resetCreditExpiries({ availableCount: 0, nextExpiresAt: hours(100) }, now)).toEqual([]);
+  });
+});
+
+describe("usageWindowLabel", () => {
+  it("translates known window words and keeps model families as sent", () => {
+    const resolved: string[] = [];
+    const resolve: MFunctionType = (message, options) => {
+      const text = mFallback(message, options);
+      if (typeof text === "string") resolved.push(text);
+      return text;
+    };
+    expect(usageWindowLabel("Gemini · 5-hour", resolve)).toBe("Gemini · 5-hour");
+    expect(usageWindowLabel("Claude & GPT (shared) · constructor", resolve)).toBe(
+      "Claude & GPT (shared) · constructor",
+    );
+    expect(resolved).toEqual(["5-hour"]);
   });
 });

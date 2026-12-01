@@ -104,12 +104,17 @@ function codexResetCreditsToContract(
   const expiries = (summary.credits ?? [])
     .filter((credit) => credit.status === "available")
     .map((credit) => credit.expiresAt)
-    .filter((value): value is number => typeof value === "number");
-  const nextExpiresAt =
-    expiries.length > 0 ? isoFromEpochSeconds(Math.min(...expiries)) : undefined;
+    .filter((value): value is number => typeof value === "number")
+    .toSorted((a, b) => a - b)
+    .flatMap((value) => {
+      const expiresAt = isoFromEpochSeconds(value);
+      return expiresAt ? [{ expiresAt }] : [];
+    });
+  const nextExpiresAt = expiries[0]?.expiresAt;
   return {
     availableCount: Math.max(0, summary.availableCount),
     ...(nextExpiresAt ? { nextExpiresAt } : {}),
+    ...(expiries.length > 0 ? { expiries } : {}),
   };
 }
 

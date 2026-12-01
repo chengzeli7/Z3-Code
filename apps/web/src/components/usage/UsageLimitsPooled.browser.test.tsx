@@ -104,9 +104,9 @@ describe("UsageLimitsPooled next refill", () => {
   });
 });
 
-it("shows pooled reset credits beside the provider heading only while credits remain", async () => {
-  function presentation(workCredits: number, personalCredits?: number) {
-    const account = (name: string, credits?: number): ServerProvider => ({
+it("lists each pooled reset credit with its own expiry only while credits remain", async () => {
+  function presentation(work: readonly string[], personal?: readonly string[]) {
+    const account = (name: string, expiries?: readonly string[]): ServerProvider => ({
       ...managedChatGpt(name, name),
       usageLimits: {
         checkedAt,
@@ -119,7 +119,14 @@ it("shows pooled reset credits beside the provider heading only while credits re
             resetsAt: "2026-10-29T16:00:00.000Z",
           },
         ],
-        ...(credits === undefined ? {} : { resetCredits: { availableCount: credits } }),
+        ...(expiries === undefined
+          ? {}
+          : {
+              resetCredits: {
+                availableCount: expiries.length,
+                expiries: expiries.map((expiresAt) => ({ expiresAt })),
+              },
+            }),
       },
     });
     return new Map([
@@ -128,26 +135,35 @@ it("shows pooled reset credits beside the provider heading only while credits re
         {
           entry: { target: { label: "Desk" } },
           serverConfig: {
-            providers: [account("Work", workCredits), account("Personal", personalCredits)],
+            providers: [account("Work", work), account("Personal", personal)],
           },
         },
       ],
     ]);
   }
   const now = Date.parse(checkedAt);
+  const soon = "2026-10-28T16:00:00.000Z";
+  const later = "2026-11-20T16:00:00.000Z";
   await using screen = await render(
-    <UsageLimitsPooled presentations={presentation(1)} now={now} />,
+    <UsageLimitsPooled presentations={presentation([later])} now={now} />,
   );
 
-  const heading = screen.getByRole("heading", { name: "Codex" });
-  const count = screen.getByText("1 reset left", { exact: true });
-  await expect.element(count).toBeVisible();
-  expect(count.element().parentElement).toBe(heading.element().parentElement);
+  await expect.element(screen.getByText("1 reset credit", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("26d 0h left", { exact: true })).toBeVisible();
 
-  await screen.rerender(<UsageLimitsPooled presentations={presentation(1, 2)} now={now} />);
-  await expect.element(screen.getByText("3 resets left", { exact: true })).toBeVisible();
+  await screen.rerender(
+    <UsageLimitsPooled presentations={presentation([later], [soon, later])} now={now} />,
+  );
+  await expect.element(screen.getByText("3 reset credits", { exact: true })).toBeVisible();
+  const left = screen.getByText(/^\d+d \d+h left$/);
+  expect(left.elements().map((element) => element.textContent)).toEqual([
+    "3d 0h left",
+    "26d 0h left",
+    "26d 0h left",
+  ]);
+  expect(left.elements()[0]?.className).toContain("text-warning");
 
-  await screen.rerender(<UsageLimitsPooled presentations={presentation(0)} now={now} />);
-  await expect.element(screen.getByText(/\d+ resets? left/)).not.toBeInTheDocument();
+  await screen.rerender(<UsageLimitsPooled presentations={presentation([])} now={now} />);
+  await expect.element(screen.getByText(/\d+ reset credits?$/)).not.toBeInTheDocument();
   await expect.element(screen.getByText("Weekly", { exact: true })).toBeVisible();
 });

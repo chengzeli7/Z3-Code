@@ -11,6 +11,7 @@ import {
   paceRemainingPercent,
   remainingPercent,
   type ResetCreditChoice,
+  resetCreditExpiries,
 } from "@t3tools/shared/usageLimits";
 import { T, Var, useGT, useMessages } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
@@ -46,6 +47,7 @@ import {
   formatDuration,
   formatResetsIn,
   resetCreditChoices,
+  usageWindowLabel,
 } from "@t3tools/shared/usageLimitsCopy";
 
 function accountInitials(email: string): string {
@@ -582,7 +584,9 @@ function PoolWindowCard({
     <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
       <div className="flex flex-col gap-1">
         {label !== null ? (
-          <span className="text-sm font-medium text-foreground">{label ?? pool.label}</span>
+          <span className="text-sm font-medium text-foreground">
+            {label ?? usageWindowLabel(pool.label, m)}
+          </span>
         ) : null}
         <span className="flex items-baseline gap-2">
           <span className="text-3xl font-semibold text-foreground tabular-nums">
@@ -619,33 +623,18 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
   const windows = displayLimitWindows(pool);
   const m = useMessages();
-  const gt = useGT();
-  const credits = pool.accounts.reduce(
-    (total, account) => total + (account.limits.resetCredits?.availableCount ?? 0),
-    0,
-  );
   return (
     <section className="flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <ProviderInstanceIcon
-            driverKind={pool.driver}
-            displayName={label}
-            indicatorBackground="var(--background)"
-            className="size-5"
-            iconClassName="size-4 text-foreground/80"
-          />
-          {label}
-        </h2>
-        {credits > 0 ? (
-          <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-foreground tabular-nums">
-            <TicketIcon className="size-3.5 text-muted-foreground" aria-hidden />
-            {gt("{count, plural, one {{count} reset left} other {{count} resets left}}", {
-              count: credits,
-            })}
-          </span>
-        ) : null}
-      </div>
+      <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <ProviderInstanceIcon
+          driverKind={pool.driver}
+          displayName={label}
+          indicatorBackground="var(--background)"
+          className="size-5"
+          iconClassName="size-4 text-foreground/80"
+        />
+        {label}
+      </h2>
       {windows.map((window) => {
         const details =
           pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined;
@@ -660,7 +649,143 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
           />
         );
       })}
+      <ResetCreditStrip pool={pool} now={now} />
     </section>
+  );
+}
+
+/** Every banked credit with its own expiry, so a soon-to-expire one is spent before it lapses. */
+function ResetCreditStrip({ pool, now }: { readonly pool: LimitPool; readonly now: number }) {
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const gt = useGT();
+  const m = useMessages();
+  const holders = pool.accounts.filter(
+    (account) => (account.limits.resetCredits?.availableCount ?? 0) > 0,
+  );
+  if (holders.length === 0) return null;
+  const count = holders.reduce(
+    (total, account) => total + (account.limits.resetCredits?.availableCount ?? 0),
+    0,
+  );
+  const expiries = holders
+    .flatMap((account) =>
+      resetCreditExpiries(account.limits.resetCredits, now).map((expiry) => ({
+        ...expiry,
+        account,
+      })),
+    )
+    .toSorted((a, b) => a.at - b.at);
+  const [holder] = holders;
+  const redeemable = holders.length === 1 && holder?.redeem ? holder : null;
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-4 py-2.5">
+      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground tabular-nums">
+        <TicketIcon className="size-3.5" aria-hidden />
+        {gt("{count, plural, one {{count} reset credit} other {{count} reset credits}}", {
+          count,
+        })}
+      </span>
+      {expiries.map((expiry) => (
+        <span
+          key={`${expiry.account.key}:${expiry.key}`}
+          className={cn(
+            "inline-flex min-w-0 items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 text-xs text-foreground tabular-nums",
+            expiry.tone === "normal" ? "border-border/75" : "border-warning/50",
+          )}
+        >
+          {holders.length > 1 ? <AccountName account={expiry.account} /> : null}
+          {expiry.label ? <span className="truncate">{expiry.label}</span> : null}
+          <span className="whitespace-nowrap">
+            {gt("Expires {when}", {
+              when: formatUpcomingTimestamp(expiry.expiresAt, timestampFormat, now, undefined, m),
+              $context: "when a reset credit expires",
+            })}
+          </span>
+          <span
+            className={cn(
+              "text-2xs whitespace-nowrap",
+              expiry.tone === "normal" ? "text-muted-foreground" : "font-medium text-warning",
+            )}
+          >
+            {gt("{duration} left", {
+              duration: formatDuration(expiry.at - now, m),
+              $context: "time before a reset credit expires",
+            })}
+          </span>
+        </span>
+      ))}
+      {redeemable?.redeem ? (
+        <ResetNowButton
+          account={redeemable}
+          redeemAt={redeemable.redeem}
+          soonest={expiries[0]?.expiresAt}
+          now={now}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function ResetNowButton({
+  account,
+  redeemAt,
+  soonest,
+  now,
+}: {
+  readonly account: LimitAccount;
+  readonly redeemAt: NonNullable<LimitAccount["redeem"]>;
+  readonly soonest: string | undefined;
+  readonly now: number;
+}) {
+  const redeem = useResetCredit(redeemAt.environmentId);
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const gt = useGT();
+  const m = useMessages();
+  const credits = account.limits.resetCredits;
+  const choices = credits ? resetCreditChoices(credits, redeemAt.input, now, true, m) : [];
+  // Resets that refill different limits need their own choice, which the bar popover offers.
+  const [choice] = choices.length === 1 ? choices : [];
+  if (!choice && !redeem.busy && !redeem.status) return null;
+  return (
+    <>
+      {redeem.busy || redeem.status ? (
+        <span role="status" className="ms-auto text-xs text-muted-foreground">
+          {redeem.busy ? gt("Using reset credit…") : redeem.status}
+        </span>
+      ) : null}
+      {choice && choice.availableCount > 0 ? (
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={redeem.busy || !redeem.canManageProviders}
+          className={redeem.busy || redeem.status ? undefined : "ms-auto"}
+          onClick={() =>
+            redeem.confirm(
+              soonest
+                ? {
+                    ...choice,
+                    confirmDescription: gt(
+                      "This redeems the credit that expires first ({when}) and clears the current rate-limit windows. It cannot be undone.",
+                      {
+                        when: formatUpcomingTimestamp(soonest, timestampFormat, now, undefined, m),
+                      },
+                    ),
+                  }
+                : choice,
+            )
+          }
+        >
+          {gt("Reset now", { $context: "button that spends a reset credit to refill usage" })}
+        </Button>
+      ) : null}
+      <ResetCreditDialog
+        open={redeem.confirming}
+        onOpenChange={redeem.setConfirming}
+        choice={redeem.choice}
+        onConfirm={() => void redeem.redeem()}
+        disabled={!redeem.canManageProviders}
+      />
+    </>
   );
 }
 
@@ -722,7 +847,7 @@ export function UsageLimitsPooled({
                     key={window.id}
                     className="flex justify-between gap-3 text-sm text-muted-foreground"
                   >
-                    <span>{window.label}</span>
+                    <span>{usageWindowLabel(window.label, m)}</span>
                     <span>
                       {gt("{remaining}% left", { remaining: remainingPercent(window) })}
                       {reset ? ` · ${reset}` : ""}
