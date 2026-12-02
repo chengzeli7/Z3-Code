@@ -8366,6 +8366,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             activityRunStatus: shell?.activityRunStatus ?? null,
             activeRunId: shell?.activeRunId ?? null,
             latestUserMessageAt: shell?.latestUserMessageAt != null,
+            latestConversationMessageAt: shell?.latestConversationMessageAt ?? null,
           }));
         });
         const visible = {
@@ -8373,12 +8374,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           activityRunStatus: "running" as const,
           activeRunId: runId,
           latestUserMessageAt: true,
+          latestConversationMessageAt: now,
         };
         const hidden = {
           latestRunId: null,
           activityRunStatus: null,
           activeRunId: null,
           latestUserMessageAt: false,
+          latestConversationMessageAt: null,
         };
         assert.deepStrictEqual(yield* presented, [
           silent ? hidden : visible,
@@ -8455,8 +8458,37 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepStrictEqual(
           yield* presented,
           [visible, visible].map((shell) =>
-            silent ? { ...shell, latestUserMessageAt: false } : shell,
+            silent
+              ? { ...shell, latestUserMessageAt: false, latestConversationMessageAt: null }
+              : shell,
           ),
+        );
+
+        const replyAt = DateTime.add(now, { seconds: 1 });
+        const updatedAt = DateTime.add(replyAt, { seconds: 5 });
+        yield* projectionStore.apply({
+          id: EventId.make(`event:projection-shell-silent:${key}:assistant`),
+          type: "message.updated",
+          threadId,
+          occurredAt: updatedAt,
+          payload: {
+            id: MessageId.make(`message:projection-shell-silent:${key}:assistant`),
+            createdBy: "agent",
+            creationSource: "provider",
+            threadId,
+            runId: null,
+            nodeId: null,
+            role: "assistant",
+            text: "Model reply",
+            attachments: [],
+            streaming: false,
+            createdAt: replyAt,
+            updatedAt,
+          },
+        });
+        assert.deepStrictEqual(
+          (yield* presented).map((shell) => shell.latestConversationMessageAt),
+          [replyAt, replyAt],
         );
       }),
   );

@@ -1291,6 +1291,7 @@ type ShellThreadRow = {
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
+  readonly latest_conversation_message_at: string | null;
   readonly has_actionable_proposed_plan: number;
 };
 
@@ -1915,6 +1916,25 @@ export function threadShellFromProjection(
     );
   const latestUserAuthoredMessageAt =
     userMessages.find((message) => message.createdBy === "user")?.updatedAt ?? null;
+  const conversationalRunIds = new Set(
+    runs.filter((run) => run.status !== "rolled_back").map((run) => run.id),
+  );
+  let latestConversationMessageAt: DateTime.Utc | null = null;
+  for (const message of projection.messages) {
+    if (
+      message.threadId === projection.thread.id &&
+      (message.role === "assistant" ||
+        (message.role === "user" &&
+          message.createdBy === "user" &&
+          !message.workflowScript &&
+          idleCompactionOf(message) === undefined)) &&
+      (message.runId === null || conversationalRunIds.has(message.runId)) &&
+      (latestConversationMessageAt === null ||
+        DateTime.isGreaterThan(message.createdAt, latestConversationMessageAt))
+    ) {
+      latestConversationMessageAt = message.createdAt;
+    }
+  }
   if (pendingRuntimeRequest === null || pendingRuntimeRequest.kind === "user_input") {
     const waitingCard = secretRequestAsPendingInput(
       projection.turnItems
@@ -2011,6 +2031,7 @@ export function threadShellFromProjection(
     latestVisibleMessage: null,
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
     latestUserAuthoredMessageAt,
+    latestConversationMessageAt,
     hasActionableProposedPlan: projection.plans.some(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
     ),
@@ -2143,6 +2164,7 @@ type ShellThreadState = {
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
   readonly latestUserMessageAt: DateTime.Utc | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
+  readonly latestConversationMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
@@ -2324,6 +2346,7 @@ function shellFromState(input: {
     latestVisibleMessage: null,
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
+    latestConversationMessageAt: input.state.latestConversationMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
     providerInstanceHistory: input.state.providerInstanceHistory,
@@ -8624,6 +8647,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
               ) AS latest_user_authored_message_at,
+              (
+                SELECT message.created_at
+                FROM orchestration_v2_projection_messages message
+                  INDEXED BY orchestration_v2_projection_messages_thread_created_idx
+                WHERE message.thread_id = t.thread_id
+                  AND (message.role = 'assistant' OR (
+                    message.role = 'user'
+                    AND json_extract(message.payload_json, '$.createdBy') = 'user'
+                    AND json_extract(message.payload_json, '$.workflowScript') IS NOT 1
+                    AND NOT ${isIdleCompactionMessage("message")}
+                  ))
+                  AND (message.run_id IS NULL OR EXISTS (
+                    SELECT 1 FROM orchestration_v2_projection_runs message_run
+                    WHERE message_run.run_id = message.run_id
+                      AND message_run.status <> 'rolled_back'
+                      AND NOT ${isSilentShellRun("message_run")}
+                  ))
+                ORDER BY message.created_at DESC, message.message_id DESC
+                LIMIT 1
+              ) AS latest_conversation_message_at,
               EXISTS (
                 SELECT 1
                 FROM orchestration_v2_projection_plans plan
@@ -9330,6 +9373,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? null
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
+          latestConversationMessageAt:
+            row.latest_conversation_message_at === null
+              ? null
+              : DateTime.makeUnsafe(row.latest_conversation_message_at),
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           providerInstanceHistory: providerInstanceHistoryForShell({

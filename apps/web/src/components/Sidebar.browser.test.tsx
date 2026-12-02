@@ -13,6 +13,7 @@ import {
   EnvironmentId,
   type LocalApi,
   ProjectId,
+  RunId,
   ThreadId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -365,6 +366,123 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
     title: `Thread ${index}`,
   });
 }
+
+it.each([true, false])(
+  "orders live threads ahead of ended threads with the Working section %s",
+  async (workingShelfEnabled) => {
+    using stack = new DisposableStack();
+    freshDrafts(stack);
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sidebarWorkingShelfEnabled: workingShelfEnabled,
+    });
+    const expansionKey = "t3code:sidebar:working-expanded";
+    const previousExpansion = localStorage.getItem(expansionKey);
+    localStorage.removeItem(expansionKey);
+    stack.defer(() => {
+      if (previousExpansion === null) localStorage.removeItem(expansionKey);
+      else localStorage.setItem(expansionKey, previousExpansion);
+    });
+    const web = project("Sorted threads");
+    const at = (minute: number) => `2026-01-01T10:0${minute}:00.000Z`;
+    const shell = (id: string, overrides: Partial<EnvironmentThreadShell> = {}) =>
+      makeThreadFixture({
+        id: ThreadId.make(id),
+        title: id,
+        projectId: web.id,
+        environmentId: web.environmentId,
+        createdAt: at(0),
+        ...overrides,
+      });
+    const firstPin = shell("first-pin", { pinnedAt: at(1), pinOrderKey: "g" });
+    const secondPin = shell("second-pin", { pinnedAt: at(9), pinOrderKey: "t" });
+    const running = shell("running", { latestUserAuthoredMessageAt: at(4) });
+    const runtime = (status: "running" | "waiting" | "preparing" | "completed") => ({
+      status,
+      activeRunId: null,
+      providerInstanceId: running.providerInstanceId,
+      providerName: null,
+      lastError: null,
+      updatedAt: at(5),
+    });
+    const waiting = shell("waiting", {
+      latestUserAuthoredMessageAt: at(2),
+      runtime: runtime("waiting"),
+    });
+    const approval = shell("approval", {
+      latestUserAuthoredMessageAt: at(3),
+      hasPendingApprovals: true,
+    });
+    const newerReply = shell("newer-reply", {
+      latestUserAuthoredMessageAt: at(1),
+      latestConversationMessageAt: at(7),
+    });
+    const olderReply = shell("older-reply", {
+      latestUserAuthoredMessageAt: at(6),
+      latestConversationMessageAt: at(6),
+      updatedAt: at(9),
+    });
+    const others = [secondPin, olderReply, waiting, newerReply, firstPin, approval];
+    vi.mocked(useProjects).mockReturnValue([web]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      ...others,
+      { ...running, runtime: runtime("running") },
+    ]);
+    const view = () => (
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>
+    );
+    await using screen = await render(view());
+    const rowIds = () =>
+      [...screen.container.querySelectorAll("[data-thread-item]")].map((row) =>
+        row.getAttribute("data-thread-item"),
+      );
+    const expectOrder = async (ids: string[]) =>
+      vi.waitFor(() => expect(rowIds()).toEqual(ids.map((id) => `${web.environmentId}:${id}`)));
+    await expectOrder([
+      "first-pin",
+      "second-pin",
+      "running",
+      "approval",
+      "waiting",
+      "newer-reply",
+      "older-reply",
+    ]);
+
+    const launched = shell("launched", { createdAt: at(9), runtime: runtime("preparing") });
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      ...others,
+      launched,
+      {
+        ...running,
+        runtime: runtime("completed"),
+        latestRun: {
+          runId: RunId.make("sidebar-finished"),
+          status: "completed",
+          completedAt: at(9),
+          startedAt: at(4),
+          requestedAt: at(4),
+          assistantMessageId: null,
+        },
+        latestConversationMessageAt: at(8),
+      },
+    ]);
+    await screen.rerender(view());
+    await expectOrder([
+      "first-pin",
+      "second-pin",
+      "launched",
+      "approval",
+      "waiting",
+      "running",
+      "newer-reply",
+      "older-reply",
+    ]);
+  },
+);
 
 it("scopes projects, threads and unsent drafts to the selected device", async () => {
   using stack = new DisposableStack();
