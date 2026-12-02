@@ -95,17 +95,9 @@ export function ThreadDetailsUsage({
               {showProviderHeaders ? (
                 <>
                   {index > 0 ? (
-                    <div
-                      aria-hidden
-                      className="col-span-3 mx-2.5 mt-1.5 mb-2.5 h-px bg-border/50"
-                    />
+                    <div aria-hidden className="col-span-3 mx-2.5 my-1.5 h-px bg-border/50" />
                   ) : null}
-                  <div
-                    className={cn(
-                      "col-span-3 flex items-center gap-1.5 px-2.5 text-xs font-medium leading-none text-foreground/85",
-                      index === 0 && "pt-1.5",
-                    )}
-                  >
+                  <div className="col-span-3 flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium leading-none text-foreground/85">
                     {section.provider ? (
                       <ProviderInstanceIcon
                         driverKind={section.provider.driver}
@@ -420,10 +412,10 @@ function UsageRow({
   const rowProps = {
     "aria-label": gt("{label}: {value}", { label: ariaLabel, value: ariaValue }),
     className: cn(
-      "col-span-3 grid h-6 grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
+      "col-span-3 grid grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
       opensUsage
-        ? "group cursor-pointer active:bg-black/[0.06] dark:active:bg-white/[0.12]"
-        : "cursor-default",
+        ? "group h-5.5 cursor-pointer active:bg-black/[0.06] dark:active:bg-white/[0.12]"
+        : "h-6 cursor-default",
     ),
   };
   return (

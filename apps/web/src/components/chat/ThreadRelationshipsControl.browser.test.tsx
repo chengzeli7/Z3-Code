@@ -467,6 +467,10 @@ it("keeps remote subagents in Partners as they finish", async () => {
   expect(partners.element().getAttribute("aria-expanded")).toBe("false");
   expect(partners.element().getAttribute("aria-description")).toBe("1 running");
   expect(row.query()).toBeNull();
+  const trailing = partners.element().lastElementChild;
+  expect(trailing?.firstElementChild?.className).toContain("bg-info");
+  expect(trailing?.children[1]?.textContent).toBe("2");
+  expect(trailing?.lastElementChild?.tagName.toLowerCase()).toBe("svg");
 
   const partnersButton = partners.element();
   if (!(partnersButton instanceof HTMLElement)) {
@@ -486,6 +490,8 @@ it("keeps remote subagents in Partners as they finish", async () => {
   await screen.rerender(panel());
   expect(partners.element().getAttribute("aria-expanded")).toBe("true");
   expect(partners.element().getAttribute("aria-description")).toBeNull();
+  expect(partners.element().lastElementChild?.children.length).toBe(1);
+  expect(partners.element().lastElementChild?.lastElementChild?.tagName.toLowerCase()).toBe("svg");
   expect(row.query()).not.toBeNull();
 });
 

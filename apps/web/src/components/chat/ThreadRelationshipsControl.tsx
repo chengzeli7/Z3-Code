@@ -217,27 +217,27 @@ function ThreadLineageGroup<Row extends LineageRow>(props: {
               </T>
             </SectionHeaderStatus>
           ) : null}
-          {expanded ? null : (
-            <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
-              {props.rows.length}
-            </span>
-          )}
-          <span aria-hidden className="flex shrink-0 items-center gap-1.5">
+          <span className="flex shrink-0 items-center gap-1.5">
+            {runningCount > 0 ? (
+              <span
+                aria-hidden
+                ref={observeVisibleAnimation}
+                className="size-1.5 shrink-0 rounded-full bg-info motion-safe:visible-animate-status-pulse"
+              />
+            ) : null}
+            {expanded ? null : (
+              <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                {props.rows.length}
+              </span>
+            )}
             <ChevronDownIcon
+              aria-hidden
               className={cn(
                 THREAD_DETAILS_PANEL_CHEVRON_CLASS,
                 "transition-transform",
                 !expanded && "-rotate-90",
               )}
             />
-            <span className="flex size-1.5 shrink-0">
-              {runningCount > 0 ? (
-                <span
-                  ref={observeVisibleAnimation}
-                  className="size-full rounded-full bg-info motion-safe:visible-animate-status-pulse"
-                />
-              ) : null}
-            </span>
           </span>
         </ThreadDetailsControl>
       ) : null}
