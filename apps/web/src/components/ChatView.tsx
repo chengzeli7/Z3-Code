@@ -428,6 +428,7 @@ import { ThreadNow } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
 import { useTimelineFollow } from "./chat/useTimelineFollow";
+import { onOpenThreadTimelineAtEnd } from "./chat/timelineScrollAnchoring";
 import {
   type EnvironmentUnavailableState,
   useSystemComposerBanners,
@@ -2309,6 +2310,12 @@ export default function ChatView(props: ChatViewProps) {
     timelineAnchorMessageId,
     setTimelineAnchor,
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the visible timeline to explicit sidebar opens, including another click on the current thread
+  useLayoutEffect(() => {
+    if (embedded || activeThreadKey !== routeThreadKey) return;
+    return onOpenThreadTimelineAtEnd(routeThreadKey, scrollToEnd);
+  }, [activeThreadKey, embedded, routeThreadKey, scrollToEnd]);
 
   useFocusComposerOnThreadOpen(
     activeThreadRef,

@@ -4417,7 +4417,7 @@
   "d1f659af28eca0ed": "Delegated from {label}. Connect to it to open the parent thread.",
   "3b1f3d0fcd1c9fd7": "Delegated from a linked environment. Connect to it to open the parent thread.",
   "96fc2108d6a798dc": "Open parent agent on {label}",
-  "bc5f7c6821578b8f": "Previous agents",
+  "84a071e0da48f1b2": "Partners",
   "8bcded34eb7e7f09": "Could not merge back",
   "ed2fc31d28c441da": "Could not disconnect agent session",
   "ba2cf3dd6de0d1a6": "Could not stop subagent",

@@ -66,7 +66,7 @@ vi.mock(import("../../state/use-atom-command"), () => ({
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 
-import { fakeTimers, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { isMacPlatform } from "../../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
@@ -215,7 +215,7 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
       showSideChats
     />,
   );
-  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  await screen.getByRole("button", { name: /Partners/ }).click();
   const child = screen.getByRole("button", { name: /Idle child/ });
   await expect.element(child).toBeEnabled();
   const panelRef = scopeThreadRef(environmentId, projection.thread.id);
@@ -273,7 +273,7 @@ it("keeps focus on the list when Show more pages reveal the last rows", async ()
       showSideChats
     />,
   );
-  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  await screen.getByRole("button", { name: /Partners/ }).click();
   await screen.getByRole("button", { name: "Show 1 more" }).click();
   await expect.element(screen.getByRole("list", { name: "Related threads" })).toHaveFocus();
 });
@@ -386,7 +386,7 @@ it("shows a remote subagent's full title in its tooltip even when its environmen
   await expect
     .element(screen.getByRole("button", { name: new RegExp(longTitle) }))
     .not.toBeInTheDocument();
-  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  await screen.getByRole("button", { name: /Partners/ }).click();
   const row = screen.getByRole("button", { name: new RegExp(longTitle) });
   // A long environment label must not squeeze the title out of the row.
   expect(
@@ -405,13 +405,21 @@ it("shows a remote subagent's full title in its tooltip even when its environmen
   expect(screen.router?.state.location.pathname).toBe("/environment/fork");
 });
 
-it("shows how long a running remote subagent has been running, as a local one does", async () => {
+it("keeps remote subagents in Partners as they finish", async () => {
   setup();
   const remoteTitle = "Remote subagent running on a linked machine";
+  state.relatedShells = [
+    {
+      id: ThreadId.make("finished-local-agent"),
+      title: "Finished local agent",
+      lineage: { parentThreadId: threadId, relationshipToParent: "subagent" },
+      activityRunStatus: "completed",
+    },
+  ];
   using _timers = fakeTimers();
   vi.setSystemTime(new Date("2026-11-23T12:12:00.000Z"));
   const startedAt = DateTime.makeUnsafe("2026-11-23T12:00:00.000Z");
-  state.projection = {
+  const runningProjection = {
     ...(state.projection as Record<string, unknown>),
     subagents: [
       {
@@ -442,19 +450,39 @@ it("shows how long a running remote subagent has been running, as a local one do
       },
     ],
   };
-  await using screen = await render(
+  const panel = () => (
     <ThreadRelationshipsPanel
       environmentId={environmentId}
       threadId={threadId}
       showLineage
       showSideChats={false}
-    />,
-    { router: "/environment/fork" },
+    />
   );
+  state.projection = runningProjection;
+  await using screen = await render(panel(), { router: "/environment/fork" });
 
   // Assert synchronously: expect.element polls on timers this test fakes.
+  const partners = screen.getByRole("button", { name: /Partners/ });
   const row = screen.getByRole("button", { name: new RegExp(remoteTitle) });
+  expect(partners.element().getAttribute("aria-expanded")).toBe("false");
+  expect(partners.element().getAttribute("aria-description")).toBe("1 running");
+  expect(row.query()).toBeNull();
+
+  await act(() => partners.element().click());
   expect(row.element().textContent).toContain("12m");
+  const list = row.element().closest("ul");
+  expect(list?.firstElementChild?.textContent).toContain(remoteTitle);
+  expect(list?.lastElementChild?.textContent).toContain("Finished local agent");
+
+  const [agent] = runningProjection.subagents;
+  state.projection = {
+    ...runningProjection,
+    subagents: [{ ...agent, status: "completed", completedAt: startedAt }],
+  };
+  await screen.rerender(panel());
+  expect(partners.element().getAttribute("aria-expanded")).toBe("true");
+  expect(partners.element().getAttribute("aria-description")).toBeNull();
+  expect(row.query()).not.toBeNull();
 });
 
 it("explains why Merge back is unavailable before the fork completes a run", async () => {
@@ -579,6 +607,12 @@ it.each([1, 18])("continues scrolling the panel past a list of %i subagents", as
       </ScrollArea>
     </div>,
   );
+  const partners = screen.getByRole("button", { name: /Partners/ });
+  await expect.element(partners).toHaveAccessibleDescription(`${count} running`);
+  await expect
+    .element(screen.getByRole("list", { name: "Related threads" }))
+    .not.toBeInTheDocument();
+  await partners.click();
   if (count > 6) {
     await screen.getByRole("button", { name: "Show 12 more" }).click();
     await expect.element(screen.getByText("Subagent 17", { exact: true })).toBeInTheDocument();

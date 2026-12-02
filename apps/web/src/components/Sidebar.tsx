@@ -46,6 +46,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-search";
 import { foldSearchQuery, rankMessageMatches } from "@t3tools/shared/paletteSearch";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
+import { openThreadTimelineAtEnd } from "./chat/timelineScrollAnchoring";
 import {
   threadRuntimeCanArchive,
   type EnvironmentThreadShell,
@@ -1582,6 +1583,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
 
+  const openListedThread = (threadRef: ScopedThreadRef) => {
+    openThreadTimelineAtEnd(scopedThreadKey(threadRef));
+    return navigateToThread(threadRef);
+  };
+
   const handleThreadFileDrop = async (threadRef: ScopedThreadRef, files: File[]) => {
     const dropId = queuePendingFileDrop({ threadRef, files });
     const landedBefore =
@@ -1624,8 +1630,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     );
     const query = threadSearch.query;
     clearThreadSearch();
-    navigateToThread(ref);
-    if (match) openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
+    if (match) {
+      navigateToThread(ref);
+      openThreadFindOnQuery(scopedThreadKey(ref), findForMessageMatch(match, query));
+    } else {
+      openListedThread(ref);
+    }
   };
   const handleThreadSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
@@ -1709,7 +1719,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     if (isTrailingDoubleClick(event.detail) && routeThreadKey === threadKey) {
       return;
     }
-    navigateToThread(threadRef);
+    openListedThread(threadRef);
   };
 
   // Snapshot navigation before partition mutation; background parks use a null plan.
@@ -3076,7 +3086,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         event.stopPropagation();
         if (targetDraftId !== undefined) navigateToDraft(targetDraftId);
         else if (targetThread)
-          navigateToThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
+          openListedThread(scopeThreadRef(targetThread.environmentId, targetThread.id));
         return true;
       };
       const traversalDirection = threadTraversalDirectionFromCommand(command);
@@ -3100,7 +3110,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draftIdByRowKey,
     keybindings,
     navigateToDraft,
-    navigateToThread,
+    openListedThread,
     orderedRowKeys,
     routeRowKey,
     routeThreadRef,
@@ -3694,7 +3704,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             }
                             timestampFormat={timestampFormat}
                             onThreadClick={handleThreadClick}
-                            onThreadActivate={navigateToThread}
+                            onThreadActivate={openListedThread}
                             onStartRename={startThreadRename}
                             onRenameTitleChange={setRenamingTitle}
                             onCommitRename={commitThreadRename}
