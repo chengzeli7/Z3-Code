@@ -468,7 +468,11 @@ it("keeps remote subagents in Partners as they finish", async () => {
   expect(partners.element().getAttribute("aria-description")).toBe("1 running");
   expect(row.query()).toBeNull();
 
-  await act(() => partners.element().click());
+  const partnersButton = partners.element();
+  if (!(partnersButton instanceof HTMLElement)) {
+    throw new Error("Expected Partners toggle to be an HTMLElement");
+  }
+  await act(() => partnersButton.click());
   expect(row.element().textContent).toContain("12m");
   const list = row.element().closest("ul");
   expect(list?.firstElementChild?.textContent).toContain(remoteTitle);
