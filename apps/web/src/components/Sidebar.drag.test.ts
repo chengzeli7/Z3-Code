@@ -510,25 +510,32 @@ describe("sidebar drag projection", () => {
     expect(result.get(sidebarMarkerId("settled-placeholder"))).toEqual({ ...stationary, y: -83 });
   });
 
-  it("previews a time-ordered inbox drop at its time slot, above the Working shelf", () => {
-    const items = [
-      pinnedHeader,
-      thread("p", "pinned"),
-      divider,
-      thread("a1", "active"),
-      thread("a2", "active"),
-      marker("working-header"),
-      thread("w", "working"),
-      settledHeader,
-      marker("settled-placeholder"),
-    ];
-    const input = { items, settledOrder: [], settledExpanded: false };
-    expect(preview(input, "p", "a1").get("a2")?.y).toBe(0);
-    const byTime = preview({ ...input, activeOrder: ["a1", "a2", "p"] }, "p", "a1");
-    expect(byTime.get("a2")?.y).toBe(-83);
-    expect(byTime.get(sidebarMarkerId("working-header"))).toEqual(stationary);
-    expect(byTime.get("w")).toEqual(stationary);
-  });
+  it.each([true, false])(
+    "previews a time-ordered inbox drop with a leading Working shelf: %s",
+    (leading) => {
+      const working = [marker("working-header"), thread("w", "working")];
+      const items = [
+        pinnedHeader,
+        thread("p", "pinned"),
+        ...(leading ? working : []),
+        divider,
+        thread("a1", "active"),
+        thread("a2", "active"),
+        ...(leading ? [] : working),
+        settledHeader,
+        marker("settled-placeholder"),
+      ];
+      const input = { items, settledOrder: [], settledExpanded: false };
+      expect(preview(input, "p", "a1").get("a2")?.y).toBe(0);
+      const byTime = preview({ ...input, activeOrder: ["a1", "a2", "p"] }, "p", "a1");
+      expect(byTime.get("a2")?.y).toBe(-83);
+      expect(byTime.get(sidebarMarkerId("working-header"))).toEqual({
+        ...stationary,
+        y: leading ? -83 : 0,
+      });
+      expect(byTime.get("w")).toEqual({ ...stationary, y: leading ? -83 : 0 });
+    },
+  );
 
   it("updates the projection when the target or measured geometry changes", () => {
     const strategy = createSidebarSortingStrategy({

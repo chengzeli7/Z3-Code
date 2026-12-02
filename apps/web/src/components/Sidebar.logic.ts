@@ -271,14 +271,10 @@ export function resolveSidebarDropTarget(
   for (const item of moved) {
     if (item.kind === "marker") {
       if (item.marker === "pinned-divider") currentSection = "active";
-      else if (
-        item.marker === "working-header" ||
-        item.marker === "snoozed-header" ||
-        item.marker === "settled-header"
-      )
-        break;
+      else if (item.marker === "working-header") currentSection = "working";
+      else if (item.marker === "snoozed-header" || item.marker === "settled-header") break;
     } else if (currentSection === "pinned") pinnedOrder.push(item.key);
-    else activeOrder.push(item.key);
+    else if (currentSection === "active") activeOrder.push(item.key);
   }
   return { section, pinnedOrder, activeOrder };
 }
@@ -955,6 +951,52 @@ export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): Si
   return "ready";
 }
 
+export function isSidebarThreadInProgress(
+  thread: SidebarThreadStatusInput &
+    Pick<SidebarThreadSummary, "hasActionableProposedPlan" | "interactionMode">,
+): boolean {
+  const status = resolveSidebarThreadStatus(thread);
+  return (
+    (status !== "ready" && status !== "failed" && status !== "limited") ||
+    (thread.interactionMode === "plan" && thread.hasActionableProposedPlan)
+  );
+}
+
+type SidebarMessageTime = Pick<
+  SidebarThreadSummary,
+  | "createdAt"
+  | "latestConversationMessageAt"
+  | "latestUserAuthoredMessageAt"
+  | "latestUserMessageAt"
+>;
+
+export function resolveSidebarMessageTime(thread: SidebarMessageTime): string {
+  return (
+    (thread.latestConversationMessageAt === undefined
+      ? thread.latestUserAuthoredMessageAt === undefined
+        ? thread.latestUserMessageAt
+        : thread.latestUserAuthoredMessageAt
+      : thread.latestConversationMessageAt) ?? thread.createdAt
+  );
+}
+
+export function sortSidebarEndedThreads<
+  T extends SidebarMessageTime & Pick<SidebarThreadSummary, "id" | "environmentId">,
+>(threads: readonly T[]): T[] {
+  return threads
+    .map((thread) => ({
+      thread,
+      at: toSortableTimestamp(resolveSidebarMessageTime(thread)) ?? 0,
+    }))
+    .sort(
+      (left, right) =>
+        right.at - left.at ||
+        left.thread.id.localeCompare(right.thread.id) ||
+        left.thread.environmentId.localeCompare(right.thread.environmentId),
+    )
+    .map(({ thread }) => thread);
+}
+
 /** Sidebar row status: a failure the user has already opened settles to ready, like Done. */
 export function resolveSidebarRowStatus(
   thread: ThreadStatusInput & SidebarThreadStatusInput,
@@ -1085,7 +1127,6 @@ export function firstValidTimestampMs(
   return 0;
 }
 
-export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
 export {
   sortInboxThreadsByReturn,
   sortWorkingThreadsBySend,
