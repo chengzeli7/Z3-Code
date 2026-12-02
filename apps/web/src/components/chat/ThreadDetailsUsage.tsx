@@ -93,25 +93,33 @@ export function ThreadDetailsUsage({
           return (
             <Fragment key={section.providerInstanceId}>
               {showProviderHeaders ? (
-                <div
-                  className={cn(
-                    "col-span-3 flex items-center gap-1.5 px-2.5 pb-0.5 text-2xs font-medium text-muted-foreground",
-                    index > 0 ? "mt-2" : "pt-0.5",
-                  )}
-                >
-                  {section.provider ? (
-                    <ProviderInstanceIcon
-                      driverKind={section.provider.driver}
-                      displayName={section.label}
-                      accentColor={section.provider.accentColor}
-                      acpRegistryIconUrl={section.provider.iconUrl}
-                      size="compact"
-                      iconClassName="size-3"
-                      className="z-0"
+                <>
+                  {index > 0 ? (
+                    <div
+                      aria-hidden
+                      className="col-span-3 mx-2.5 mt-1.5 mb-2.5 h-px bg-border/50"
                     />
                   ) : null}
-                  <span className="truncate">{section.label}</span>
-                </div>
+                  <div
+                    className={cn(
+                      "col-span-3 flex items-center gap-1.5 px-2.5 text-xs font-medium leading-none text-foreground/85",
+                      index === 0 && "pt-1.5",
+                    )}
+                  >
+                    {section.provider ? (
+                      <ProviderInstanceIcon
+                        driverKind={section.provider.driver}
+                        displayName={section.label}
+                        accentColor={section.provider.accentColor}
+                        acpRegistryIconUrl={section.provider.iconUrl}
+                        size="compact"
+                        iconClassName="size-3.5"
+                        className="z-0"
+                      />
+                    ) : null}
+                    <span className="truncate">{section.label}</span>
+                  </div>
+                </>
               ) : null}
               {section.limits?.kind === "pool"
                 ? section.limits.windows.map((window) => (
