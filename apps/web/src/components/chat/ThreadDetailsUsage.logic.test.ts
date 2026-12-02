@@ -9,25 +9,29 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  collectConfigurableUsageProviders,
+  compactThreadDetailsWindowLabel,
   poolSources,
-  resolveThreadDetailsLimits,
-  resolveThreadHttpQuotas,
+  resolveThreadDetailsUsageSections,
 } from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
 const checkedAt = "2026-10-30T11:59:00.000Z";
+const antigravity = ProviderDriverKind.make("antigravity");
 const claude = ProviderDriverKind.make("claudeAgent");
 const codex = ProviderDriverKind.make("codex");
-const instanceId = ProviderInstanceId.make("claudeAgent");
+const antigravityId = ProviderInstanceId.make("antigravity");
+const claudeId = ProviderInstanceId.make("claudeAgent");
+const codexId = ProviderInstanceId.make("codex");
 
-function limitsAt(usedPercent: number): ServerProviderUsageLimits {
+function limitsAt(usedPercent: number, label = "Session"): ServerProviderUsageLimits {
   return {
     checkedAt,
     windows: [
       {
         id: "five_hour",
         kind: "session",
-        label: "Session",
+        label,
         usedPercent,
         windowDurationMins: 300,
         resetsAt: "2026-10-30T13:17:00.000Z",
@@ -42,26 +46,38 @@ const unsupported: ServerProviderUsageLimits = {
   unavailable: { reason: "unsupported" },
 };
 
-function claudeInstance(usageLimits: ServerProviderUsageLimits): ServerProvider {
+function providerInstance(
+  driver: ProviderDriverKind,
+  instanceId: ProviderInstanceId,
+  usageLimits: ServerProviderUsageLimits,
+  overrides: Partial<ServerProvider> = {},
+): ServerProvider {
   return {
     instanceId,
-    driver: claude,
+    driver,
     enabled: true,
     installed: true,
     version: null,
     status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt,
+    models: [],
+    slashCommands: [],
+    skills: [],
+    usageLimits,
+    ...overrides,
+  };
+}
+
+function claudeInstance(usageLimits: ServerProviderUsageLimits): ServerProvider {
+  return providerInstance(claude, claudeId, usageLimits, {
     auth: {
       status: "authenticated",
       type: "customEndpoint",
       label: "Custom API endpoint",
       endpoint: "http://127.0.0.1:8317",
     },
-    checkedAt,
-    models: [],
-    slashCommands: [],
-    skills: [],
-    usageLimits,
-  };
+  });
 }
 
 interface HubAccountInput {
@@ -91,18 +107,20 @@ function hub(
   };
 }
 
-function shown(
+function resolveSingle(
   own: ServerProviderUsageLimits,
   sources: readonly UsageLimitSourceSnapshot[],
   model: string | null,
 ) {
-  const resolved = resolveThreadDetailsLimits(
-    instanceId,
+  const [section] = resolveThreadDetailsUsageSections({
+    activeProviderInstanceId: claudeId,
+    pinnedProviderInstanceIds: [],
     model,
-    [claudeInstance(own)],
+    providers: [claudeInstance(own)],
     sources,
     now,
-  );
+  });
+  const resolved = section?.limits ?? null;
   if (resolved?.kind !== "pool") return resolved;
   return {
     kind: resolved.kind,
@@ -115,7 +133,7 @@ function shown(
   };
 }
 
-describe("resolveThreadDetailsLimits", () => {
+describe("resolveThreadDetailsUsageSections", () => {
   it("keeps an instance's failed reading instead of a hub it is not sent to", () => {
     const failed: ServerProviderUsageLimits = {
       checkedAt,
@@ -126,11 +144,29 @@ describe("resolveThreadDetailsLimits", () => {
     const elsewhere = claudeInstance(unsupported);
     const readableHub = hub("Hub", [{ id: "a.json", limits: limitsAt(20) }]);
     const otherHub = hub("Other", [{ id: "a.json", limits: limitsAt(20) }], "http://hub");
-    expect(resolveThreadDetailsLimits(instanceId, null, [direct], [readableHub], now)).toEqual({
+    expect(
+      resolveThreadDetailsUsageSections({
+        activeProviderInstanceId: claudeId,
+        pinnedProviderInstanceIds: [],
+        model: null,
+        providers: [direct],
+        sources: [readableHub],
+        now,
+      })[0]?.limits,
+    ).toEqual({
       kind: "instance",
       limits: failed,
     });
-    expect(resolveThreadDetailsLimits(instanceId, null, [elsewhere], [otherHub], now)).toEqual({
+    expect(
+      resolveThreadDetailsUsageSections({
+        activeProviderInstanceId: claudeId,
+        pinnedProviderInstanceIds: [],
+        model: null,
+        providers: [elsewhere],
+        sources: [otherHub],
+        now,
+      })[0]?.limits,
+    ).toEqual({
       kind: "instance",
       limits: unsupported,
     });
@@ -143,15 +179,90 @@ describe("resolveThreadDetailsLimits", () => {
         { id: "c.json", driver: codex, models: ["gpt-5.6-sol"], limits: limitsAt(30) },
       ]),
     ];
-    expect(shown(unsupported, sources, "gpt-5.6-sol[1m]")).toEqual({
+    expect(resolveSingle(unsupported, sources, "gpt-5.6-sol[1m]")).toEqual({
       kind: "pool",
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
   });
-});
 
-describe("resolveThreadHttpQuotas", () => {
-  it("shows only the quota accounts bound to the thread's provider instance", () => {
+  it("keeps pinned providers in stable order and appends a non-pinned active provider", () => {
+    const providers = [
+      providerInstance(antigravity, antigravityId, limitsAt(23, "Claude & GPT (shared) · 5-hour")),
+      providerInstance(codex, codexId, limitsAt(12)),
+      providerInstance(claude, claudeId, limitsAt(40)),
+    ];
+
+    const onCodex = resolveThreadDetailsUsageSections({
+      activeProviderInstanceId: codexId,
+      pinnedProviderInstanceIds: [antigravityId, codexId],
+      model: "gpt-6.2-sol",
+      providers,
+      sources: [],
+      now,
+    });
+    expect(onCodex.map((section) => [section.providerInstanceId, section.label])).toEqual([
+      [antigravityId, "Antigravity"],
+      [codexId, "Codex"],
+    ]);
+
+    const onClaude = resolveThreadDetailsUsageSections({
+      activeProviderInstanceId: claudeId,
+      pinnedProviderInstanceIds: [antigravityId, codexId],
+      model: "claude-opus-5-5",
+      providers,
+      sources: [],
+      now,
+    });
+    expect(onClaude.map((section) => [section.providerInstanceId, section.label])).toEqual([
+      [antigravityId, "Antigravity"],
+      [codexId, "Codex"],
+      [claudeId, "Claude"],
+    ]);
+  });
+
+  it("skips disabled, unauthenticated, and unsupported non-active pinned providers while surfacing failed probes", () => {
+    const probeFailed: ServerProviderUsageLimits = {
+      checkedAt,
+      windows: [],
+      unavailable: { reason: "probeFailed" },
+    };
+    const disabledAntigravity = providerInstance(antigravity, antigravityId, limitsAt(10), {
+      enabled: false,
+    });
+    const unauthCodex = providerInstance(codex, codexId, probeFailed, {
+      auth: { status: "unauthenticated" },
+    });
+    const unsupportedClaude = providerInstance(claude, claudeId, unsupported);
+    const active = providerInstance(codex, ProviderInstanceId.make("codex-work"), limitsAt(20), {
+      displayName: "Codex Work",
+    });
+
+    const sections = resolveThreadDetailsUsageSections({
+      activeProviderInstanceId: active.instanceId,
+      pinnedProviderInstanceIds: [antigravityId, codexId, claudeId],
+      model: null,
+      providers: [disabledAntigravity, unauthCodex, unsupportedClaude, active],
+      sources: [],
+      now,
+    });
+    expect(sections.map((section) => section.providerInstanceId)).toEqual([active.instanceId]);
+
+    const failingCodex = providerInstance(codex, codexId, probeFailed);
+    const withProbeFailure = resolveThreadDetailsUsageSections({
+      activeProviderInstanceId: active.instanceId,
+      pinnedProviderInstanceIds: [codexId],
+      model: null,
+      providers: [failingCodex, active],
+      sources: [],
+      now,
+    });
+    expect(withProbeFailure.map((section) => section.providerInstanceId)).toEqual([
+      codexId,
+      active.instanceId,
+    ]);
+  });
+
+  it("shows only the quota accounts bound to each resolved provider instance", () => {
     const window = { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 35 } as const;
     const source: UsageLimitSourceSnapshot = {
       id: UsageLimitSourceId.make("quota"),
@@ -160,7 +271,7 @@ describe("resolveThreadHttpQuotas", () => {
       checkedAt,
       accounts: [],
       quotaAccounts: [
-        { id: "bound", label: "Work plan", providerInstanceId: instanceId, windows: [window] },
+        { id: "bound", label: "Work plan", providerInstanceId: claudeId, windows: [window] },
         { id: "unbound", label: "Unbound", windows: [window] },
         {
           id: "other",
@@ -170,9 +281,56 @@ describe("resolveThreadHttpQuotas", () => {
         },
       ],
     };
+    const sections = resolveThreadDetailsUsageSections({
+      activeProviderInstanceId: claudeId,
+      pinnedProviderInstanceIds: [],
+      model: null,
+      providers: [],
+      sources: [source],
+      now,
+    });
     expect(
-      resolveThreadHttpQuotas(instanceId, [source]).map((quota) => quota.accountLabel),
+      sections.flatMap((section) => section.quotas.map((quota) => quota.accountLabel)),
     ).toEqual(["Work plan"]);
-    expect(resolveThreadHttpQuotas(null, [source])).toEqual([]);
+    expect(
+      resolveThreadDetailsUsageSections({
+        activeProviderInstanceId: null,
+        pinnedProviderInstanceIds: [],
+        model: null,
+        providers: [],
+        sources: [source],
+        now,
+      }),
+    ).toEqual([]);
+  });
+});
+
+describe("compactThreadDetailsWindowLabel", () => {
+  it("shortens shared Claude & GPT window labels without hiding the cadence", () => {
+    expect(compactThreadDetailsWindowLabel("Claude & GPT (shared) · 5-hour")).toBe(
+      "Claude/GPT · 5-hour",
+    );
+    expect(compactThreadDetailsWindowLabel("Claude & GPT (shared) · Weekly")).toBe(
+      "Claude/GPT · Weekly",
+    );
+    expect(compactThreadDetailsWindowLabel("Gemini · 5-hour")).toBe("Gemini · 5-hour");
+    expect(compactThreadDetailsWindowLabel("Weekly")).toBe("Weekly");
+  });
+});
+
+describe("collectConfigurableUsageProviders", () => {
+  it("lists unique enabled providers with resolved display names", () => {
+    const providers = [
+      providerInstance(antigravity, antigravityId, limitsAt(10)),
+      providerInstance(codex, codexId, limitsAt(20), { displayName: "Codex Personal" }),
+      providerInstance(claude, claudeId, limitsAt(30), { enabled: false }),
+      providerInstance(codex, codexId, limitsAt(20)),
+    ];
+    expect(
+      collectConfigurableUsageProviders(providers).map((entry) => [entry.instanceId, entry.label]),
+    ).toEqual([
+      [antigravityId, "Antigravity"],
+      [codexId, "Codex Personal"],
+    ]);
   });
 });

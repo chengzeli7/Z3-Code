@@ -1,4 +1,8 @@
-import type { ClientSettings } from "@t3tools/contracts";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  type ClientSettings,
+  type ProviderInstanceId,
+} from "@t3tools/contracts";
 import { msg } from "gt-react";
 
 // Ids are stored in client settings, so never rename one.
@@ -66,12 +70,43 @@ export function setThreadDetailsItem(
   return visible === defaultVisible(item, settings) ? rest : { ...rest, [item.id]: visible };
 }
 
-export function isDefaultThreadDetailsVisibility(visibility: ThreadDetailsVisibility) {
-  return THREAD_DETAILS_ITEMS.every((item) => visibility[item.id] === item.defaultVisible);
+function isDefaultThreadDetailsUsageProviders(
+  providers: ReadonlyArray<ProviderInstanceId>,
+): boolean {
+  const defaults = DEFAULT_CLIENT_SETTINGS.threadDetailsUsageProviders;
+  return (
+    providers.length === defaults.length &&
+    providers.every((provider, index) => provider === defaults[index])
+  );
+}
+
+export function isDefaultThreadDetailsSettings(
+  settings: Pick<
+    ClientSettings,
+    "threadDetailsItems" | "threadDetailsUsageEnabled" | "threadDetailsUsageProviders"
+  >,
+): boolean {
+  return (
+    THREAD_DETAILS_ITEMS.every(
+      (item) => resolveThreadDetailsVisibility(settings)[item.id] === item.defaultVisible,
+    ) && isDefaultThreadDetailsUsageProviders(settings.threadDetailsUsageProviders)
+  );
+}
+
+export function toggleThreadDetailsUsageProvider(
+  current: ReadonlyArray<ProviderInstanceId>,
+  instanceId: ProviderInstanceId,
+  pinned: boolean,
+): ReadonlyArray<ProviderInstanceId> {
+  if (pinned) {
+    return current.includes(instanceId) ? current : [...current, instanceId];
+  }
+  return current.filter((id) => id !== instanceId);
 }
 
 /** Also clears the retired Labs flag, so Usage and Context return to off. */
 export const RESET_THREAD_DETAILS_ITEMS = {
   threadDetailsItems: {},
   threadDetailsUsageEnabled: false,
+  threadDetailsUsageProviders: [...DEFAULT_CLIENT_SETTINGS.threadDetailsUsageProviders],
 } satisfies Partial<ClientSettings>;
