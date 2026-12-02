@@ -52,7 +52,7 @@ import { collectThreadFindRanges } from "./threadFindHighlights";
 import { toastManager } from "../ui/toast";
 import type { CitedHistory } from "./citationProcedure";
 import type { TimelineNavigation } from "./timelineViewport";
-import { rememberTimelinePosition } from "./timelineScrollAnchoring";
+import { openThreadTimelineAtEnd, rememberTimelinePosition } from "./timelineScrollAnchoring";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   decodeComposerContextFragment,
@@ -735,7 +735,7 @@ describe("MessagesTimeline messages", () => {
     });
   });
 
-  it("enables the minimap's next turn button on a thread restored above its bottom", async () => {
+  it("restores history for a thread until it is explicitly reopened at its end", async () => {
     setup();
     const base = baseProps();
     const turns = (prefix: string) =>
@@ -773,6 +773,18 @@ describe("MessagesTimeline messages", () => {
         Math.abs(row!.getBoundingClientRect().top - viewport.getBoundingClientRect().top),
       ).toBeLessThanOrEqual(2);
       expect(screen.button("Next turn")).not.toBeDisabled();
+    });
+
+    await screen.rerender(<MessagesTimeline {...base} timelineEntries={turns("a")} />);
+    openThreadTimelineAtEnd(other);
+    await screen.rerender(
+      <MessagesTimeline {...base} routeThreadKey={other} timelineEntries={turns("b")} />,
+    );
+    await vi.waitFor(() => {
+      expect(
+        viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop,
+      ).toBeLessThanOrEqual(2);
+      expect(screen.button("Next turn")).toBeDisabled();
     });
   });
 
