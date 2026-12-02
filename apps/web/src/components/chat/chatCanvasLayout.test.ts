@@ -215,6 +215,27 @@ describe("chat canvas layout", () => {
     expect(result.overlapsDetailsCard).toBe(false);
     expectClear(result);
   });
+  it("fits an auto-placed portrait device directly under a tall details card", () => {
+    const detailsCard = { left: 988, right: 1268, bottom: 390 };
+    const result = resolveChatCanvasLayout({
+      container: { width: 1280, height: 880 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard,
+      preview: {
+        key: "device:host:pixel",
+        width: null,
+        position: null,
+        source: { width: 1080, height: 2400 },
+      },
+    });
+    expect(result.frame).toEqual({ x: 1058, y: 402, width: 210, height: 466 });
+    expect(result.frame!.x + result.frame!.width).toBe(detailsCard.right);
+    expect(result.frame!.y).toBeGreaterThanOrEqual(detailsCard.bottom + 12);
+    expect(result.overlapsDetailsCard).toBe(false);
+    expect(result.overlapsChat).toBe(false);
+    expectClear(result);
+  });
   it("keeps a large player when clearing the full card would leave no readable chat", () => {
     const container = { width: 1584, height: 988 };
     const source = { width: 1000, height: 1523 };

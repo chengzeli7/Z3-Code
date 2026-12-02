@@ -187,6 +187,23 @@ describe("resolvePreviewMiniPlayerFrame with the details card", () => {
     ).toEqual({ x: 680 - gap - 320, y: 700 - 150 - gap - 200, width: 320, height: 200 });
   });
 
+  it("scales a portrait device preview to sit beneath a tall details card instead of jumping left", () => {
+    const phone = { width: 1_080, height: 2_400 };
+    const tallDetailsCard = { left: 988, right: 1_268, bottom: 390 };
+    const frame = resolvePreviewMiniPlayerFrame({
+      width: null,
+      position: null,
+      source: phone,
+      container: { width: 1_280, height: 880 },
+      obstacles: { composer: null, detailsCard: tallDetailsCard },
+    });
+    expect(frame.x + frame.width).toBe(tallDetailsCard.right);
+    expect(frame.y).toBeGreaterThanOrEqual(tallDetailsCard.bottom + gap);
+    expect(frame.y + frame.height).toBeLessThanOrEqual(880 - gap);
+    expect(frame.width).toBe(210);
+    expect(frame.height).toBe(466);
+  });
+
   it("keeps a stored player's size when the card covers its columns", () => {
     const frame = resolvePreviewMiniPlayerFrame({
       width: 480,

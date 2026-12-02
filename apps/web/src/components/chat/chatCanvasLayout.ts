@@ -58,7 +58,21 @@ export function resolveChatCanvasLayout({
   let frame: PreviewMiniPlayerFrame | null = null;
   let overlapsChat = false;
   if (preview && container.width > 0 && container.height > 0) {
-    frame = resolvePreviewMiniPlayerFrame({ ...preview, container });
+    const dragObstacle =
+      detailsCard && findBar
+        ? {
+            left: Math.min(detailsCard.left, findBar.left),
+            right: Math.max(detailsCard.right, findBar.right),
+            bottom: Math.max(detailsCard.bottom, findBar.bottom),
+          }
+        : (detailsCard ?? findBar);
+    frame = resolvePreviewMiniPlayerFrame({
+      ...preview,
+      container,
+      ...(preview.position === null && preview.width === null && dragObstacle
+        ? { obstacles: { detailsCard: dragObstacle, composer: null } }
+        : {}),
+    });
     // Reserve a chat lane only if the preview still has room to drag.
     const minimumPreviewX =
       preview.lastInteraction === "resize" ||
@@ -90,14 +104,6 @@ export function resolveChatCanvasLayout({
       ...frame,
       ...clampPreviewMiniPlayerPosition(frame, container, frame, findBarObstacles, minimumPreviewX),
     };
-    const dragObstacle =
-      detailsCard && findBar
-        ? {
-            left: Math.min(detailsCard.left, findBar.left),
-            right: Math.max(detailsCard.right, findBar.right),
-            bottom: Math.max(detailsCard.bottom, findBar.bottom),
-          }
-        : (detailsCard ?? findBar);
     const cardObstacle = preview.lastInteraction === "resize" ? findBar : dragObstacle;
     frame = {
       ...frame,
