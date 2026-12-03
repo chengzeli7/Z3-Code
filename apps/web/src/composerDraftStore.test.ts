@@ -2982,4 +2982,45 @@ describe("composerDraftStore checkout pull request", () => {
       resetComposerDraftStore();
     }
   });
+
+  it("persists orchestrationSquadId across content clears, storage rehydration, and draft promotion, defaulting new drafts to off", async () => {
+    vi.useFakeTimers();
+    try {
+      await useComposerDraftStore.persist.clearStorage();
+      const newDraftId = DraftId.make("draft-squad-persist");
+      const freshDraftId = DraftId.make("draft-squad-fresh");
+      const serverThreadRef = scopeThreadRef(TEST_ENVIRONMENT_ID, ThreadId.make("thread-squad-1"));
+
+      store().setProjectDraftThreadId(projectRef, newDraftId);
+      expect(store().getComposerDraft(newDraftId)?.orchestrationSquadId ?? null).toBeNull();
+
+      store().setOrchestrationSquadId(newDraftId, "liangyi");
+      store().setPrompt(newDraftId, "Diagnose memory spike");
+      store().clearComposerContent(newDraftId);
+      expect(store().getComposerDraft(newDraftId)?.prompt).toBe("");
+      expect(store().getComposerDraft(newDraftId)?.orchestrationSquadId).toBe("liangyi");
+
+      await vi.advanceTimersByTimeAsync(350);
+      expect(
+        partializeComposerDraftStoreState(store()).draftsByThreadKey[newDraftId],
+      ).toMatchObject({ orchestrationSquadId: "liangyi" });
+
+      await useComposerDraftStore.persist.rehydrate();
+      expect(store().getComposerDraft(newDraftId)?.orchestrationSquadId).toBe("liangyi");
+
+      store().markDraftThreadPromoting(newDraftId, serverThreadRef);
+      store().finalizePromotedDraftThread(newDraftId);
+      expect(store().getComposerDraft(serverThreadRef)?.orchestrationSquadId).toBe("liangyi");
+
+      store().setOrchestrationSquadId(serverThreadRef, "off");
+      expect(store().getComposerDraft(serverThreadRef)?.orchestrationSquadId ?? null).toBeNull();
+
+      store().setProjectDraftThreadId(projectRef, freshDraftId);
+      expect(store().getComposerDraft(freshDraftId)?.orchestrationSquadId ?? null).toBeNull();
+    } finally {
+      await useComposerDraftStore.persist.clearStorage();
+      vi.useRealTimers();
+      resetComposerDraftStore();
+    }
+  });
 });

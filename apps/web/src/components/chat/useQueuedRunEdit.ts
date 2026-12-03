@@ -176,6 +176,10 @@ async function submitQueuedRunEdit(input: {
           attachmentId: uploads[editing.existingAttachments.length + index]?.id ?? attachment.id,
         })),
       })?.records ?? [];
+    const editedSquadId = useComposerDraftStore
+      .getState()
+      .getComposerDraft(draftTarget)?.orchestrationSquadId;
+    const savedSquadId = editedSquadId && editedSquadId !== "off" ? editedSquadId : undefined;
     const result = await input.editQueuedRun({
       environmentId,
       input: {
@@ -188,6 +192,7 @@ async function submitQueuedRunEdit(input: {
           attachments: uploads,
           context: {
             version: 1,
+            ...(savedSquadId ? { squadId: savedSquadId } : {}),
             records: [
               ...new Map(
                 [...keptRecords, ...newRecords].map(
@@ -303,6 +308,7 @@ export function useQueuedRunEdit(input: {
     store.clearComposerContent(target);
     store.clearDraftThread(target);
     store.setPrompt(target, text);
+    store.setOrchestrationSquadId(target, context?.squadId ?? null);
     const run = serverProjection?.runs.find((run) => run.id === request.runId);
     const followsThreadSelection = message?.followsThreadSelection === true;
     const originalModelSelection = followsThreadSelection

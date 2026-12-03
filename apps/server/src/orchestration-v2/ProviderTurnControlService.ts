@@ -1,4 +1,6 @@
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
+import { formatOrchestrationSquadInstructions } from "@t3tools/shared/orchestrationSquads";
+import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
 import {
   MessageId,
   type ModelSelection,
@@ -452,6 +454,19 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const steerBaseText = withMessageSenderNote(
+            message,
+            projectComposerContextForProvider({
+              text: message.text,
+              records: message.context?.records ?? [],
+            }),
+          );
+          const steerSquadSuffix = isSlashCommandMessage(message)
+            ? null
+            : formatOrchestrationSquadInstructions(message.context?.squadId);
+          const steerText = steerSquadSuffix
+            ? `${steerBaseText}\n\n${steerSquadSuffix}`
+            : steerBaseText;
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -464,13 +479,7 @@ export const layer: Layer.Layer<
               ...(appContext.length === 0 ? {} : { appContext }),
               message: {
                 messageId: message.id,
-                text: withMessageSenderNote(
-                  message,
-                  projectComposerContextForProvider({
-                    text: message.text,
-                    records: message.context?.records ?? [],
-                  }),
-                ),
+                text: steerText,
                 attachments: message.attachments,
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,

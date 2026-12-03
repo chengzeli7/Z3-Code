@@ -1,5 +1,6 @@
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { formatOrchestrationSquadInstructions } from "@t3tools/shared/orchestrationSquads";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
@@ -1095,10 +1096,17 @@ export const layer: Layer.Layer<
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
       const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
-      const userText =
+      const outputSuffix =
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
-          ? messageText
-          : `${messageText}\n\n${outputInstructions(run.outputSchema)}`;
+          ? null
+          : outputInstructions(run.outputSchema);
+      const squadSuffix =
+        slashCommand || isProviderCommand(providerMessage)
+          ? null
+          : formatOrchestrationSquadInstructions(providerMessage.context?.squadId);
+      const userText = [messageText, outputSuffix, squadSuffix]
+        .filter((part): part is string => part !== null && part.length > 0)
+        .join("\n\n");
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
       const noteContinuation = isRestartNoteContinuation(
         run,
