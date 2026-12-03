@@ -27,12 +27,12 @@ const SQUAD_COPY = {
     tag: msg("Daily"),
     limit: msg("Up to 2 rounds"),
     description: msg(
-      "Everyday development loop: Neon leads and handles routine or UI changes, then Sol independently reviews the diff to conserve GPT quota.",
+      "Everyday development loop: Neon leads and handles routine or UI changes, then Sol (XHigh Ultrafast) independently reviews the diff.",
     ),
-    quotaSummary: msg("Mostly Gemini · Low GPT"),
+    quotaSummary: msg("Mostly Gemini · Low GPT · 0 Claude"),
     roles: [
       msg("Scopes work and handles UI or routine edits"),
-      msg("Reviews git diff and edge cases independently"),
+      msg("Reviews git diff and edge cases at xhigh speed"),
       msg("Clears findings and delivers summary"),
     ],
   },
@@ -41,12 +41,12 @@ const SQUAD_COPY = {
     tag: msg("Fast"),
     limit: msg("1-pass verify"),
     description: msg(
-      "Neon drafts an explicit execution plan first, Sol (High) implements and tests swiftly along the plan, and Neon verifies the final diff.",
+      "Neon drafts an explicit execution plan first, Sol (XHigh Ultrafast) implements and tests swiftly along the plan, and Neon verifies the final diff.",
     ),
-    quotaSummary: msg("Neon plans & verifies · Sol executes"),
+    quotaSummary: msg("Gemini + GPT · 0 Claude"),
     roles: [
       msg("Maps files and drafts concrete execution plan"),
-      msg("Executes plan swiftly and runs targeted tests"),
+      msg("Executes plan at xhigh speed and runs targeted tests"),
       msg("Verifies diff and test evidence against plan"),
     ],
   },
@@ -55,13 +55,27 @@ const SQUAD_COPY = {
     tag: msg("High-risk"),
     limit: msg("Up to 3 rounds"),
     description: msg(
-      "For high-risk changes and releases: Sol implements and runs regression tests, then Astra (XHigh) audits until zero blocking issues remain.",
+      "For high-risk changes and releases: Sol (XHigh Ultrafast) implements, then Astra (High Fast) and Opus 5.5 (1 round cap) audit until zero blocking issues remain.",
     ),
-    quotaSummary: msg("High GPT (Astra final audit)"),
+    quotaSummary: msg("Tri-pool · Claude capped at 1 round"),
     roles: [
       msg("Defines scope and acceptance criteria"),
       msg("Implements changes and runs targeted tests"),
-      msg("Independent final audit until 0 Blocking"),
+      msg("Heterogeneous audit (Astra Fast + Opus 1 round)"),
+    ],
+  },
+  arch_design: {
+    subtitle: msg("Architecture & contracts"),
+    tag: msg("Claude"),
+    limit: msg("Claude 1 round"),
+    description: msg(
+      "For complex refactors and new module design: Opus 5.5 (High, 1 round cap) sets contracts and boundaries, Sol (XHigh Ultrafast) builds, and Astra (High Fast) audits.",
+    ),
+    quotaSummary: msg("Claude 1 round · GPT build & audit"),
+    roles: [
+      msg("Designs module boundaries, contracts, and risks"),
+      msg("Implements along contracts and adds tests"),
+      msg("Audits edge cases and regressions independently"),
     ],
   },
   liangyi: {
@@ -69,9 +83,9 @@ const SQUAD_COPY = {
     tag: msg("Parallel"),
     limit: msg("Blind"),
     description: msg(
-      "For stubborn OOMs, deadlocks, and state bugs: Carbon and Astra diagnose independently in parallel, Neon adjudicates, and Sol applies the fix.",
+      "For stubborn OOMs, deadlocks, and state bugs: Carbon and Astra (High Fast) diagnose independently in parallel, Neon adjudicates, and Sol (XHigh Ultrafast) fixes.",
     ),
-    quotaSummary: msg("Carbon + Astra parallel diagnosis"),
+    quotaSummary: msg("Gemini + GPT · 0 Claude"),
     roles: [
       msg("Diagnose root cause independently in parallel"),
       msg("Cross-check evidence and confirm root cause"),
@@ -83,7 +97,7 @@ const SQUAD_COPY = {
     tag: msg("N×"),
     limit: msg("Multi-agent"),
     description: msg(
-      "For batch bug fixes, unit tests, and mechanical refactors: Neon splits non-overlapping slices, Hydrogen workers run in parallel, and Sol reviews the combined diff.",
+      "For batch bug fixes, unit tests, and mechanical refactors: Neon splits non-overlapping slices, Hydrogen workers run in parallel, and Sol (XHigh Ultrafast) reviews.",
     ),
     quotaSummary: msg("Gemini parallel · Minimal GPT"),
     roles: [
@@ -97,12 +111,12 @@ const SQUAD_COPY = {
     tag: msg("0 GPT"),
     limit: msg("Dual polish"),
     description: msg(
-      "For UI redesigns and interaction polish: Neon owns layout and styling, Antigravity Opus 5.5 refines components and state, with zero GPT quota usage.",
+      "For UI redesigns and interaction polish: Neon owns layout and styling, Claude (AGY Opus or Sonnet High) refines components and state, with zero GPT quota usage.",
     ),
-    quotaSummary: msg("0 GPT (Gemini quota only)"),
+    quotaSummary: msg("Gemini + Claude · 0 GPT"),
     roles: [
       msg("Designs layout and implements styles"),
-      msg("Refines component boundaries and state"),
+      msg("Refines component boundaries and interaction state"),
       msg("Verifies light, dark, and narrow layouts"),
     ],
   },
@@ -111,9 +125,9 @@ const SQUAD_COPY = {
     tag: msg("Read-only"),
     limit: msg("No edits"),
     description: msg(
-      "For pre-release sweeps, privacy checks, or memory audits: Carbon scans the full repo in 1M context, Astra filters false positives, and Neon authors the report.",
+      "For pre-release sweeps, privacy checks, or memory audits: Carbon scans the full repo in 1M context, Astra (High Fast) filters false positives, and Neon authors the report.",
     ),
-    quotaSummary: msg("Carbon 1M scan + Astra verify"),
+    quotaSummary: msg("Gemini + GPT · 0 Claude"),
     roles: [
       msg("Scans full repository for risks in 1M context"),
       msg("Verifies call sites to filter false positives"),
@@ -186,6 +200,14 @@ function SquadIcon({
           <path d="m8.8 12.2 2.2 2.2 4.4-4.6" />
         </svg>
       );
+    case "arch_design":
+      return (
+        <svg {...shared}>
+          <path d="M12 3 3.5 7.5 12 12l8.5-4.5L12 3Z" />
+          <path d="M3.5 12 12 16.5 20.5 12" />
+          <path d="M3.5 16.5 12 21l8.5-4.5" />
+        </svg>
+      );
     case "liangyi":
       return (
         <svg {...shared}>
@@ -244,9 +266,9 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
   const listRef = useRef<HTMLDivElement>(null);
 
   const activeSquad = getOrchestrationSquad(props.squadId);
-  const activeCopy = SQUAD_COPY[activeSquad.id];
+  const activeCopy = SQUAD_COPY[activeSquad.id] ?? SQUAD_COPY.off;
   const previewSquad = getOrchestrationSquad(hoveredSquadId ?? props.squadId);
-  const previewCopy = SQUAD_COPY[previewSquad.id];
+  const previewCopy = SQUAD_COPY[previewSquad.id] ?? SQUAD_COPY.off;
   const isArmed = props.squadId !== "off";
 
   const tooltipLabel = props.shortcutLabel
@@ -344,7 +366,7 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
             {ORCHESTRATION_SQUADS.map((squad, index) => {
               const selected = squad.id === props.squadId;
               const previewing = squad.id === previewSquad.id;
-              const copy = SQUAD_COPY[squad.id];
+              const copy = SQUAD_COPY[squad.id] ?? SQUAD_COPY.off;
               return (
                 <div key={squad.id} className="contents">
                   {index === 1 ? <div className="mx-1 my-1 h-px bg-border" /> : null}

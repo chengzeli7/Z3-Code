@@ -317,6 +317,7 @@ export const OrchestrationSquadId = Schema.Literals([
   "sancai",
   "plan_exec",
   "xuanjia",
+  "arch_design",
   "liangyi",
   "xingchi",
   "tiangong",
