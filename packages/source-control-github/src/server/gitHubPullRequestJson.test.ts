@@ -605,6 +605,110 @@ describe("pull request detail decoding", () => {
     expect(detailOf([]).mergeQueueRemoval).toBeUndefined();
   });
 
+  it("narrows repository merge capabilities by base branch rulesets and linear history rules", () => {
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: null,
+          rules: {
+            nodes: [
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: ["SQUASH"],
+                },
+              },
+              { type: "REQUIRED_LINEAR_HISTORY", parameters: null },
+            ],
+          },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: false });
+
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: null,
+          rules: {
+            nodes: [
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: ["SQUASH", "REBASE"],
+                },
+              },
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: ["MERGE", "SQUASH"],
+                },
+              },
+            ],
+          },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: false });
+
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: null,
+          rules: {
+            nodes: [{ type: "REQUIRED_LINEAR_HISTORY", parameters: null }],
+          },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: true });
+
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: { requiresLinearHistory: true },
+          rules: { nodes: [] },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: true });
+
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: { requiresLinearHistory: false },
+          rules: {
+            nodes: [
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: null,
+                },
+              },
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: [],
+                },
+              },
+              {
+                type: "REQUIRED_STATUS_CHECKS",
+                parameters: { __typename: "RequiredStatusChecksParameters" },
+              },
+              { type: "NON_FAST_FORWARD", parameters: null },
+            ],
+          },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: true, squash: true, rebase: true });
+  });
+
   it("shows a re-running check once, as the run that is happening now", () => {
     const detail = detailOf([
       inWorkflow({
@@ -1315,6 +1419,40 @@ describe("viewer permission decoding", () => {
       didAuthor: false,
       canDeleteBranch: false,
     });
+  });
+
+  it("applies base branch merge restrictions in lightweight permission reads too", () => {
+    expect(
+      expectSuccess(
+        decodeViewerPermissionsJson(
+          viewerJson({
+            mergeCommitAllowed: true,
+            squashMergeAllowed: true,
+            rebaseMergeAllowed: true,
+            viewerPermission: "WRITE",
+            pullRequest: {
+              viewerCanUpdate: true,
+              viewerDidAuthor: false,
+              headRepository: null,
+              baseRef: {
+                refUpdateRule: { requiresLinearHistory: true },
+                rules: {
+                  nodes: [
+                    {
+                      type: "PULL_REQUEST",
+                      parameters: {
+                        __typename: "PullRequestParameters",
+                        allowedMergeMethods: ["MERGE", "SQUASH"],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+        ),
+      ).mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: false });
   });
 });
 

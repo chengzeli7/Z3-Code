@@ -2611,6 +2611,68 @@ layer("GitHubPullRequestApi.layer", (it) => {
     }),
   );
 
+  it.effect(
+    "gates base branch merge rules to github.com and surfaces narrowed merge capabilities",
+    () =>
+      Effect.gen(function* () {
+        const answer = coreResponse({
+          baseRef: {
+            compare: { behindBy: 0 },
+            refUpdateRule: null,
+            rules: {
+              nodes: [
+                {
+                  type: "PULL_REQUEST",
+                  parameters: {
+                    __typename: "PullRequestParameters",
+                    allowedMergeMethods: ["SQUASH"],
+                  },
+                },
+                { type: "REQUIRED_LINEAR_HISTORY", parameters: null },
+              ],
+            },
+          },
+        });
+        answer.data.repository.squashMergeAllowed = true;
+        mockedExecute.mockReturnValue(Effect.succeed(output(encodeJson(answer))));
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const provider = yield* GitHubPullRequestProvider.make;
+
+        const detail = yield* provider.getChangeRequest({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+        });
+        expect(detail.mergeCapabilities).toEqual({ merge: false, squash: true, rebase: false });
+
+        yield* cli.getViewerAccess({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+        });
+        yield* cli.getPullRequestDetail({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "ghe.example.com",
+          number: 7,
+        });
+        yield* cli.getViewerAccess({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "ghe.example.com",
+          number: 7,
+        });
+
+        expect(variablesOf("PullRequestCore").map((v) => v["branchRules"])).toEqual([true, false]);
+        expect(variablesOf("ViewerPermissions").map((v) => v["branchRules"])).toEqual([
+          true,
+          false,
+        ]);
+      }),
+  );
+
   const branchToDelete = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
     data: {
       repository: {

@@ -57,6 +57,7 @@ import {
 } from "./pullRequestListings.graphql.ts";
 import type { PullRequestActionSummary } from "./pullRequestMutations.graphql.ts";
 import type {
+  BaseRefMergeRules,
   CheckContext,
   LabelCandidates,
   PullRequestActivity,
@@ -1088,6 +1089,39 @@ type CoreRequestedReviewer = NonNullable<
   >["nodes"]
 >[number];
 
+function resolveMergeCapabilities(
+  repository: {
+    readonly mergeCommitAllowed: boolean;
+    readonly squashMergeAllowed: boolean;
+    readonly rebaseMergeAllowed: boolean;
+  },
+  baseRef: BaseRefMergeRules | null | undefined,
+): PullRequestMergeCapabilities {
+  let merge = repository.mergeCommitAllowed;
+  let squash = repository.squashMergeAllowed;
+  let rebase = repository.rebaseMergeAllowed;
+  if (baseRef?.refUpdateRule?.requiresLinearHistory === true) {
+    merge = false;
+  }
+  for (const rule of nodesOf(baseRef?.rules)) {
+    if (rule.type === "REQUIRED_LINEAR_HISTORY") {
+      merge = false;
+    }
+    if (
+      rule.type === "PULL_REQUEST" &&
+      rule.parameters?.__typename === "PullRequestParameters" &&
+      rule.parameters.allowedMergeMethods !== null &&
+      rule.parameters.allowedMergeMethods.length > 0
+    ) {
+      const allowed = new Set<string>(rule.parameters.allowedMergeMethods);
+      merge &&= allowed.has("MERGE");
+      squash &&= allowed.has("SQUASH");
+      rebase &&= allowed.has("REBASE");
+    }
+  }
+  return { merge, squash, rebase };
+}
+
 export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullRequestCore | null {
   const repository = result.repository;
   const pr = repository?.pullRequest;
@@ -1147,11 +1181,7 @@ export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullReq
       canTriage: toCanTriage(repository.viewerPermission),
       ...toPullRequestViewerFields(pr),
       canMergeNow: IMMEDIATELY_MERGEABLE.has(pr.mergeStateStatus),
-      mergeCapabilities: {
-        merge: repository.mergeCommitAllowed,
-        squash: repository.squashMergeAllowed,
-        rebase: repository.rebaseMergeAllowed,
-      },
+      mergeCapabilities: resolveMergeCapabilities(repository, pr.baseRef),
       autoMergeAllowed: repository.autoMergeAllowed,
     },
     comparison:
@@ -1815,11 +1845,7 @@ export function toViewerPermissions(
   const repository = result.repository;
   if (repository == null) return null;
   return {
-    mergeCapabilities: {
-      merge: repository.mergeCommitAllowed,
-      squash: repository.squashMergeAllowed,
-      rebase: repository.rebaseMergeAllowed,
-    },
+    mergeCapabilities: resolveMergeCapabilities(repository, repository.pullRequest?.baseRef),
     autoMergeAllowed: repository.autoMergeAllowed,
     canWrite: toCanWrite(repository.viewerPermission),
     canDeleteBranch: toCanWrite(repository.pullRequest?.headRepository?.viewerPermission),
