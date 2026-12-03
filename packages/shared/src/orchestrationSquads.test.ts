@@ -7,18 +7,19 @@ import {
 } from "./orchestrationSquads.ts";
 
 describe("orchestrationSquads", () => {
-  it("defines 8 unique classical-named squads with short names (<=4 chars)", () => {
-    expect(ORCHESTRATION_SQUADS).toHaveLength(8);
+  it("defines 9 unique squads with concise names", () => {
+    expect(ORCHESTRATION_SQUADS).toHaveLength(9);
     const ids = new Set(ORCHESTRATION_SQUADS.map((squad) => squad.id));
-    expect(ids.size).toBe(8);
+    expect(ids.size).toBe(9);
     for (const squad of ORCHESTRATION_SQUADS) {
       expect(squad.name.length).toBeGreaterThan(0);
-      expect(squad.name.length).toBeLessThanOrEqual(4);
+      expect(squad.name.length).toBeLessThanOrEqual(5);
       expect(squad.flow.length).toBeGreaterThan(0);
     }
   });
 
   it("validates squad ids and defaults unknown values to off", () => {
+    expect(isOrchestrationSquadId("plan_exec")).toBe(true);
     expect(isOrchestrationSquadId("liangyi")).toBe(true);
     expect(isOrchestrationSquadId("chunqiu")).toBe(true);
     expect(isOrchestrationSquadId("unknown")).toBe(false);
@@ -38,6 +39,8 @@ describe("orchestrationSquads", () => {
       expect(text).not.toBeNull();
       expect(text).toContain(`<t3_orchestration_squad id="${squad.id}">`);
       expect(text).toContain("antigravity/gemini-4-neon");
+      expect(text).toContain("update_steps");
+      expect(text).toContain("never prefix or include the orchestration mode name");
       expect(text).toContain("Never invoke pay-per-token claudeAgent");
       expect(text).toContain("</t3_orchestration_squad>");
     }

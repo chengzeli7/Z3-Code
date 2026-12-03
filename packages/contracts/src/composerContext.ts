@@ -315,6 +315,7 @@ export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 export const OrchestrationSquadId = Schema.Literals([
   "off",
   "sancai",
+  "plan_exec",
   "xuanjia",
   "liangyi",
   "xingchi",

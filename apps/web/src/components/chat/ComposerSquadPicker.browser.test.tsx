@@ -55,5 +55,12 @@ describe("ComposerSquadPicker", () => {
     expect(updatedTrigger?.getAttribute("data-orchestration-squad")).toBe("liangyi");
     expect(updatedTrigger?.textContent?.trim()).toBe("");
     expect(updatedTrigger?.className).toContain("text-foreground");
+
+    updatedTrigger?.click();
+
+    await vi.waitFor(() => {
+      const preview = document.querySelector("[data-squad-preview]");
+      expect(preview?.getAttribute("data-squad-preview")).toBe("liangyi");
+    });
   });
 });

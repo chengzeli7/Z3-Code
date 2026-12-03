@@ -13,9 +13,22 @@ export function deriveComposerTaskProgress(
   if (projection === null) return null;
   const run = latestExecutedRun(projection.runs);
   if (run === null || run.status === "rolled_back") return null;
-  const plan = projection.plans.findLast(
+  const rolledBackRunIds = new Set(
+    projection.runs
+      .filter((candidate) => candidate.status === "rolled_back")
+      .map((candidate) => candidate.id),
+  );
+  const currentRunPlan = projection.plans.findLast(
     (plan) => plan.kind === "todo_list" && plan.runId === run.id && plan.status !== "superseded",
   );
+  const plan =
+    currentRunPlan ??
+    projection.plans.findLast(
+      (candidate) =>
+        candidate.kind === "todo_list" &&
+        candidate.status !== "superseded" &&
+        (candidate.runId === null || !rolledBackRunIds.has(candidate.runId)),
+    );
   if (plan?.kind !== "todo_list") return null;
   const activeIndex = plan.steps.findIndex((step) => step.status === "running");
   const index =

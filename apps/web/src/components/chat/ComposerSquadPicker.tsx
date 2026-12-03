@@ -36,9 +36,23 @@ const SQUAD_COPY = {
       msg("Clears findings and delivers summary"),
     ],
   },
+  plan_exec: {
+    subtitle: msg("Plan → Execute → Verify"),
+    tag: msg("Fast"),
+    limit: msg("1-pass verify"),
+    description: msg(
+      "Neon drafts an explicit execution plan first, Sol (High) implements and tests swiftly along the plan, and Neon verifies the final diff.",
+    ),
+    quotaSummary: msg("Neon plans & verifies · Sol executes"),
+    roles: [
+      msg("Maps files and drafts concrete execution plan"),
+      msg("Executes plan swiftly and runs targeted tests"),
+      msg("Verifies diff and test evidence against plan"),
+    ],
+  },
   xuanjia: {
-    subtitle: msg("Release audit"),
-    tag: msg("Audit"),
+    subtitle: msg("0-blocking audit"),
+    tag: msg("High-risk"),
     limit: msg("Up to 3 rounds"),
     description: msg(
       "For high-risk changes and releases: Sol implements and runs regression tests, then Astra (XHigh) audits until zero blocking issues remain.",
@@ -66,7 +80,7 @@ const SQUAD_COPY = {
   },
   xingchi: {
     subtitle: msg("Parallel batch"),
-    tag: msg("N×Parallel"),
+    tag: msg("N×"),
     limit: msg("Multi-agent"),
     description: msg(
       "For batch bug fixes, unit tests, and mechanical refactors: Neon splits non-overlapping slices, Hydrogen workers run in parallel, and Sol reviews the combined diff.",
@@ -107,8 +121,8 @@ const SQUAD_COPY = {
     ],
   },
   chunqiu: {
-    subtitle: msg("Docs specialist"),
-    tag: msg("Docs"),
+    subtitle: msg("Docs & Feishu"),
+    tag: msg("Neon"),
     limit: msg("Neon authors"),
     description: msg(
       "For specs, PRDs, integration guides, and Feishu docs: verifies ground-truth code facts first, then Neon writes and formats the final document.",
@@ -159,20 +173,26 @@ function SquadIcon({
           <path d="M10.8 7 6.7 15.8M13.2 7l4.1 8.8M7.8 18h8.4" />
         </svg>
       );
+    case "plan_exec":
+      return (
+        <svg {...shared}>
+          <path d="M13 2.5 5 13.5h6l-1 8 9-11h-6l0-8Z" />
+        </svg>
+      );
     case "xuanjia":
       return (
         <svg {...shared}>
           <path d="M12 3 4.5 6.2v5.4c0 4.9 3.2 8.2 7.5 9.6 4.3-1.4 7.5-4.7 7.5-9.6V6.2L12 3Z" />
-          <path d="M12 7.5v8.5M9 11h6" />
+          <path d="m8.8 12.2 2.2 2.2 4.4-4.6" />
         </svg>
       );
     case "liangyi":
       return (
         <svg {...shared}>
-          <circle cx="12" cy="12" r="9" />
-          <path d="M12 3a4.5 4.5 0 0 1 0 9 4.5 4.5 0 0 0 0 9" />
-          <circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none" />
-          <circle cx="12" cy="16.5" r="1" fill="currentColor" stroke="none" />
+          <circle cx="5" cy="12" r="2" />
+          <circle cx="19" cy="6.5" r="2" />
+          <circle cx="19" cy="17.5" r="2" />
+          <path d="M7 11.2c3.2-1.4 5.2-4.7 10-4.7M7 12.8c3.2 1.4 5.2 4.7 10 4.7" />
         </svg>
       );
     case "xingchi":
@@ -235,9 +255,7 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
-    if (!nextOpen) {
-      setHoveredSquadId(null);
-    }
+    setHoveredSquadId(null);
   };
 
   const handleSelect = (nextId: OrchestrationSquadId) => {
@@ -298,6 +316,11 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
         padding="none"
         width="auto"
         touchBackdrop
+        initialFocus={() =>
+          listRef.current?.querySelector<HTMLButtonElement>(
+            '[role="menuitemradio"][aria-checked="true"]',
+          ) ?? true
+        }
         {...floatingLayerProps}
       >
         <div
@@ -366,7 +389,10 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
             })}
           </div>
 
-          <div className="hidden min-w-0 flex-col justify-between gap-2.5 bg-muted/25 px-3.5 py-3 sm:flex">
+          <div
+            data-squad-preview={previewSquad.id}
+            className="hidden min-w-0 flex-col justify-between gap-2.5 bg-muted/25 px-3.5 py-3 sm:flex"
+          >
             <div className="flex min-w-0 flex-col gap-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex min-w-0 items-center gap-2">
@@ -418,12 +444,6 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
                 <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                   <span className="size-1.5 rounded-full bg-foreground/70" aria-hidden="true" />
                   <span>{m(previewCopy.quotaSummary)}</span>
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span>{gt("Documentation")}</span>
-                <span className="font-medium text-foreground">
-                  {gt("Gemini 4 Neon by default")}
                 </span>
               </div>
             </div>
