@@ -105,12 +105,7 @@ import { useEnvironmentQuery } from "~/state/query";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { reviewEnvironment } from "~/state/review";
 import { revisionedQuery } from "~/state/revisionedQuery";
-import {
-  selectThreadBranchBaseRef,
-  useDiffPanelSessionStore,
-  useDiffPanelStore,
-} from "~/diffPanelStore";
-import { useClientSettings } from "~/hooks/useSettings";
+import { selectThreadBranchBaseRef, useDiffPanelStore } from "~/diffPanelStore";
 import { serverEnvironment } from "~/state/server";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { threadEnvironment } from "~/state/threads";
@@ -1065,13 +1060,10 @@ function CheckoutGitActionsControl({
   const isRepo = gitStatus?.isRepo ?? true;
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
   const gitStatusForActions = gitStatus;
-  const ignoreWhitespaceSetting = useClientSettings((settings) => settings.diffIgnoreWhitespace);
-  const ignoreWhitespace =
-    useDiffPanelSessionStore((state) => state.ignoreWhitespace) ?? ignoreWhitespaceSetting;
   const { canReadFiles } = useFilesystemReadAccess(activeEnvironmentId, messages);
-  // Same input and workspace revision as the Diff panel's branch query, so both read one
-  // cached result. Status totals are this reader's own revision because edits, pulls and
-  // resets outside a turn leave the mutation id as is.
+  // Keep full line totals (including whitespace) so the sidebar matches PR and git stats.
+  // Status totals are this reader's own revision because edits, pulls and resets outside
+  // a turn leave the mutation id as is.
   const changesStatusRevision = gitStatusForActions
     ? JSON.stringify([
         gitStatusForActions.refName,
@@ -1095,7 +1087,7 @@ function CheckoutGitActionsControl({
             input: {
               cwd: gitCwd,
               ...(changesBaseRef ? { baseRef: changesBaseRef } : {}),
-              ignoreWhitespace,
+              ignoreWhitespace: false,
               metadataOnly: true,
               sourceKind: "branch-range",
             },
