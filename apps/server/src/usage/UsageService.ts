@@ -26,6 +26,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
@@ -39,6 +40,7 @@ import type {
   TranscriptUsageFormat,
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
+import { matchesOwnedTranscriptPath, readOwnedUsageSessionIds } from "./ownedUsageSessions.ts";
 import {
   canonicalModelFilter,
   resolveModelAliases,
@@ -106,6 +108,7 @@ interface TranscriptSource {
   readonly volumeId: string;
   readonly physicalSourceId?: string;
   readonly fileName?: string;
+  readonly ownedSessionIds?: ReadonlySet<string>;
 }
 
 const RatesCacheFile = Schema.Struct({
@@ -169,6 +172,7 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const httpClient = yield* HttpClient.HttpClient;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
@@ -371,30 +375,39 @@ export const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
     retentionCutoffMs: number,
     awaitRefresh: boolean,
+    ownedSessionsByProvider: ReadonlyMap<UsageProviderKind, ReadonlySet<string>>,
   ) {
     const dirs: Array<TranscriptSource> = [];
     const pending: Array<ScannedDir> = [];
     const seen = new Set<string>();
     const resolvedBaseDir = path.resolve(config.baseDir);
+    const needsOwnership = (dir: string) =>
+      !settings.enableExternalSessionScanning &&
+      !isWithinDirectory(path.resolve(dir), resolvedBaseDir);
     for (const { driver, reader } of transcriptReaders) {
       const { provider, format } = reader;
       if (!settings.enableExternalSessionScanning && provider === "muse") continue;
+      const owned = ownedSessionsByProvider.get(provider);
+      const hasOwnedSessions = owned !== undefined && owned.size > 0;
       const directories = yield* Effect.forEach(
         yield* usageInstances(driver, settings),
         (instance) => reader.directories(instance, { awaitRefresh }),
       );
       for (const { dir: directory, fileName, refreshing } of directories.flat()) {
-        if (
-          !settings.enableExternalSessionScanning &&
-          !isWithinDirectory(path.resolve(directory), resolvedBaseDir)
-        ) {
-          continue;
-        }
+        const externalDirectory = needsOwnership(directory);
+        if (externalDirectory && !hasOwnedSessions) continue;
         if (refreshing) {
           const key = `${provider}\0${directory}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          pending.push({ provider, dir: directory, volumeId: "", files: [], refreshing });
+          pending.push({
+            provider,
+            dir: directory,
+            volumeId: "",
+            files: [],
+            refreshing,
+            ...(externalDirectory && owned !== undefined ? { ownedSessionIds: owned } : {}),
+          });
           continue;
         }
         const sourceKey = provider + "\0" + directory;
@@ -402,12 +415,9 @@ export const make = Effect.gen(function* () {
         const dir = yield* fileSystem
           .realPath(directory)
           .pipe(Effect.orElseSucceed(() => previous?.dir ?? directory));
-        if (
-          !settings.enableExternalSessionScanning &&
-          !isWithinDirectory(path.resolve(dir), resolvedBaseDir)
-        ) {
-          continue;
-        }
+        const ownedOnly = externalDirectory || needsOwnership(dir);
+        if (ownedOnly && !hasOwnedSessions) continue;
+        const ownedSessionIds = ownedOnly ? owned : undefined;
         const currentVolumeId = yield* Effect.promise(() => readDirectoryVolumeId(dir));
         const hasRetainedHistory = fileCache
           .entries()
@@ -417,7 +427,13 @@ export const make = Effect.gen(function* () {
               entry.mtimeMs >= retentionCutoffMs &&
               (entry.records.length + entry.tailRecords.length > 0 ||
                 entry.malformedRecords.length > 0) &&
-              isWithinDirectory(filePath, dir),
+              isWithinDirectory(filePath, dir) &&
+              (ownedSessionIds === undefined ||
+                matchesOwnedTranscriptPath(
+                  provider,
+                  path.relative(dir, filePath),
+                  ownedSessionIds,
+                )),
           );
         const volumeId =
           previous?.dir === dir && (hasRetainedHistory || !currentVolumeId)
@@ -438,6 +454,7 @@ export const make = Effect.gen(function* () {
           volumeId,
           ...(sourceId === undefined ? {} : { physicalSourceId: sourceId }),
           ...(fileName === undefined ? {} : { fileName }),
+          ...(ownedSessionIds === undefined ? {} : { ownedSessionIds }),
         });
       }
     }
@@ -689,6 +706,7 @@ export const make = Effect.gen(function* () {
       | null;
     /** Every transcript path the walk listed, in walk order, whatever its mtime. */
     readonly walked?: readonly string[];
+    readonly ownedSessionIds?: ReadonlySet<string>;
     readonly refreshing?: true;
   }
 
@@ -697,24 +715,33 @@ export const make = Effect.gen(function* () {
     windowStartMs: number,
     fromMemory: boolean,
   ) {
-    const { provider, format, dir, volumeId, physicalSourceId, fileName } = source;
+    const { provider, format, dir, volumeId, physicalSourceId, fileName, ownedSessionIds } = source;
     const identity = {
       provider,
       dir,
       volumeId,
       ...(physicalSourceId === undefined ? {} : { physicalSourceId }),
+      ...(ownedSessionIds === undefined ? {} : { ownedSessionIds }),
     };
     const exists = yield* fileSystem
       .exists(dir)
       .pipe(Effect.catchCause(() => Effect.succeed(false)));
     if (!exists) {
-      cover(source, windowStartMs);
+      if (ownedSessionIds === undefined) cover(source, windowStartMs);
       return { ...identity, files: null } satisfies ScannedDir;
     }
     // scanSummary aggregates the saved files, as it does for a deleted directory.
     if (fromMemory) return { ...identity, files: [] } satisfies ScannedDir;
     const { files, walked, failedPaths } = yield* Effect.promise(() =>
-      listTranscriptFiles(dir, windowStartMs, fileName === undefined ? undefined : { fileName }),
+      listTranscriptFiles(dir, windowStartMs, {
+        ...(fileName === undefined ? {} : { fileName }),
+        ...(ownedSessionIds === undefined
+          ? {}
+          : {
+              includeFile: (relativePath) =>
+                matchesOwnedTranscriptPath(provider, relativePath, ownedSessionIds),
+            }),
+      }),
     );
     const read = yield* Effect.forEach(
       files,
@@ -752,7 +779,7 @@ export const make = Effect.gen(function* () {
       if (!livePaths.has(originalPath) && fileCache.delete(originalPath)) cacheDirty = true;
     }
     const unread = failedPaths + read.filter((file) => file.failed).length;
-    if (unread === 0) cover(source, windowStartMs);
+    if (unread === 0 && ownedSessionIds === undefined) cover(source, windowStartMs);
     yield* Effect.annotateCurrentSpan({
       "usage.files": files.length,
       "usage.files_parsed": read.filter((file) => file.update !== undefined).length,
@@ -887,9 +914,16 @@ export const make = Effect.gen(function* () {
 
     const awaitRefresh = input.awaitRefresh === true;
     const collect = Effect.gen(function* () {
-      const resolved = yield* resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh).pipe(
-        Effect.provideContext(readerContext),
-      );
+      const ownedSessionsByProvider =
+        !settings.enableExternalSessionScanning && Option.isSome(sql)
+          ? yield* readOwnedUsageSessionIds(sql.value)
+          : new Map<UsageProviderKind, ReadonlySet<string>>();
+      const resolved = yield* resolveTranscriptDirs(
+        settings,
+        retentionCutoffMs,
+        awaitRefresh,
+        ownedSessionsByProvider,
+      ).pipe(Effect.provideContext(readerContext));
       // A window no complete scan has read would show partial totals, so every directory must cover it.
       // Saved files are keyed by path, so two providers reading one directory keep only one parse.
       const fromMemory =
@@ -897,7 +931,9 @@ export const make = Effect.gen(function* () {
         resolved.dirs.length > 0 &&
         new Set(resolved.dirs.map((source) => source.dir)).size === resolved.dirs.length &&
         resolved.dirs.every(
-          (source) => (coveredSince.get(coverageKey(source)) ?? Infinity) <= windowStartMs,
+          (source) =>
+            source.ownedSessionIds === undefined &&
+            (coveredSince.get(coverageKey(source)) ?? Infinity) <= windowStartMs,
         );
       const [, scanned] = yield* Effect.all(
         [
@@ -938,7 +974,7 @@ export const make = Effect.gen(function* () {
         return within;
       };
     };
-    const filesByDir = scannedDirs.map(({ provider, dir, files }) => {
+    const filesByDir = scannedDirs.map(({ provider, dir, files, ownedSessionIds }) => {
       const retainedFiles = [...(files ?? [])];
       const livePaths = new Set(retainedFiles.map((file) => file.path));
       const isRetained = withinDir(dir);
@@ -947,7 +983,9 @@ export const make = Effect.gen(function* () {
           entry.provider !== provider ||
           entry.mtimeMs < retainedSinceMs ||
           livePaths.has(filePath) ||
-          !isRetained(filePath)
+          !isRetained(filePath) ||
+          (ownedSessionIds !== undefined &&
+            !matchesOwnedTranscriptPath(provider, path.relative(dir, filePath), ownedSessionIds))
         )
           continue;
         retainedFiles.push({
@@ -972,8 +1010,8 @@ export const make = Effect.gen(function* () {
     });
     // Usage two transcripts share counts in the first one, so saved files take the order an exact
     // scan reads them in: walked files in walk order, then the directory's deleted files.
-    for (const { provider, dir, walked } of fromMemory ? [] : scannedDirs) {
-      if (walked === undefined) continue;
+    for (const { provider, dir, walked, ownedSessionIds } of fromMemory ? [] : scannedDirs) {
+      if (walked === undefined || ownedSessionIds !== undefined) continue;
       const within = withinDir(dir);
       const saved = [...fileCache.keys()];
       const members = new Set(

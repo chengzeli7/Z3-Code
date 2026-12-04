@@ -283,6 +283,110 @@ function totalOutputTokens(summary: { buckets: readonly { totals: { outputTokens
   return summary.buckets.reduce((sum, bucket) => sum + bucket.totals.outputTokens, 0);
 }
 
+const setupOwnedUsage = Effect.gen(function* () {
+  const { home, transcript, settings } = yield* setup;
+  const codexDir = NodePath.join(home, "codex", "sessions", "2026", "08", "01");
+  const claudeDir = NodePath.dirname(transcript);
+  const claudeSubagents = NodePath.join(claudeDir, "own-claude", "subagents");
+  const codexPath = (id: string) =>
+    NodePath.join(codexDir, `rollout-2026-08-01T10-00-00-${id}.jsonl`);
+  const externalCodex = codexPath("external-codex");
+  const externalClaude = NodePath.join(claudeDir, "external-claude.jsonl");
+  const codexRollout = (id: string, output_tokens: number) =>
+    [
+      { type: "session_meta", payload: { id } },
+      { type: "turn_context", payload: { model: "gpt-6-astra" } },
+      {
+        type: "event_msg",
+        timestamp: "2026-08-01T10:00:00Z",
+        payload: {
+          type: "token_count",
+          info: { last_token_usage: { input_tokens: 10, output_tokens } },
+        },
+      },
+    ]
+      .map((line) => encodeUnknownJsonString(line))
+      .join("\n") + "\n";
+  yield* Effect.promise(async () => {
+    await NodeFSP.mkdir(codexDir, { recursive: true });
+    await NodeFSP.mkdir(claudeSubagents, { recursive: true });
+    await NodeFSP.writeFile(codexPath("own-codex"), codexRollout("own-codex", 11));
+    await NodeFSP.writeFile(
+      codexPath("own-codex-archive") + ".zst",
+      NodeZlib.zstdCompressSync(codexRollout("own-codex-archive", 13)),
+    );
+    await NodeFSP.writeFile(externalCodex, codexRollout("external-codex", 37));
+    await NodeFSP.writeFile(
+      NodePath.join(claudeDir, "own-claude.jsonl"),
+      claudeLine(1, 17, undefined, "own-claude"),
+    );
+    await NodeFSP.writeFile(
+      NodePath.join(claudeSubagents, "agent-helper.jsonl"),
+      claudeLine(2, 19, undefined, "own-claude"),
+    );
+    await NodeFSP.writeFile(externalClaude, claudeLine(3, 41, undefined, "external-claude"));
+  });
+  return {
+    externalCodex,
+    externalClaude,
+    serviceLayer: layerService({
+      prefix: "usage-service-owned-transcripts",
+      home,
+      settings: { providerInstances: settings.providerInstances },
+    }),
+  };
+});
+
+const seedOwnedUsage = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  for (const [id, driver, threadId, payload] of [
+    ["own-codex", "codex", "codex-thread", { nativeThreadRef: { nativeId: "own-codex" } }],
+    ["own-claude", "claudeAgent", "claude-thread", { nativeThreadId: "own-claude" }],
+    [
+      "external-claude",
+      "claudeAgent",
+      "import:claudeAgent:external-claude",
+      { nativeThreadRef: { nativeId: "external-claude" } },
+    ],
+  ] as const) {
+    yield* sql`INSERT INTO orchestration_v2_projection_provider_threads ${sql.insert({
+      provider_thread_id: `provider-thread-${id}`,
+      thread_id: threadId,
+      driver,
+      provider: driver,
+      status: "idle",
+      updated_at: "2026-08-01T10:00:00Z",
+      payload_json: encodeUnknownJsonString(payload),
+    })}`;
+  }
+  for (const [id, threadId, providerThreadId, payload] of [
+    [
+      "own-codex-archive",
+      "codex-thread",
+      "provider-thread-own-codex",
+      { nativeThreadId: "own-codex-archive", providerInstanceId: "custom-codex" },
+    ],
+    [
+      "external-codex",
+      "import:codex:external-codex",
+      "provider-thread-external-codex",
+      { provider: "codex", nativeThreadId: "external-codex" },
+    ],
+  ] as const) {
+    yield* sql`INSERT INTO orchestration_v2_projection_run_attempts ${sql.insert({
+      attempt_id: `attempt-${id}`,
+      thread_id: threadId,
+      run_id: `run-${id}`,
+      attempt_ordinal: 1,
+      root_node_id: `node-${id}`,
+      provider: "custom-codex",
+      provider_thread_id: providerThreadId,
+      status: "completed",
+      payload_json: encodeUnknownJsonString(payload),
+    })}`;
+  }
+});
+
 const CURSOR_NOW = Date.parse("2026-08-02T12:00:00Z");
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -4452,6 +4556,87 @@ describe("UsageService", () => {
             ),
           ),
         );
+      }),
+  );
+
+  it.effect(
+    "counts owned transcripts without opening external siblings under default settings",
+    () =>
+      Effect.gen(function* () {
+        const { serviceLayer, externalClaude, externalCodex } = yield* setupOwnedUsage;
+        yield* Effect.gen(function* () {
+          yield* seedOwnedUsage;
+          const service = yield* UsageService.make;
+          const externalPaths = yield* Effect.promise(() =>
+            Promise.all([NodeFSP.realpath(externalClaude), NodeFSP.realpath(externalCodex)]),
+          );
+          const open = vi.mocked(NodeFSP.open);
+          const firstCall = open.mock.calls.length;
+          const summary = yield* service.readSummary(WINDOW);
+          assert.deepStrictEqual(
+            summary.buckets.map(({ provider, totals }) => [provider, totals.outputTokens]).sort(),
+            [
+              ["claude", 36],
+              ["codex", 24],
+            ],
+          );
+          const opened = open.mock.calls.slice(firstCall).map(([file]) => file);
+          for (const file of externalPaths) assert.notInclude(opened, file);
+        }).pipe(Effect.provide(serviceLayer));
+      }),
+  );
+
+  it.effect("discovers external transcripts after an owned-only scan when enabled", () =>
+    Effect.gen(function* () {
+      const { serviceLayer } = yield* setupOwnedUsage;
+      yield* Effect.gen(function* () {
+        yield* seedOwnedUsage;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const service = yield* UsageService.make;
+        const window = { ...WINDOW, provisional: true };
+
+        const ownedSummary = yield* service.readSummary(window);
+        assert.strictEqual(totalOutputTokens(ownedSummary), 60);
+        yield* service.awaitPersisted;
+        const { stateDir } = yield* ServerConfig.ServerConfig;
+        const cachePath = NodePath.join(stateDir, SCAN_CACHE_FILE_NAME);
+        const cache = (yield* Effect.promise(() =>
+          NodeFSP.readFile(cachePath, "utf8").then(decodeUnknownJsonString),
+        )) as { coveredSince: Record<string, number> };
+        for (const {
+          fingerprint: { provider, resolvedHomePath },
+        } of ownedSummary.sources) {
+          if (provider === "codex" || provider === "claude") {
+            assert.notProperty(cache.coveredSince, `${provider}\0${resolvedHomePath}`);
+          }
+        }
+        yield* settings.updateSettings({ enableExternalSessionScanning: true });
+        assert.strictEqual(totalOutputTokens(yield* service.readSummary(window)), 138);
+      }).pipe(Effect.provide(serviceLayer));
+    }),
+  );
+
+  it.effect(
+    "excludes cached external transcripts after scanning is disabled and the service restarts",
+    () =>
+      Effect.gen(function* () {
+        const { serviceLayer, externalCodex } = yield* setupOwnedUsage;
+        yield* Effect.gen(function* () {
+          yield* seedOwnedUsage;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const service = yield* UsageService.make;
+          yield* settings.updateSettings({ enableExternalSessionScanning: true });
+          assert.strictEqual(totalOutputTokens(yield* service.readSummary(WINDOW)), 138);
+          yield* service.awaitPersisted;
+          yield* Effect.promise(() => NodeFSP.unlink(externalCodex));
+
+          const restarted = yield* UsageService.make;
+          assert.strictEqual(totalOutputTokens(yield* restarted.readSummary(WINDOW)), 138);
+          yield* settings.updateSettings({ enableExternalSessionScanning: false });
+          const summary = yield* restarted.readSummary({ ...WINDOW, provisional: true });
+          assert.strictEqual(totalOutputTokens(summary), 60);
+          assert.isFalse(summary.sources.some((source) => source.refreshing === true));
+        }).pipe(Effect.provide(serviceLayer));
       }),
   );
 
