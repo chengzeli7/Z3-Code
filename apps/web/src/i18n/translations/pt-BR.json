@@ -1476,7 +1476,7 @@
   "4c611c2ef24c2fb7": "Checkpoint capturado",
   "3ea4119c5a25cda4": "Chamada de ferramenta",
   "69152595d56c5b5d": "Ferramenta",
-  "44c1c1908284128f": "Tarefas {done}/{total} · {current}",
+  "e8ce0778b63dec78": "Step {step}/{total} · {current}",
   "d037b283771d583c": "Tarefas {done}/{total}",
   "add64ee99ad07f1d": "Aprovação solicitada",
   "27584f182ab84eb4": "Perguntas respondidas",
@@ -3728,7 +3728,7 @@
     },
     " com um prompt no editor de mensagens para guardá-lo."
   ],
-  "11d6c30655f073e3": "Etapa {number}",
+  "65451c1a684e7d2c": "Step {step}/{total}",
   "bf4ad6835e3fc21d": "Bloqueado",
   "57866bc071a21c24": "Encerrado inesperadamente",
   "24f9836bf57ab462": "Incompleto",

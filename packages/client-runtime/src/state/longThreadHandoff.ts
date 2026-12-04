@@ -1,8 +1,10 @@
 import type { OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
 import {
   cancelledBeforeStart,
+  continuationParentRunId,
+  isCountedActiveTurnRun,
+  isNonConversationWakeMessage,
   isScheduledFreshRun,
-  neverStarted,
 } from "@t3tools/shared/orchestrationV2ContextBoundary";
 
 import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
@@ -46,7 +48,12 @@ export function isEligibleForLongThreadHandoff(
   return true;
 }
 
-type HandoffProjection = Pick<ThreadStructure, "thread" | "runs" | "turnItems">;
+type HandoffProjection = Pick<ThreadStructure, "thread" | "runs" | "turnItems"> &
+  Partial<Pick<ThreadStructure, "messages" | "activeTurnSummary">>;
+type HandoffRunsProjection = Pick<
+  HandoffProjection,
+  "runs" | "turnItems" | "messages" | "activeTurnSummary"
+>;
 
 function findRunUserMessageItem(
   run: Pick<OrchestrationV2Run, "id" | "userMessageId">,
@@ -82,19 +89,6 @@ function isActiveRunStatus(status: OrchestrationV2Run["status"]): boolean {
   );
 }
 
-function continuationParentRunId(
-  run: Pick<
-    OrchestrationV2Run,
-    "restartContinuationOfRunId" | "usageLimitContinuationOfRunId" | "manualContinuationOfRunId"
-  >,
-): RunId | undefined {
-  return (
-    run.restartContinuationOfRunId ??
-    run.usageLimitContinuationOfRunId ??
-    run.manualContinuationOfRunId
-  );
-}
-
 function resolveOriginRun(
   run: OrchestrationV2Run,
   runById: ReadonlyMap<RunId, OrchestrationV2Run>,
@@ -112,12 +106,12 @@ function resolveOriginRun(
 }
 
 /**
- * Bounded client snapshots page out older turnItems while keeping runs whole. Only treat a
- * `freshContext` run as a manual `/clear` boundary when its prompt is loaded and confirmed not to
- * be a scheduled fresh run, so paged-out cron runs cannot falsely reset the client turn count.
+ * Bounded client snapshots page out older runs and turnItems. Only treat a `freshContext` run as a
+ * manual `/clear` boundary when its prompt is loaded and confirmed not to be a scheduled fresh run,
+ * so paged-out cron runs cannot falsely reset the client turn count.
  */
 function clientContextBoundaryOrdinal(
-  projection: Pick<HandoffProjection, "runs" | "turnItems">,
+  projection: Pick<HandoffRunsProjection, "runs" | "turnItems" | "messages">,
 ): number {
   let boundary = 0;
   for (const run of projection.runs) {
@@ -130,7 +124,13 @@ function clientContextBoundaryOrdinal(
       continue;
     }
     const prompt = findRunUserMessageItem(run, projection.turnItems);
-    if (prompt === undefined || prompt.scheduledTaskId != null) continue;
+    if (prompt !== undefined) {
+      if (prompt.scheduledTaskId != null) continue;
+      boundary = run.ordinal;
+      continue;
+    }
+    const message = projection.messages?.find((candidate) => candidate.id === run.userMessageId);
+    if (message === undefined || message.scheduledTaskId != null) continue;
     boundary = run.ordinal;
   }
   return boundary;
@@ -138,19 +138,31 @@ function clientContextBoundaryOrdinal(
 
 /** Counts conversation turns in the active context since the latest `/clear` boundary. */
 export function activeTurnsSinceContextBoundary(
-  projection: Pick<HandoffProjection, "runs" | "turnItems"> | null | undefined,
+  projection: HandoffRunsProjection | null | undefined,
 ): number {
   if (projection == null) return 0;
   const boundary = clientContextBoundaryOrdinal(projection);
+  const summary = projection.activeTurnSummary;
+  const messageById =
+    projection.messages === undefined
+      ? undefined
+      : new Map(projection.messages.map((message) => [String(message.id), message]));
+
+  // When no live `/clear` occurred past the server's settled watermark, reuse its authoritative
+  // baseline and only add turns from runs after `throughRunOrdinal`.
+  if (summary !== undefined && boundary <= summary.throughRunOrdinal) {
+    let delta = 0;
+    for (const run of projection.runs) {
+      if (run.ordinal <= summary.throughRunOrdinal) continue;
+      if (isCountedActiveTurnRun(run, projection, messageById)) delta += 1;
+    }
+    return summary.count + delta;
+  }
+
   let count = 0;
   for (const run of projection.runs) {
     if (run.ordinal < boundary) continue;
-    if (run.status === "rolled_back" || run.status === "queued") continue;
-    if (neverStarted(run)) continue;
-    if (run.delegatedCompletion !== undefined) continue;
-    if (continuationParentRunId(run) !== undefined) continue;
-    if (isScheduledFreshRun(run, projection.turnItems)) continue;
-    count += 1;
+    if (isCountedActiveTurnRun(run, projection, messageById)) count += 1;
   }
   return count;
 }
@@ -173,21 +185,27 @@ export type LatestHandoffSummaryRun =
  * summary request, either still generating or completed with an assistant reply.
  */
 export function latestHandoffSummaryRun(
-  projection: Pick<HandoffProjection, "runs" | "turnItems"> | null | undefined,
+  projection: HandoffRunsProjection | null | undefined,
 ): LatestHandoffSummaryRun | null {
   if (projection == null) return null;
   const boundary = clientContextBoundaryOrdinal(projection);
+  const runById = new Map(projection.runs.map((run) => [run.id, run]));
+  const messageById =
+    projection.messages === undefined
+      ? undefined
+      : new Map(projection.messages.map((message) => [String(message.id), message]));
   let latestRun: OrchestrationV2Run | undefined;
   for (const run of projection.runs) {
     if (run.ordinal < boundary) continue;
     if (run.status === "rolled_back" || run.status === "queued") continue;
     if (cancelledBeforeStart(run)) continue;
-    if (run.delegatedCompletion !== undefined) continue;
-    if (isScheduledFreshRun(run, projection.turnItems)) continue;
+    if (isScheduledFreshRun(run, projection.turnItems, projection.messages)) continue;
+    const originRun = resolveOriginRun(run, runById);
+    const originMessage = messageById?.get(String(originRun.userMessageId));
+    if (isNonConversationWakeMessage(originMessage)) continue;
     if (latestRun === undefined || run.ordinal > latestRun.ordinal) latestRun = run;
   }
   if (latestRun === undefined) return null;
-  const runById = new Map(projection.runs.map((run) => [run.id, run]));
   const originRun = resolveOriginRun(latestRun, runById);
   const promptText =
     findRunUserMessageItem(latestRun, projection.turnItems)?.text ??

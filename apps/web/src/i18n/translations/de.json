@@ -1476,7 +1476,7 @@
   "4c611c2ef24c2fb7": "Checkpoint erstellt",
   "3ea4119c5a25cda4": "Tool-Aufruf",
   "69152595d56c5b5d": "Tool",
-  "44c1c1908284128f": "Aufgaben {done}/{total} · {current}",
+  "e8ce0778b63dec78": "Step {step}/{total} · {current}",
   "d037b283771d583c": "Aufgaben {done}/{total}",
   "add64ee99ad07f1d": "Genehmigung angefordert",
   "27584f182ab84eb4": "Fragen beantwortet",
@@ -3729,7 +3729,7 @@
     },
     " mit einem Prompt im Eingabefeld, um ihn abzulegen."
   ],
-  "11d6c30655f073e3": "Schritt {number}",
+  "65451c1a684e7d2c": "Step {step}/{total}",
   "bf4ad6835e3fc21d": "Blockiert",
   "57866bc071a21c24": "Unerwartet beendet",
   "24f9836bf57ab462": "Unvollständig",

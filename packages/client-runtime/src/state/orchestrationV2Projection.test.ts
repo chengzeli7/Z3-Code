@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   type ThreadPullRequestLink,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
+  EventId,
   MessageId,
   ProjectId,
   ProviderInstanceId,
@@ -218,6 +220,61 @@ describe("applyOrchestrationV2ProjectionEvent", () => {
     const next = applyOrchestrationV2ProjectionEvent(projection, event);
     expect(next?.visibleTurnItems).toBe(visibleTurnItems);
     expect(next?.visibleTurnItems[0]).toBe(visibleTurnItems[0]);
+  });
+
+  it("subtracts a settled conversation turn from the summary only once on rollback", () => {
+    const event = {
+      id: EventId.make("event-run-rollback"),
+      type: "run.updated",
+      threadId,
+      runId,
+      occurredAt: now,
+      payload: { ...run, status: "rolled_back" },
+    } satisfies OrchestrationV2DomainEvent;
+    const rollback = (projection: OrchestrationV2ThreadProjection) => {
+      const next = applyOrchestrationV2ProjectionEvent(projection, event);
+      expect(next?.runs[0]?.status).toBe("rolled_back");
+      return next;
+    };
+    const activeTurnSummary = { count: 2, throughRunOrdinal: run.ordinal };
+    const projection = { ...emptyProjection, runs: [run], activeTurnSummary };
+    const rolledBack = rollback(projection);
+    const decremented = { ...activeTurnSummary, count: 1 };
+    expect(rolledBack?.activeTurnSummary).toEqual(decremented);
+    expect(rolledBack && rollback(rolledBack)?.activeTurnSummary).toEqual(decremented);
+    expect(
+      rollback({ ...projection, activeTurnSummary: { ...activeTurnSummary, count: 0 } })
+        ?.activeTurnSummary,
+    ).toEqual({ ...activeTurnSummary, count: 0 });
+    const beforeRun = { ...activeTurnSummary, throughRunOrdinal: run.ordinal - 1 };
+    expect(rollback({ ...projection, activeTurnSummary: beforeRun })?.activeTurnSummary).toBe(
+      beforeRun,
+    );
+
+    const wake: OrchestrationV2ConversationMessage = {
+      id: run.userMessageId,
+      threadId,
+      runId,
+      nodeId: null,
+      role: "user",
+      createdBy: "agent",
+      creationSource: "server",
+      text: "Task complete",
+      attachments: [],
+      streaming: false,
+      createdAt: now,
+      updatedAt: now,
+      delegatedCompletion: { parentRunId: RunId.make("run-parent"), generation: 1, taskIds: [] },
+    };
+    expect(rollback({ ...projection, messages: [wake] })?.activeTurnSummary).toBe(
+      activeTurnSummary,
+    );
+    expect(
+      rollback({
+        ...projection,
+        runs: [{ ...run, restartContinuationOfRunId: RunId.make("run-parent") }],
+      })?.activeTurnSummary,
+    ).toBe(activeTurnSummary);
   });
 
   it("replaces only the updated visible item and retains its deferred work cursor", () => {

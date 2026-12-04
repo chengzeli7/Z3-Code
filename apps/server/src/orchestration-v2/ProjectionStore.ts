@@ -2432,6 +2432,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         AND NOT ${settledSubagent(sql`candidate`)}
     `;
 
+    // Mirror idleCompactionOf, including JavaScript trim whitespace.
+    const isIdleCompactionMessage = (alias: string) => {
+      const payload = sql.literal(`${alias}.payload_json`);
+      return sql`(
+        ${sql.literal(`${alias}.role`)} = 'user'
+        AND lower(trim(json_extract(${payload}, '$.text'),
+          char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195,
+            8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)
+        )) = ${IDLE_COMPACTION_TEXT}
+        AND coalesce(json_array_length(${payload}, '$.attachments'), 0) = 0
+        AND (
+          json_extract(${payload}, '$.idleCompaction') IS NOT NULL
+          OR (
+            json_extract(${payload}, '$.createdBy') = 'agent'
+            AND json_extract(${payload}, '$.creationSource') = 'server'
+          )
+        )
+      )`;
+    };
+
     // A todo list is never closed when its run ends, so a long thread holds an active one per
     // old run. Counting those as live work drags each run's nodes and subagents into every window.
     const todoListOfSettledRun = (row: Statement.Fragment) => sql`(
@@ -4202,6 +4222,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           checkpointRows,
           contextHandoffRows,
           contextTransferRows,
+          activeTurnSummaryRows,
         ] = yield* Effect.all([
           decodeThreadPayload(threadRow.payload_json),
           (fields !== undefined && !fields.includes("runs")) ||
@@ -4726,6 +4747,104 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   (SELECT value FROM json_each(${cohortHandoffIds})))
             ORDER BY rowid ASC
           `,
+          window !== undefined &&
+          window.anchorItemId === undefined &&
+          window.requiredRunId === undefined &&
+          fields === undefined
+            ? sql<{
+                readonly through_run_ordinal: number;
+                readonly active_turn_count: number;
+              }>`
+                -- Mirrors computeActiveTurnSummary so bounded snapshots keep an exact turn count
+                -- even when older runs and messages are outside the loaded window.
+                WITH live_cutoff AS (
+                  SELECT MIN(ordinal) AS min_live_ordinal
+                  FROM orchestration_v2_projection_runs
+                  WHERE thread_id = ${threadId}
+                    AND status IN ('queued', 'preparing', 'starting', 'running', 'waiting')
+                ),
+                settled_runs AS MATERIALIZED (
+                  SELECT r.run_id, r.ordinal, r.status, r.payload_json
+                  FROM orchestration_v2_projection_runs AS r
+                  WHERE r.thread_id = ${threadId}
+                    AND (
+                      (SELECT min_live_ordinal FROM live_cutoff) IS NULL
+                      OR r.ordinal < (SELECT min_live_ordinal FROM live_cutoff)
+                    )
+                ),
+                through_ordinal AS (
+                  SELECT COALESCE(MAX(ordinal), 0) AS val FROM settled_runs
+                ),
+                context_boundary AS (
+                  SELECT COALESCE(MAX(r.ordinal), 0) AS val
+                  FROM settled_runs AS r
+                  WHERE json_extract(r.payload_json, '$.freshContext') IS 1
+                    AND r.status <> 'queued'
+                    AND NOT (
+                      r.status = 'cancelled'
+                      AND json_extract(r.payload_json, '$.startedAt') IS NULL
+                      AND json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NULL
+                    )
+                    AND COALESCE(
+                      (
+                        SELECT json_extract(item.payload_json, '$.scheduledTaskId')
+                        FROM orchestration_v2_projection_turn_items AS item
+                        WHERE item.thread_id = ${threadId}
+                          AND item.run_id = r.run_id
+                          AND item.type = 'user_message'
+                        ORDER BY item.ordinal ASC
+                        LIMIT 1
+                      ),
+                      (
+                        SELECT json_extract(msg.payload_json, '$.scheduledTaskId')
+                        FROM orchestration_v2_projection_messages AS msg
+                        WHERE msg.thread_id = ${threadId}
+                          AND msg.message_id = json_extract(r.payload_json, '$.userMessageId')
+                        LIMIT 1
+                      )
+                    ) IS NULL
+                )
+                SELECT
+                  (SELECT val FROM through_ordinal) AS through_run_ordinal,
+                  COUNT(*) AS active_turn_count
+                FROM settled_runs AS r
+                LEFT JOIN orchestration_v2_projection_messages AS msg
+                  ON msg.thread_id = ${threadId}
+                  AND msg.message_id = json_extract(r.payload_json, '$.userMessageId')
+                WHERE r.ordinal >= (SELECT val FROM context_boundary)
+                  AND r.status NOT IN ('rolled_back', 'queued')
+                  AND NOT (
+                    json_extract(r.payload_json, '$.startedAt') IS NULL
+                    AND json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NULL
+                  )
+                  AND json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NULL
+                  AND json_extract(r.payload_json, '$.usageLimitContinuationOfRunId') IS NULL
+                  AND json_extract(r.payload_json, '$.manualContinuationOfRunId') IS NULL
+                  AND NOT (
+                    json_extract(r.payload_json, '$.freshContext') IS 1
+                    AND COALESCE(
+                      (
+                        SELECT json_extract(item.payload_json, '$.scheduledTaskId')
+                        FROM orchestration_v2_projection_turn_items AS item
+                        WHERE item.thread_id = ${threadId}
+                          AND item.run_id = r.run_id
+                          AND item.type = 'user_message'
+                        ORDER BY item.ordinal ASC
+                        LIMIT 1
+                      ),
+                      json_extract(msg.payload_json, '$.scheduledTaskId')
+                    ) IS NOT NULL
+                  )
+                  AND (
+                    msg.message_id IS NULL
+                    OR (
+                      json_extract(msg.payload_json, '$.delegatedCompletion') IS NULL
+                      AND json_extract(msg.payload_json, '$.notification') IS NULL
+                      AND NOT ${isIdleCompactionMessage("msg")}
+                    )
+                  )
+              `
+            : Effect.succeed([]),
         ]);
 
         const [
@@ -4804,6 +4923,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           for (const row of rows) messageOrdinals.set(row.message_id, row.ordinal);
         }
         const orderedMessages = sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
+        const activeTurnSummaryRow = activeTurnSummaryRows[0];
         const projection = {
           thread,
           runs,
@@ -4822,6 +4942,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           contextHandoffs,
           contextTransfers,
           visibleTurnItems: [],
+          ...(activeTurnSummaryRow === undefined
+            ? {}
+            : {
+                activeTurnSummary: {
+                  count: activeTurnSummaryRow.active_turn_count,
+                  throughRunOrdinal: activeTurnSummaryRow.through_run_ordinal,
+                },
+              }),
           updatedAt: thread.updatedAt,
         } satisfies OrchestrationV2ThreadProjection;
         return projection;
@@ -8400,25 +8528,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           ),
         );
 
-    // Mirror idleCompactionOf, including JavaScript trim whitespace.
-    const isIdleCompactionMessage = (alias: string) => {
-      const payload = sql.literal(`${alias}.payload_json`);
-      return sql`(
-        ${sql.literal(`${alias}.role`)} = 'user'
-        AND lower(trim(json_extract(${payload}, '$.text'),
-          char(9, 10, 11, 12, 13, 32, 160, 5760, 8192, 8193, 8194, 8195,
-            8196, 8197, 8198, 8199, 8200, 8201, 8202, 8232, 8233, 8239, 8287, 12288, 65279)
-        )) = ${IDLE_COMPACTION_TEXT}
-        AND coalesce(json_array_length(${payload}, '$.attachments'), 0) = 0
-        AND (
-          json_extract(${payload}, '$.idleCompaction') IS NOT NULL
-          OR (
-            json_extract(${payload}, '$.createdBy') = 'agent'
-            AND json_extract(${payload}, '$.creationSource') = 'server'
-          )
-        )
-      )`;
-    };
     // Mirrors isSilentRunForShell.
     const isSilentShellRun = (alias: string) => {
       const run = sql.literal(alias);

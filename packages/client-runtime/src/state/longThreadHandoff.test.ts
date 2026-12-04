@@ -1,5 +1,7 @@
 import {
   MessageId,
+  NodeId,
+  OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
   ProviderInstanceId,
   RunId,
@@ -43,6 +45,27 @@ function makeRun(ordinal: number, overrides: Partial<OrchestrationV2Run> = {}): 
     completedAt: AT,
     checkpointId: null,
     contextHandoffId: null,
+    ...overrides,
+  };
+}
+
+function makeMessage(
+  ordinal: number,
+  overrides: Partial<OrchestrationV2ConversationMessage> = {},
+): OrchestrationV2ConversationMessage {
+  return {
+    id: MessageId.make(`msg-${ordinal}`),
+    threadId: THREAD_ID,
+    runId: RunId.make(`run-${ordinal}`),
+    nodeId: null,
+    role: "user",
+    createdBy: "user",
+    creationSource: "web",
+    text: `Turn ${ordinal}`,
+    attachments: [],
+    streaming: false,
+    createdAt: AT,
+    updatedAt: AT,
     ...overrides,
   };
 }
@@ -181,7 +204,133 @@ describe("longThreadHandoff", () => {
       makeUserItem(19, "third turn after clear"),
     ];
 
-    expect(activeTurnsSinceContextBoundary({ runs, turnItems })).toBe(3);
+    // A user turn that spawned delegated tasks (`run.delegatedCompletion` set) still counts as an
+    // active turn, whereas delegated completion wakes (`message.delegatedCompletion`), background
+    // notifications (`message.notification`), and silent idle compactions are ignored.
+    const runsWithDelegationAndWakes: Array<OrchestrationV2Run> = [
+      ...runs,
+      makeRun(20, {
+        delegatedCompletion: {
+          disposition: "open",
+          nextGeneration: 2,
+          delivery: null,
+        },
+      }),
+      makeRun(21),
+      makeRun(22),
+      makeRun(23),
+    ];
+    const messagesWithWakes: Array<OrchestrationV2ConversationMessage> = [
+      makeMessage(20, { text: "delegate this task" }),
+      makeMessage(21, {
+        createdBy: "agent",
+        creationSource: "server",
+        text: "Delegated task finished",
+        delegatedCompletion: {
+          parentRunId: RunId.make("run-20"),
+          generation: 1,
+          taskIds: [NodeId.make("node-task-1")],
+        },
+      }),
+      makeMessage(22, {
+        createdBy: "agent",
+        creationSource: "server",
+        text: "PR check updated",
+        notification: {
+          source: { kind: "monitor" },
+          outcome: "updated",
+          summary: "CI passed",
+        },
+      }),
+      makeMessage(23, {
+        createdBy: "user",
+        creationSource: "web",
+        text: "/compact",
+        idleCompaction: "beforeCacheExpires",
+      }),
+    ];
+
+    expect(
+      activeTurnsSinceContextBoundary({
+        runs: runsWithDelegationAndWakes,
+        turnItems,
+        messages: messagesWithWakes,
+      }),
+    ).toBe(4);
+  });
+
+  it("uses server activeTurnSummary for bounded snapshots and adds only live post-watermark turns", () => {
+    // Only the latest window (runs 51..61) is loaded in a 61-run thread; server counted 44 settled turns.
+    const loadedRuns: Array<OrchestrationV2Run> = [];
+    const loadedItems: Array<ThreadStructureTurnItem> = [];
+    const loadedMessages: Array<OrchestrationV2ConversationMessage> = [];
+    for (let i = 51; i <= 61; i++) {
+      loadedRuns.push(makeRun(i));
+      loadedItems.push(makeUserItem(i, `Turn ${i}`), makeAssistantItem(i));
+      loadedMessages.push(makeMessage(i));
+    }
+
+    const boundedProjection = {
+      thread: makeThread(),
+      runs: loadedRuns,
+      turnItems: loadedItems,
+      messages: loadedMessages,
+      activeTurnSummary: { count: 44, throughRunOrdinal: 61 },
+    };
+    expect(activeTurnsSinceContextBoundary(boundedProjection)).toBe(44);
+    expect(
+      deriveLongThreadHandoffState({
+        projection: boundedProjection,
+        canOperateThread: true,
+        dismissedMilestone: null,
+      }),
+    ).toEqual({ kind: "offer", turnCount: 44, milestone: 40 });
+
+    // Live user turn (62) increments to 45; delegated wake (63) and queued turn (64) do not.
+    const withLiveRuns = {
+      ...boundedProjection,
+      runs: [
+        ...loadedRuns,
+        makeRun(62, {
+          delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery: null },
+        }),
+        makeRun(63),
+        makeRun(64, { status: "queued", startedAt: null }),
+      ],
+      turnItems: [...loadedItems, makeUserItem(62, "Live turn 62")],
+      messages: [
+        ...loadedMessages,
+        makeMessage(62, { text: "Live turn 62" }),
+        makeMessage(63, {
+          createdBy: "agent",
+          creationSource: "server",
+          delegatedCompletion: {
+            parentRunId: RunId.make("run-62"),
+            generation: 1,
+            taskIds: [NodeId.make("node-task-live")],
+          },
+        }),
+        makeMessage(64, { text: "Queued turn 64" }),
+      ],
+    };
+    expect(activeTurnsSinceContextBoundary(withLiveRuns)).toBe(45);
+
+    // A manual /clear inside the settled watermark (run 55 <= 61) does not discard activeTurnSummary.
+    const withSettledClear = {
+      ...boundedProjection,
+      runs: loadedRuns.map((run) => (run.ordinal === 55 ? { ...run, freshContext: true } : run)),
+      activeTurnSummary: { count: 7, throughRunOrdinal: 61 },
+    };
+    expect(activeTurnsSinceContextBoundary(withSettledClear)).toBe(7);
+
+    // A live /clear past the watermark (run 62 > 61) supersedes activeTurnSummary.
+    const withLiveClear = {
+      ...boundedProjection,
+      runs: [...loadedRuns, makeRun(62, { freshContext: true }), makeRun(63)],
+      turnItems: [...loadedItems, makeUserItem(62, "fresh"), makeUserItem(63, "follow-up")],
+      messages: [...loadedMessages, makeMessage(62, { text: "fresh" }), makeMessage(63)],
+    };
+    expect(activeTurnsSinceContextBoundary(withLiveClear)).toBe(2);
   });
 
   it("does not let paged-out scheduled freshContext runs falsely reset the turn count", () => {
@@ -307,27 +456,44 @@ describe("longThreadHandoff", () => {
       assistantItemId: TurnItemId.make("item-assistant-41"),
     });
 
-    // A background subagent completion wake does not erase a ready handoff summary.
+    // A background subagent completion wake (marked on its message) does not erase a ready handoff summary.
     const wakeProjection = {
       thread: makeThread(),
-      runs: [
-        ...readyProjection.runs,
-        makeRun(42, {
-          status: "completed",
+      runs: [...readyProjection.runs, makeRun(42, { status: "completed" })],
+      turnItems: [...readyProjection.turnItems],
+      messages: [
+        makeMessage(42, {
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Delegated task finished",
           delegatedCompletion: {
-            waveId: "wave-1",
-            sourceRunId: RunId.make("run-40"),
-            deliverableKeys: [],
-          } as never,
+            parentRunId: RunId.make("run-40"),
+            generation: 1,
+            taskIds: [NodeId.make("node-task-wake")],
+          },
         }),
       ],
-      turnItems: [...readyProjection.turnItems],
     };
     expect(latestHandoffSummaryRun(wakeProjection)).toEqual({
       status: "ready",
       runId: RunId.make("run-41"),
       assistantItemId: TurnItemId.make("item-assistant-41"),
     });
+
+    // A real user turn that delegates subagents (`run.delegatedCompletion` set) DOES supersede the summary.
+    const userDelegationAfterSummary = {
+      thread: makeThread(),
+      runs: [
+        ...readyProjection.runs,
+        makeRun(42, {
+          status: "completed",
+          delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery: null },
+        }),
+      ],
+      turnItems: [...readyProjection.turnItems, makeUserItem(42, "please delegate this")],
+      messages: [makeMessage(42, { text: "please delegate this" })],
+    };
+    expect(latestHandoffSummaryRun(userDelegationAfterSummary)).toBeNull();
 
     // A restart continuation of the summary run preserves summarizing/ready states.
     const restartContinuedProjection = {

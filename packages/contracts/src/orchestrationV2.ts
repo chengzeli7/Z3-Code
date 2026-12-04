@@ -2348,6 +2348,14 @@ export const OrchestrationV2DomainEvent = Schema.Union([
 ]);
 export type OrchestrationV2DomainEvent = typeof OrchestrationV2DomainEvent.Type;
 
+export const OrchestrationV2ActiveTurnSummary = Schema.Struct({
+  /** Authoritative active conversation turns since the latest `/clear` boundary through `throughRunOrdinal`. */
+  count: NonNegativeInt,
+  /** Highest settled run ordinal accounted for in `count` (0 when none). */
+  throughRunOrdinal: NonNegativeInt,
+});
+export type OrchestrationV2ActiveTurnSummary = typeof OrchestrationV2ActiveTurnSummary.Type;
+
 export const OrchestrationV2ThreadProjection = Schema.Struct({
   thread: OrchestrationV2AppThread,
   runs: Schema.Array(OrchestrationV2Run),
@@ -2372,6 +2380,7 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
       item: ForwardCompatibleUnion(OrchestrationV2TurnItem.members, "type"),
     })),
   ),
+  activeTurnSummary: Schema.optionalKey(OrchestrationV2ActiveTurnSummary),
   updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ThreadProjection = typeof OrchestrationV2ThreadProjection.Type;

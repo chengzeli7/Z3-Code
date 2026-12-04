@@ -10,6 +10,10 @@ import type {
   OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
 import {
+  contextBoundaryOrdinal,
+  isCountedActiveTurnRun,
+} from "@t3tools/shared/orchestrationV2ContextBoundary";
+import {
   restoreSubagentBodies,
   restoreTurnItemBodies,
   type DedupedBodySource,
@@ -340,7 +344,23 @@ export function applyOrchestrationV2ProjectionEvent(
         event.payload.output === undefined && known?.output !== undefined
           ? { ...event.payload, output: known.output }
           : event.payload;
-      const next = { ...base, runs: upsertEntity(base.runs, run) };
+      const activeTurnSummary =
+        base.activeTurnSummary !== undefined &&
+        run.status === "rolled_back" &&
+        run.ordinal <= base.activeTurnSummary.throughRunOrdinal &&
+        known !== undefined &&
+        known.ordinal >= contextBoundaryOrdinal(base) &&
+        isCountedActiveTurnRun(known, base)
+          ? {
+              ...base.activeTurnSummary,
+              count: Math.max(0, base.activeTurnSummary.count - 1),
+            }
+          : base.activeTurnSummary;
+      const next = {
+        ...base,
+        runs: upsertEntity(base.runs, run),
+        ...(activeTurnSummary === undefined ? {} : { activeTurnSummary }),
+      };
       const visible = { ...next, visibleTurnItems: activeVisibleTurnItems(next) };
       const wasQueued = known?.status === "queued";
       return wasQueued && event.payload.status !== "queued"

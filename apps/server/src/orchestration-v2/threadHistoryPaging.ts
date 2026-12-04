@@ -5,6 +5,7 @@ import type {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { computeActiveTurnSummary } from "@t3tools/shared/orchestrationV2ContextBoundary";
 import * as Schema from "effect/Schema";
 
 /**
@@ -770,6 +771,8 @@ export function buildBoundedThreadProjection(input: {
         : { ...handoff, summaryText: "", detailInTurnItem: true as const },
     );
 
+  const activeTurnSummary =
+    input.projection.activeTurnSummary ?? computeActiveTurnSummary(input.projection);
   const projection = {
     ...controlProjection,
     plans,
@@ -777,6 +780,7 @@ export function buildBoundedThreadProjection(input: {
     messages: messagesForBoundedProjection(controlProjection, turnItems),
     turnItems,
     visibleTurnItems,
+    activeTurnSummary,
   };
   return {
     projection,

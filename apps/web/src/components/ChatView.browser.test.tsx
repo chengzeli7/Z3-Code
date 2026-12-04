@@ -898,7 +898,7 @@ it("shows live task progress above the composer and removes it when every step c
     ],
   } satisfies OrchestrationV2PlanArtifact;
   await act(() => emitThreadEvent(history.id, { type: "plan.updated", payload: plan }));
-  const progress = page.getByRole("button", { name: /Step 2.*Check recovery after reconnect/ });
+  const progress = page.getByRole("button", { name: /Step 2\/8.*Check recovery after reconnect/ });
   await expect.element(progress).toHaveAttribute("aria-expanded", "false");
   await expect.element(progress.getByText("Check reco...")).toBeVisible();
   const indicator = progress.element().querySelector("span[aria-hidden=true]")!;

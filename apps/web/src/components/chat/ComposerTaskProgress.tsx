@@ -13,7 +13,7 @@ export function ComposerTaskProgress({
 }) {
   const gt = useGT();
   const { plan, index, step, status } = progress;
-  const number = gt("Step {number}", { number: index + 1 });
+  const number = gt("Step {step}/{total}", { step: index + 1, total: plan.steps.length });
   const statusLabel =
     status === "blocked"
       ? gt("Blocked", { $context: "task progress" })

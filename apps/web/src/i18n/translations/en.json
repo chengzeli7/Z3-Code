@@ -1476,7 +1476,7 @@
   "4c611c2ef24c2fb7": "Checkpoint captured",
   "3ea4119c5a25cda4": "Tool call",
   "69152595d56c5b5d": "Tool",
-  "44c1c1908284128f": "Tasks {done}/{total} · {current}",
+  "e8ce0778b63dec78": "Step {step}/{total} · {current}",
   "d037b283771d583c": "Tasks {done}/{total}",
   "add64ee99ad07f1d": "Approval requested",
   "27584f182ab84eb4": "Answered questions",
@@ -3728,7 +3728,7 @@
     },
     " with a prompt in the composer to stash it."
   ],
-  "11d6c30655f073e3": "Step {number}",
+  "65451c1a684e7d2c": "Step {step}/{total}",
   "bf4ad6835e3fc21d": "Blocked",
   "57866bc071a21c24": "Ended unexpectedly",
   "24f9836bf57ab462": "Unfinished",

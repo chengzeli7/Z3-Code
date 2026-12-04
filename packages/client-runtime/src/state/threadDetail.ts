@@ -256,11 +256,19 @@ export function sameThreadStructure(
       key === "messages" ||
       key === "turnItems" ||
       key === "visibleTurnItems" ||
+      key === "activeTurnSummary" ||
       key === "updatedAt"
     ) {
       continue;
     }
     if (previous[key] !== next[key]) return false;
+  }
+  if (
+    previous.activeTurnSummary !== next.activeTurnSummary &&
+    (previous.activeTurnSummary?.count !== next.activeTurnSummary?.count ||
+      previous.activeTurnSummary?.throughRunOrdinal !== next.activeTurnSummary?.throughRunOrdinal)
+  ) {
+    return false;
   }
   if (
     previous.thread !== next.thread &&
