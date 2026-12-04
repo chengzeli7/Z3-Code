@@ -235,6 +235,7 @@ import * as CodexUsageHistory from "./usage/CodexUsageHistory.ts";
 import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as UnviewedThreadResources from "./orchestration-v2/UnviewedThreadResources.ts";
+import * as OrphanCompilerReaper from "./process/OrphanCompilerReaper.ts";
 import * as WorkflowForge from "./workflows/WorkflowForge.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
@@ -690,6 +691,10 @@ const layerUnviewedThreadResourcesWorker = Layer.effectDiscard(
   UnviewedThreadResources.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
 
+const layerOrphanCompilerReaperWorker = Layer.effectDiscard(
+  OrphanCompilerReaper.make.pipe(Effect.flatMap((service) => service.start())),
+).pipe(Layer.provide(layerKnownWorkspaces), Layer.provide(ProcessRunner.layer));
+
 const layerThreadPullRequestWorker = Layer.effectDiscard(
   ThreadPullRequestService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService));
@@ -747,6 +752,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   layerUnviewedThreadResourcesWorker,
+  layerOrphanCompilerReaperWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
     Layer.provide(ProjectionMaintenance.layer),
