@@ -357,7 +357,7 @@ it("shows PR totals before detail loads and switches to the matching local workt
   const mismatch = page.elementLocator(
     screen.container.querySelector("[data-pr-branch-mismatch]")!,
   );
-  await expect.element(mismatch).toHaveTextContent("feature");
+  await expect.element(mismatch.getByText("feature", { exact: true })).toBeVisible();
   await expect.element(mismatch.getByText("+7", { exact: true })).toBeVisible();
   await expect.element(mismatch.getByText("-2", { exact: true })).toBeVisible();
   await mismatch.getByRole("button", { name: "Switch", exact: true }).click();
@@ -369,8 +369,11 @@ it("shows PR totals before detail loads and switches to the matching local workt
 
   state.detailLoaded = true;
   await screen.rerender(linkedCheckoutRow({ onSwitchToWorktree }));
-  await expect.element(mismatch.getByText("+1", { exact: true })).toBeVisible();
-  await expect.element(mismatch.getByText("+7", { exact: true })).not.toBeInTheDocument();
+  const updatedMismatch = page.elementLocator(
+    screen.container.querySelector("[data-pr-branch-mismatch]")!,
+  );
+  await expect.element(updatedMismatch.getByText("+1", { exact: true })).toBeVisible();
+  await expect.element(updatedMismatch.getByText("+7", { exact: true })).not.toBeInTheDocument();
 });
 
 const mismatchHiddenCases: ReadonlyArray<{
@@ -424,7 +427,7 @@ it("shows the PR branch and totals without a Switch button when no local worktre
   const mismatch = page.elementLocator(
     screen.container.querySelector("[data-pr-branch-mismatch]")!,
   );
-  await expect.element(mismatch).toHaveTextContent("feature");
+  await expect.element(mismatch.getByText("feature", { exact: true })).toBeVisible();
   await expect.element(mismatch.getByText("+1", { exact: true })).toBeVisible();
   await expect
     .element(mismatch.getByRole("button", { name: "Switch", exact: true }))

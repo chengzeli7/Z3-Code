@@ -520,7 +520,6 @@ export function BranchToolbarBranchSelector({
           threadId: activeThreadId,
           branch: target.branch,
           worktreePath: selectionTarget.nextWorktreePath,
-          expectedWorktreePath: latest.worktreePath,
         },
       });
       if (result._tag !== "Success") {
