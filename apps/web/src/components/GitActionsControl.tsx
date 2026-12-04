@@ -98,7 +98,7 @@ import {
   useVcsInitAction,
   useVcsPullAction,
 } from "../state/sourceControlActions";
-import { useQuietThreadProjection, useQuietThreadShell } from "~/state/entities";
+import { useProject, useQuietThreadProjection, useQuietThreadShell } from "~/state/entities";
 import { useProjectClone } from "~/state/projectClones";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useEnvironmentQuery } from "~/state/query";
@@ -126,6 +126,7 @@ import {
   THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./chat/threadDetailsPanelStyles";
+import { resolveThreadPullRequestCheckoutMismatch } from "./chat/threadDetailsPrMismatch";
 import { getSourceControlPresentation, sourceControlIcon } from "~/sourceControlPresentation";
 import {
   isSourceControlProviderOffered,
@@ -156,6 +157,7 @@ interface GitActionsViewProps {
   compact?: boolean;
   showActions?: boolean;
   showChanges?: boolean;
+  changesCheckoutBranch?: string | null;
   onOpenChanges?: () => void;
   workspaceMutationId?: string | null;
 }
@@ -1007,6 +1009,7 @@ function CheckoutGitActionsControl({
   branchFollower,
   quietUntilWork = false,
   changesBaseRef = null,
+  changesCheckoutBranch = null,
   compact = false,
   showActions = true,
   showChanges = true,
@@ -1108,10 +1111,15 @@ function CheckoutGitActionsControl({
   );
   const changesTotals = resolvedChangesTotals ?? { insertions: 0, deletions: 0 };
   const changesBreakdown = resolvedChangesTotals?.breakdown ?? null;
+  const comparisonRef = resolvedChangesTotals?.baseRef ?? null;
   const changesBaseLabel = resolvedChangesTotals
-    ? resolvedChangesTotals.baseRef === null
-      ? gt("Uncommitted")
-      : gt("vs {ref}", { ref: resolvedChangesTotals.baseRef })
+    ? changesCheckoutBranch
+      ? comparisonRef === null
+        ? gt("Uncommitted on {branch}", { branch: changesCheckoutBranch })
+        : gt("{branch} vs {ref}", { branch: changesCheckoutBranch, ref: comparisonRef })
+      : comparisonRef === null
+        ? gt("Uncommitted")
+        : gt("vs {ref}", { ref: comparisonRef })
     : null;
 
   const [selectionBranch, setSelectionBranch] = useState(gitStatusForActions?.refName ?? null);
@@ -2063,6 +2071,11 @@ export default function ThreadGitActionsControl({
   );
   const activeServerThread =
     activeServerThreadShell ?? activeServerThreadProjection?.projection.thread ?? null;
+  const activeProject = useProject(
+    activeServerThread && activeEnvironmentId !== null
+      ? scopeProjectRef(activeEnvironmentId, activeServerThread.projectId)
+      : null,
+  );
   const isLocalDraftThread = activeDraftThread !== null && activeServerThread === null;
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const changesBaseRef = useDiffPanelStore((state) =>
@@ -2075,6 +2088,11 @@ export default function ThreadGitActionsControl({
       ? vcsEnvironment.status({ environmentId: activeEnvironmentId, input: { cwd: gitCwd } })
       : null,
   );
+  const prCheckoutMismatch = resolveThreadPullRequestCheckoutMismatch({
+    checkoutBranch: gitStatus?.refName ?? null,
+    links: activeServerThread?.pullRequests ?? [],
+    project: activeProject,
+  });
   const isGitActionRunning = useSourceControlActionRunning(
     sourceControlScope,
     RUNNING_SOURCE_CONTROL_ACTIONS,
@@ -2176,6 +2194,7 @@ export default function ThreadGitActionsControl({
       }}
       quietUntilWork={draftId !== undefined || activeServerThreadShell?.latestRun === null}
       changesBaseRef={changesBaseRef}
+      changesCheckoutBranch={prCheckoutMismatch?.checkoutBranch ?? null}
     />
   );
 }

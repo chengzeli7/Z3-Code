@@ -17,7 +17,7 @@ import {
   TriangleAlertIcon,
 } from "lucide-react";
 import { AsyncResult } from "effect/reactivity";
-import { useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useState, useTransition, type MouseEvent as ReactMouseEvent } from "react";
 
 import type { ComposerThreadTarget } from "~/composerDraftStore";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
@@ -25,8 +25,10 @@ import { usePullRequestChecksRefresh } from "~/hooks/usePullRequestChecksRefresh
 import { cn } from "~/lib/utils";
 import { useServerConfigs } from "~/state/entities";
 import { pullRequestEnvironment } from "~/state/pullRequests";
+import { vcsEnvironment } from "~/state/vcs";
 import { useUiStateStore } from "~/uiStateStore";
 import {
+  useEnvironmentQuery,
   useEnvironmentQueryIsNewer,
   useEnvironmentQueryRefresh,
   useEnvironmentQuerySelector,
@@ -71,9 +73,19 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
+import { MiddleTruncate } from "../ui/middle-truncate";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import {
+  THREAD_BRANCH_PERMISSION_MESSAGE,
+  WORKTREE_CHANGE_BLOCKED_MESSAGE,
+} from "../BranchToolbar.logic";
+import {
+  resolvePullRequestCheckoutMismatch,
+  resolvePullRequestWorktreeTarget,
+  type ThreadPrCheckoutContext,
+} from "./threadDetailsPrMismatch";
 import {
   THREAD_DETAILS_PANEL_ICON_CLASS,
   THREAD_DETAILS_PANEL_LABEL_CLASS,
@@ -97,6 +109,8 @@ export function ThreadDetailsPrRow({
   onActed,
   onStopWatching,
   composerTarget,
+  checkoutContext = null,
+  snapshotDiffStat = null,
 }: {
   environmentId: EnvironmentId;
   pr: ThreadPr;
@@ -110,6 +124,8 @@ export function ThreadDetailsPrRow({
   onStopWatching?: (() => void) | undefined;
   /** Fix and Resolve write here instead of checking the pull request out in a new thread. */
   composerTarget?: ComposerThreadTarget | undefined;
+  checkoutContext?: ThreadPrCheckoutContext | null | undefined;
+  snapshotDiffStat?: { readonly additions: number; readonly deletions: number } | null;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -187,6 +203,60 @@ export function ThreadDetailsPrRow({
     (project?.id as ProjectId | undefined) ?? null,
   );
   const [confirmingMerge, setConfirmingMerge] = useState(false);
+  const [isSwitchingWorktree, startSwitchingWorktree] = useTransition();
+  const branchMismatch = resolvePullRequestCheckoutMismatch({
+    checkoutBranch: checkoutContext?.checkoutBranch,
+    prHeadBranch: detail?.headBranch ?? pr?.headRef,
+    prState: detail?.state ?? pr?.state,
+    sameRepository: checkoutContext !== null,
+  });
+  const matchingRefsQuery = useEnvironmentQuery(
+    branchMismatch !== null && checkoutContext !== null
+      ? vcsEnvironment.listRefs({
+          environmentId,
+          input: {
+            cwd: checkoutContext.checkoutCwd,
+            query: branchMismatch.prHeadBranch,
+            refKind: "local",
+            limit: 10,
+          },
+        })
+      : null,
+  );
+  const rebindTarget =
+    branchMismatch !== null &&
+    checkoutContext !== null &&
+    Array.isArray(matchingRefsQuery.data?.refs)
+      ? resolvePullRequestWorktreeTarget({
+          refs: matchingRefsQuery.data.refs,
+          prHeadBranch: branchMismatch.prHeadBranch,
+          activeProjectCwd: checkoutContext.projectCwd,
+          activeProjectCheckoutRoot: checkoutContext.projectCheckoutRoot,
+          activeWorktreePath: checkoutContext.activeWorktreePath,
+        })
+      : null;
+  const prDiffStat =
+    detail === null
+      ? snapshotDiffStat
+      : { additions: detail.additions, deletions: detail.deletions };
+  const switchBlockedReason =
+    checkoutContext?.canOperateThread === false
+      ? m(THREAD_BRANCH_PERMISSION_MESSAGE)
+      : checkoutContext?.isWorktreeChangeBlocked
+        ? m(WORKTREE_CHANGE_BLOCKED_MESSAGE)
+        : null;
+  const handleSwitchWorktree = () => {
+    if (
+      checkoutContext === null ||
+      rebindTarget === null ||
+      isSwitchingWorktree ||
+      switchBlockedReason !== null
+    )
+      return;
+    startSwitchingWorktree(async () => {
+      await checkoutContext.onSwitchToWorktree(rebindTarget);
+    });
+  };
 
   const rowAction =
     pendingAction === "ready" || pendingAction === "merge"
@@ -304,17 +374,28 @@ export function ThreadDetailsPrRow({
               { term, number },
             );
 
+  const checkoutWarning =
+    branchMismatch === null ? null : (
+      <div className="flex min-w-0 items-start gap-2 text-warning">
+        <TriangleAlertIcon aria-hidden className="mt-0.5 size-3 shrink-0 stroke-current" />
+        <div className="min-w-0 flex-1 wrap-break-word">
+          <T>
+            Thread checkout is on <Var>{branchMismatch.checkoutBranch}</Var>
+          </T>
+        </div>
+      </div>
+    );
   const rowTooltip =
     detail === null || statePresentation === null ? (
       <TooltipPopup side="top">
-        {status?.tooltip ??
-          gt(
-            "{term, select, mr {Merge request} cr {Change request} other {Pull request}} #{number}",
-            {
-              term,
-              number,
-            },
-          )}
+        <div className="grid gap-1">
+          {status?.tooltip ??
+            gt(
+              "{term, select, mr {Merge request} cr {Change request} other {Pull request}} #{number}",
+              { term, number },
+            )}
+          {checkoutWarning}
+        </div>
       </TooltipPopup>
     ) : (
       <TooltipPopup
@@ -343,6 +424,7 @@ export function ThreadDetailsPrRow({
                 {detail.baseBranch} ← {detail.headBranch}
               </div>
             </div>
+            {checkoutWarning}
             {detail.state === "open" && checksState !== "none" ? (
               <div className="flex min-w-0 items-center gap-2">
                 <PullRequestCheckStatusIcon
@@ -536,14 +618,15 @@ export function ThreadDetailsPrRow({
 
   return (
     <>
-      {detail !== null && (showChecks || trailingAction !== null || watching) ? (
+      {branchMismatch !== null ||
+      (detail !== null && (showChecks || trailingAction !== null || watching)) ? (
         <div className="pb-1.5">
-          {openRow(detail.title, "row", true)}
+          {openRow(title || label, "row", true)}
           <div className="flex h-5 min-w-0 items-center gap-0.5 ps-9 pe-2.5 text-xs text-muted-foreground">
             <span aria-hidden className="me-1 shrink-0 tabular-nums">
               #{number}
             </span>
-            {showChecks && checksRollup !== null ? (
+            {showChecks && detail !== null && checksRollup !== null ? (
               <PullRequestChecksPopover
                 checksState={checksRollup}
                 checks={detail.checks}
@@ -575,6 +658,84 @@ export function ThreadDetailsPrRow({
               </Tooltip>
             ) : null}
           </div>
+          {branchMismatch !== null ? (
+            <div
+              data-pr-branch-mismatch=""
+              className="mt-0.5 flex min-h-5 min-w-0 items-center gap-1.5 ps-9 pe-2.5 text-xs text-muted-foreground"
+            >
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <span
+                      tabIndex={0}
+                      className="flex min-w-0 flex-1 items-center gap-1 text-warning"
+                    />
+                  }
+                >
+                  <TriangleAlertIcon aria-hidden className="size-3 shrink-0" />
+                  <MiddleTruncate
+                    value={branchMismatch.prHeadBranch}
+                    variant="cap-aligned"
+                    className="min-w-0 flex-1 text-foreground/75"
+                  />
+                </TooltipTrigger>
+                <TooltipPopup side="top" className="max-w-80 wrap-anywhere">
+                  {gt(
+                    "This pull request is on {prBranch}, while this thread is on {checkoutBranch}. Changes below reflect {checkoutBranch}.",
+                    {
+                      prBranch: branchMismatch.prHeadBranch,
+                      checkoutBranch: branchMismatch.checkoutBranch,
+                    },
+                  )}
+                </TooltipPopup>
+              </Tooltip>
+              {prDiffStat !== null ? (
+                <PullRequestDiffStat
+                  additions={prDiffStat.additions}
+                  deletions={prDiffStat.deletions}
+                  className="shrink-0 font-mono text-[11px]"
+                />
+              ) : null}
+              {rebindTarget !== null ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <span
+                        className="inline-flex shrink-0"
+                        tabIndex={switchBlockedReason === null ? undefined : 0}
+                      />
+                    }
+                  >
+                    <ThreadDetailsControl
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      part="meta"
+                      tone="primary"
+                      disabled={isSwitchingWorktree || switchBlockedReason !== null}
+                      onClick={handleSwitchWorktree}
+                    >
+                      {isSwitchingWorktree ? (
+                        <>
+                          <Spinner size="xs" aria-hidden />
+                          {gt("Switching...")}
+                        </>
+                      ) : (
+                        gt("Switch", { $context: "verb, switches thread to another worktree" })
+                      )}
+                    </ThreadDetailsControl>
+                  </TooltipTrigger>
+                  <TooltipPopup side="top" className="max-w-80 wrap-anywhere">
+                    {switchBlockedReason ??
+                      gt("Switch this thread to the worktree on {branch} ({path})", {
+                        branch: rebindTarget.branch,
+                        path: rebindTarget.worktreePath,
+                      })}
+                  </TooltipPopup>
+                </Tooltip>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : watching ? (
         <div className={THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS}>

@@ -13136,5 +13136,21 @@
   "27d76249d09eb69f": "Review-Leitfaden bereit",
   "faa3bb26abb39c93": "Review-Leitfaden fehlgeschlagen",
   "b7df38b7d8792d78": "Leitfaden öffnen",
-  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden"
+  "9e91e9a77b664e4e": "Review-Leitfaden konnte nicht gestartet werden",
+  "ddf59861b7afb803": "That worktree is no longer on {branch}.",
+  "3c84b2dca6c1642e": "Failed to switch worktree.",
+  "ecafd945fb1718cf": "Uncommitted on {branch}",
+  "a786e9e33b9781ee": "{branch} vs {ref}",
+  "3c15a4dc9fee1afb": "This pull request is on {prBranch}, while this thread is on {checkoutBranch}. Changes below reflect {checkoutBranch}.",
+  "a14e664c0751bc00": "Switching...",
+  "8480928dbcb08f35": "Switch",
+  "b1ef528c8d391c6f": "Switch this thread to the worktree on {branch} ({path})",
+  "b0aec1f8a00b6206": [
+    "Thread checkout is on ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ]
 }
