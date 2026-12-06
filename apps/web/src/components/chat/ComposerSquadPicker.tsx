@@ -321,7 +321,7 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
                       : "text-muted-foreground hover:text-foreground",
                     open && "bg-accent text-foreground",
                   )}
-                  aria-label={gt("Orchestration mode: {mode}", { mode: activeSquad.name })}
+                  aria-label={gt`Orchestration mode: ${{ mode: activeSquad.name }}`}
                 />
               }
             />
@@ -352,12 +352,12 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
           <div
             ref={listRef}
             role="menu"
-            aria-label={gt("Select orchestration mode")}
+            aria-label={gt`Select orchestration mode`}
             onKeyDown={handleListKeyDown}
             className="flex flex-col gap-0.5 p-1.5 sm:border-r sm:border-border"
           >
             <div className="flex items-center justify-between px-2 pt-1 pb-1.5 text-2xs font-medium text-muted-foreground">
-              <span>{gt("Select mode")}</span>
+              <span>{gt`Select mode`}</span>
               {props.shortcutLabel ? (
                 <span className="font-mono text-2xs opacity-70">{props.shortcutLabel}</span>
               ) : null}
@@ -450,7 +450,7 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
                       )}
                     </span>
                     <span className="shrink-0 font-medium text-foreground">
-                      {step.model === null ? gt("Active model") : step.model}
+                      {step.model === null ? gt`Active model` : step.model}
                     </span>
                     <span className="truncate text-2xs text-muted-foreground">
                       {m(previewCopy.roles[index] ?? previewCopy.roles[0])}
@@ -462,7 +462,7 @@ export const ComposerSquadPicker = memo(function ComposerSquadPicker(props: {
 
             <div className="flex flex-col gap-1.5 border-t border-border pt-2 text-2xs text-muted-foreground">
               <div className="flex items-center justify-between gap-2">
-                <span>{gt("Quota split")}</span>
+                <span>{gt`Quota split`}</span>
                 <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
                   <span className="size-1.5 rounded-full bg-foreground/70" aria-hidden="true" />
                   <span>{m(previewCopy.quotaSummary)}</span>

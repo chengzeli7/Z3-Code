@@ -307,7 +307,6 @@ it("dev supervisor stops Electron and exits once its parent process goes away", 
   );
   assert.lengthOf(exitCodes, 1, "supervisor did not exit after its parent process went away");
 });
-
 it
   // oxlint-disable-next-line t3code/no-global-process-runtime -- Native pgrep is unavailable on Windows.
   .skipIf(NodeOS.platform() === "win32")

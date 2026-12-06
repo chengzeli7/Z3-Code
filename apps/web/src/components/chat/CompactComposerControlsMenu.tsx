@@ -42,7 +42,7 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
               "shrink-0",
               props.warning && "text-warning-foreground hover:text-warning-foreground",
             )}
-            aria-label={gt("More composer controls")}
+            aria-label={gt`More composer controls`}
             data-composer-shortcut={props.showPermissions ? "composer.mode" : undefined}
           />
         }

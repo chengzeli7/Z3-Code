@@ -1,7 +1,7 @@
-import { pipe } from "effect/Function";
 import { ThreadDetailsMoreButton } from "./ThreadDetailsControl";
 import type {
   EnvironmentId,
+  ProjectId,
   ScopedThreadRef,
   ThreadPullRequestLink,
   ThreadPullRequestSnapshot,
@@ -12,7 +12,6 @@ import {
   pullRequestListLines,
   resolveThreadPullRequestChains,
   threadPullRequestKeyOf,
-  visibleThreadPullRequests,
 } from "@t3tools/client-runtime/thread-pull-requests";
 import { useMessages } from "gt-react";
 import { useState, type ComponentProps, type MouseEvent as ReactMouseEvent } from "react";
@@ -30,7 +29,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import {
-  linkedPullRequestSnapshotStatus,
+  useLinkedPullRequestStatus,
   prStatusIndicator,
   useThreadDisplayedPullRequest,
 } from "../ThreadStatusIndicators";
@@ -49,6 +48,7 @@ function snapshotDiffStat(snapshot: ThreadPullRequestSnapshot | null | undefined
 
 function ThreadDetailsPrLinkRow({
   environmentId,
+  projectId,
   link,
   threadProject,
   checkoutContext,
@@ -58,6 +58,7 @@ function ThreadDetailsPrLinkRow({
   composerTarget,
 }: {
   environmentId: EnvironmentId;
+  projectId: ProjectId | null;
   link: ThreadPullRequestLink;
   threadProject: EnvironmentProject | null;
   checkoutContext?: ThreadPrCheckoutContext | null | undefined;
@@ -76,7 +77,7 @@ function ThreadDetailsPrLinkRow({
           projects.filter((candidate) => candidate.environmentId === environmentId),
           parsed,
         ) ?? null);
-  const linked = linkedPullRequestSnapshotStatus(link);
+  const linked = useLinkedPullRequestStatus(environmentId, projectId, link);
   const pr = linked?.pr ?? null;
   return (
     <ThreadDetailsPrRow
@@ -92,7 +93,7 @@ function ThreadDetailsPrLinkRow({
           : null
       }
       snapshotDiffStat={snapshotDiffStat(link.snapshot)}
-      label={`#${link.number}${link.snapshot === null ? "" : `: ${link.snapshot.title}`}`}
+      label={`#${link.number}${pr?.title ? `: ${pr.title}` : link.snapshot === null ? "" : `: ${link.snapshot.title}`}`}
       onOpen={onOpen}
       onStopWatching={onStopWatching}
       composerTarget={composerTarget}
@@ -103,6 +104,7 @@ function ThreadDetailsPrLinkRow({
 
 function ThreadDetailsPrRows({
   threadRef,
+  projectId,
   links,
   currentLink,
   currentUrl,
@@ -112,6 +114,7 @@ function ThreadDetailsPrRows({
   ...row
 }: ComponentProps<typeof ThreadDetailsPrRow> & {
   threadRef: ScopedThreadRef;
+  projectId: ProjectId | null;
   links: ReadonlyArray<ThreadPullRequestLink>;
   currentLink: ThreadPullRequestLink | null;
   currentUrl: string;
@@ -149,7 +152,7 @@ function ThreadDetailsPrRows({
   const rest =
     currentLink === null
       ? []
-      : pipe(visibleThreadPullRequests(links), resolveThreadPullRequestChains, pullRequestListLines)
+      : pullRequestListLines(resolveThreadPullRequestChains(links))
           .map((line) => line.link)
           .filter((link) => threadPullRequestKeyOf(link) !== threadPullRequestKeyOf(currentLink));
   if (rest.length === 0) return currentRow;
@@ -163,6 +166,7 @@ function ThreadDetailsPrRows({
             <ThreadDetailsPrLinkRow
               key={threadPullRequestKeyOf(link)}
               environmentId={row.environmentId}
+              projectId={projectId}
               link={link}
               threadProject={threadProject}
               checkoutContext={checkoutContext}
@@ -227,6 +231,7 @@ export function ThreadDetailsThreadPrRows({
   return (
     <ThreadDetailsPrRows
       threadRef={threadRef}
+      projectId={thread?.projectId ?? null}
       links={thread?.pullRequests ?? []}
       currentLink={currentLink}
       currentUrl={url}

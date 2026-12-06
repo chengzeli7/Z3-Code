@@ -1,9 +1,11 @@
-import type {
-  ProviderInstanceId,
-  ServerProvider,
-  ServerProviderUsageLimits,
-  ServerProviderUsageWindow,
-  UsageLimitSourceSnapshots,
+import {
+  AuthProvidersManageScope,
+  type EnvironmentId,
+  type ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderUsageLimits,
+  type ServerProviderUsageWindow,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import {
   type LimitPace,
@@ -16,15 +18,18 @@ import {
 import { formatDuration, limitsNotice, usageWindowLabel } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
 import { msg, useGT, useLocale, useMessages } from "gt-react";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { useEnvironmentScope } from "../../state/session";
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 import { cn } from "../../lib/utils";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
+import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { formatContextWindowCompactionMessage } from "./compaction.logic";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
@@ -49,7 +54,7 @@ export interface ThreadDetailsUsageInput {
   readonly contextWindow: ContextWindowSnapshot | null;
 }
 
-type UsageTone = "error" | "warning" | null;
+export type UsageTone = "error" | "warning" | null;
 
 function limitTone(left: number): UsageTone {
   if (left <= 10) return "error";
@@ -59,11 +64,12 @@ function limitTone(left: number): UsageTone {
 
 /** Pinned and active provider limit windows. Each row reads as room left and opens the usage page. */
 export function ThreadDetailsUsage({
+  environmentId,
   providerInstanceId,
   model,
   providers,
   sources,
-}: Omit<ThreadDetailsUsageInput, "contextWindow">) {
+}: Omit<ThreadDetailsUsageInput, "contextWindow"> & { readonly environmentId: EnvironmentId }) {
   const gt = useGT();
   const pinnedProviderInstanceIds = useClientSettings(
     (settings) => settings.threadDetailsUsageProviders,
@@ -84,8 +90,9 @@ export function ThreadDetailsUsage({
   return (
     <ThreadDetailsSection
       headingId="thread-details-usage-heading"
-      title={gt("Usage limits")}
+      title={gt`Usage limits`}
       showHeading={false}
+      data-thread-details-compact-rows
     >
       <div className="grid grid-cols-[auto_minmax(2.5rem,1fr)_auto] gap-x-2.5 text-xs">
         {sections.map((section, index) => {
@@ -113,23 +120,31 @@ export function ThreadDetailsUsage({
                   </div>
                 </>
               ) : null}
-              {section.limits?.kind === "pool"
-                ? section.limits.windows.map((window) => (
-                    <PoolRow
-                      key={`${section.providerInstanceId}:${window.id}`}
-                      window={window}
-                      now={now}
-                      providerLabel={providerLabel}
-                    />
-                  ))
-                : section.limits &&
-                  (section.quotas.length === 0 || limitsNotice(section.limits.limits) === null) && (
-                    <InstanceRows
-                      limits={section.limits.limits}
-                      now={now}
-                      providerLabel={providerLabel}
-                    />
-                  )}
+              {section.limits?.kind === "pool" ? (
+                section.limits.windows.map((window) => (
+                  <PoolRow
+                    key={`${section.providerInstanceId}:${window.id}`}
+                    window={window}
+                    now={now}
+                    providerLabel={providerLabel}
+                  />
+                ))
+              ) : section.limits?.limits.needsUsageAccess ? (
+                <UsageAccessRow
+                  environmentId={environmentId}
+                  instanceId={section.providerInstanceId}
+                  providers={providers}
+                />
+              ) : (
+                section.limits &&
+                (section.quotas.length === 0 || limitsNotice(section.limits.limits) === null) && (
+                  <InstanceRows
+                    limits={section.limits.limits}
+                    now={now}
+                    providerLabel={providerLabel}
+                  />
+                )
+              )}
               {section.quotas.map(({ key, accountLabel, window }) => (
                 <LimitRow
                   key={key}
@@ -160,14 +175,15 @@ function InstanceRows({
   const m = useMessages();
   const notice = limitsNotice(limits, m);
   if (notice) {
-    const label = gt("Limits", { $context: "usage limits row label" });
+    const label = gt({ context: "usage limits row label" })`Limits`;
     return (
       <UsageRow
         label={label}
         ariaLabel={providerLabel ? `${providerLabel} · ${label}` : undefined}
         fill={null}
         tone={null}
-        value={gt("Unavailable")}
+        value={gt`Unavailable`}
+        description={[notice]}
         tooltip={
           providerLabel ? (
             <>
@@ -185,6 +201,54 @@ function InstanceRows({
   return limits.windows.map((window) => (
     <LimitRow key={window.id} window={window} now={now} providerLabel={providerLabel} />
   ));
+}
+
+/** Limits that need T3 to read the agent's sign-in, which the user has not allowed yet. */
+function UsageAccessRow({
+  environmentId,
+  instanceId,
+  providers,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly instanceId: ProviderInstanceId;
+  readonly providers: readonly ServerProvider[];
+}) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  const canAnswer = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const provider = providers.find((entry) => entry.instanceId === instanceId);
+  if (provider === undefined) return null;
+  return (
+    <>
+      <div className="col-span-3 grid h-6 grid-cols-subgrid items-center px-2.5">
+        <span className="text-muted-foreground">
+          {gt({ context: "usage limits row label" })`Limits`}
+        </span>
+        <span className="col-span-2 text-end">
+          {canAnswer ? (
+            <Button size="micro" variant="outline" onClick={() => setOpen(true)}>
+              {gt({ context: "allow reading an agent's usage limits" })`Set up`}
+            </Button>
+          ) : (
+            <span className="text-muted-foreground">{gt`Unavailable`}</span>
+          )}
+        </span>
+      </div>
+      {open ? (
+        <UsageAccessDialog
+          prompts={[
+            {
+              environmentId,
+              environmentLabel: "",
+              instanceId,
+              driver: provider.driver,
+            },
+          ]}
+          onOpenChange={setOpen}
+        />
+      ) : null}
+    </>
+  );
 }
 
 /** The thread's context window. The bar fills as context is used; the tick marks auto-compaction. */
@@ -206,12 +270,13 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
   return (
     <ThreadDetailsSection
       headingId="thread-details-context-heading"
-      title={gt("Context window")}
+      title={gt`Context window`}
       showHeading={false}
+      data-thread-details-compact-rows
     >
       <div className="grid grid-cols-[auto_minmax(3rem,1fr)_auto] gap-x-3 text-xs">
         <UsageRow
-          label={gt("Context", { $context: "context window row label" })}
+          label={gt({ context: "context window row label" })`Context`}
           fill={used}
           tone={used === null ? null : used >= 90 ? "error" : used >= 80 ? "warning" : null}
           tick={tick}
@@ -221,24 +286,17 @@ export function ThreadDetailsContext({ usage }: { readonly usage: ContextWindowS
               ? `${usedTokens} / ${formatContextWindowTokens(maxTokens)}`
               : usedTokens
           }
-          ariaValue={
-            used !== null
-              ? gt("{used}% used", { used })
-              : gt("{usedTokens} tokens used", { usedTokens })
-          }
+          ariaValue={used !== null ? gt`${{ used }}% used` : gt`${{ usedTokens }} tokens used`}
           tooltip={
             <>
               <span className="text-foreground">
                 {used !== null
-                  ? gt("Context: {used}% used", { used })
-                  : gt("Context: {usedTokens} tokens used", { usedTokens })}
+                  ? gt`Context: ${{ used }}% used`
+                  : gt`Context: ${{ usedTokens }} tokens used`}
               </span>
               {maxTokens !== null ? (
                 <span className="text-muted-foreground">
-                  {gt("{used} of {max} tokens", {
-                    used: usage.usedTokens.toLocaleString(locale),
-                    max: maxTokens.toLocaleString(locale),
-                  })}
+                  {gt`${{ used: usage.usedTokens.toLocaleString(locale) }} of ${{ max: maxTokens.toLocaleString(locale) }} tokens`}
                 </span>
               ) : null}
               {threshold !== null && threshold > 0 ? (
@@ -275,6 +333,15 @@ function LimitRow({
   const fullLabel = usageWindowLabel(window.label, m);
   const rowLabel = usageWindowLabel(compactThreadDetailsWindowLabel(window.label), m);
   const qualifiedLabel = providerLabel ? `${providerLabel} · ${fullLabel}` : fullLabel;
+  const details = [
+    accountLabel || null,
+    pace && timeLeft !== null
+      ? `${m(PACE_LABEL[pace])} · ${gt`${{ timeLeft }}% of the window left`}`
+      : null,
+    window.resetsAt && resetsAt > now
+      ? gt`Resets in ${{ duration: formatDuration(resetsAt - now, m) }} · ${{ time: formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m) }}`
+      : null,
+  ].filter((detail) => detail !== null);
   return (
     <UsageRow
       label={rowLabel}
@@ -283,27 +350,19 @@ function LimitRow({
       tone={limitTone(left)}
       tick={SHOW_USAGE_PACE_MARK ? timeLeft : null}
       value={`${left}%`}
-      ariaValue={gt("{left}% left", { left })}
+      ariaValue={gt`${{ left }}% left`}
+      description={details}
       opensUsage
       tooltip={
         <>
           <span className="text-foreground">
-            {gt("{label}: {left}% left", { label: qualifiedLabel, left })}
+            {gt`${{ label: qualifiedLabel }}: ${{ left }}% left`}
           </span>
-          {accountLabel ? <span className="text-muted-foreground">{accountLabel}</span> : null}
-          {pace && timeLeft !== null ? (
-            <span className="text-muted-foreground">
-              {m(PACE_LABEL[pace])} · {gt("{timeLeft}% of the window left", { timeLeft })}
+          {details.map((detail) => (
+            <span key={detail} className="text-muted-foreground">
+              {detail}
             </span>
-          ) : null}
-          {window.resetsAt && resetsAt > now ? (
-            <span className="text-muted-foreground">
-              {gt("Resets in {duration} · {time}", {
-                duration: formatDuration(resetsAt - now, m),
-                time: formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m),
-              })}
-            </span>
-          ) : null}
+          ))}
         </>
       }
     />
@@ -325,7 +384,7 @@ function PoolRow({
   const left = window.remainingPercent;
   const accounts = window.members.length;
   const from = poolSources(window);
-  const sourceLabels = [...from.hubs, ...(from.signedIn ? [gt("Signed-in accounts")] : [])];
+  const sourceLabels = [...from.hubs, ...(from.signedIn ? [gt`Signed-in accounts`] : [])];
   const next = nextPoolReset(window, now);
   const resetsAt = next?.member.window.resetsAt;
   const reset =
@@ -338,44 +397,38 @@ function PoolRow({
   const fullLabel = usageWindowLabel(window.label, m);
   const rowLabel = usageWindowLabel(compactThreadDetailsWindowLabel(window.label), m);
   const qualifiedLabel = providerLabel ? `${providerLabel} · ${fullLabel}` : fullLabel;
+  const details = [
+    window.pace ? m(PACE_LABEL[window.pace]) : null,
+    next && reset
+      ? accounts > 1
+        ? gt`+${{ percent: next.restoresPercent }}% in ${{ duration: reset.duration }} · ${{ time: reset.time }}`
+        : gt`Resets in ${{ duration: reset.duration }} · ${{ time: reset.time }}`
+      : null,
+    sourceLabels.length > 0 ? gt`From ${{ sources: sourceLabels.join(", ") }}` : null,
+  ].filter((detail) => detail !== null);
   return (
     <UsageRow
       label={rowLabel}
       ariaLabel={qualifiedLabel}
       fill={left}
       tone={limitTone(left)}
+      tick={window.paceRemainingPercent}
       value={`${left}%`}
-      ariaValue={gt("{left}% left", { left })}
+      ariaValue={gt`${{ left }}% left`}
+      description={details}
       opensUsage
       tooltip={
         <>
           <span className="text-foreground">
             {accounts > 1
-              ? gt("{label}: {left}% left across {accounts} accounts", {
-                  label: qualifiedLabel,
-                  left,
-                  accounts,
-                })
-              : gt("{label}: {left}% left", { label: qualifiedLabel, left })}
+              ? gt`${{ label: qualifiedLabel }}: ${{ left }}% left across ${{ accounts }} accounts`
+              : gt`${{ label: qualifiedLabel }}: ${{ left }}% left`}
           </span>
-          {window.pace ? (
-            <span className="text-muted-foreground">{m(PACE_LABEL[window.pace])}</span>
-          ) : null}
-          {next && reset ? (
-            <span className="text-muted-foreground">
-              {accounts > 1
-                ? gt("+{percent}% in {duration} · {time}", {
-                    percent: next.restoresPercent,
-                    ...reset,
-                  })
-                : gt("Resets in {duration} · {time}", reset)}
+          {details.map((detail) => (
+            <span key={detail} className="text-muted-foreground">
+              {detail}
             </span>
-          ) : null}
-          {sourceLabels.length > 0 ? (
-            <span className="text-muted-foreground">
-              {gt("From {sources}", { sources: sourceLabels.join(", ") })}
-            </span>
-          ) : null}
+          ))}
         </>
       }
     />
@@ -383,7 +436,7 @@ function PoolRow({
 }
 
 /** One label, hairline, and value row; the whole row opens the details tooltip. With `opensUsage` it links to the usage page. */
-function UsageRow({
+export function UsageRow({
   label,
   ariaLabel = label,
   fill,
@@ -391,6 +444,7 @@ function UsageRow({
   tick = null,
   value,
   ariaValue = value,
+  description = [],
   tooltip,
   muted = false,
   opensUsage = false,
@@ -404,13 +458,17 @@ function UsageRow({
   readonly tick?: number | null;
   readonly value: string;
   readonly ariaValue?: string;
+  /** Tooltip details a screen reader announces after the row's name. */
+  readonly description?: readonly string[];
   readonly tooltip: ReactNode;
   readonly muted?: boolean;
   readonly opensUsage?: boolean;
 }) {
   const gt = useGT();
+  const descriptionId = useId();
   const rowProps = {
-    "aria-label": gt("{label}: {value}", { label: ariaLabel, value: ariaValue }),
+    "aria-label": gt`${{ label: ariaLabel }}: ${{ value: ariaValue }}`,
+    "aria-describedby": description.length > 0 ? descriptionId : undefined,
     className: cn(
       "col-span-3 grid grid-cols-subgrid items-center rounded-lg px-2.5 outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-popup-open:bg-black/[0.035] dark:hover:bg-white/[0.08] dark:data-popup-open:bg-white/[0.08]",
       opensUsage
@@ -470,12 +528,17 @@ function UsageRow({
         >
           {value}
         </span>
+        {description.length > 0 ? (
+          <span id={descriptionId} hidden>
+            {description.join(". ")}
+          </span>
+        ) : null}
       </TooltipTrigger>
       {/* Rows sit 8px inside the card; clear its edge instead of overlapping it. */}
       <TooltipPopup side="left" sideOffset={16}>
         <div className="flex flex-col gap-0.5">
           {tooltip}
-          {opensUsage ? <span className="text-muted-foreground">{gt("Open usage")}</span> : null}
+          {opensUsage ? <span className="text-muted-foreground">{gt`Open usage`}</span> : null}
         </div>
       </TooltipPopup>
     </Tooltip>

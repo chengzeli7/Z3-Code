@@ -83,7 +83,7 @@ function useStartUpstreamUpdate() {
   return async (environmentId: EnvironmentId, result: ServerCheckUpstreamUpdateResult) => {
     const project = findZeCodeProject(environmentId, result.repositoryRoot);
     if (!project) {
-      throw new Error(gt("Add the Ze Code repository as a project first, then try again."));
+      throw new Error(gt`Add the Ze Code repository as a project first, then try again.`);
     }
     const config = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId);
     const serverSettings = config?.settings ?? DEFAULT_SERVER_SETTINGS;
@@ -96,10 +96,10 @@ function useStartUpstreamUpdate() {
         project.id,
       );
     if (modelSelection === null) {
-      throw new Error(gt("No provider is ready to start a thread on this machine."));
+      throw new Error(gt`No provider is ready to start a thread on this machine.`);
     }
     const threadId = newThreadId();
-    const title = gt("Sync T3 Code {tag}", { tag: result.latestTag });
+    const title = gt`Sync T3 Code ${{ tag: result.latestTag }}`;
     const createdAt = new Date().toISOString();
     const runtimeMode = projectSettings.defaultRuntimeMode;
     const started = await startTurn({
@@ -153,7 +153,7 @@ export function useUpstreamUpdateCheck(environmentId: EnvironmentId | null) {
     const slowTimer = setTimeout(() => {
       slowToastId = toastManager.add({
         type: "loading",
-        title: gt("Preparing the update notes…"),
+        title: gt`Preparing the update notes…`,
         timeout: 0,
       });
     }, 2_000);
@@ -166,9 +166,9 @@ export function useUpstreamUpdateCheck(environmentId: EnvironmentId | null) {
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Could not check for updates"),
+          title: gt`Could not check for updates`,
           description:
-            thrownErrorMessage(squashAtomCommandFailure(checked), m) ?? gt("Update check failed."),
+            thrownErrorMessage(squashAtomCommandFailure(checked), m) ?? gt`Update check failed.`,
         }),
       );
       return;
@@ -176,11 +176,8 @@ export function useUpstreamUpdateCheck(environmentId: EnvironmentId | null) {
     if (!checked.value.updateAvailable) {
       toastManager.add({
         type: "success",
-        title: gt("Ze Code is up to date"),
-        description: gt("Version {current}. The latest T3 Code stable release is {latest}.", {
-          current: checked.value.currentVersion,
-          latest: checked.value.latestTag,
-        }),
+        title: gt`Ze Code is up to date`,
+        description: gt`Version ${{ current: checked.value.currentVersion }}. The latest T3 Code stable release is ${{ latest: checked.value.latestTag }}.`,
       });
       return;
     }
@@ -215,7 +212,7 @@ export function UpstreamUpdateDialog({
       toastManager.add(
         stackedThreadToast({
           type: "error",
-          title: gt("Could not start the update"),
+          title: gt`Could not start the update`,
           description: thrownErrorMessage(error, m) ?? String(error),
         }),
       );
@@ -234,11 +231,9 @@ export function UpstreamUpdateDialog({
                 <span className="flex size-8 items-center justify-center rounded-lg bg-primary/12 text-primary">
                   <CircleArrowUpIcon className="size-4" />
                 </span>
-                <Badge variant="outline">{gt("T3 Code stable release")}</Badge>
+                <Badge variant="outline">{gt`T3 Code stable release`}</Badge>
               </div>
-              <DialogTitle>
-                {gt("New version {tag} available", { tag: result.latestTag })}
-              </DialogTitle>
+              <DialogTitle>{gt`New version ${{ tag: result.latestTag }} available`}</DialogTitle>
               <DialogDescription render={<div />}>
                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span className="rounded-md bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground">
@@ -248,7 +243,7 @@ export function UpstreamUpdateDialog({
                   <span className="rounded-md bg-primary/12 px-1.5 py-0.5 font-mono text-xs text-primary">
                     {stripTag(result.latestTag)}
                   </span>
-                  {publishedOn ? <span>{gt("Released {date}", { date: publishedOn })}</span> : null}
+                  {publishedOn ? <span>{gt`Released ${{ date: publishedOn }}`}</span> : null}
                 </span>
               </DialogDescription>
             </DialogHeader>
@@ -258,16 +253,12 @@ export function UpstreamUpdateDialog({
                   <ChatMarkdown text={result.notes} cwd={undefined} isStreaming={false} />
                 ) : (
                   <p className="text-muted-foreground">
-                    {gt(
-                      "Ze Code could not prepare notes for this release. Open the release page to read what changed.",
-                    )}
+                    {gt`Ze Code could not prepare notes for this release. Open the release page to read what changed.`}
                   </p>
                 )}
               </div>
               <p className="text-muted-foreground text-xs">
-                {gt(
-                  "Update opens a new thread in the Ze Code project, where an agent reviews this release and lists what to sync before it changes anything.",
-                )}
+                {gt`Update opens a new thread in the Ze Code project, where an agent reviews this release and lists what to sync before it changes anything.`}
               </p>
             </DialogPanel>
             <DialogFooter>
@@ -277,14 +268,14 @@ export function UpstreamUpdateDialog({
                 render={<a href={result.releaseUrl} target="_blank" rel="noreferrer" />}
               >
                 <ExternalLinkIcon />
-                {gt("Release page")}
+                {gt`Release page`}
               </Button>
               <Button variant="outline" onClick={onClose}>
-                {gt("Cancel")}
+                {gt`Cancel`}
               </Button>
               <Button onClick={() => void update()} disabled={starting}>
                 {starting ? <Spinner /> : null}
-                {gt("Update", { $context: "button, starts syncing a new release" })}
+                {gt({ context: "button, starts syncing a new release" })`Update`}
               </Button>
             </DialogFooter>
           </>

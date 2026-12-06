@@ -58,7 +58,7 @@ export function longThreadHandoffBannerItem(
     id: "long-thread-handoff",
     variant: "info",
     icon: <ArrowUpRightIcon />,
-    title: resolve(msg("This thread has reached {count} turns", { count: state.turnCount })),
+    title: resolve(msg`This thread has reached ${{ count: state.turnCount }} turns`),
     description: resolve(msg("Summarize and continue in a fresh thread to keep context sharp.")),
     actions: (
       <Button

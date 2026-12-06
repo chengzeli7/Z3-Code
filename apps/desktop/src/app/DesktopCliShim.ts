@@ -118,18 +118,16 @@ export const renderCliShim = (input: {
     // The shell must outlive the CLI to unmount, so it forwards TERM and HUP; the terminal sends
     // Ctrl-C to the CLI directly. A background child would read /dev/null, so pass stdin on fd 9.
     // With stdin closed, `exec 9<&0` would end the shell; `command` makes it a normal error.
+    // Forwarding starts before the CLI does: a signal in between must not unmount under it.
     "{ command exec 9<&0; } 2>/dev/null || exec 9</dev/null",
-    // The child can announce readiness before the parent assigns its PID.
     "cli= pending=",
-    'forward() { if [ -n "$cli" ]; then kill "-$1" "$cli" 2>/dev/null; else pending=$1; fi; }',
-    `trap 'forward TERM' TERM`,
-    `trap 'forward HUP' HUP`,
-    "trap ':' INT",
+    `trap 'if [ -n "$cli" ]; then kill -TERM "$cli" 2>/dev/null; else pending=TERM; fi' TERM`,
+    `trap 'if [ -n "$cli" ]; then kill -HUP "$cli" 2>/dev/null; else pending=HUP; fi' HUP`,
+    "trap '' INT",
     `${run("$mount")} <&9 9<&- &`,
     "cli=$!",
+    '[ -z "$pending" ] || kill -"$pending" "$cli" 2>/dev/null',
     "exec 9<&-",
-    "trap '' INT",
-    '[ -z "$pending" ] || forward "$pending"',
     "status=0",
     'wait "$cli" || status=$?',
     // A trapped signal interrupts wait; wait again for the CLI's own exit status.

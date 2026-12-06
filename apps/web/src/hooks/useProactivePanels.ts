@@ -5,6 +5,7 @@ import {
   selectActiveRightPanelSurface,
   pullRequestSurface,
   useRightPanelStore,
+  withPullRequestUrlHost,
 } from "../rightPanelStore";
 import {
   observeProactivePanelUserChoice,
@@ -93,7 +94,7 @@ export function useProactivePanels(input: {
     if (followSelectedPullRequest && linkedThreadPullRequest !== null) {
       panels.openProactive(
         threadRef,
-        pullRequestSurface(linkedThreadPullRequest),
+        pullRequestSurface(withPullRequestUrlHost(linkedThreadPullRequest)),
         userActionRevision,
         true,
       );
@@ -127,7 +128,7 @@ export function useProactivePanels(input: {
       ) {
         panels.openProactive(
           threadRef,
-          pullRequestSurface(linkedThreadPullRequest),
+          pullRequestSurface(withPullRequestUrlHost(linkedThreadPullRequest)),
           userActionRevision,
         );
       }

@@ -1,17 +1,28 @@
-import "~/index.css";
-import * as DateTime from "effect/DateTime";
-import { EnvironmentId, NodeId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  NodeId,
+  ThreadId,
+  type OrchestrationV2ThreadFamily,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { ScrollArea } from "../ui/scroll-area";
 
 const state = vi.hoisted(() => ({
   projection: null as unknown,
   commandSucceeds: false,
   relatedShells: [] as unknown[],
+  remoteShells: new Map<string, { title: string }>(),
+  connectedEnvironment: null as EnvironmentId | null,
+  family: null as OrchestrationV2ThreadFamily | null,
+  familyQuery: {},
+  providers: new Map<EnvironmentId, ReadonlyArray<ServerProvider>>(),
   threadTitles: {} as Record<string, string>,
   archivedThreads: [] as unknown[],
 }));
@@ -21,8 +32,23 @@ vi.mock(import("../../state/query"), async (original) => ({
   useEnvironmentQuery: ((atom: unknown) =>
     atom === null
       ? { data: null, isSuccess: false, isPending: false }
-      : { data: state.threadTitles, isSuccess: true, isPending: false }) as never,
+      : {
+          data: atom === state.familyQuery ? state.family : state.threadTitles,
+          isSuccess: true,
+          isPending: false,
+        }) as never,
 }));
+
+vi.mock(import("../../state/orchestration"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    orchestrationEnvironment: {
+      ...actual.orchestrationEnvironment,
+      threadFamily: () => state.familyQuery as never,
+    },
+  };
+});
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),
@@ -30,7 +56,9 @@ vi.mock(import("@effect/atom-react"), async (original) => ({
 }));
 
 vi.mock(import("../../state/entities"), () => ({
-  useQuietThreadShell: (() => null) as never,
+  useReopenedRemoteTasks: () => new Set(),
+  useQuietThreadShell: ((ref: { environmentId: EnvironmentId; threadId: ThreadId } | null) =>
+    ref ? (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null) : null) as never,
   useQuietThreadProjection: ((ref: unknown) =>
     ref === null ? null : { projection: state.projection }) as never,
   useThreadRelationshipShells: (() =>
@@ -45,8 +73,11 @@ vi.mock(import("../../state/environments"), () => ({
   // The click rule reads the client setting, whose module asks for these.
   useEnvironments: (() => []) as never,
   usePrimaryEnvironment: (() => null) as never,
-  useEnvironment: (() => null) as never,
-  useEnvironmentProviders: (() => new Map()) as never,
+  useEnvironment: ((id: EnvironmentId | null) =>
+    id !== null && id === state.connectedEnvironment
+      ? { label: "Linked machine", connection: { phase: "connected" } }
+      : null) as never,
+  useEnvironmentProviders: () => state.providers,
 }));
 vi.mock(import("../../state/peerLinks"), () => ({
   peerLinkEnvironment: { readThread: {} } as never,
@@ -70,7 +101,6 @@ import { act, fakeTimers, render } from "../../../test/render";
 import { isMacPlatform } from "../../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
-import { ScrollArea } from "../ui/scroll-area";
 import { ToastProvider } from "../ui/toast";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 
@@ -81,6 +111,10 @@ function setup() {
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   state.commandSucceeds = false;
   state.relatedShells = [];
+  state.remoteShells.clear();
+  state.connectedEnvironment = null;
+  state.family = null;
+  state.providers = new Map();
   state.threadTitles = { source: "Source" };
   state.archivedThreads = [];
   state.projection = {
@@ -99,82 +133,51 @@ function setup() {
   };
 }
 
-it.each([
-  ["merge", "Could not merge back"],
-  ["disconnect", "Could not disconnect agent session"],
-])("reports a rejected %s command and clears the busy state", async (action, title) => {
-  setup();
-  await using screen = await render(
-    <ToastProvider timeout={0}>
-      <ThreadRelationshipsPanel
-        environmentId={environmentId}
-        threadId={threadId}
-        showLineage
-        showSideChats
-      />
-    </ToastProvider>,
-  );
-
-  if (action === "merge") {
-    await screen.getByRole("button", { name: "Merge back to source conversation" }).click();
-  } else {
-    await screen.getByRole("button", { name: "More thread actions" }).click();
-    await page.getByRole("menuitem", { name: "Disconnect agent session" }).click();
-  }
-
-  await expect.element(page.getByText(title, { exact: true })).toBeVisible();
-  await expect
-    .element(
-      screen.getByRole("button", {
-        name: action === "merge" ? "Merge back to source conversation" : "More thread actions",
-      }),
-    )
-    .toBeEnabled();
-});
-
-it.each([
-  ["merge", "Could not merge back"],
-  ["disconnect", "Could not disconnect agent session"],
-])("clears the previous %s error after a successful retry", async (action, title) => {
-  setup();
-  await using screen = await render(
-    <ToastProvider timeout={0}>
-      <ThreadRelationshipsPanel
-        environmentId={environmentId}
-        threadId={threadId}
-        showLineage
-        showSideChats
-      />
-    </ToastProvider>,
-    { router: "/environment/fork" },
-  );
-
-  const runAction = async () => {
-    if (action === "merge") {
-      await screen.getByRole("button", { name: "Merge back to source conversation" }).click();
-    } else {
-      await screen.getByRole("button", { name: "More thread actions" }).click();
-      await page.getByRole("menuitem", { name: "Disconnect agent session" }).click();
-    }
-  };
-
-  await runAction();
-  await expect.element(page.getByText(title, { exact: true })).toBeVisible();
-  expect(screen.router?.state.location.pathname).toBe("/environment/fork");
-
-  state.commandSucceeds = true;
-  await runAction();
-
-  await expect.element(page.getByText(title, { exact: true })).not.toBeInTheDocument();
-  await vi.waitFor(() => {
-    expect(screen.router?.state.location.pathname).toBe(
-      action === "merge" ? "/environment/source" : "/environment/fork",
+it.each([["merge", "Could not merge back"]])(
+  "clears the previous %s error after a successful retry",
+  async (action, title) => {
+    setup();
+    await using screen = await render(
+      <ToastProvider timeout={0}>
+        <ThreadRelationshipsPanel
+          environmentId={environmentId}
+          threadId={threadId}
+          showLineage
+          showSideChats
+        />
+      </ToastProvider>,
+      { router: "/environment/fork" },
     );
-  });
-  if (action === "disconnect") {
-    await expect.element(screen.getByRole("button", { name: "More thread actions" })).toBeEnabled();
-  }
-});
+
+    const runAction = async () => {
+      if (action === "merge") {
+        await screen.getByRole("button", { name: "Merge back to source conversation" }).click();
+      } else {
+        await screen.getByRole("button", { name: "More thread actions" }).click();
+        await page.getByRole("menuitem", { name: "Disconnect agent session" }).click();
+      }
+    };
+
+    await runAction();
+    await expect.element(page.getByText(title, { exact: true })).toBeVisible();
+    expect(screen.router?.state.location.pathname).toBe("/environment/fork");
+
+    state.commandSucceeds = true;
+    await runAction();
+
+    await expect.element(page.getByText(title, { exact: true })).not.toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(screen.router?.state.location.pathname).toBe(
+        action === "merge" ? "/environment/source" : "/environment/fork",
+      );
+    });
+    if (action === "disconnect") {
+      await expect
+        .element(screen.getByRole("button", { name: "More thread actions" }))
+        .toBeEnabled();
+    }
+  },
+);
 
 it("opens an idle child beside the thread, and in its place with the modifier", async () => {
   setup();

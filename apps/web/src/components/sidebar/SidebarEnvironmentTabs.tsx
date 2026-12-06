@@ -73,7 +73,7 @@ export function SidebarEnvironmentPicker(props: {
   const gt = useGT();
   const { environments, selectedEnvironmentId } = props.selection;
   if (environments.length < 2) return null;
-  const allLabel = gt("All");
+  const allLabel = gt`All`;
   const selected = environments.find(
     (environment) => environment.environmentId === selectedEnvironmentId,
   );
@@ -100,7 +100,7 @@ export function SidebarEnvironmentPicker(props: {
         size="compact"
         variant="ghost"
         className="mb-1.5 w-full min-w-0"
-        aria-label={gt("Devices")}
+        aria-label={gt`Devices`}
         title={selected?.label ?? allLabel}
       >
         {selected ? machineIcon(selected.environmentId) : null}

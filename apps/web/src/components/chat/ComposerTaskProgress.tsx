@@ -13,25 +13,25 @@ export function ComposerTaskProgress({
 }) {
   const gt = useGT();
   const { plan, index, step, status } = progress;
-  const number = gt("Step {step}/{total}", { step: index + 1, total: plan.steps.length });
+  const number = gt`Step ${{ step: index + 1 }}/${{ total: plan.steps.length }}`;
   const statusLabel =
     status === "blocked"
-      ? gt("Blocked", { $context: "task progress" })
+      ? gt({ context: "task progress" })`Blocked`
       : status === "failed"
-        ? gt("Ended unexpectedly")
+        ? gt`Ended unexpectedly`
         : status === "unfinished"
-          ? gt("Unfinished", { $context: "task progress" })
+          ? gt({ context: "task progress" })`Unfinished`
           : null;
   const summary =
     statusLabel === null
-      ? gt("{number} · {title}", { number, title: step.text })
-      : gt("{number} · {status} · {title}", { number, status: statusLabel, title: step.text });
+      ? gt`${{ number }} · ${{ title: step.text }}`
+      : gt`${{ number }} · ${{ status: statusLabel }} · ${{ title: step.text }}`;
   return (
     <div className="relative z-20 flex h-9 min-w-0 items-start justify-center px-2">
       <Popover key={plan.id}>
         <PopoverTrigger
           aria-label={summary}
-          title={gt("Show task steps")}
+          title={gt`Show task steps`}
           className="min-w-0 max-w-full"
           render={<Button variant="glass" size="sm-pill" />}
         >
@@ -60,7 +60,7 @@ export function ComposerTaskProgress({
           sideOffset={6}
           width="sm"
           padding="compact"
-          aria-label={gt("Task steps")}
+          aria-label={gt`Task steps`}
         >
           {/* Anchor sr-only step status labels inside the list scroller so they cannot overflow PopoverViewport. */}
           <ol className="relative grid max-h-44 list-none gap-0.5 overflow-auto overscroll-contain text-xs">
@@ -69,12 +69,12 @@ export function ComposerTaskProgress({
               const current = itemIndex === index;
               const Icon = done ? CheckIcon : current ? CircleDotIcon : CircleIcon;
               const itemStatus = done
-                ? gt("Completed", { $context: "task progress" })
+                ? gt({ context: "task progress" })`Completed`
                 : current && statusLabel !== null
                   ? statusLabel
                   : item.status === "running"
-                    ? gt("In progress", { $context: "task progress" })
-                    : gt("Pending", { $context: "task progress" });
+                    ? gt({ context: "task progress" })`In progress`
+                    : gt({ context: "task progress" })`Pending`;
               return (
                 <li
                   key={item.id}

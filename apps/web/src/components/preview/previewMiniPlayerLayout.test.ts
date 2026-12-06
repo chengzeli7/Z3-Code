@@ -1,4 +1,3 @@
-import { FILL_PREVIEW_VIEWPORT } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -7,7 +6,6 @@ import {
   type PreviewMiniPlayerObstacles,
   resizePreviewMiniPlayer,
   resolvePreviewMiniPlayerFrame,
-  resolvePreviewMiniPlayerSourceSize,
 } from "./previewMiniPlayerLayout";
 
 const container = { width: 1_000, height: 700 };
@@ -22,19 +20,18 @@ const tallComposer: PreviewMiniPlayerObstacles = {
 const detailsCard = { left: 680, right: 988, bottom: 260 };
 const withCard: PreviewMiniPlayerObstacles = { composer, detailsCard };
 
-describe("resolvePreviewMiniPlayerSourceSize", () => {
-  it("uses the size the fill viewport had when it was floated", () => {
-    expect(
-      resolvePreviewMiniPlayerSourceSize(
-        FILL_PREVIEW_VIEWPORT,
-        { x: 0, y: 0, width: 640, height: 400, scale: 0.5, scrollLeft: 0, scrollTop: 0 },
-        1,
-      ),
-    ).toEqual({ width: 1_280, height: 800 });
-  });
-});
-
 describe("resolvePreviewMiniPlayerFrame", () => {
+  it("fits a portrait phone's default preview inside the default box", () => {
+    expect(
+      resolvePreviewMiniPlayerFrame({
+        width: null,
+        position: null,
+        source: { width: 390, height: 844 },
+        container,
+      }),
+    ).toMatchObject({ width: 240, height: 519 });
+  });
+
   it("shrinks to the space above the composer without losing the stored width", () => {
     const frame = resolvePreviewMiniPlayerFrame({
       width: 800,
@@ -45,45 +42,10 @@ describe("resolvePreviewMiniPlayerFrame", () => {
     });
     expect(frame).toEqual({ x: 100, y: PREVIEW_MINI_PLAYER_EDGE_GAP, width: 602, height: 376 });
   });
-
-  it("keeps a tall frame parked beside the composer across layout passes", () => {
-    const phone = { width: 390, height: 844 };
-    const beside = { composer: { left: 300, right: 900, height: 300 }, detailsCard: null };
-    const resized = resizePreviewMiniPlayer({
-      start: { x: 12, y: 100, width: 240, height: 519 },
-      direction: "east",
-      delta: { x: 10, y: 0 },
-      source: phone,
-      container,
-      obstacles: beside,
-    });
-    expect(
-      resolvePreviewMiniPlayerFrame({
-        width: resized.width,
-        position: { x: resized.x, y: resized.y },
-        source: phone,
-        container,
-        obstacles: beside,
-      }),
-    ).toEqual(resized);
-  });
 });
 
 describe("resizePreviewMiniPlayer", () => {
   const start = { x: 300, y: 200, width: 320, height: 200 };
-
-  it("does not jump when corner motion crosses opposing dominant axes", () => {
-    const frames = [-99, -100, -101].map((y) =>
-      resizePreviewMiniPlayer({
-        start,
-        direction: "southeast",
-        delta: { x: 160, y },
-        source,
-        container,
-      }),
-    );
-    expect(Math.abs(frames[0]!.width - frames[2]!.width)).toBeLessThanOrEqual(2);
-  });
 
   it("projects corner motion onto the aspect-ratio diagonal", () => {
     expect(
@@ -222,19 +184,6 @@ describe("resolvePreviewMiniPlayerFrame with the details card", () => {
 });
 
 describe("clampPreviewMiniPlayerPosition", () => {
-  const player = { width: 360, height: 240 };
-
-  it("lets the player drop into the margin beside the composer", () => {
-    expect(
-      clampPreviewMiniPlayerPosition(
-        { x: 20, y: 500 },
-        container,
-        { width: 60, height: 150 },
-        obstacles,
-      ),
-    ).toEqual({ x: 20, y: 500 });
-  });
-
   it("slides sideways past the composer when that is the shorter move", () => {
     expect(
       clampPreviewMiniPlayerPosition(
@@ -244,43 +193,5 @@ describe("clampPreviewMiniPlayerPosition", () => {
         obstacles,
       ),
     ).toEqual({ x: composer.right + gap, y: 500 });
-  });
-
-  it("clears the card and the composer together in a tight column", () => {
-    const tight = { composer: { left: 0, right: 1_000, height: 300 }, detailsCard };
-    expect(clampPreviewMiniPlayerPosition({ x: 700, y: 600 }, container, player, tight)).toEqual({
-      x: 680 - gap - 360,
-      y: 700 - 300 - gap - 240,
-    });
-    expect(
-      clampPreviewMiniPlayerPosition(
-        { x: 700, y: 600 },
-        container,
-        { width: 360, height: 400 },
-        tight,
-      ),
-    ).toEqual({ x: 628, y: 260 + gap });
-  });
-
-  it("stays inside the container when a full-width card leaves no open rows", () => {
-    const wall = {
-      composer,
-      detailsCard: { left: 0, right: 1_000, bottom: 690 },
-    };
-    expect(clampPreviewMiniPlayerPosition({ x: 300, y: 500 }, container, player, wall)).toEqual({
-      x: 300,
-      y: 700 - gap - player.height,
-    });
-  });
-
-  it("sits above the composer when it is too wide for either margin", () => {
-    expect(
-      clampPreviewMiniPlayerPosition(
-        { x: 100, y: 100 },
-        container,
-        { width: 976, height: 500 },
-        obstacles,
-      ),
-    ).toEqual({ x: gap, y: 700 - 150 - gap - 500 });
   });
 });

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 
 import { render } from "../../test/render";
+import { __setClientSettingsForTests } from "../hooks/useSettings";
 import { dispatchMenuAction } from "../shortcuts/dispatcher";
 
 vi.mock(import("../env"), async (original) => ({ ...(await original()), isElectron: true }));
