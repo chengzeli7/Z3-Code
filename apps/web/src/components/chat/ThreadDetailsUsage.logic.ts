@@ -195,7 +195,7 @@ export function resolveThreadDetailsUsageSections(input: {
     orderedIds.push(input.activeProviderInstanceId);
   }
 
-  const sections: ThreadDetailsUsageSection[] = [];
+  const providerSections: ThreadDetailsUsageSection[] = [];
   for (const instanceId of orderedIds) {
     const isActive = instanceId === input.activeProviderInstanceId;
     const provider = input.providers.find((entry) => entry.instanceId === instanceId) ?? null;
@@ -219,7 +219,7 @@ export function resolveThreadDetailsUsageSections(input: {
       if (hasNotice && !showFailedProbe) continue;
     }
 
-    sections.push({
+    providerSections.push({
       kind: "provider",
       key: `provider:${instanceId}`,
       providerInstanceId: instanceId,
@@ -230,6 +230,7 @@ export function resolveThreadDetailsUsageSections(input: {
     });
   }
 
+  const httpQuotaSections: ThreadDetailsUsageSection[] = [];
   const hiddenSourceKeys = new Set(input.hiddenUsageSourceKeys ?? []);
   const seenStandaloneKeys = new Set<string>();
   for (const source of input.sources) {
@@ -240,7 +241,7 @@ export function resolveThreadDetailsUsageSections(input: {
       if (hiddenSourceKeys.has(sourceKey) || seenStandaloneKeys.has(sourceKey)) continue;
       seenStandaloneKeys.add(sourceKey);
       const accountLabel = account.label.trim();
-      sections.push({
+      httpQuotaSections.push({
         kind: "httpQuota",
         key: `httpQuota:${sourceKey}`,
         sourceId: source.id,
@@ -255,7 +256,9 @@ export function resolveThreadDetailsUsageSections(input: {
     }
   }
 
-  return sections;
+  if (providerSections.length === 0) return httpQuotaSections;
+  if (httpQuotaSections.length === 0) return providerSections;
+  return [providerSections[0]!, ...httpQuotaSections, ...providerSections.slice(1)];
 }
 
 export function nextPoolReset(window: LimitPoolWindow, now: number) {

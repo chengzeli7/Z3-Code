@@ -3877,7 +3877,12 @@ export const layerWsRpc = (
                       Stream.map((sources) => ({
                         version: 1 as const,
                         type: "usageLimitSourcesUpdated" as const,
-                        payload: { sources },
+                        payload: {
+                          sources:
+                            originProps.surface === "mobile"
+                              ? UsageLimitSources.projectUsageLimitSourcesForMobile(sources)
+                              : sources,
+                        },
                       })),
                     )
                   : Stream.empty;

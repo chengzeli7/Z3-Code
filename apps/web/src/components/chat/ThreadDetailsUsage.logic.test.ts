@@ -330,6 +330,25 @@ describe("resolveThreadDetailsUsageSections", () => {
       ["httpQuota", "Kaon Router"],
     ]);
 
+    const withMultipleProviders = resolveThreadDetailsUsageSections({
+      activeProviderInstanceId: codexId,
+      pinnedProviderInstanceIds: [codexId, antigravityId, claudeId],
+      model: null,
+      providers: [
+        providerInstance(codex, codexId, limitsAt(12)),
+        providerInstance(antigravity, antigravityId, limitsAt(23)),
+        providerInstance(claude, claudeId, limitsAt(40)),
+      ],
+      sources: [source],
+      now,
+    });
+    expect(withMultipleProviders.map((section) => [section.kind, section.label])).toEqual([
+      ["provider", "Codex"],
+      ["httpQuota", "Kaon Router"],
+      ["provider", "Antigravity"],
+      ["provider", "Claude"],
+    ]);
+
     expect(
       resolveThreadDetailsUsageSections({
         activeProviderInstanceId: null,

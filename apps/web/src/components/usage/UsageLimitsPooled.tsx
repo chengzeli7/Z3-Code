@@ -1025,6 +1025,7 @@ export function UsageLimitsPooled({
   const quotaSources = collectHttpQuotaSources(presentations);
   const notices = collectLimitNotices(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
+  const [firstPool, ...remainingPools] = pools;
   return (
     <div className="flex flex-col gap-8">
       {pools.length === 0 &&
@@ -1036,10 +1037,12 @@ export function UsageLimitsPooled({
         </p>
       ) : null}
       <SegmentPopoverContext value={segmentPopover}>
-        {pools.map((pool) => (
-          <Fragment key={pool.driver}>
-            <PoolSection pool={pool} now={now} />
-          </Fragment>
+        {firstPool ? <PoolSection key={firstPool.driver} pool={firstPool} now={now} /> : null}
+        {quotaSources.map((source) => (
+          <HttpQuotaSourceSection key={source.key} source={source} now={now} />
+        ))}
+        {remainingPools.map((pool) => (
+          <PoolSection key={pool.driver} pool={pool} now={now} />
         ))}
       </SegmentPopoverContext>
       <Popover handle={segmentPopover} actionsRef={segmentPopoverActions}>
@@ -1055,9 +1058,6 @@ export function UsageLimitsPooled({
           ) : null
         }
       </Popover>
-      {quotaSources.map((source) => (
-        <HttpQuotaSourceSection key={source.key} source={source} now={now} />
-      ))}
       {externalLinks.map((link) => (
         <section
           key={link.url}

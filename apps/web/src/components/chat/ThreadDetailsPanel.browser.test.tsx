@@ -546,15 +546,16 @@ it("shows pinned Antigravity and Codex usage limits together and lets the contex
   await expect.element(usageRegion.getByRole("link", { name: "Weekly: 64% left" })).toBeVisible();
 });
 
-it("shows standalone HTTP quota sources as their own group by default and lets the menu hide them", async () => {
+it("shows standalone HTTP quota sources as their own group in second place by default and lets the menu hide them", async () => {
   using cleanup = new DisposableStack();
   const settings = getClientSettings();
   cleanup.defer(() => __setClientSettingsForTests(settings));
   const codexId = ProviderInstanceId.make("codex");
+  const antigravityId = ProviderInstanceId.make("antigravity");
   __setClientSettingsForTests({
     ...settings,
     threadDetailsItems: { usage: true },
-    threadDetailsUsageProviders: [codexId],
+    threadDetailsUsageProviders: [codexId, antigravityId],
     threadDetailsHiddenUsageSources: [],
   });
 
@@ -578,6 +579,23 @@ it("shows standalone HTTP quota sources as their own group by default and lets t
         usageLimits: {
           checkedAt,
           windows: [{ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 36 }],
+        },
+      },
+      {
+        instanceId: antigravityId,
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt,
+        models: [],
+        slashCommands: [],
+        skills: [],
+        usageLimits: {
+          checkedAt,
+          windows: [{ id: "gemini-five-hour", kind: "session", label: "5-hour", usedPercent: 18 }],
         },
       },
     ],
@@ -607,8 +625,20 @@ it("shows standalone HTTP quota sources as their own group by default and lets t
   await using _screen = await render(<Panel fixture={fixture} usage={usage} />);
 
   const usageRegion = page.getByRole("region", { name: "Usage limits" });
-  await expect.element(usageRegion.getByText("Codex")).toBeVisible();
-  await expect.element(usageRegion.getByText("Kaon Router")).toBeVisible();
+  const codexLabel = usageRegion.getByText("Codex");
+  const kaonLabel = usageRegion.getByText("Kaon Router");
+  const antigravityLabel = usageRegion.getByText("Antigravity");
+  await expect.element(codexLabel).toBeVisible();
+  await expect.element(kaonLabel).toBeVisible();
+  await expect.element(antigravityLabel).toBeVisible();
+  expect(
+    codexLabel.element().compareDocumentPosition(kaonLabel.element()) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    kaonLabel.element().compareDocumentPosition(antigravityLabel.element()) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
   await expect
     .element(
       usageRegion.getByRole("link", {
@@ -624,7 +654,7 @@ it("shows standalone HTTP quota sources as their own group by default and lets t
     )
     .toBeVisible();
 
-  await userEvent.click(usageRegion.getByText("Kaon Router"), { button: "right" });
+  await userEvent.click(kaonLabel, { button: "right" });
   const pinnedTrigger = page.getByRole("menuitem", { name: "Pinned usage limits" });
   await expect.element(pinnedTrigger).toBeVisible();
   await userEvent.hover(pinnedTrigger);
@@ -633,5 +663,10 @@ it("shows standalone HTTP quota sources as their own group by default and lets t
   await kaonToggle.click();
 
   await expect.element(usageRegion.getByText("Kaon Router")).not.toBeInTheDocument();
-  await expect.element(usageRegion.getByRole("link", { name: "Weekly: 64% left" })).toBeVisible();
+  await expect
+    .element(usageRegion.getByRole("link", { name: "Codex · Weekly: 64% left" }))
+    .toBeVisible();
+  await expect
+    .element(usageRegion.getByRole("link", { name: "Antigravity · 5-hour: 82% left" }))
+    .toBeVisible();
 });

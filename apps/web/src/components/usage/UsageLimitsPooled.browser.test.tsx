@@ -283,4 +283,66 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
     await expect.element(warningPercent).toBeVisible();
     expect(warningPercent.element().className).toContain("text-warning-foreground");
   });
+
+  it("places HTTP quota sources in second place after the first provider pool", async () => {
+    const providerWithWindow = (
+      instanceId: string,
+      driver: "codex" | "antigravity",
+      windowId: string,
+    ): ServerProvider => ({
+      ...managedChatGpt(instanceId, instanceId),
+      driver: ProviderDriverKind.make(driver),
+      usageLimits: {
+        checkedAt,
+        windows: [{ id: windowId, kind: "weekly", label: "Weekly", usedPercent: 25 }],
+      },
+    });
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [
+              providerWithWindow("codex", "codex", "weekly"),
+              providerWithWindow("antigravity", "antigravity", "gemini-weekly"),
+            ],
+            usageLimitSources: [
+              {
+                id: UsageLimitSourceId.make("http-kaon-router"),
+                kind: "http" as const,
+                label: "Kaon Router",
+                checkedAt,
+                accounts: [],
+                quotaAccounts: [
+                  {
+                    id: "kaon-router",
+                    label: "Kaon Router",
+                    windows: [
+                      {
+                        id: "daily",
+                        kind: "other" as const,
+                        label: "今日 $12/$200",
+                        usedPercent: 6,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    const headings = screen
+      .getByRole("heading", { level: 2 })
+      .elements()
+      .map((element) => element.textContent?.trim());
+    expect(headings).toEqual(["Codex", "Kaon Router", "Antigravity"]);
+  });
 });
