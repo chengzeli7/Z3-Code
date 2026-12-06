@@ -6,6 +6,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
+  UsageLimitSourceId,
   type AuthSessionState,
   type ScopedThreadRef,
   type ServerProvider,
@@ -542,5 +543,95 @@ it("shows pinned Antigravity and Codex usage limits together and lets the contex
 
   await expect.element(usageRegion.getByText("Claude/GPT · 5-hour")).not.toBeInTheDocument();
   await expect.element(usageRegion.getByText("Codex")).not.toBeInTheDocument();
+  await expect.element(usageRegion.getByRole("link", { name: "Weekly: 64% left" })).toBeVisible();
+});
+
+it("shows standalone HTTP quota sources as their own group by default and lets the menu hide them", async () => {
+  using cleanup = new DisposableStack();
+  const settings = getClientSettings();
+  cleanup.defer(() => __setClientSettingsForTests(settings));
+  const codexId = ProviderInstanceId.make("codex");
+  __setClientSettingsForTests({
+    ...settings,
+    threadDetailsItems: { usage: true },
+    threadDetailsUsageProviders: [codexId],
+    threadDetailsHiddenUsageSources: [],
+  });
+
+  const checkedAt = "2026-10-30T11:59:00.000Z";
+  const usage: ThreadDetailsUsageInput = {
+    providerInstanceId: codexId,
+    model: "gpt-6.2-sol",
+    providers: [
+      {
+        instanceId: codexId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt,
+        models: [],
+        slashCommands: [],
+        skills: [],
+        usageLimits: {
+          checkedAt,
+          windows: [{ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 36 }],
+        },
+      },
+    ],
+    sources: [
+      {
+        id: UsageLimitSourceId.make("http-kaon-router"),
+        kind: "http",
+        label: "Kaon Router",
+        checkedAt,
+        accounts: [],
+        quotaAccounts: [
+          {
+            id: "kaon-router",
+            label: "Kaon Router",
+            windows: [
+              { id: "daily", kind: "other", label: "今日 $12/$200", usedPercent: 6 },
+              { id: "weekly", kind: "weekly", label: "本周 $45/$1000", usedPercent: 5 },
+            ],
+          },
+        ],
+      },
+    ],
+    contextWindow: null,
+  };
+
+  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: `${SCRATCH_ROOT}/thread` });
+  await using _screen = await render(<Panel fixture={fixture} usage={usage} />);
+
+  const usageRegion = page.getByRole("region", { name: "Usage limits" });
+  await expect.element(usageRegion.getByText("Codex")).toBeVisible();
+  await expect.element(usageRegion.getByText("Kaon Router")).toBeVisible();
+  await expect
+    .element(
+      usageRegion.getByRole("link", {
+        name: "Kaon Router · 今日 $12/$200: 94% left",
+      }),
+    )
+    .toBeVisible();
+  await expect
+    .element(
+      usageRegion.getByRole("link", {
+        name: "Kaon Router · 本周 $45/$1000: 95% left",
+      }),
+    )
+    .toBeVisible();
+
+  await userEvent.click(usageRegion.getByText("Kaon Router"), { button: "right" });
+  const pinnedTrigger = page.getByRole("menuitem", { name: "Pinned usage limits" });
+  await expect.element(pinnedTrigger).toBeVisible();
+  await userEvent.hover(pinnedTrigger);
+  const kaonToggle = page.getByRole("menuitemcheckbox", { name: "Kaon Router" });
+  await expect.element(kaonToggle).toBeVisible();
+  await kaonToggle.click();
+
+  await expect.element(usageRegion.getByText("Kaon Router")).not.toBeInTheDocument();
   await expect.element(usageRegion.getByRole("link", { name: "Weekly: 64% left" })).toBeVisible();
 });

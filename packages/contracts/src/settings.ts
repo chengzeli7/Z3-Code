@@ -579,6 +579,10 @@ export const ClientSettingsSchema = Schema.Struct({
       Effect.succeed([ProviderInstanceId.make("antigravity"), ProviderInstanceId.make("codex")]),
     ),
   ),
+  // Standalone HTTP quota account keys hidden from the thread details Usage limits section.
+  threadDetailsHiddenUsageSources: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   // Thread details card section ids, top first. Sections missing here take their default place,
   // so new sections appear and unknown ids survive a downgrade. Empty means the default order.
   threadDetailsOrder: Schema.Array(Schema.String).pipe(
@@ -2256,6 +2260,7 @@ export const ClientSettingsPatch = Schema.Struct({
   threadDetailsUsageEnabled: Schema.optionalKey(Schema.Boolean),
   threadDetailsItems: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
   threadDetailsUsageProviders: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+  threadDetailsHiddenUsageSources: Schema.optionalKey(Schema.Array(Schema.String)),
   threadDetailsOrder: Schema.optionalKey(Schema.Array(Schema.String)),
   sidebarRowLayout: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   sidebarWorkingShelfEnabled: Schema.optionalKey(Schema.Boolean),

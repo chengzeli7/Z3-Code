@@ -105,6 +105,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const pinnedUsageProviders = useClientSettings(
     (settings) => settings.threadDetailsUsageProviders,
   );
+  const hiddenUsageSources = useClientSettings(
+    (settings) => settings.threadDetailsHiddenUsageSources,
+  );
   const order = useClientSettings(resolveThreadDetailsOrder);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const t3File = useT3ProjectFileState(
@@ -168,7 +171,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       handle={props.handle}
       contentKey={`${order.join()}:${[
         ...THREAD_DETAILS_ITEMS.filter((item) => visible[item.id]).map((item) => item.id),
-        ...(visible.usage ? [`usage:${pinnedUsageProviders.join("|")}`] : []),
+        ...(visible.usage
+          ? [`usage:${pinnedUsageProviders.join("|")}:${hiddenUsageSources.join("|")}`]
+          : []),
       ].join(",")}`}
       onContextMenu={(event) => {
         // Popups the card opens bubble here through React; they, fields, links, and selected text
@@ -367,7 +372,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 align="start"
                 side="bottom"
               >
-                <ThreadDetailsItemsMenuItems providers={props.usage.providers} />
+                <ThreadDetailsItemsMenuItems
+                  providers={props.usage.providers}
+                  sources={props.usage.sources}
+                />
               </MenuPopup>
             </Menu>
           </>

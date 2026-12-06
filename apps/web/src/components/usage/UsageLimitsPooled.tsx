@@ -1,3 +1,4 @@
+import type { ServerProviderUsageWindow } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_URL,
   collectHttpQuotaSources,
@@ -8,6 +9,7 @@ import {
   type LimitPool,
   type LimitPoolMember,
   type LimitPoolWindow,
+  paceOf,
   paceRemainingPercent,
   remainingPercent,
   type ResetCreditChoice,
@@ -16,7 +18,7 @@ import {
 import { T, Var, useGT, useMessages, plural, part } from "gt-react";
 import type { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import { AlertTriangleIcon, ExternalLinkIcon, TicketIcon } from "lucide-react";
+import { AlertTriangleIcon, ExternalLinkIcon, GaugeIcon, TicketIcon } from "lucide-react";
 import {
   createContext,
   Fragment,
@@ -807,6 +809,207 @@ function ResetNowButton({
   );
 }
 
+function quotaTone(remaining: number): "error" | "warning" | null {
+  if (remaining <= 10) return "error";
+  if (remaining <= 20) return "warning";
+  return null;
+}
+
+function isRedundantAccountLabel(sourceLabel: string, accountLabel: string): boolean {
+  const source = sourceLabel.trim().toLowerCase();
+  const account = accountLabel.trim().toLowerCase();
+  return account.length === 0 || source === account || source.endsWith(` · ${account}`);
+}
+
+function HttpQuotaWindowCard({
+  sourceLabel,
+  accountLabel,
+  window,
+  now,
+}: {
+  readonly sourceLabel: string;
+  readonly accountLabel: string;
+  readonly window: ServerProviderUsageWindow;
+  readonly now: number;
+}) {
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+  const gt = useGT();
+  const m = useMessages();
+  const remaining = remainingPercent(window);
+  const tone = quotaTone(remaining);
+  const pace = paceOf(window, now);
+  const timeLeft = paceRemainingPercent(window, now);
+  const [barRef, paceMark] = usePaceMark(timeLeft);
+  const windowLabel = usageWindowLabel(window.label, m);
+  const resetsIn = formatResetsIn(window, now, m);
+  const resetsInShort = formatResetsIn(window, now, m, "in");
+  const displayName = accountLabel.trim() || sourceLabel.trim();
+  const showSourceVia = !isRedundantAccountLabel(sourceLabel, displayName);
+  const barLabel = [
+    gt`${{ name: `${displayName} · ${windowLabel}` }}: ${{ remaining }}% left`,
+    resetsIn,
+    timeLeft === null ? null : gt`${{ timeLeft }}% of the window left`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+
+  return (
+    <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
+      <div className="flex flex-col gap-1">
+        <span className="text-sm font-medium text-foreground">{windowLabel}</span>
+        <span className="flex items-baseline gap-2">
+          <span
+            className={cn(
+              "text-3xl font-semibold tabular-nums",
+              tone === "error"
+                ? "text-error-foreground"
+                : tone === "warning"
+                  ? "text-warning-foreground"
+                  : "text-foreground",
+            )}
+          >
+            {remaining}%
+          </span>
+          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+            <span>
+              <T context="remaining usage percentage">left</T>
+            </span>
+            {pace ? <PaceIcon pace={pace} /> : null}
+          </span>
+        </span>
+        {resetsIn ? (
+          <span className="text-xs text-muted-foreground tabular-nums">{resetsIn}</span>
+        ) : null}
+      </div>
+      <div className="@container/pool min-w-0">
+        <Popover>
+          <PopoverTrigger
+            openOnHover
+            render={
+              <button
+                ref={barRef}
+                type="button"
+                style={paceMark?.gappedTrack}
+                aria-label={barLabel}
+                className="relative block h-5 w-full min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @2xl/pool:h-8"
+              />
+            }
+          >
+            <div aria-hidden className="absolute inset-0 overflow-hidden rounded-md">
+              <div className="absolute inset-0" style={paceMark?.gap}>
+                {remaining > 0 ? (
+                  <div
+                    aria-hidden
+                    className={cn(
+                      "absolute inset-y-0 left-0 rounded-md",
+                      tone === "error"
+                        ? "bg-error/45"
+                        : tone === "warning"
+                          ? "bg-warning/45"
+                          : "bg-foreground/35",
+                    )}
+                    style={{ width: `${remaining}%` }}
+                  />
+                ) : null}
+              </div>
+            </div>
+            {paceMark ? (
+              <span
+                aria-hidden
+                className="absolute inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground"
+                style={paceMark.tick}
+              />
+            ) : null}
+          </PopoverTrigger>
+          <PopoverPopup side="top" sideOffset={6}>
+            <div className="flex w-64 max-w-[calc(100vw-3rem)] flex-col gap-2.5 text-xs">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="flex items-center gap-2 text-sm font-medium text-foreground">
+                  <span className="inline-flex size-5 shrink-0 items-center justify-center">
+                    <GaugeIcon className="size-4 text-foreground/80" aria-hidden />
+                  </span>
+                  <span className="truncate">{displayName}</span>
+                </span>
+                <span className="truncate text-muted-foreground">{windowLabel}</span>
+              </div>
+              <div className="flex flex-col gap-1 border-t border-border/60 pt-2.5">
+                {showSourceVia ? (
+                  <Row label={gt({ context: "signed in through a source" })`Via`}>
+                    {sourceLabel}
+                  </Row>
+                ) : null}
+                <Row label={gt({ context: "remaining usage" })`Left`}>{remaining}%</Row>
+                {window.resetsAt ? (
+                  <Row label={gt({ context: "when the usage window resets" })`Resets`}>
+                    {formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m)}
+                    {resetsInShort ? ` · ${resetsInShort}` : ""}
+                  </Row>
+                ) : null}
+                {timeLeft !== null ? (
+                  <Row label={gt`Even pace`}>{gt`${{ timeLeft }}% left by now`}</Row>
+                ) : null}
+              </div>
+            </div>
+          </PopoverPopup>
+        </Popover>
+      </div>
+    </div>
+  );
+}
+
+function HttpQuotaSourceSection({
+  source,
+  now,
+}: {
+  readonly source: ReturnType<typeof collectHttpQuotaSources>[number];
+  readonly now: number;
+}) {
+  const accounts = (source.quotaAccounts ?? []).filter((account) => account.windows.length > 0);
+  if (accounts.length === 0) return null;
+  const showAccountHeadings =
+    accounts.length > 1 ||
+    accounts.some((account) => !isRedundantAccountLabel(source.label, account.label));
+
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
+        <span className="inline-flex size-5 shrink-0 items-center justify-center">
+          <GaugeIcon className="size-4 text-foreground/80" aria-hidden />
+        </span>
+        {source.label}
+      </h2>
+      {accounts.map((account) =>
+        showAccountHeadings ? (
+          <div key={account.id} className="flex flex-col gap-2">
+            <h3 className="text-xs font-medium text-muted-foreground">{account.label}</h3>
+            {account.windows.map((window) => (
+              <HttpQuotaWindowCard
+                key={window.id}
+                sourceLabel={source.label}
+                accountLabel={account.label}
+                window={window}
+                now={now}
+              />
+            ))}
+          </div>
+        ) : (
+          <Fragment key={account.id}>
+            {account.windows.map((window) => (
+              <HttpQuotaWindowCard
+                key={window.id}
+                sourceLabel={source.label}
+                accountLabel={account.label}
+                window={window}
+                now={now}
+              />
+            ))}
+          </Fragment>
+        ),
+      )}
+    </section>
+  );
+}
+
 export function UsageLimitsPooled({
   presentations,
   now,
@@ -853,29 +1056,7 @@ export function UsageLimitsPooled({
         }
       </Popover>
       {quotaSources.map((source) => (
-        <section key={source.key} className="space-y-3 rounded-xl border p-4">
-          <h2 className="text-sm font-medium">{source.label}</h2>
-          {source.quotaAccounts?.map((account) => (
-            <div key={account.id} className="space-y-1">
-              <h3 className="text-sm font-medium">{account.label}</h3>
-              {account.windows.map((window) => {
-                const reset = formatResetsIn(window, now, m);
-                return (
-                  <div
-                    key={window.id}
-                    className="flex justify-between gap-3 text-sm text-muted-foreground"
-                  >
-                    <span>{usageWindowLabel(window.label, m)}</span>
-                    <span>
-                      {gt`${{ remaining: remainingPercent(window) }}% left`}
-                      {reset ? ` · ${reset}` : ""}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-        </section>
+        <HttpQuotaSourceSection key={source.key} source={source} now={now} />
       ))}
       {externalLinks.map((link) => (
         <section

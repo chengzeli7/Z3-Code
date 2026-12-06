@@ -18,6 +18,7 @@ import {
 import { formatDuration, limitsNotice, usageWindowLabel } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
 import { msg, useGT, useLocale, useMessages } from "gt-react";
+import { GaugeIcon } from "lucide-react";
 import { Fragment, useId, useState, type ReactNode } from "react";
 
 import { useClientSettings, usePrimarySettings } from "../../hooks/useSettings";
@@ -74,18 +75,23 @@ export function ThreadDetailsUsage({
   const pinnedProviderInstanceIds = useClientSettings(
     (settings) => settings.threadDetailsUsageProviders,
   );
+  const hiddenUsageSourceKeys = useClientSettings(
+    (settings) => settings.threadDetailsHiddenUsageSources,
+  );
   const nowMinute = useNowMinute();
   const now = Date.parse(`${nowMinute}:00Z`);
   const sections = resolveThreadDetailsUsageSections({
     activeProviderInstanceId: providerInstanceId,
     pinnedProviderInstanceIds,
+    hiddenUsageSourceKeys,
     model,
     providers,
     sources,
     now,
   });
   if (sections.length === 0) return null;
-  const showProviderHeaders = sections.length > 1;
+  const showProviderHeaders =
+    sections.length > 1 || sections.some((section) => section.kind === "httpQuota");
 
   return (
     <ThreadDetailsSection
@@ -98,53 +104,59 @@ export function ThreadDetailsUsage({
         {sections.map((section, index) => {
           const providerLabel = showProviderHeaders ? section.label : undefined;
           return (
-            <Fragment key={section.providerInstanceId}>
+            <Fragment key={section.key}>
               {showProviderHeaders ? (
                 <>
                   {index > 0 ? (
                     <div aria-hidden className="col-span-3 mx-2.5 my-1.5 h-px bg-border/50" />
                   ) : null}
                   <div className="col-span-3 flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium leading-none text-foreground/85">
-                    {section.provider ? (
-                      <ProviderInstanceIcon
-                        driverKind={section.provider.driver}
-                        displayName={section.label}
-                        accentColor={section.provider.accentColor}
-                        acpRegistryIconUrl={section.provider.iconUrl}
-                        size="compact"
-                        iconClassName="size-3.5"
-                        className="z-0"
-                      />
-                    ) : null}
+                    {section.kind === "provider" ? (
+                      section.provider ? (
+                        <ProviderInstanceIcon
+                          driverKind={section.provider.driver}
+                          displayName={section.label}
+                          accentColor={section.provider.accentColor}
+                          acpRegistryIconUrl={section.provider.iconUrl}
+                          size="compact"
+                          iconClassName="size-3.5"
+                          className="z-0"
+                        />
+                      ) : null
+                    ) : (
+                      <GaugeIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                    )}
                     <span className="truncate">{section.label}</span>
                   </div>
                 </>
               ) : null}
-              {section.limits?.kind === "pool" ? (
-                section.limits.windows.map((window) => (
-                  <PoolRow
-                    key={`${section.providerInstanceId}:${window.id}`}
-                    window={window}
-                    now={now}
-                    providerLabel={providerLabel}
+              {section.kind === "provider" ? (
+                section.limits?.kind === "pool" ? (
+                  section.limits.windows.map((window) => (
+                    <PoolRow
+                      key={`${section.providerInstanceId}:${window.id}`}
+                      window={window}
+                      now={now}
+                      providerLabel={providerLabel}
+                    />
+                  ))
+                ) : section.limits?.limits.needsUsageAccess ? (
+                  <UsageAccessRow
+                    environmentId={environmentId}
+                    instanceId={section.providerInstanceId}
+                    providers={providers}
                   />
-                ))
-              ) : section.limits?.limits.needsUsageAccess ? (
-                <UsageAccessRow
-                  environmentId={environmentId}
-                  instanceId={section.providerInstanceId}
-                  providers={providers}
-                />
-              ) : (
-                section.limits &&
-                (section.quotas.length === 0 || limitsNotice(section.limits.limits) === null) && (
-                  <InstanceRows
-                    limits={section.limits.limits}
-                    now={now}
-                    providerLabel={providerLabel}
-                  />
+                ) : (
+                  section.limits &&
+                  (section.quotas.length === 0 || limitsNotice(section.limits.limits) === null) && (
+                    <InstanceRows
+                      limits={section.limits.limits}
+                      now={now}
+                      providerLabel={providerLabel}
+                    />
+                  )
                 )
-              )}
+              ) : null}
               {section.quotas.map(({ key, accountLabel, window }) => (
                 <LimitRow
                   key={key}
@@ -334,7 +346,7 @@ function LimitRow({
   const rowLabel = usageWindowLabel(compactThreadDetailsWindowLabel(window.label), m);
   const qualifiedLabel = providerLabel ? `${providerLabel} · ${fullLabel}` : fullLabel;
   const details = [
-    accountLabel || null,
+    accountLabel && accountLabel !== providerLabel ? accountLabel : null,
     pace && timeLeft !== null
       ? `${m(PACE_LABEL[pace])} · ${gt`${{ timeLeft }}% of the window left`}`
       : null,

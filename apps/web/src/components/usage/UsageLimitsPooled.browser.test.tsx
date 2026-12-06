@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
+  UsageLimitSourceId,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { CHATGPT_USAGE_URL } from "@t3tools/shared/usageLimits";
@@ -166,4 +167,120 @@ it("lists each pooled reset credit with its own expiry only while credits remain
   await screen.rerender(<UsageLimitsPooled presentations={presentation([])} now={now} />);
   await expect.element(screen.getByText(/\d+ reset credits?$/)).not.toBeInTheDocument();
   await expect.element(screen.getByText("Weekly", { exact: true })).toBeVisible();
+});
+
+describe("UsageLimitsPooled HTTP quota sources", () => {
+  it("renders standalone HTTP quota windows as pooled-style cards without duplicating identical headings", async () => {
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [],
+            usageLimitSources: [
+              {
+                id: UsageLimitSourceId.make("http-kaon-router"),
+                kind: "http" as const,
+                label: "Kaon Router",
+                checkedAt,
+                accounts: [],
+                quotaAccounts: [
+                  {
+                    id: "kaon-router",
+                    label: "Kaon Router",
+                    windows: [
+                      {
+                        id: "daily",
+                        kind: "other" as const,
+                        label: "今日 $12/$200",
+                        usedPercent: 6,
+                        resetsAt: "2026-10-25T20:00:00.000Z",
+                      },
+                      {
+                        id: "weekly",
+                        kind: "weekly" as const,
+                        label: "本周 $920/$1000",
+                        usedPercent: 92,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    expect(screen.getByText("Kaon Router", { exact: true }).elements()).toHaveLength(1);
+    await expect.element(screen.getByText("今日 $12/$200", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("94%", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("resets in 4h 0m", { exact: true })).toBeVisible();
+    await expect.element(screen.getByText("本周 $920/$1000", { exact: true })).toBeVisible();
+    const lowPercent = screen.getByText("8%", { exact: true });
+    await expect.element(lowPercent).toBeVisible();
+    expect(lowPercent.element().className).toContain("text-error-foreground");
+    await expect
+      .element(
+        screen.getByRole("button", {
+          name: /Kaon Router · 今日 \$12\/\$200: 94% left, resets in 4h 0m/,
+        }),
+      )
+      .toBeVisible();
+  });
+
+  it("shows account subheadings when an HTTP quota source reports multiple accounts", async () => {
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [],
+            usageLimitSources: [
+              {
+                id: UsageLimitSourceId.make("http-team"),
+                kind: "http" as const,
+                label: "Team Quotas",
+                checkedAt,
+                accounts: [],
+                quotaAccounts: [
+                  {
+                    id: "alpha",
+                    label: "Alpha",
+                    windows: [
+                      { id: "daily", kind: "other" as const, label: "Daily", usedPercent: 85 },
+                    ],
+                  },
+                  {
+                    id: "beta",
+                    label: "Beta",
+                    windows: [
+                      { id: "weekly", kind: "weekly" as const, label: "Weekly", usedPercent: 20 },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    await expect.element(screen.getByRole("heading", { name: "Team Quotas" })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Alpha" })).toBeVisible();
+    await expect.element(screen.getByRole("heading", { name: "Beta" })).toBeVisible();
+    const warningPercent = screen.getByText("15%", { exact: true });
+    await expect.element(warningPercent).toBeVisible();
+    expect(warningPercent.element().className).toContain("text-warning-foreground");
+  });
 });

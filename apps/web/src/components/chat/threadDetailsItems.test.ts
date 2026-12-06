@@ -7,6 +7,7 @@ import {
   RESET_THREAD_DETAILS_ITEMS,
   resolveThreadDetailsOrder,
   resolveThreadDetailsVisibility,
+  toggleThreadDetailsHiddenUsageSource,
   toggleThreadDetailsUsageProvider,
 } from "./threadDetailsItems";
 
@@ -82,6 +83,25 @@ describe("thread details items", () => {
 
     const withoutCodex = toggleThreadDetailsUsageProvider(withClaude, codex, false);
     expect(withoutCodex).toEqual([antigravity, claude]);
+
+    const hiddenKaon = toggleThreadDetailsHiddenUsageSource(
+      [],
+      '["http-kaon-router","kaon"]',
+      false,
+    );
+    expect(hiddenKaon).toEqual(['["http-kaon-router","kaon"]']);
+    expect(
+      toggleThreadDetailsHiddenUsageSource(hiddenKaon, '["http-kaon-router","kaon"]', false),
+    ).toEqual(hiddenKaon);
+    expect(
+      isDefaultThreadDetailsSettings({
+        ...DEFAULT_CLIENT_SETTINGS,
+        threadDetailsHiddenUsageSources: hiddenKaon,
+      }),
+    ).toBe(false);
+    expect(
+      toggleThreadDetailsHiddenUsageSource(hiddenKaon, '["http-kaon-router","kaon"]', true),
+    ).toEqual([]);
 
     expect(isDefaultThreadDetailsSettings(RESET_THREAD_DETAILS_ITEMS)).toBe(true);
   });

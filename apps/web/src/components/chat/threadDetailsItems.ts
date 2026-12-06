@@ -94,6 +94,7 @@ export function isDefaultThreadDetailsSettings(
     | "threadDetailsOrder"
     | "threadDetailsUsageEnabled"
     | "threadDetailsUsageProviders"
+    | "threadDetailsHiddenUsageSources"
   >,
 ): boolean {
   return (
@@ -101,7 +102,8 @@ export function isDefaultThreadDetailsSettings(
       (item) => resolveThreadDetailsVisibility(settings)[item.id] === item.defaultVisible,
     ) &&
     isDefaultThreadDetailsOrder(resolveThreadDetailsOrder(settings)) &&
-    isDefaultThreadDetailsUsageProviders(settings.threadDetailsUsageProviders)
+    isDefaultThreadDetailsUsageProviders(settings.threadDetailsUsageProviders) &&
+    settings.threadDetailsHiddenUsageSources.length === 0
   );
 }
 
@@ -114,6 +116,17 @@ export function toggleThreadDetailsUsageProvider(
     return current.includes(instanceId) ? current : [...current, instanceId];
   }
   return current.filter((id) => id !== instanceId);
+}
+
+export function toggleThreadDetailsHiddenUsageSource(
+  current: ReadonlyArray<string>,
+  sourceKey: string,
+  visible: boolean,
+): ReadonlyArray<string> {
+  if (visible) {
+    return current.filter((key) => key !== sourceKey);
+  }
+  return current.includes(sourceKey) ? current : [...current, sourceKey];
 }
 
 // The card's movable blocks. A block in a group shares one section with group neighbors next to it.
@@ -185,4 +198,5 @@ export const RESET_THREAD_DETAILS_ITEMS = {
   threadDetailsOrder: [],
   threadDetailsUsageEnabled: false,
   threadDetailsUsageProviders: [...DEFAULT_CLIENT_SETTINGS.threadDetailsUsageProviders],
+  threadDetailsHiddenUsageSources: [...DEFAULT_CLIENT_SETTINGS.threadDetailsHiddenUsageSources],
 } satisfies Partial<ClientSettings>;

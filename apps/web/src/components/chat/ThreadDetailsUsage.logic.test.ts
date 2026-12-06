@@ -9,10 +9,12 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  collectConfigurableStandaloneHttpQuotas,
   collectConfigurableUsageProviders,
   compactThreadDetailsWindowLabel,
   poolSources,
   resolveThreadDetailsUsageSections,
+  standaloneHttpQuotaKey,
 } from "./ThreadDetailsUsage.logic";
 
 const now = Date.parse("2026-10-30T12:00:00.000Z");
@@ -120,7 +122,7 @@ function resolveSingle(
     sources,
     now,
   });
-  const resolved = section?.limits ?? null;
+  const resolved = section?.kind === "provider" ? section.limits : null;
   if (resolved?.kind !== "pool") return resolved;
   return {
     kind: resolved.kind,
@@ -144,29 +146,27 @@ describe("resolveThreadDetailsUsageSections", () => {
     const elsewhere = claudeInstance(unsupported);
     const readableHub = hub("Hub", [{ id: "a.json", limits: limitsAt(20) }]);
     const otherHub = hub("Other", [{ id: "a.json", limits: limitsAt(20) }], "http://hub");
-    expect(
-      resolveThreadDetailsUsageSections({
-        activeProviderInstanceId: claudeId,
-        pinnedProviderInstanceIds: [],
-        model: null,
-        providers: [direct],
-        sources: [readableHub],
-        now,
-      })[0]?.limits,
-    ).toEqual({
+    const directFirst = resolveThreadDetailsUsageSections({
+      activeProviderInstanceId: claudeId,
+      pinnedProviderInstanceIds: [],
+      model: null,
+      providers: [direct],
+      sources: [readableHub],
+      now,
+    })[0];
+    expect(directFirst?.kind === "provider" ? directFirst.limits : null).toEqual({
       kind: "instance",
       limits: failed,
     });
-    expect(
-      resolveThreadDetailsUsageSections({
-        activeProviderInstanceId: claudeId,
-        pinnedProviderInstanceIds: [],
-        model: null,
-        providers: [elsewhere],
-        sources: [otherHub],
-        now,
-      })[0]?.limits,
-    ).toEqual({
+    const elsewhereFirst = resolveThreadDetailsUsageSections({
+      activeProviderInstanceId: claudeId,
+      pinnedProviderInstanceIds: [],
+      model: null,
+      providers: [elsewhere],
+      sources: [otherHub],
+      now,
+    })[0];
+    expect(elsewhereFirst?.kind === "provider" ? elsewhereFirst.limits : null).toEqual({
       kind: "instance",
       limits: unsupported,
     });
@@ -200,7 +200,12 @@ describe("resolveThreadDetailsUsageSections", () => {
       sources: [],
       now,
     });
-    expect(onCodex.map((section) => [section.providerInstanceId, section.label])).toEqual([
+    expect(
+      onCodex.map((section) => [
+        section.kind === "provider" ? section.providerInstanceId : section.key,
+        section.label,
+      ]),
+    ).toEqual([
       [antigravityId, "Antigravity"],
       [codexId, "Codex"],
     ]);
@@ -213,7 +218,12 @@ describe("resolveThreadDetailsUsageSections", () => {
       sources: [],
       now,
     });
-    expect(onClaude.map((section) => [section.providerInstanceId, section.label])).toEqual([
+    expect(
+      onClaude.map((section) => [
+        section.kind === "provider" ? section.providerInstanceId : section.key,
+        section.label,
+      ]),
+    ).toEqual([
       [antigravityId, "Antigravity"],
       [codexId, "Codex"],
       [claudeId, "Claude"],
@@ -245,7 +255,11 @@ describe("resolveThreadDetailsUsageSections", () => {
       sources: [],
       now,
     });
-    expect(sections.map((section) => section.providerInstanceId)).toEqual([active.instanceId]);
+    expect(
+      sections.map((section) =>
+        section.kind === "provider" ? section.providerInstanceId : section.key,
+      ),
+    ).toEqual([active.instanceId]);
 
     const failingCodex = providerInstance(codex, codexId, probeFailed);
     const withProbeFailure = resolveThreadDetailsUsageSections({
@@ -256,23 +270,26 @@ describe("resolveThreadDetailsUsageSections", () => {
       sources: [],
       now,
     });
-    expect(withProbeFailure.map((section) => section.providerInstanceId)).toEqual([
-      codexId,
-      active.instanceId,
-    ]);
+    expect(
+      withProbeFailure.map((section) =>
+        section.kind === "provider" ? section.providerInstanceId : section.key,
+      ),
+    ).toEqual([codexId, active.instanceId]);
   });
 
-  it("shows only the quota accounts bound to each resolved provider instance", () => {
+  it("keeps bound HTTP quotas on their provider and promotes unbound HTTP quotas to standalone sections", () => {
     const window = { id: "monthly", kind: "monthly", label: "Monthly", usedPercent: 35 } as const;
+    const sourceId = UsageLimitSourceId.make("quota");
     const source: UsageLimitSourceSnapshot = {
-      id: UsageLimitSourceId.make("quota"),
+      id: sourceId,
       kind: "http",
       label: "Quota server",
       checkedAt,
       accounts: [],
       quotaAccounts: [
         { id: "bound", label: "Work plan", providerInstanceId: claudeId, windows: [window] },
-        { id: "unbound", label: "Unbound", windows: [window] },
+        { id: "unbound", label: "Kaon Router", windows: [window] },
+        { id: "empty", label: "Empty", windows: [] },
         {
           id: "other",
           label: "Other plan",
@@ -281,6 +298,7 @@ describe("resolveThreadDetailsUsageSections", () => {
         },
       ],
     };
+
     const sections = resolveThreadDetailsUsageSections({
       activeProviderInstanceId: claudeId,
       pinnedProviderInstanceIds: [],
@@ -290,18 +308,43 @@ describe("resolveThreadDetailsUsageSections", () => {
       now,
     });
     expect(
-      sections.flatMap((section) => section.quotas.map((quota) => quota.accountLabel)),
-    ).toEqual(["Work plan"]);
+      sections.map((section) => ({
+        kind: section.kind,
+        label: section.label,
+        quotas: section.quotas.map((quota) => quota.accountLabel),
+      })),
+    ).toEqual([
+      { kind: "provider", label: String(claudeId), quotas: ["Work plan"] },
+      { kind: "httpQuota", label: "Kaon Router", quotas: ["Kaon Router"] },
+    ]);
+
+    const standaloneOnly = resolveThreadDetailsUsageSections({
+      activeProviderInstanceId: null,
+      pinnedProviderInstanceIds: [],
+      model: null,
+      providers: [],
+      sources: [source],
+      now,
+    });
+    expect(standaloneOnly.map((section) => [section.kind, section.label])).toEqual([
+      ["httpQuota", "Kaon Router"],
+    ]);
+
     expect(
       resolveThreadDetailsUsageSections({
         activeProviderInstanceId: null,
         pinnedProviderInstanceIds: [],
+        hiddenUsageSourceKeys: [standaloneHttpQuotaKey(sourceId, "unbound")],
         model: null,
         providers: [],
         sources: [source],
         now,
       }),
     ).toEqual([]);
+
+    expect(
+      collectConfigurableStandaloneHttpQuotas([source]).map((entry) => [entry.key, entry.label]),
+    ).toEqual([[standaloneHttpQuotaKey(sourceId, "unbound"), "Kaon Router"]]);
   });
 });
 
