@@ -1942,6 +1942,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {props.sweepAction !== null ? dragDestination : null}
+            {multiline || !shows("pullRequest") ? null : prBadge}
           </div>
           {multiline ? metaLine : null}
         </ThreadHoverCardTrigger>
