@@ -54,5 +54,6 @@ node scripts/zecode/upstream-sync.mjs --tag v0.1.12 \
 同步时要保住这些改动。新增定制时顺手补到这里。
 
 - 品牌：名称、图标、`~/.ze-code` 数据目录、开发版 launchd 启动方式。
+- 多语言：固定仅保留英文（`en`）与中文简体（`zh`），移除其他所有语言包、语言选项与对应 polyfill（`gt.config.json`、`src/i18n/translations/`、`packages/client-runtime/src/locales.ts`、`apps/desktop/src/i18n/messages.ts`、`apps/mobile/src/i18n/`、`apps/mobile-nitro/src/i18n/`）。
 - 侧栏：多设备时线程行不显示设备名；顶部设备下拉框 切换任务列表（`apps/web/src/components/sidebar/SidebarEnvironmentTabs.tsx`）。
 - 上游同步：`.zecode/`、`scripts/zecode/`。

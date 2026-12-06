@@ -31,7 +31,7 @@ import { type ReactNode, use, useContext, useRef, useState } from "react";
 import { Atom } from "effect/reactivity";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
-import { formatMessageTimestamp } from "../threads/messageTimestamp";
+import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";
@@ -328,14 +328,10 @@ export function ResetCredits(props: {
             <View key={expiry.key} className="flex-row flex-wrap items-baseline gap-x-2">
               <Text className="text-xs tabular-nums text-foreground">
                 {expiry.label
-                  ? gt("{label} · expires {when}", {
-                      label: expiry.label,
-                      when: formatMessageTimestamp(expiry.expiresAt, now),
-                    })
-                  : gt("Expires {when}", {
-                      when: formatMessageTimestamp(expiry.expiresAt, now),
-                      $context: "when a reset credit expires",
-                    })}
+                  ? gt`${{ label: expiry.label }} · expires ${{ when: formatMessageTimestamp(expiry.expiresAt, now) }}`
+                  : gt({
+                      context: "when a reset credit expires",
+                    })`Expires ${{ when: formatMessageTimestamp(expiry.expiresAt, now) }}`}
               </Text>
               <Text
                 className={
@@ -344,10 +340,9 @@ export function ResetCredits(props: {
                     : "text-xs font-t3-medium tabular-nums text-warning-foreground"
                 }
               >
-                {gt("{duration} left", {
-                  duration: formatDuration(expiry.at - now, m),
-                  $context: "time before a reset credit expires",
-                })}
+                {gt({
+                  context: "time before a reset credit expires",
+                })`${{ duration: formatDuration(expiry.at - now, m) }} left`}
               </Text>
             </View>
           ))}

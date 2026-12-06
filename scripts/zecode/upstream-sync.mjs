@@ -42,7 +42,21 @@ console.log(
   `Worktree ${worktree} on ${branch} (from main ${run("git", ["rev-parse", "--short", "HEAD"])})`,
 );
 
-const excludes = options("--exclude");
+const KEEP_LOCALE_FILES = new Set(["en.json", "zh.json"]);
+const nonKeepTranslationExcludes = run("git", [
+  "diff",
+  "--name-only",
+  pinned.commit,
+  tagCommit,
+  "--",
+  "apps/web/src/i18n/translations",
+  "apps/desktop/src/i18n/translations",
+  "apps/mobile/src/i18n/translations",
+])
+  .split("\n")
+  .filter((file) => file.endsWith(".json") && !KEEP_LOCALE_FILES.has(NodePath.basename(file)));
+
+const excludes = [...new Set([...options("--exclude"), ...nonKeepTranslationExcludes])];
 const pathspec = excludes.length ? ["--", ".", ...excludes.map((path) => `:(exclude)${path}`)] : [];
 const patch = NodeChildProcess.execFileSync(
   "git",

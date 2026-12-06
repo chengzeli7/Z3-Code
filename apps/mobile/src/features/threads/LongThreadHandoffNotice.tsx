@@ -126,8 +126,8 @@ export function LongThreadHandoffNotice(props: {
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
       const error = squashAtomCommandFailure(result);
       Dialog.alert(
-        gt("Could not generate handoff summary"),
-        errorDisplayMessage(error, messages) ?? gt("Failed to start summary turn."),
+        gt`Could not generate handoff summary`,
+        errorDisplayMessage(error, messages) ?? gt`Failed to start summary turn.`,
       );
     }
   };
@@ -137,8 +137,8 @@ export function LongThreadHandoffNotice(props: {
     const summary = readAssistantMessageText(props.threadRef, assistantItemId);
     if (!summary || summary.trim().length === 0) {
       Dialog.alert(
-        gt("Handoff summary unavailable"),
-        gt("Wait for the summary reply to finish loading and try again."),
+        gt`Handoff summary unavailable`,
+        gt`Wait for the summary reply to finish loading and try again.`,
       );
       return;
     }
@@ -179,9 +179,7 @@ export function LongThreadHandoffNotice(props: {
     return (
       <View className="px-4 pb-3">
         <Notice
-          message={gt(
-            "Summarizing thread for handoff… Continue in a fresh thread as soon as it finishes.",
-          )}
+          message={gt`Summarizing thread for handoff… Continue in a fresh thread as soon as it finishes.`}
           icon="arrow.clockwise"
           floating
         />
@@ -193,18 +191,16 @@ export function LongThreadHandoffNotice(props: {
     return (
       <View className="gap-2 px-4 pb-3">
         <Notice
-          message={gt(
-            "Handoff summary is ready. Open a fresh thread with this summary pre-filled.",
-          )}
+          message={gt`Handoff summary is ready. Open a fresh thread with this summary pre-filled.`}
           icon="arrow.clockwise"
           floating
-          dismissLabel={gt("Dismiss handoff summary")}
+          dismissLabel={gt`Dismiss handoff summary`}
           onDismiss={() => dismissReadyRun(props.threadKey, handoffState.runId)}
         />
         <Button
           size="compact"
           tone="primary"
-          label={gt("Continue in new thread")}
+          label={gt`Continue in new thread`}
           onPress={() =>
             handleContinueInNewThread(handoffState.assistantItemId, handoffState.runId)
           }
@@ -216,13 +212,10 @@ export function LongThreadHandoffNotice(props: {
   return (
     <View className="gap-2 px-4 pb-3">
       <Notice
-        message={gt(
-          "This thread has reached {count} turns. Summarize and continue in a fresh thread to keep context sharp.",
-          { count: handoffState.turnCount },
-        )}
+        message={gt`This thread has reached ${{ count: handoffState.turnCount }} turns. Summarize and continue in a fresh thread to keep context sharp.`}
         icon="arrow.clockwise"
         floating
-        dismissLabel={gt("Keep going here")}
+        dismissLabel={gt`Keep going here`}
         onDismiss={() => dismissMilestone(props.threadKey, handoffState.milestone)}
       />
       <Button
@@ -230,7 +223,7 @@ export function LongThreadHandoffNotice(props: {
         tone="secondary"
         loading={requesting}
         disabled={summarizeDisabled}
-        label={gt("Summarize for new thread")}
+        label={gt`Summarize for new thread`}
         onPress={() => void handleSummarize()}
       />
     </View>
