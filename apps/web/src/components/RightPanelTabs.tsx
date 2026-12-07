@@ -425,15 +425,6 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.pullRequests),
       onClick: props.onAddPullRequests,
     },
-    {
-      label: msg("Device"),
-      description: msg("Watch an iOS Simulator or Android Emulator."),
-      icon: Smartphone,
-      shortcut: "M",
-      available: props.deviceAvailable,
-      disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
-      onClick: props.onAddDevice,
-    },
     ...(props.onAddSideChat
       ? [
           {
@@ -1327,14 +1318,6 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       available: props.pullRequestsAvailable,
       disabledReason: messages(SURFACE_DISABLED_REASONS.pullRequests),
       onClick: props.onAddPullRequests,
-    },
-    {
-      label: msg("Device"),
-      icon: Smartphone,
-      shortcut: "M",
-      available: props.deviceAvailable,
-      disabledReason: messages(SURFACE_DISABLED_REASONS.device),
-      onClick: props.onAddDevice,
     },
     ...(props.onAddSideChat
       ? [

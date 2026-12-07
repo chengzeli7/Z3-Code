@@ -1,6 +1,5 @@
 import { T } from "gt-react";
 import { ChevronDownIcon, PaperclipIcon } from "lucide-react";
-import type { ReactNode } from "react";
 
 import { Button } from "../ui/button";
 
@@ -22,60 +21,36 @@ export function WorkspaceFileDropOverlay() {
 }
 
 /**
- * Floating stack centered `bottom` pixels above the composer so scroll-to-end and background
- * update capsules share one non-overlapping slot.
- */
-export function TimelineBottomFloatingSlot(props: {
-  readonly bottom: number;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div
-      className="chat-scroll-to-bottom pointer-events-none absolute z-30 flex flex-col items-center gap-1.5 py-1.5"
-      style={{ bottom: props.bottom }}
-    >
-      {props.children}
-    </div>
-  );
-}
-
-/**
  * Sits `bottom` pixels up, clear of the composer and its attached banners. The summary names
  * what waits at the end of the timeline, which is out of view while it shows.
  */
 export function ScrollToEndButton(props: {
-  readonly bottom?: number;
+  readonly bottom: number;
   readonly summary: string | null;
   readonly onScrollToEnd: () => void;
 }) {
-  const button = (
-    <Button
-      data-scroll-to-end="true"
-      onPointerDown={(event) => event.preventDefault()}
-      onClick={props.onScrollToEnd}
-      className="pointer-events-auto"
-      size="xs"
-      variant="glass"
-    >
-      <ChevronDownIcon className="size-3.5" />
-      <T>Scroll to end</T>
-      {props.summary === null ? null : (
-        <span className="text-muted-foreground">
-          <span aria-hidden>· </span>
-          {props.summary}
-        </span>
-      )}
-    </Button>
-  );
-  if (props.bottom === undefined) {
-    return button;
-  }
   return (
     <div
       className="chat-scroll-to-bottom pointer-events-none absolute z-30 flex justify-center py-1.5"
       style={{ bottom: props.bottom }}
     >
-      {button}
+      <Button
+        data-scroll-to-end="true"
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={props.onScrollToEnd}
+        className="pointer-events-auto"
+        size="xs"
+        variant="glass"
+      >
+        <ChevronDownIcon className="size-3.5" />
+        <T>Scroll to end</T>
+        {props.summary === null ? null : (
+          <span className="text-muted-foreground">
+            <span aria-hidden>· </span>
+            {props.summary}
+          </span>
+        )}
+      </Button>
     </div>
   );
 }

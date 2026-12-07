@@ -2,12 +2,13 @@ import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import type { TimelineEntry } from "../../session-logic";
 import {
-  createInitialBackgroundRelayState,
-  deriveBackgroundRelayItems,
-  dismissBackgroundRelay,
-  markBackgroundRelayRead,
-  reconcileBackgroundRelayState,
-  releaseBackgroundScrollHold,
+  buildFeishuDirectSendInstruction,
+  buildPendingDecisionInstruction,
+  clearBackgroundRelayNewArrivals,
+  createInitialBackgroundRelayVisitState,
+  deriveBackgroundRelayFeed,
+  parseFeishuDraftSuggestion,
+  reconcileBackgroundRelayVisitState,
 } from "./backgroundRelay.logic";
 
 function userEntry(
@@ -59,155 +60,143 @@ function assistantEntry(
 }
 
 describe("backgroundRelay.logic", () => {
-  it("ignores historical background messages on initial hydration and earlier-history paging", () => {
-    const existingBg = userEntry("bg-old", "Old report", {
+  it("parses steady and short Feishu reply drafts from radar messages", () => {
+    const parsed = parseFeishuDraftSuggestion(
+      [
+        "回复目标：李欣然私聊 · 提测进度",
+        "追问生图档位 V2 提测情况。",
+        "- **稳妥版**：还没正式提测，剩最后一组真机自测，过完推完 PR 就同步你。",
+        "- **简短版**：还没哈，还在跑最后一组真机自测，跑完就提测～",
+      ].join("\n"),
+    );
+    expect(parsed).toEqual({
+      targetLabel: "李欣然私聊 · 提测进度",
+      steady: "还没正式提测，剩最后一组真机自测，过完推完 PR 就同步你。",
+      short: "还没哈，还在跑最后一组真机自测，跑完就提测～",
+    });
+  });
+
+  it("ignores historical items on hydration and earlier paging, while highlighting live arrivals", () => {
+    const existing = userEntry("bg-old", "旧回执", {
       createdBy: "agent",
       creationSource: "mcp",
-      senderThreadId: ThreadId.make("thread-sub-1"),
+      senderThreadId: ThreadId.make("thread-old"),
       createdAt: "2026-12-07T09:00:00.000Z",
     });
-    const human = userEntry("human-1", "Let's keep talking", {
+    const human = userEntry("human-1", "继续主线聊", {
       createdAt: "2026-12-07T10:00:00.000Z",
     });
 
-    const initial = createInitialBackgroundRelayState("env:t1", true, [existingBg, human]);
-    expect(initial.unreadIds).toEqual([]);
-    expect(initial.holdScroll).toBe(false);
+    const initial = createInitialBackgroundRelayVisitState("env:main", true, [existing, human]);
+    expect(initial.newArrivalIds.size).toBe(0);
 
-    // Prepending an older background message via "Load earlier turns" must not create unread items.
-    const pagedBg = userEntry("bg-ancient", "Even older report", {
+    const earlier = userEntry("bg-earlier", "更早的历史回执", {
       createdBy: "agent",
       creationSource: "mcp",
-      senderThreadId: ThreadId.make("thread-sub-0"),
+      senderThreadId: ThreadId.make("thread-earlier"),
       createdAt: "2026-12-07T08:00:00.000Z",
     });
-    const afterPage = reconcileBackgroundRelayState(initial, {
-      threadKey: "env:t1",
+    const afterPage = reconcileBackgroundRelayVisitState(initial, {
+      threadKey: "env:main",
       hydrated: true,
-      timelineEntries: [pagedBg, existingBg, human],
-      isFollowingEnd: false,
-      composerHasContent: false,
-      composerFocused: false,
+      timelineEntries: [earlier, existing, human],
     });
-    expect(afterPage.unreadIds).toEqual([]);
-    expect(afterPage.holdScroll).toBe(false);
-  });
+    expect(afterPage.newArrivalIds.size).toBe(0);
 
-  it("holds scroll and buffers unread background receipts during active human chat", () => {
-    const human = userEntry("human-1", "How should we structure this?", {
-      createdAt: "2026-12-07T10:00:00.000Z",
-    });
-    const reply = assistantEntry("asst-1", "Here is the plan.", {
-      createdAt: "2026-12-07T10:00:05.000Z",
-    });
-    const initial = createInitialBackgroundRelayState("env:t1", true, [human, reply]);
-
-    const bgRunId = RunId.make("run-bg-1");
-    const bgMsg = userEntry("bg-live-1", "CI green on PR #42\n\nAll checks passed.", {
+    const live = userEntry("bg-live", "PR #1969 · 冲突预检：撞了 4 个文件，待拍板是否授权解冲突", {
       createdBy: "agent",
       creationSource: "mcp",
-      senderThreadId: ThreadId.make("thread-ci"),
-      runId: bgRunId,
-      createdAt: "2026-12-07T10:01:00.000Z",
+      senderThreadId: ThreadId.make("thread-pr-1969"),
+      createdAt: "2026-12-07T10:02:00.000Z",
     });
-    const bgReply = assistantEntry("asst-bg-1", "Noted — PR #42 is green.", {
-      runId: bgRunId,
-      createdAt: "2026-12-07T10:01:05.000Z",
-    });
-
-    const next = reconcileBackgroundRelayState(initial, {
-      threadKey: "env:t1",
+    const afterLive = reconcileBackgroundRelayVisitState(afterPage, {
+      threadKey: "env:main",
       hydrated: true,
-      timelineEntries: [human, reply, bgMsg, bgReply],
-      isFollowingEnd: true,
-      composerHasContent: false,
-      composerFocused: false,
+      timelineEntries: [earlier, existing, human, live],
     });
+    expect([...afterLive.newArrivalIds]).toEqual([MessageId.make("bg-live")]);
 
-    expect(next.unreadIds).toEqual([MessageId.make("bg-live-1")]);
-    expect(next.holdScroll).toBe(true);
+    const cleared = clearBackgroundRelayNewArrivals(afterLive);
+    expect(cleared.newArrivalIds.size).toBe(0);
+  });
 
-    const items = deriveBackgroundRelayItems(next.unreadIds, [human, reply, bgMsg, bgReply]);
-    expect(items).toEqual([
-      {
-        messageId: MessageId.make("bg-live-1"),
-        runId: bgRunId,
+  it("derives newest-first feed with feishu, pending decision, subthread, and manager replies", () => {
+    const subRunId = RunId.make("run-sub-1");
+    const conflictRunId = RunId.make("run-conflict-1");
+    const feishuRunId = RunId.make("run-feishu-1");
+
+    const entries: TimelineEntry[] = [
+      userEntry("human-1", "聊点正事"),
+      assistantEntry("asst-human-1", "好的"),
+      userEntry("bg-sub", "PR #1976 · shard 4 mock 已修并推送，CI 重跑中", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: ThreadId.make("thread-sub"),
+        runId: subRunId,
         createdAt: "2026-12-07T10:01:00.000Z",
-        attribution: "agent",
-        senderThreadId: ThreadId.make("thread-ci"),
-        summary: "CI green on PR #42",
-        replyPreview: "Noted — PR #42 is green.",
-        replyStreaming: false,
-      },
+      }),
+      assistantEntry("asst-sub", "总管已更新台账，出终态再提醒你。", {
+        runId: subRunId,
+        createdAt: "2026-12-07T10:01:05.000Z",
+      }),
+      userEntry(
+        "bg-conflict",
+        "PR #1969 冲突预检完成，与 main 撞了 4 个文件，待拍板是否授权解冲突。",
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          linkedSender: {
+            environmentId: EnvironmentId.make("env-remote"),
+            threadId: ThreadId.make("thread-conflict"),
+            title: "PR #1969 · 冲突预检",
+          },
+          runId: conflictRunId,
+          createdAt: "2026-12-07T10:02:00.000Z",
+        },
+      ),
+      userEntry(
+        "bg-feishu",
+        "飞书雷达同步：李欣然私聊追问提测进度\n稳妥版：还没正式提测，跑完真机就推。\n简短版：还没哈，跑完真机就提测～",
+        {
+          createdBy: "agent",
+          creationSource: "server",
+          runId: feishuRunId,
+          createdAt: "2026-12-07T10:03:00.000Z",
+        },
+      ),
+    ];
+
+    const feed = deriveBackgroundRelayFeed({
+      timelineEntries: entries,
+      newArrivalIds: new Set([MessageId.make("bg-feishu")]),
+    });
+
+    expect(feed.map((item) => [item.id, item.tagKind, item.category, item.isNew])).toEqual([
+      [MessageId.make("bg-feishu"), "feishu", "action", true],
+      [MessageId.make("bg-conflict"), "action", "action", false],
+      [MessageId.make("bg-sub"), "subthread", "relay", false],
     ]);
-
-    const afterSingleRead = markBackgroundRelayRead(next, MessageId.make("bg-live-1"));
-    expect(afterSingleRead.unreadIds).toEqual([]);
-    expect(afterSingleRead.holdScroll).toBe(false);
-  });
-
-  it("does not hold scroll in an autonomous background-only thread with an empty unfocused composer", () => {
-    const initial = createInitialBackgroundRelayState("env:auto", true, []);
-    const bgMsg = userEntry("bg-auto-1", "Worker started", {
-      createdBy: "agent",
-      creationSource: "mcp",
-      senderThreadId: ThreadId.make("thread-worker"),
+    expect(feed[0]?.feishuDraft).toEqual({
+      targetLabel: null,
+      steady: "还没正式提测，跑完真机就推。",
+      short: "还没哈，跑完真机就提测～",
     });
-    const next = reconcileBackgroundRelayState(initial, {
-      threadKey: "env:auto",
-      hydrated: true,
-      timelineEntries: [bgMsg],
-      isFollowingEnd: true,
-      composerHasContent: false,
-      composerFocused: false,
-    });
-    expect(next.unreadIds).toEqual([]);
-    expect(next.holdScroll).toBe(false);
-  });
+    expect(feed[1]?.pendingAction).toEqual({ kind: "resolve-conflict" });
+    expect(feed[2]?.replySummary).toBe("总管已更新台账，出终态再提醒你。");
 
-  it("resets cleanly on thread switch, dismiss, and manual scroll-hold release", () => {
-    const human = userEntry("human-1", "Hi", { createdAt: "2026-12-07T10:00:00.000Z" });
-    const bg1 = userEntry("bg-1", "Update 1", {
-      createdBy: "agent",
-      creationSource: "mcp",
-      linkedSender: {
-        environmentId: EnvironmentId.make("env-remote"),
-        threadId: ThreadId.make("thread-r1"),
-        title: "Remote runner",
-      },
-      createdAt: "2026-12-07T10:01:00.000Z",
-    });
-
-    const base = createInitialBackgroundRelayState("env:t1", true, [human]);
-    const held = reconcileBackgroundRelayState(base, {
-      threadKey: "env:t1",
-      hydrated: true,
-      timelineEntries: [human, bg1],
-      isFollowingEnd: true,
-      composerHasContent: true,
-      composerFocused: true,
-    });
-    expect(held.holdScroll).toBe(true);
-    expect(held.unreadIds).toHaveLength(1);
-
-    const released = releaseBackgroundScrollHold(held);
-    expect(released.holdScroll).toBe(false);
-    expect(released.unreadIds).toHaveLength(1);
-
-    const dismissed = dismissBackgroundRelay(held);
-    expect(dismissed.holdScroll).toBe(false);
-    expect(dismissed.unreadIds).toEqual([]);
-
-    const switched = reconcileBackgroundRelayState(held, {
-      threadKey: "env:t2",
-      hydrated: true,
-      timelineEntries: [bg1],
-      isFollowingEnd: true,
-      composerHasContent: false,
-      composerFocused: false,
-    });
-    expect(switched.threadKey).toBe("env:t2");
-    expect(switched.unreadIds).toEqual([]);
-    expect(switched.holdScroll).toBe(false);
+    expect(
+      buildFeishuDirectSendInstruction({
+        sourceLabel: "飞书雷达",
+        targetLabel: "李欣然",
+        draftText: "跑完真机就同步你。",
+      }),
+    ).toContain("李欣然");
+    expect(
+      buildPendingDecisionInstruction({
+        actionLabel: "授权解冲突",
+        sourceLabel: "PR #1969",
+        summary: "与 main 撞了 4 个文件",
+      }),
+    ).toContain("授权解冲突");
   });
 });

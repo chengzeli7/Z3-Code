@@ -1291,58 +1291,6 @@ describe("MessagesTimeline agent messages", () => {
     // The linked sender shows the title it sent, and its thread cannot be opened from here.
     await click(screen.button(/^Release lead/));
     expect(screen.buttons("Open thread")).toHaveLength(0);
-
-    // Inbound agent messages never render as right-aligned user bubbles.
-    expect(screen.container.querySelectorAll("[data-inbound-relay-row='true']")).toHaveLength(2);
-    expect(screen.container.querySelectorAll("[data-user-message-bubble]")).toHaveLength(0);
-  });
-
-  it("renders assistant replies to an inbound agent run inside a collapsible source-anchored card", async () => {
-    setup();
-    const onOpenThread = vi.fn();
-    const bgRunId = RunId.make("run-bg-reply");
-    await using screen = await renderTimeline(
-      [
-        message("Hello from me", { createdBy: "user", creationSource: "web" }, "msg-human"),
-        message("Direct human reply", { role: "assistant" }, "msg-human-reply"),
-        message(
-          AGENT_MESSAGE,
-          {
-            createdBy: "agent",
-            creationSource: "mcp",
-            senderThreadId: SENDER_THREAD_ID,
-            runId: bgRunId,
-          },
-          "msg-agent-in",
-        ),
-        message(
-          "Acknowledged the migration finding.",
-          { role: "assistant", runId: bgRunId },
-          "msg-agent-reply",
-        ),
-      ],
-      { onOpenThread },
-    );
-
-    // Human message keeps its bubble; inbound agent message uses the left relay strip.
-    expect(screen.container.querySelectorAll("[data-user-message-bubble]")).toHaveLength(1);
-    expect(screen.container.querySelectorAll("[data-inbound-relay-row='true']")).toHaveLength(1);
-
-    // Only the background reply renders inside a background reply card.
-    const cards = screen.container.querySelectorAll("[data-background-reply-card='true']");
-    expect(cards).toHaveLength(1);
-    expect(cards[0]?.getAttribute("data-background-reply-collapsed")).toBe("false");
-    expect(screen.text()).toContain("Acknowledged the migration finding.");
-
-    // Source anchor jumps to the sender thread.
-    await click(screen.button("Agent"));
-    expect(onOpenThread).toHaveBeenCalledWith(SENDER_THREAD_ID, ENVIRONMENT_ID);
-
-    // Collapse and re-expand the background reply card.
-    await click(screen.button("Collapse"));
-    expect(cards[0]?.getAttribute("data-background-reply-collapsed")).toBe("true");
-    await click(screen.button("Expand"));
-    expect(cards[0]?.getAttribute("data-background-reply-collapsed")).toBe("false");
   });
 
   it("reveals a find match inside a folded agent message", async () => {

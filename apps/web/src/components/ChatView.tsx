@@ -10,21 +10,7 @@ import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
-import {
-  ScrollToEndButton,
-  TimelineBottomFloatingSlot,
-  WorkspaceFileDropOverlay,
-} from "./chat/TimelineOverlays";
-import { BackgroundActivityCapsule } from "./chat/BackgroundActivityCapsule";
-import {
-  createInitialBackgroundRelayState,
-  deriveBackgroundRelayItems,
-  dismissBackgroundRelay,
-  markBackgroundRelayRead,
-  reconcileBackgroundRelayState,
-  releaseBackgroundScrollHold,
-  type BackgroundRelayNotification,
-} from "./chat/backgroundRelay.logic";
+import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
 import { useFocusComposerOnThreadOpen } from "./chat/useFocusComposerOnThreadOpen";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -102,6 +88,7 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
@@ -364,8 +351,19 @@ import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
+  isBackgroundInboundMessage,
+  resolveUserMessagePresentation,
+} from "@t3tools/client-runtime/user-message";
+import { BackgroundRelayRail } from "./chat/BackgroundRelayRail";
+import {
+  clearBackgroundRelayNewArrivals,
+  createInitialBackgroundRelayVisitState,
+  deriveBackgroundRelayFeed,
+  reconcileBackgroundRelayVisitState,
+  type QueuedBackgroundRelaySource,
+} from "./chat/backgroundRelay.logic";
+import {
   BranchRestoreConfirmHost,
-  DeviceSetupDialogHost,
   openBranchRestoreConfirm,
   PullRequestThreadDialogHost,
   RevertConfirmHost,
@@ -807,10 +805,6 @@ export default function ChatView(props: ChatViewProps) {
   const composerHasNonPromptContent = useComposerDraftStore((store) => {
     const draft = store.getComposerDraft(composerDraftTarget);
     return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
-  });
-  const composerHasPromptText = useComposerDraftStore((store) => {
-    const draft = store.getComposerDraft(composerDraftTarget);
-    return (draft?.prompt.trim().length ?? 0) > 0;
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
@@ -1335,8 +1329,16 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelControlsInPanel =
     shouldUsePlanSidebarSheet && rightPanelPresent && rightPanelOpen;
   const rightPanelControlsAtRoot = rightPanelPresent && !shouldUsePlanSidebarSheet;
-  const renderedRightPanelSurface = rightPanelPresence.value?.activeSurface ?? null;
-  const renderedRightPanelSurfaces = rightPanelPresence.value?.surfaces ?? [];
+  const rawRenderedRightPanelSurfaces = rightPanelPresence.value?.surfaces ?? [];
+  // Device mirroring panel is globally hidden in the web UI.
+  const renderedRightPanelSurfaces = rawRenderedRightPanelSurfaces.filter(
+    (surface) => surface.kind !== "device",
+  );
+  const rawRenderedRightPanelSurface = rightPanelPresence.value?.activeSurface ?? null;
+  const renderedRightPanelSurface =
+    rawRenderedRightPanelSurface?.kind === "device"
+      ? (renderedRightPanelSurfaces[0] ?? null)
+      : rawRenderedRightPanelSurface;
   const previewMiniPlayerVisible = shouldRenderPreviewMiniPlayer(
     activePreviewMiniPlayer?.source ?? null,
     renderedRightPanelSurface,
@@ -2290,7 +2292,8 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadRef &&
     activePreviewMiniPlayer &&
     previewMiniPlayerVisible &&
-    (activePreviewMiniPlayer.source.kind === "device" || canOperatePreview)
+    activePreviewMiniPlayer.source.kind !== "device" &&
+    canOperatePreview
       ? activePreviewMiniPlayer
       : null;
   const canvasPreview = useThreadPreviewCanvasSource(activeThreadRef, shownPreviewMiniPlayer);
@@ -2454,16 +2457,128 @@ export default function ChatView(props: ChatViewProps) {
     return result;
   };
 
+  const isSubagentConversation = activeThreadShell?.lineage.relationshipToParent === "subagent";
+  const hideBackgroundRelayTurns = !embedded && isServerThread && !isSubagentConversation;
   const backgroundRelayHydrated =
     !isServerThread || (serverProjection !== null && threadStatus === "live");
-  const [backgroundRelayState, setBackgroundRelayState] = useState(() =>
-    createInitialBackgroundRelayState(activeThreadKey, backgroundRelayHydrated, timelineEntries),
+  const [backgroundRelayVisitState, setBackgroundRelayVisitState] = useState(() =>
+    createInitialBackgroundRelayVisitState(
+      activeThreadKey,
+      backgroundRelayHydrated,
+      timelineEntries,
+    ),
   );
-  const [backgroundRevealRequest, setBackgroundRevealRequest] = useState<{
-    readonly key: number;
-    readonly messageId: MessageId;
-    readonly runId: RunId | null;
-  } | null>(null);
+  const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
+  const [backgroundRelayPopoverOpen, setBackgroundRelayPopoverOpen] = useState(false);
+  const [completedBackgroundActionState, setCompletedBackgroundActionState] = useState<{
+    readonly threadKey: string | null;
+    readonly ids: ReadonlySet<MessageId>;
+  }>(() => ({ threadKey: activeThreadKey, ids: new Set() }));
+  if (completedBackgroundActionState.threadKey !== activeThreadKey) {
+    setCompletedBackgroundActionState({ threadKey: activeThreadKey, ids: new Set() });
+    setBackgroundRelayPopoverOpen(false);
+  }
+  const completedBackgroundActionIds =
+    completedBackgroundActionState.threadKey === activeThreadKey
+      ? completedBackgroundActionState.ids
+      : new Set<MessageId>();
+  const nextBackgroundRelayVisitState = reconcileBackgroundRelayVisitState(
+    backgroundRelayVisitState,
+    {
+      threadKey: activeThreadKey,
+      hydrated: backgroundRelayHydrated,
+      timelineEntries,
+    },
+  );
+  if (nextBackgroundRelayVisitState !== backgroundRelayVisitState) {
+    setBackgroundRelayVisitState(nextBackgroundRelayVisitState);
+  }
+  const queuedBackgroundSources: QueuedBackgroundRelaySource[] =
+    hideBackgroundRelayTurns && serverProjection
+      ? getUserQueuedThreadRuns(serverProjection).flatMap((run) => {
+          const message = serverProjection.messages.find((item) => item.id === run.userMessageId);
+          if (!message || !isBackgroundInboundMessage(message)) return [];
+          const presentation = resolveUserMessagePresentation(message);
+          return [
+            {
+              messageId: message.id,
+              runId: run.id,
+              createdAt: DateTime.formatIso(message.createdAt),
+              text: presentation.text,
+              attribution: presentation.attribution === "t3code" ? "t3code" : "agent",
+              ...(message.senderThreadId !== undefined
+                ? { senderThreadId: message.senderThreadId }
+                : {}),
+              ...(message.linkedSender !== undefined ? { linkedSender: message.linkedSender } : {}),
+            } satisfies QueuedBackgroundRelaySource,
+          ];
+        })
+      : [];
+  const backgroundRelayFeed = hideBackgroundRelayTurns
+    ? deriveBackgroundRelayFeed({
+        timelineEntries,
+        queuedBackground: queuedBackgroundSources,
+        newArrivalIds: nextBackgroundRelayVisitState.newArrivalIds,
+      })
+    : [];
+  const backgroundRelayActiveCount = backgroundRelayFeed.filter(
+    (item) => !completedBackgroundActionIds.has(item.id),
+  ).length;
+  const backgroundRelayHasUnread = nextBackgroundRelayVisitState.newArrivalIds.size > 0;
+  const backgroundRelayShortcutLabel =
+    typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌥⌘R" : "Ctrl+Alt+R";
+  const clearBackgroundRelayNewArrivalsStable = useStableCallback(() => {
+    setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
+  });
+  const toggleBackgroundRelayInlineCollapsedStable = useStableCallback(() => {
+    setBackgroundRelayCollapsed((value) => !value);
+    setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
+  });
+  const closeBackgroundRelayPopoverStable = useStableCallback(() => {
+    setBackgroundRelayPopoverOpen(false);
+  });
+  const toggleBackgroundRelayControlStable = useStableCallback(() => {
+    setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
+    if (threadPanelPresentation === "inline") {
+      setBackgroundRelayCollapsed((value) => !value);
+    } else {
+      setBackgroundRelayPopoverOpen((value) => !value);
+    }
+  });
+  const executeBackgroundRelayActionStable = useStableCallback(
+    async (id: MessageId, instruction: string): Promise<boolean> => {
+      return sendAppMessageStable(instruction).then(
+        () => {
+          setCompletedBackgroundActionState((current) => {
+            const next = new Set(current.threadKey === activeThreadKey ? current.ids : []);
+            next.add(id);
+            return { threadKey: activeThreadKey, ids: next };
+          });
+          setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
+          return true;
+        },
+        () => false,
+      );
+    },
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard shortcut (Opt+Cmd+R / Ctrl+Alt+R) for toggling the background activity rail
+  useEffect(() => {
+    if (!hideBackgroundRelayTurns || backgroundRelayFeed.length === 0) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return;
+      const isMac = /mac/i.test(navigator.platform);
+      const modifierMatch = isMac
+        ? event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey
+        : event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey;
+      if (!modifierMatch) return;
+      if (event.code !== "KeyR" && event.key.toLowerCase() !== "r") return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleBackgroundRelayControlStable();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [hideBackgroundRelayTurns, backgroundRelayFeed.length, toggleBackgroundRelayControlStable]);
 
   const {
     showScrollToBottom,
@@ -2492,52 +2607,7 @@ export default function ChatView(props: ChatViewProps) {
     timelineEntries,
     timelineAnchorMessageId,
     setTimelineAnchor,
-    backgroundScrollHold: backgroundRelayState.holdScroll,
   });
-
-  const revealBackgroundItem = (item: BackgroundRelayNotification, clearAll: boolean) => {
-    setBackgroundRelayState((current) =>
-      clearAll ? dismissBackgroundRelay(current) : markBackgroundRelayRead(current, item.messageId),
-    );
-    setBackgroundRevealRequest((current) => ({
-      key: (current?.key ?? 0) + 1,
-      messageId: item.messageId,
-      runId: item.runId,
-    }));
-  };
-  const onJumpToLatestBackgroundStable = useStableCallback((item: BackgroundRelayNotification) =>
-    revealBackgroundItem(item, true),
-  );
-  const onJumpToBackgroundItemStable = useStableCallback((item: BackgroundRelayNotification) =>
-    revealBackgroundItem(item, false),
-  );
-  const onDismissBackgroundRelayStable = useStableCallback(() => {
-    setBackgroundRelayState(dismissBackgroundRelay);
-  });
-  const onScrollToEndAndClearStable = useStableCallback(() => {
-    setBackgroundRelayState(dismissBackgroundRelay);
-    scrollToEnd(true);
-  });
-  const anchorNewHumanTurn = useStableCallback((nextThreadKey: string, messageId: MessageId) => {
-    setBackgroundRelayState(releaseBackgroundScrollHold);
-    anchorNewTurn(nextThreadKey, messageId);
-  });
-  const nextBackgroundRelayState = reconcileBackgroundRelayState(backgroundRelayState, {
-    threadKey: activeThreadKey,
-    hydrated: backgroundRelayHydrated,
-    timelineEntries,
-    isFollowingEnd: timelineLiveFollowEnabled,
-    composerHasContent:
-      composerHasNonPromptContent || composerHasPromptText || queuedRunEdit.isEditing,
-    composerFocused: false,
-  });
-  if (nextBackgroundRelayState !== backgroundRelayState) {
-    setBackgroundRelayState(nextBackgroundRelayState);
-  }
-  const backgroundRelayItems = deriveBackgroundRelayItems(
-    nextBackgroundRelayState.unreadIds,
-    timelineEntries,
-  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the visible timeline to explicit sidebar opens, including another click on the current thread
   useLayoutEffect(() => {
@@ -3618,7 +3688,7 @@ export default function ChatView(props: ChatViewProps) {
     setFeedbackSubmissionsByThreadKey,
     setThreadError,
     setKeepFullHistory,
-    anchorNewTurn: anchorNewHumanTurn,
+    anchorNewTurn,
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
@@ -3754,6 +3824,7 @@ export default function ChatView(props: ChatViewProps) {
           timestampFormat={timestampFormat}
           onOpenThread={onOpenRelatedThreadStable}
           onImageExpand={onExpandDraftImage}
+          hideBackgroundRelayTurns={hideBackgroundRelayTurns}
         />
       </>
     ) : null;
@@ -3976,6 +4047,13 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
+    showBackgroundRelayControl: hideBackgroundRelayTurns && backgroundRelayFeed.length > 0,
+    backgroundRelayOpen:
+      threadPanelPresentation === "inline" ? !backgroundRelayCollapsed : backgroundRelayPopoverOpen,
+    backgroundRelayBadgeCount: backgroundRelayActiveCount,
+    backgroundRelayHasUnread,
+    backgroundRelayShortcutLabel,
+    onToggleBackgroundRelay: toggleBackgroundRelayControlStable,
     terminalAvailable: activeProject !== null,
     terminalOpen: terminalUiState.terminalOpen,
     terminalShortcutLabel: shortcutLabelForCommand(keybindings, "terminal.toggle"),
@@ -4033,13 +4111,6 @@ export default function ChatView(props: ChatViewProps) {
       ref={setWorkspaceLayoutElement}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
     >
-      {embedded ? null : (
-        <DeviceSetupDialogHost
-          threadKey={activeThreadKey}
-          threadRef={activeThreadRef}
-          state={deviceState}
-        />
-      )}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
       <div
         className={cn(
@@ -4248,45 +4319,26 @@ export default function ChatView(props: ChatViewProps) {
                   onAnchorReady={onTimelineAnchorReadyStable}
                   onAnchorSizeChanged={onTimelineAnchorSizeChangedStable}
                   contentInsetEndAdjustment={composerTimelineInset}
-                  liveFollowEnabled={
-                    timelineLiveFollowEnabled && !nextBackgroundRelayState.holdScroll
-                  }
-                  backgroundRevealRequest={backgroundRevealRequest}
+                  liveFollowEnabled={timelineLiveFollowEnabled}
                   onIsAtEndChange={onIsAtEndChangeStable}
                   onViewportAttach={attachTimelineViewport}
                   onFooterGrow={onTimelineFooterGrowStable}
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
+                  hideBackgroundRelayTurns={hideBackgroundRelayTurns}
                   {...(threadHistoryControls === undefined
                     ? {}
                     : { historyControls: threadHistoryControls })}
                 />
               </WorkspaceMutationIdContext>
 
-              {!isThreadFindActive && (showScrollToBottom || backgroundRelayItems.length > 0) && (
-                <TimelineBottomFloatingSlot bottom={scrollToEndClearance + 4}>
-                  {backgroundRelayItems.length > 0 ? (
-                    <BackgroundActivityCapsule
-                      key={displayedTimelineKey}
-                      environmentId={
-                        displayedThreadRef?.environmentId ?? activeThread.environmentId
-                      }
-                      items={backgroundRelayItems}
-                      timestampFormat={timestampFormat}
-                      onJumpToLatest={onJumpToLatestBackgroundStable}
-                      onJumpToItem={onJumpToBackgroundItemStable}
-                      onDismissAll={onDismissBackgroundRelayStable}
-                      onOpenThread={onOpenRelatedThreadStable}
-                    />
-                  ) : null}
-                  {showScrollToBottom ? (
-                    <ScrollToEndButton
-                      summary={scrollToEndSummary}
-                      onScrollToEnd={onScrollToEndAndClearStable}
-                    />
-                  ) : null}
-                </TimelineBottomFloatingSlot>
+              {showScrollToBottom && !isThreadFindActive && (
+                <ScrollToEndButton
+                  bottom={scrollToEndClearance + 4}
+                  summary={scrollToEndSummary}
+                  onScrollToEnd={() => scrollToEnd(true)}
+                />
               )}
             </div>
 
@@ -4731,7 +4783,51 @@ export default function ChatView(props: ChatViewProps) {
                     contextWindow: activeContextWindow,
                   }}
                   taskList={detailsTaskList}
+                  belowCard={
+                    hideBackgroundRelayTurns &&
+                    backgroundRelayFeed.length > 0 &&
+                    threadPanelPresentation === "inline" ? (
+                      <BackgroundRelayRail
+                        key={activeThreadKey}
+                        environmentId={activeThread.environmentId}
+                        items={backgroundRelayFeed}
+                        completedIds={completedBackgroundActionIds}
+                        timestampFormat={timestampFormat}
+                        mode="inline"
+                        collapsed={backgroundRelayCollapsed}
+                        canExecuteAction={canOperateThread && isServerThread}
+                        shortcutLabel={backgroundRelayShortcutLabel}
+                        onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
+                        onClearNewArrivals={clearBackgroundRelayNewArrivalsStable}
+                        onOpenThread={onOpenRelatedThreadStable}
+                        onExecuteAction={executeBackgroundRelayActionStable}
+                      />
+                    ) : null
+                  }
+                  belowCardExpanded={!backgroundRelayCollapsed}
                 />
+
+                {hideBackgroundRelayTurns &&
+                backgroundRelayFeed.length > 0 &&
+                threadPanelPresentation === "popover" &&
+                backgroundRelayPopoverOpen ? (
+                  <BackgroundRelayRail
+                    key={`${activeThreadKey}:popover`}
+                    environmentId={activeThread.environmentId}
+                    items={backgroundRelayFeed}
+                    completedIds={completedBackgroundActionIds}
+                    timestampFormat={timestampFormat}
+                    mode="popover"
+                    collapsed={false}
+                    canExecuteAction={canOperateThread && isServerThread}
+                    shortcutLabel={backgroundRelayShortcutLabel}
+                    onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
+                    onClosePopover={closeBackgroundRelayPopoverStable}
+                    onClearNewArrivals={clearBackgroundRelayNewArrivalsStable}
+                    onOpenThread={onOpenRelatedThreadStable}
+                    onExecuteAction={executeBackgroundRelayActionStable}
+                  />
+                ) : null}
 
                 <PullRequestThreadDialogHost
                   threadKey={activeThreadKey}
@@ -4826,7 +4922,7 @@ export default function ChatView(props: ChatViewProps) {
           filesAvailable={activeProject !== null}
           pullRequestAvailable={pullRequestSurfaceAvailable}
           pullRequestsAvailable={linkedItemsSurfaceAvailable}
-          deviceAvailable={activeThreadRef !== null}
+          deviceAvailable={false}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
         >

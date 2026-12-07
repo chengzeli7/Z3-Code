@@ -1,38 +1,23 @@
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
 import { MessageId, type TurnItemId } from "@t3tools/contracts";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import { agentWorkingDirectories } from "@t3tools/client-runtime/workspace-basename-lookup";
 import { T, useGT, useMessages } from "gt-react";
 import { use, useState } from "react";
 import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
-import {
-  ArrowUpRightIcon,
-  ChevronDownIcon,
-  CornerDownRightIcon,
-  GitForkIcon,
-  ReplyIcon,
-} from "lucide-react";
+import { GitForkIcon, ReplyIcon } from "lucide-react";
 import { APP_BASE_NAME } from "~/branding";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
-import { Button, InlineButton } from "../ui/button";
+import { Button } from "../ui/button";
 import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
-import {
-  readResponseSubagents,
-  useAssistantMessageText,
-  useQuietThreadShell,
-} from "../../state/entities";
-import { useEnvironment } from "../../state/environments";
+import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
-import {
-  resolveAssistantMessageCopyState,
-  type TimelineBackgroundOrigin,
-} from "./MessagesTimeline.logic";
+import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { readThreadTurnItems } from "../../state/entities";
@@ -41,20 +26,8 @@ import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./time
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { AssistantTurnAvatar } from "./ChatAvatar";
-import { findRevealRef } from "./markdownFindContext";
-import { useTallEnoughToFold } from "./useTallEnoughToFold";
-
-const COLLAPSED_BACKGROUND_REPLY_FADE_MASK =
-  "linear-gradient(to bottom, black calc(100% - 2rem), transparent)";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
-  if (row.backgroundOrigin !== undefined) {
-    return <BackgroundReplyAssistantRow row={row} origin={row.backgroundOrigin} />;
-  }
-  return <DirectAssistantTimelineRow row={row} />;
-}
-
-function DirectAssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   // The timeline holds a streaming message's row while only its text grows.
@@ -127,218 +100,6 @@ function DirectAssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
         </div>
       </div>
     </>
-  );
-}
-
-/**
- * Assistant output responding to a subthread/background inbound message. Rendered inside a
- * light-tinted card with a clickable source anchor and one-click collapse so replies to
- * background relays never blend into direct conversation with the user.
- */
-function BackgroundReplyAssistantRow({
-  row,
-  origin,
-}: {
-  row: Extract<TimelineRow, { kind: "message" }>;
-  origin: TimelineBackgroundOrigin;
-}) {
-  const ctx = use(TimelineRowCtx);
-  const gt = useGT();
-  const liveText = useAssistantMessageText(
-    row.message.streaming ? ctx.threadRef : null,
-    row.projectedItem?.item.id,
-  );
-  const text = liveText ?? row.message.text;
-  const messageText =
-    !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
-      ? gt`(empty response)`
-      : text;
-  const senderRef =
-    origin.linkedSender ??
-    (origin.senderThreadId === undefined
-      ? null
-      : scopeThreadRef(ctx.activeThreadEnvironmentId, origin.senderThreadId));
-  const senderShell = useQuietThreadShell(origin.attribution === "agent" ? senderRef : null);
-  const linkedSenderEnvironment = useEnvironment(origin.linkedSender?.environmentId ?? null);
-  const senderTitle = senderShell?.title.trim() || origin.linkedSender?.title.trim();
-  const senderLabel =
-    origin.attribution === "t3code"
-      ? gt({ context: "label for a background update sent by Z3 Code" })`Background update`
-      : senderTitle || gt({ context: "sender of a message from another agent" })`Agent`;
-  const canOpenSender =
-    senderRef !== null && (origin.linkedSender === undefined || linkedSenderEnvironment !== null);
-  const replyKey = row.message.runId ?? row.id;
-  const isCited = ctx.citationRequest?.citation.messageId === row.message.id;
-  const collapsed =
-    ctx.collapsedBackgroundReplyIds.has(replyKey) && !row.message.streaming && !isCited;
-  const [bodyExpanded, setBodyExpanded] = useState(false);
-  const revealRef = findRevealRef(() => {
-    ctx.onRevealBackgroundReply(replyKey);
-    setBodyExpanded(true);
-  });
-  const canPreviewFold =
-    !collapsed &&
-    !row.message.streaming &&
-    !ctx.findActive &&
-    !isCited &&
-    messageText.trim().length > 0;
-  const { ref: bodyContentRef, tallEnough: canFoldBody } = useTallEnoughToFold(canPreviewFold);
-  const isBodyFolded = canFoldBody && !bodyExpanded;
-  const summaryLine =
-    messageText
-      .split(/\r?\n/)
-      .find((line) => line.trim().length > 0)
-      ?.trim() ?? "";
-
-  return (
-    <div className="relative min-w-0 py-0.5">
-      {ctx.chatAvatars && row.showAssistantAvatar ? (
-        <AssistantTurnAvatar
-          environmentId={ctx.activeThreadEnvironmentId}
-          runId={row.message.runId}
-          runs={ctx.runs}
-        />
-      ) : null}
-      <div
-        data-background-reply-card="true"
-        data-background-reply-collapsed={collapsed ? "true" : "false"}
-        className="min-w-0 overflow-hidden rounded-xl border border-border/65 bg-card/55 dark:bg-card/45"
-      >
-        <div
-          className={cn(
-            "flex min-w-0 items-center gap-2 px-3 py-1.5 text-xs",
-            !collapsed && "border-b border-border/45",
-          )}
-        >
-          <CornerDownRightIcon
-            aria-hidden="true"
-            className="size-3.5 shrink-0 text-muted-foreground/80"
-          />
-          <span className="shrink-0 text-muted-foreground">
-            <T>Replying to</T>
-          </span>
-          {senderRef && canOpenSender ? (
-            <InlineButton
-              tone="default"
-              onClick={() => ctx.onOpenThread(senderRef.threadId, senderRef.environmentId)}
-            >
-              <span className="max-w-52 truncate">{senderLabel}</span>
-              <ArrowUpRightIcon
-                aria-hidden="true"
-                className="size-3 shrink-0 text-muted-foreground"
-              />
-            </InlineButton>
-          ) : (
-            <span className="max-w-52 truncate font-medium text-foreground/85">{senderLabel}</span>
-          )}
-          {collapsed && summaryLine ? (
-            <span className="min-w-0 flex-1 truncate text-muted-foreground/80">{summaryLine}</span>
-          ) : null}
-          <div className="ms-auto flex shrink-0 items-center gap-1.5">
-            {row.message.streaming ? (
-              <span className="text-2xs text-muted-foreground">
-                <T>Responding…</T>
-              </span>
-            ) : null}
-            {!row.message.streaming ? (
-              <Button
-                type="button"
-                size="micro"
-                variant="ghost-muted"
-                aria-expanded={!collapsed}
-                data-scroll-anchor-ignore
-                onClick={() => ctx.onToggleBackgroundReply(replyKey)}
-              >
-                {collapsed ? <T>Expand</T> : <T>Collapse</T>}
-                <ChevronDownIcon
-                  aria-hidden="true"
-                  className={cn("transition-transform", !collapsed && "rotate-180")}
-                />
-              </Button>
-            ) : null}
-          </div>
-        </div>
-        {!collapsed || ctx.findActive ? (
-          <div ref={revealRef} hidden={collapsed} className="min-w-0 overflow-x-clip px-3 py-2.5">
-            <MessageAuthorHeading>{APP_BASE_NAME}</MessageAuthorHeading>
-            <div
-              data-thread-find-text="true"
-              className={cn("relative", isBodyFolded && "max-h-56 overflow-hidden")}
-              style={
-                isBodyFolded
-                  ? {
-                      WebkitMaskImage: COLLAPSED_BACKGROUND_REPLY_FADE_MASK,
-                      maskImage: COLLAPSED_BACKGROUND_REPLY_FADE_MASK,
-                    }
-                  : undefined
-              }
-            >
-              <div ref={bodyContentRef}>
-                <AssistantCitationSource
-                  messageId={row.message.id}
-                  {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
-                  itemKey={row.id}
-                  request={ctx.citationRequest}
-                  listRef={ctx.listRef}
-                >
-                  <ChatMarkdown
-                    text={messageText}
-                    renderInsights
-                    previewMarkdownFences
-                    cwd={ctx.markdownCwd}
-                    agentDirectories={() =>
-                      ctx.threadRef && row.projectedItem
-                        ? agentWorkingDirectories(
-                            readThreadTurnItems(ctx.threadRef),
-                            row.projectedItem,
-                          )
-                        : []
-                    }
-                    threadRef={ctx.threadRef ?? undefined}
-                    isStreaming={Boolean(row.message.streaming)}
-                    streamingId={row.message.id}
-                    lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
-                    skills={ctx.skills}
-                    headingLevelOffset={MESSAGE_HEADING_LEVEL}
-                    onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-                    onRunShellCommand={ctx.onRunShellCommand}
-                    onImageExpand={ctx.onImageExpand}
-                  />
-                </AssistantCitationSource>
-              </div>
-            </div>
-            {canFoldBody ? (
-              <div className="mt-1.5 flex items-center justify-end">
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="ghost-muted"
-                  aria-expanded={bodyExpanded}
-                  data-scroll-anchor-ignore
-                  onClick={() => setBodyExpanded((value) => !value)}
-                >
-                  {bodyExpanded ? <T>Show less</T> : <T>Show full response</T>}
-                </Button>
-              </div>
-            ) : null}
-            {!row.showAssistantMeta && row.projectedItem?.item.status === "interrupted" ? (
-              <div className="mt-1.5 flex">
-                <AssistantStatusBadge status="interrupted" />
-              </div>
-            ) : null}
-            {row.showAssistantMeta ? (
-              <AssistantMessageMeta
-                className="mt-2"
-                projectedItem={row.projectedItem}
-                message={row.message}
-                showCopyButton={row.showAssistantCopyButton}
-                copyStreaming={row.assistantCopyStreaming}
-              />
-            ) : null}
-          </div>
-        ) : null}
-      </div>
-    </div>
   );
 }
 

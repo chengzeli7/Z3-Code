@@ -815,6 +815,8 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
               // stays, the saved active one when it is among them.
               const surfacesById = new Map<string, RightPanelSurface>();
               for (const surface of migratedSurfaces) {
+                // Device mirroring panel is globally hidden in the web UI; drop legacy persisted tabs.
+                if (surface.kind === "device") continue;
                 if (
                   !surfacesById.has(surface.id) ||
                   savedIdOf.get(surface) === savedActiveSurfaceId

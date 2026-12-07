@@ -65,7 +65,6 @@ import {
   isOrchestrationV2WorkActive,
   type MessageId,
   type OrchestrationV2IdleCompaction,
-  type OrchestrationV2LinkedSender,
   type WorktreeSetupSnapshot,
   type OrchestrationV2ProjectedTurnItem,
   type RunAttemptId,
@@ -534,14 +533,6 @@ export type TimelineLatestRun = Pick<
 
 const LIVE_ACTIVITY_ROW_ID = "live-activity-row";
 
-export interface TimelineBackgroundOrigin {
-  readonly triggerMessageId: MessageId;
-  readonly attribution: "agent" | "t3code";
-  readonly senderThreadId?: ThreadId | undefined;
-  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
-  readonly previewText: string;
-}
-
 export type MessagesTimelineRow = MessagesTimelineRowContent & {
   readonly continuesWorkLog?: boolean;
   readonly historyEndOrdinal?: number | undefined;
@@ -689,8 +680,6 @@ type MessagesTimelineRowContent =
       continuesSteer?: boolean;
       /** Anchors the model brand avatar once per assistant turn at the start of its visible body. */
       showAssistantAvatar?: boolean;
-      /** Set on assistant rows whose run responds to a background/subthread inbound message. */
-      backgroundOrigin?: TimelineBackgroundOrigin | undefined;
     }
   | {
       kind: "assistant-meta";
@@ -1764,8 +1753,72 @@ function deriveTimelineTurnFolds(
   });
 }
 
+function entryRunIdForBackgroundFilter(entry: TimelineEntry): RunId | null {
+  if (entry.kind === "message") return entry.message.runId ?? null;
+  if (entry.kind === "event") return entry.projectedItem.item.runId ?? null;
+  return timelineEntryRunId(entry);
+}
+
+/**
+ * Strips background/subthread inbound turns (trigger message + that run's work/assistant rows)
+ * from the main human conversation stream when routed to the right-side background relay rail.
+ * Keeps threads without any human messages intact so opening a subagent thread always shows it.
+ */
+function stripBackgroundRelayTimelineEntries(timelineEntries: ReadonlyArray<TimelineEntry>): {
+  readonly entries: ReadonlyArray<TimelineEntry>;
+  readonly backgroundRunIds: ReadonlySet<RunId>;
+} {
+  const backgroundRunIds = new Set<RunId>();
+  const seenRunTriggers = new Set<RunId>();
+  let hasBackgroundEntries = false;
+  let hasHumanMessage = false;
+  for (const entry of timelineEntries) {
+    if (entry.kind !== "message" || entry.message.role !== "user") continue;
+    if (isBackgroundInboundMessage(entry.message)) {
+      hasBackgroundEntries = true;
+      const runId = entry.message.runId;
+      if (runId !== null && !seenRunTriggers.has(runId)) {
+        seenRunTriggers.add(runId);
+        backgroundRunIds.add(runId);
+      }
+    } else {
+      if (resolveUserMessagePresentation(entry.message).attribution === null) {
+        hasHumanMessage = true;
+      }
+      if (entry.message.runId !== null) {
+        seenRunTriggers.add(entry.message.runId);
+      }
+    }
+  }
+  if (!hasBackgroundEntries || !hasHumanMessage) {
+    return { entries: timelineEntries, backgroundRunIds: new Set() };
+  }
+  let inRunlessBackgroundTurn = false;
+  const filtered: TimelineEntry[] = [];
+  for (const entry of timelineEntries) {
+    if (entry.kind === "message" && entry.message.role === "user") {
+      if (isBackgroundInboundMessage(entry.message)) {
+        if (entry.message.runId === null) inRunlessBackgroundTurn = true;
+        continue;
+      }
+      inRunlessBackgroundTurn = false;
+      filtered.push(entry);
+      continue;
+    }
+    const runId = entryRunIdForBackgroundFilter(entry);
+    if (runId !== null && backgroundRunIds.has(runId)) {
+      continue;
+    }
+    if (runId === null && inRunlessBackgroundTurn) {
+      continue;
+    }
+    filtered.push(entry);
+  }
+  return { entries: filtered, backgroundRunIds };
+}
+
 export function deriveMessagesTimelineRows(
-  input: {
+  rawInput: {
     timelineEntries: ReadonlyArray<TimelineEntry>;
     pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>;
     latestRun?: TimelineLatestRun | null;
@@ -1787,9 +1840,41 @@ export function deriveMessagesTimelineRows(
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
+    /** Route background/subthread inbound turns to the right rail instead of the main chat. */
+    hideBackgroundRelayTurns?: boolean;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
+  const stripped = rawInput.hideBackgroundRelayTurns
+    ? stripBackgroundRelayTimelineEntries(rawInput.timelineEntries)
+    : null;
+  const backgroundRunIds = stripped?.backgroundRunIds;
+  const runningIsBackground =
+    backgroundRunIds !== undefined &&
+    rawInput.runningRunId != null &&
+    backgroundRunIds.has(rawInput.runningRunId);
+  const latestIsBackground =
+    backgroundRunIds !== undefined &&
+    rawInput.latestRun != null &&
+    backgroundRunIds.has(rawInput.latestRun.runId);
+  const input: typeof rawInput =
+    stripped === null || stripped.entries === rawInput.timelineEntries
+      ? rawInput
+      : {
+          ...rawInput,
+          timelineEntries: stripped.entries,
+          isWorking: runningIsBackground || latestIsBackground ? false : rawInput.isWorking,
+          ...(runningIsBackground
+            ? { runningRunId: null }
+            : rawInput.runningRunId !== undefined
+              ? { runningRunId: rawInput.runningRunId }
+              : {}),
+          ...(latestIsBackground
+            ? { latestRun: null }
+            : rawInput.latestRun !== undefined
+              ? { latestRun: rawInput.latestRun }
+              : {}),
+        };
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
@@ -2628,21 +2713,8 @@ export function deriveMessagesTimelineRows(
   const result = attachTrailingToolGroupsToAssistant(
     attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
   );
-  const backgroundOriginByRunId = new Map<RunId, TimelineBackgroundOrigin>();
-  const seenRunTriggerIds = new Set<RunId>();
-  for (const entry of input.timelineEntries) {
-    if (entry.kind !== "message" || entry.message.role !== "user") continue;
-    const runId = entry.message.runId;
-    if (runId === null || seenRunTriggerIds.has(runId)) continue;
-    seenRunTriggerIds.add(runId);
-    const origin = buildBackgroundOriginForMessage(entry.message);
-    if (origin !== undefined) {
-      backgroundOriginByRunId.set(runId, origin);
-    }
-  }
   const seenAssistantAvatarRunIds = new Set<RunId>();
   let seenUnrunAssistantAvatar = false;
-  let activeUnrunBackgroundOrigin: TimelineBackgroundOrigin | undefined;
   return result.map((row, index) => {
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
@@ -2652,32 +2724,19 @@ export function deriveMessagesTimelineRows(
         row.suppressEmptyResponse === true &&
         !row.message.streaming &&
         row.message.text.trim().length === 0;
+      if (hiddenEmpty) return row;
       const runId = row.message.runId;
-      const backgroundOrigin =
-        runId !== null ? backgroundOriginByRunId.get(runId) : activeUnrunBackgroundOrigin;
-      if (hiddenEmpty) {
-        return backgroundOrigin === undefined ? row : { ...row, backgroundOrigin };
-      }
-      let showAssistantAvatar = false;
       if (runId !== null) {
-        if (!seenAssistantAvatarRunIds.has(runId)) {
-          seenAssistantAvatarRunIds.add(runId);
-          showAssistantAvatar = true;
-        }
-      } else if (!seenUnrunAssistantAvatar) {
-        seenUnrunAssistantAvatar = true;
-        showAssistantAvatar = true;
+        if (seenAssistantAvatarRunIds.has(runId)) return row;
+        seenAssistantAvatarRunIds.add(runId);
+        return { ...row, showAssistantAvatar: true };
       }
-      if (!showAssistantAvatar && backgroundOrigin === undefined) return row;
-      return {
-        ...row,
-        ...(showAssistantAvatar ? { showAssistantAvatar: true } : {}),
-        ...(backgroundOrigin === undefined ? {} : { backgroundOrigin }),
-      };
+      if (seenUnrunAssistantAvatar) return row;
+      seenUnrunAssistantAvatar = true;
+      return { ...row, showAssistantAvatar: true };
     }
     if (row.kind === "message" && row.message.role === "user") {
       seenUnrunAssistantAvatar = false;
-      activeUnrunBackgroundOrigin = buildBackgroundOriginForMessage(row.message);
     }
     if (!timelineRowIsOwnUserMessage(row)) return row;
     const previous = result[index - 1];
@@ -2688,45 +2747,6 @@ export function deriveMessagesTimelineRows(
     if (!groupedWithNext && !groupedWithPrevious) return row;
     return { ...row, groupedWithNext, groupedWithPrevious, continuesSteer };
   });
-}
-
-function buildBackgroundOriginForMessage(
-  message: ChatMessage,
-): TimelineBackgroundOrigin | undefined {
-  if (!isBackgroundInboundMessage(message)) return undefined;
-  const presentation = resolveUserMessagePresentation(message);
-  if (presentation.attribution !== "agent" && presentation.attribution !== "t3code") {
-    return undefined;
-  }
-  const firstLine =
-    presentation.text
-      .split(/\r?\n/)
-      .find((line) => line.trim().length > 0)
-      ?.trim() ?? "";
-  return {
-    triggerMessageId: message.id,
-    attribution: presentation.attribution,
-    ...(message.senderThreadId !== undefined ? { senderThreadId: message.senderThreadId } : {}),
-    ...(message.linkedSender !== undefined ? { linkedSender: message.linkedSender } : {}),
-    previewText: firstLine.slice(0, 140),
-  };
-}
-
-function sameBackgroundOrigin(
-  left: TimelineBackgroundOrigin | undefined,
-  right: TimelineBackgroundOrigin | undefined,
-): boolean {
-  if (left === right) return true;
-  if (left === undefined || right === undefined) return false;
-  return (
-    left.triggerMessageId === right.triggerMessageId &&
-    left.attribution === right.attribution &&
-    left.senderThreadId === right.senderThreadId &&
-    left.previewText === right.previewText &&
-    left.linkedSender?.environmentId === right.linkedSender?.environmentId &&
-    left.linkedSender?.threadId === right.linkedSender?.threadId &&
-    left.linkedSender?.title === right.linkedSender?.title
-  );
 }
 
 function timelineRowIsOwnUserMessage(
@@ -3208,8 +3228,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
         a.continuesSteer === bm.continuesSteer &&
-        a.showAssistantAvatar === bm.showAssistantAvatar &&
-        sameBackgroundOrigin(a.backgroundOrigin, bm.backgroundOrigin)
+        a.showAssistantAvatar === bm.showAssistantAvatar
       );
     }
   }
