@@ -1,6 +1,6 @@
 # Working with threads
 
-Use a separate thread for each task. Choose **New worktree** when a task needs its own Git branch and working directory; threads sharing a checkout share its branch, so Ze Code blocks branch switches while one is running.
+Use a separate thread for each task. Choose **New worktree** when a task needs its own Git branch and working directory; threads sharing a checkout share its branch, so Z3 Code blocks branch switches while one is running.
 
 ## Start a thread
 
@@ -14,7 +14,7 @@ Threads don't require a project. Pick **No project** (or press `mod+alt+n` on we
 
 - On web and desktop, **New thread** (`mod+n`) opens directly in the current thread's project, or the single project selected in the sidebar filter, or without a project when none is active. **Shift-click** (`mod+shift+n`) opens the project picker instead.
 - Deleting a scratch thread leaves its folder on disk.
-- Git branch, worktree, and diff controls are hidden (and scratch threads are unavailable if your Ze Code data directory itself is inside a Git repo).
+- Git branch, worktree, and diff controls are hidden (and scratch threads are unavailable if your Z3 Code data directory itself is inside a Git repo).
 - Choose **Turn into project** from the thread menu to promote the folder into a real project in place, then **Initialize Git** if needed.
 
 ### Start in the background and multi-model runs

@@ -228,7 +228,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     const effectiveUsageAccess = Effect.all([usageAccess, externalUsageProbesEnabled]).pipe(
       Effect.map(([allowed, enabled]) => allowed && enabled),
     );
-    // The organization ID comes from Claude's sign-in file, which Ze Code reads only with usage access
+    // The organization ID comes from Claude's sign-in file, which Z3 Code reads only with usage access
     // and external usage probes enabled.
     const readOrganizationId = effectiveUsageAccess.pipe(
       Effect.flatMap((allowed) =>
@@ -313,7 +313,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               stateDir,
               catalog,
               scopedLimitNames,
-              // Reset credits need Claude's sign-in token, which Ze Code reads only with usage access
+              // Reset credits need Claude's sign-in token, which Z3 Code reads only with usage access
               // and external usage probes enabled.
               (version) =>
                 effectiveUsageAccess.pipe(

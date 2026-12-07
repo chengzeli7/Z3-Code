@@ -114,7 +114,7 @@ function createWindow(
     resizable: false,
     show: false,
     skipTaskbar: true,
-    title: "Ze Code Snapshot Animation",
+    title: "Z3 Code Snapshot Animation",
     transparent: true,
     webPreferences: {
       backgroundThrottling: false,

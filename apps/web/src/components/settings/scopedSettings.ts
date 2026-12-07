@@ -706,7 +706,7 @@ async function persistScopedSettingsPlan(
       return [
         {
           ...environment,
-          message: m(msg("This environment does not support this setting. Update Ze Code on it.")),
+          message: m(msg("This environment does not support this setting. Update Z3 Code on it.")),
         },
       ];
     }

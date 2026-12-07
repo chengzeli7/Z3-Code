@@ -2804,8 +2804,8 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
 
 export function resolveDesktopProductName(version: string): string {
   return resolveDesktopUpdateChannel(version) === "nightly"
-    ? "Ze Code (Nightly)"
-    : (desktopPackageJson.productName ?? "Ze Code");
+    ? "Z3 Code (Nightly)"
+    : (desktopPackageJson.productName ?? "Z3 Code");
 }
 
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
@@ -2897,23 +2897,23 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         // macOS 26 offers Messages/Mail codes in every text field unless opted out.
         NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
         NSLocalNetworkUsageDescription:
-          "Ze Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
+          "Z3 Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
         NSCalendarsUsageDescription:
-          "Commands you run in Ze Code may need access to your calendars.",
+          "Commands you run in Z3 Code may need access to your calendars.",
         NSCalendarsFullAccessUsageDescription:
-          "Commands you run in Ze Code may need to read and write your calendar events.",
+          "Commands you run in Z3 Code may need to read and write your calendar events.",
         NSCalendarsWriteOnlyAccessUsageDescription:
-          "Commands you run in Ze Code may need to add events to your calendars.",
+          "Commands you run in Z3 Code may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "Ze Code captures the active window when you use the window capture shortcut.",
+          "Z3 Code captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:
-          "Ze Code lets commands run by terminals and coding agents use the camera.",
+          "Z3 Code lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:
-          "Ze Code lets commands run by terminals and coding agents use the microphone.",
+          "Z3 Code lets commands run by terminals and coding agents use the microphone.",
         NSAppleEventsUsageDescription:
-          "Ze Code lets commands run by terminals and coding agents control other apps.",
+          "Z3 Code lets commands run by terminals and coding agents control other apps.",
         NSSpeechRecognitionUsageDescription:
-          "Ze Code transcribes your dictation on this Mac when you choose Apple Speech.",
+          "Z3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
         CFBundleDocumentTypes: [
@@ -2927,7 +2927,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       },
       protocols: [
         {
-          name: "Ze Code",
+          name: "Z3 Code",
           schemes: ["ze-code", "ze-code-dev"],
         },
         {
@@ -2980,7 +2980,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       maintainer: "T3 Tools <hello@t3.codes>",
       protocols: [
         {
-          name: "Ze Code",
+          name: "Z3 Code",
           schemes: ["ze-code", "ze-code-dev"],
         },
       ],
@@ -4097,7 +4097,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     private: true,
     packageManager: rootPackageJson.packageManager,
     description:
-      "Ze Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+      "Z3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
     homepage: "https://t3.codes",
     author: "T3 Tools",
@@ -4420,7 +4420,7 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
     Flag.optional,
   ),
 }).pipe(
-  Command.withDescription("Build a desktop artifact for Ze Code."),
+  Command.withDescription("Build a desktop artifact for Z3 Code."),
   Command.withHandler((input) => Effect.flatMap(resolveBuildOptions(input), buildDesktopArtifact)),
 );
 

@@ -13,7 +13,7 @@ const repoRoot = NodePath.resolve(desktopDir, "..", "..");
 const devBundleIdSuffix = NodePath.basename(repoRoot)
   .toLowerCase()
   .replaceAll(/[^a-z0-9]+/g, "");
-const APP_DISPLAY_NAME = isDevelopment ? "Ze Code" : "Ze Code (Beta)";
+const APP_DISPLAY_NAME = isDevelopment ? "Z3 Code" : "Z3 Code (Beta)";
 const APP_BUNDLE_ID = isDevelopment
   ? `com.chengzeli7.zecode.dev.${devBundleIdSuffix || "local"}`
   : "com.chengzeli7.zecode";
@@ -268,8 +268,8 @@ function resolveMacBundleInfoPlistStrings(executableName) {
     CFBundleExecutable: executableName,
     CFBundleIconFile: "icon.icns",
     NSScreenCaptureUsageDescription:
-      "Ze Code captures the active window when you use the snapshot shortcut.",
-    NSDocumentsFolderUsageDescription: "Ze Code reads project files you open in the desktop app.",
+      "Z3 Code captures the active window when you use the snapshot shortcut.",
+    NSDocumentsFolderUsageDescription: "Z3 Code reads project files you open in the desktop app.",
   };
 }
 

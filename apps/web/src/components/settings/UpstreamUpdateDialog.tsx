@@ -38,20 +38,23 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
-const ZE_CODE_REPOSITORY_KEY = "github.com/chengzeli7/ze-code";
+const ZE_CODE_REPOSITORY_KEYS = new Set([
+  "github.com/chengzeli7/z3-code",
+  "github.com/chengzeli7/ze-code",
+]);
 
 const stripTag = (tag: string) => tag.replace(/^v/, "");
 
-/** What the agent in the new Ze Code thread is asked to do; agent prompts stay as written. */
+/** What the agent in the new Z3 Code thread is asked to do; agent prompts stay as written. */
 function buildUpstreamUpdatePrompt(result: ServerCheckUpstreamUpdateResult): string {
   const version = stripTag(result.latestTag);
   return [
-    `T3 Code 官方发布了稳定版 ${result.latestTag}，Ze Code 当前是 ${result.currentVersion}。请按 .zecode/UPSTREAM.md 把这一版同步到 Ze Code：`,
+    `T3 Code 官方发布了稳定版 ${result.latestTag}，Z3 Code 当前是 ${result.currentVersion}。请按 .zecode/UPSTREAM.md 把这一版同步到 Z3 Code：`,
     "",
-    `1. 先评估：读发布说明 ${result.releaseUrl}，以及 ~/.ze-code/upstream-watch/reports/${result.latestTag}.md（如果有）。逐条过一遍上游提交，对照 Ze Code 的定制，按优先级列出建议同步的清单（分批，每条写清用户能感受到的变化和上游 PR 编号）。先把清单给我确认，不要直接改代码。`,
-    "2. 我确认后，在新分支上用 `git cherry-pick -x` 按批次移植。冲突时保留 Ze Code 的定制（品牌、中文文案、Antigravity CLI 额度、隐藏的更新通道和额度竖线等），依赖缺失时补上前置提交并说明。",
+    `1. 先评估：读发布说明 ${result.releaseUrl}，以及 ~/.ze-code/upstream-watch/reports/${result.latestTag}.md（如果有）。逐条过一遍上游提交，对照 Z3 Code 的定制，按优先级列出建议同步的清单（分批，每条写清用户能感受到的变化和上游 PR 编号）。先把清单给我确认，不要直接改代码。`,
+    "2. 我确认后，在新分支上用 `git cherry-pick -x` 按批次移植。冲突时保留 Z3 Code 的定制（品牌、中文文案、Antigravity CLI 额度、隐藏的更新通道和额度竖线等），依赖缺失时补上前置提交并说明。",
     "3. 每批跑 `vp run typecheck`、`vp run i18n:check` 和受影响的定向测试；失败项要和基线对比，区分原有问题和新问题。",
-    `4. 删除上游提交信息里的 AI 署名尾注，把 Ze Code 的版本号同步到 ${version}，推送分支并开 PR 到 main，跟进 CI 直到全绿。`,
+    `4. 删除上游提交信息里的 AI 署名尾注，把 Z3 Code 的版本号同步到 ${version}，推送分支并开 PR 到 main，跟进 CI 直到全绿。`,
     "",
     "每一步结束后用中文简要汇报：做了什么、跳过了什么、冲突怎么处理的。",
   ].join("\n");
@@ -64,7 +67,9 @@ function findZeCodeProject(environmentId: EnvironmentId, repositoryRoot: string 
       !project.archivedAt &&
       (project.workspaceRoot === repositoryRoot ||
         (project.repositoryIdentity != null &&
-          repositoryGroupingKeyOf(project.repositoryIdentity) === ZE_CODE_REPOSITORY_KEY)),
+          ZE_CODE_REPOSITORY_KEYS.has(
+            repositoryGroupingKeyOf(project.repositoryIdentity).toLowerCase(),
+          ))),
   );
   // Prefer the checkout this server runs from, then a project rooted at a repository's top.
   return (
@@ -74,7 +79,7 @@ function findZeCodeProject(environmentId: EnvironmentId, repositoryRoot: string 
   );
 }
 
-/** Opens a new thread in the Ze Code project and sends the sync prompt for `result`. */
+/** Opens a new thread in the Z3 Code project and sends the sync prompt for `result`. */
 function useStartUpstreamUpdate() {
   const gt = useGT();
   const navigate = useNavigate();
@@ -83,7 +88,7 @@ function useStartUpstreamUpdate() {
   return async (environmentId: EnvironmentId, result: ServerCheckUpstreamUpdateResult) => {
     const project = findZeCodeProject(environmentId, result.repositoryRoot);
     if (!project) {
-      throw new Error(gt`Add the Ze Code repository as a project first, then try again.`);
+      throw new Error(gt`Add the Z3 Code repository as a project first, then try again.`);
     }
     const config = appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId);
     const serverSettings = config?.settings ?? DEFAULT_SERVER_SETTINGS;
@@ -138,7 +143,7 @@ function useStartUpstreamUpdate() {
   };
 }
 
-/** Checks T3 Code's latest stable release and shows what changed when Ze Code is behind. */
+/** Checks T3 Code's latest stable release and shows what changed when Z3 Code is behind. */
 export function useUpstreamUpdateCheck(environmentId: EnvironmentId | null) {
   const gt = useGT();
   const check = useAtomCommand(serverEnvironment.checkUpstreamUpdate, { reportFailure: false });
@@ -176,7 +181,7 @@ export function useUpstreamUpdateCheck(environmentId: EnvironmentId | null) {
     if (!checked.value.updateAvailable) {
       toastManager.add({
         type: "success",
-        title: gt`Ze Code is up to date`,
+        title: gt`Z3 Code is up to date`,
         description: gt`Version ${{ current: checked.value.currentVersion }}. The latest T3 Code stable release is ${{ latest: checked.value.latestTag }}.`,
       });
       return;
@@ -253,12 +258,12 @@ export function UpstreamUpdateDialog({
                   <ChatMarkdown text={result.notes} cwd={undefined} isStreaming={false} />
                 ) : (
                   <p className="text-muted-foreground">
-                    {gt`Ze Code could not prepare notes for this release. Open the release page to read what changed.`}
+                    {gt`Z3 Code could not prepare notes for this release. Open the release page to read what changed.`}
                   </p>
                 )}
               </div>
               <p className="text-muted-foreground text-xs">
-                {gt`Update opens a new thread in the Ze Code project, where an agent reviews this release and lists what to sync before it changes anything.`}
+                {gt`Update opens a new thread in the Z3 Code project, where an agent reviews this release and lists what to sync before it changes anything.`}
               </p>
             </DialogPanel>
             <DialogFooter>

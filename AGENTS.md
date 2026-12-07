@@ -67,7 +67,7 @@ The most common defect in this repo is a change that works on the path you teste
 
 ## Dev servers and test data
 
-When the everyday Ze Code window is running from the main checkout, treat that checkout as read-only for coding tasks. Use an isolated worktree for source edits and Git operations that can rewrite files, including commits that temporarily hide unstaged changes. For development servers in those worktrees, use their own state and a separate port offset. Keep the everyday instance running.
+When the everyday Z3 Code window is running from the main checkout, treat that checkout as read-only for coding tasks. Use an isolated worktree for source edits and Git operations that can rewrite files, including commits that temporarily hide unstaged changes. For development servers in those worktrees, use their own state and a separate port offset. Keep the everyday instance running.
 
 After a change passes verification in its worktree, fast-forward the local main checkout when the promotion scope is clear. Verify the running instance separately. If loading the new version requires a restart, coordinate a window that preserves active sessions.
 

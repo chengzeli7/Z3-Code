@@ -88,9 +88,9 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       title: m(msg("Update available")),
       message:
         updateState.availableVersion === null
-          ? m(msg("A new version of Ze Code is available."))
-          : m(msg`Ze Code ${{ version: updateState.availableVersion }} is available.`),
-      detail: m(msg`You're running Ze Code ${{ version: updateState.currentVersion }}.`),
+          ? m(msg("A new version of Z3 Code is available."))
+          : m(msg`Z3 Code ${{ version: updateState.availableVersion }} is available.`),
+      detail: m(msg`You're running Z3 Code ${{ version: updateState.currentVersion }}.`),
       buttons: [m(msg({ context: "button, downloads an app update" })`Download`), m(msg("Later"))],
       defaultId: 0,
       cancelId: 1,
@@ -102,8 +102,8 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       title: m(msg("Update downloading")),
       message:
         updateState.availableVersion === null
-          ? m(msg("A new version of Ze Code is already downloading."))
-          : m(msg`Ze Code ${{ version: updateState.availableVersion }} is already downloading.`),
+          ? m(msg("A new version of Z3 Code is already downloading."))
+          : m(msg`Z3 Code ${{ version: updateState.availableVersion }} is already downloading.`),
       buttons: [m(msg("OK"))],
     });
   } else if (updateState.status === "downloaded") {
@@ -113,9 +113,9 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       title: m(msg("Update ready")),
       message:
         version === null
-          ? m(msg("A new version of Ze Code is ready to install."))
-          : m(msg`Ze Code ${{ version }} is ready to install.`),
-      detail: m(msg("Ze Code will restart to install it. Any running tasks will be interrupted.")),
+          ? m(msg("A new version of Z3 Code is ready to install."))
+          : m(msg`Z3 Code ${{ version }} is ready to install.`),
+      detail: m(msg("Z3 Code will restart to install it. Any running tasks will be interrupted.")),
       buttons: [m(msg({ context: "button, restarts the app" })`Restart`), m(msg("Later"))],
       defaultId: 0,
       cancelId: 1,

@@ -606,7 +606,7 @@ export class ServerPrepareTriageError extends Schema.TaggedError<ServerPrepareTr
   }
 }
 
-/** Ze Code: the newest T3 Code stable release, compared with the server's own version. */
+/** Z3 Code: the newest T3 Code stable release, compared with the server's own version. */
 export const ServerCheckUpstreamUpdateInput = Schema.Struct({});
 export type ServerCheckUpstreamUpdateInput = typeof ServerCheckUpstreamUpdateInput.Type;
 
@@ -618,7 +618,7 @@ export const ServerCheckUpstreamUpdateResult = Schema.Struct({
   publishedAt: Schema.NullOr(Schema.String),
   /** Chinese Markdown describing the release, or null when none could be produced. */
   notes: Schema.NullOr(Schema.String),
-  /** The Ze Code source checkout this server runs from, when it runs from source. */
+  /** The Z3 Code source checkout this server runs from, when it runs from source. */
   repositoryRoot: Schema.NullOr(Schema.String),
 });
 export type ServerCheckUpstreamUpdateResult = typeof ServerCheckUpstreamUpdateResult.Type;

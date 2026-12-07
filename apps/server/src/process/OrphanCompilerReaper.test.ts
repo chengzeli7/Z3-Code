@@ -218,7 +218,7 @@ describe("OrphanCompilerReaper.sweep", () => {
             `28842     1    07:27 ${startTime} /usr/bin/java org.jetbrains.kotlin.daemon.KotlinCompileDaemon --daemon-runFilesPath /tmp`,
             // Too young (< 30s grace)
             `28843     1    00:10 ${startTime} /usr/bin/java org.jetbrains.kotlin.cli.jvm.K2JVMCompiler @${WORKTREE_OPTIONS}`,
-            // Outside Ze Code's known workspaces
+            // Outside Z3 Code's known workspaces
             `28844     1    10:00 ${startTime} /usr/bin/java org.jetbrains.kotlin.cli.jvm.K2JVMCompiler @${EXTERNAL_OPTIONS}`,
           ]),
         });

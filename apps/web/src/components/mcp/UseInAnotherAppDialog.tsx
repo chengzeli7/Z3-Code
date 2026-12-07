@@ -86,7 +86,7 @@ export function UseInAnotherAppDialogHost() {
 function UseInAnotherAppDialog({ requested }: { readonly requested: EnvironmentId | null }) {
   const { environment, label } = useAccessEnvironment(requested);
   const gt = useGT();
-  const title = `${gt`Use Ze Code in another app (MCP)`} · ${label ?? "Ze Code"}`;
+  const title = `${gt`Use Z3 Code in another app (MCP)`} · ${label ?? "Z3 Code"}`;
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : close())}>
       <WizardPopup>
@@ -437,7 +437,7 @@ function GateScreen({
         </GateMessage>
       );
     case "update":
-      return <GateMessage title={gt`Update Ze Code on ${{ environment: name }}`} />;
+      return <GateMessage title={gt`Update Z3 Code on ${{ environment: name }}`} />;
     case "no-relay-read":
       return (
         <GateMessage
@@ -496,7 +496,7 @@ function GateScreen({
               <CommandBlock command="t3 connect link" />
               <p>
                 <T>
-                  Restart Ze Code on <Var>{name}</Var>.
+                  Restart Z3 Code on <Var>{name}</Var>.
                 </T>
               </p>
               {checkAgain}

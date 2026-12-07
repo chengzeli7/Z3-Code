@@ -1,6 +1,6 @@
 # Muse Code
 
-Run [Muse Code](https://dev.meta.ai/docs/muse-code) on your Ze Code server. Muse Code is disabled by default.
+Run [Muse Code](https://dev.meta.ai/docs/muse-code) on your Z3 Code server. Muse Code is disabled by default.
 
 ## Set up Muse Code
 
@@ -9,9 +9,9 @@ Run [Muse Code](https://dev.meta.ai/docs/muse-code) on your Ze Code server. Muse
 
 > Note: Provider status does not verify login—if you are signed out, turns fail until you run `muse login` on the host.
 
-- **API key**: Ze Code ignores inherited server `META_API_KEY`. To bill an instance via API key instead of `muse login`, add `META_API_KEY` in that instance's **Environment** settings (overrides the saved login).
+- **API key**: Z3 Code ignores inherited server `META_API_KEY`. To bill an instance via API key instead of `muse login`, add `META_API_KEY` in that instance's **Environment** settings (overrides the saved login).
 - **Multiple instances**: Instances on the same host share `muse login` unless given their own `META_API_KEY`.
-- **Updates**: In-app updates work when Ze Code recognizes the Muse launcher; otherwise update Muse on the host manually.
+- **Updates**: In-app updates work when Z3 Code recognizes the Muse launcher; otherwise update Muse on the host manually.
 
 ## Models, permissions, and limitations
 
@@ -19,4 +19,4 @@ Run [Muse Code](https://dev.meta.ai/docs/muse-code) on your Ze Code server. Muse
 - **Permission modes**: Supports **Supervised** and **Full access** only (**Auto** and **Auto-accept edits** are unavailable).
 - **Skills**: Muse loads its own skills (`muse skills` on the host); they do not appear in the composer's `$` menu.
 - **Forks & rewind**: Forking starts a new session with copied conversation context; conversation rewind is not supported.
-- **T3 tools**: Muse can use Ze Code's MCP tools when reachable (turns continue without them if unavailable).
+- **T3 tools**: Muse can use Z3 Code's MCP tools when reachable (turns continue without them if unavailable).

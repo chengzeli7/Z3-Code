@@ -54,7 +54,7 @@ export const summaryFromWatchReport = (report: string) => {
 };
 
 const notesPrompt = (tag: string, current: string, body: string) =>
-  `T3 Code 发布了官方稳定版 ${tag}，Ze Code（T3 Code 的私人 fork）当前版本是 ${current}。
+  `T3 Code 发布了官方稳定版 ${tag}，Z3 Code（T3 Code 的私人 fork）当前版本是 ${current}。
 请把下面的英文发布说明整理成简体中文的更新说明，Markdown 格式，800 字以内：
 - 第一行用一句话概括这一版的重点。
 - 然后按「新功能」「问题修复」「性能与体验」「其他」分节，每节用列表，每条一行，合并同类项，保留 PR 编号（如 #12345）。
@@ -62,7 +62,7 @@ const notesPrompt = (tag: string, current: string, body: string) =>
 
 ${body.slice(0, 120_000)}`;
 
-/** Ze Code checks T3 Code's stable releases so the user can start a sync from Settings. */
+/** Z3 Code checks T3 Code's stable releases so the user can start a sync from Settings. */
 export class UpstreamUpdates extends Context.Service<
   UpstreamUpdates,
   {

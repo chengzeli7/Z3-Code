@@ -12,9 +12,9 @@ import { msg } from "gt-react";
 import { APP_BASE_NAME } from "~/branding";
 import { m, type MessageResolver } from "~/i18n/messages";
 
-/** How the Connect step hands Ze Code's MCP URL to an app. Every `link` is https. */
+/** How the Connect step hands Z3 Code's MCP URL to an app. Every `link` is https. */
 export type McpAppHandoff =
-  /** Opens the app's add form with Ze Code filled in. */
+  /** Opens the app's add form with Z3 Code filled in. */
   | { readonly kind: "open"; readonly link: (mcpUrl: string) => string }
   /** Copies the URL, then opens the page it goes on. */
   | { readonly kind: "copy-url"; readonly link: string }
@@ -114,7 +114,7 @@ export const MCP_APPS: readonly McpApp[] = [
       msg("Choose Custom apps, then Add, and paste the URL."),
     ],
     docs: "https://support.google.com/gemini/answer/17209137",
-    // Gemini's sign-in and its tool schema checks do not work with Ze Code yet.
+    // Gemini's sign-in and its tool schema checks do not work with Z3 Code yet.
     hidden: true,
   },
   {

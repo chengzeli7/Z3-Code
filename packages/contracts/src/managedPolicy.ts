@@ -41,8 +41,8 @@ export const ManagedProviderLimits = Schema.Struct({
 export type ManagedProviderLimits = typeof ManagedProviderLimits.Type;
 
 /**
- * How Ze Code updates itself. `auto` is the default: it checks, and installs only when a user
- * asks. `off` never checks, for machines that get Ze Code through MDM.
+ * How Z3 Code updates itself. `auto` is the default: it checks, and installs only when a user
+ * asks. `off` never checks, for machines that get Z3 Code through MDM.
  */
 export const ManagedUpdatesMode = Schema.Literals(["auto", "off"]);
 export type ManagedUpdatesMode = typeof ManagedUpdatesMode.Type;
@@ -149,7 +149,7 @@ export type ManagedPolicySummary = typeof ManagedPolicySummary.Type;
 
 /** The message every surface shows when the policy stops an update. */
 export function managedUpdatesMessage(organization: string): string {
-  return `${organization} manages Ze Code updates.`;
+  return `${organization} manages Z3 Code updates.`;
 }
 
 /** The message when the policy allows only stable releases. */

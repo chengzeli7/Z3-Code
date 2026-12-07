@@ -1549,7 +1549,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </span>
         ) : null;
       case "environment":
-        // Ze Code selects machines in the sidebar header picker instead of repeating them on rows.
+        // Z3 Code selects machines in the sidebar header picker instead of repeating them on rows.
         return null;
       case "branch":
         if (!checkoutThread.branch) return null;

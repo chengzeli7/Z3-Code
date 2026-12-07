@@ -1,6 +1,6 @@
-# Ze Code Design System (Operate Mode)
+# Z3 Code Design System (Operate Mode)
 
-Ze Code is a personal fork of T3 Code: a fast, remote-ready, multi-surface GUI (Web, Desktop/Electron, Mobile/React Native) for driving coding agents.
+Z3 Code is a personal fork of T3 Code: a fast, remote-ready, multi-surface GUI (Web, Desktop/Electron, Mobile/React Native) for driving coding agents.
 
 ## Surface Mode & Visual Ethos
 

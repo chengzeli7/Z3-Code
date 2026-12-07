@@ -138,7 +138,7 @@ function parseSingleProcessCheck(psOutput: string): {
 
 /**
  * Reaps orphaned out-of-process Kotlin CLI compilers (`K2JVMCompiler`, PPID=1)
- * left behind inside Ze Code's known workspaces on POSIX hosts without cgroup cleanup.
+ * left behind inside Z3 Code's known workspaces on POSIX hosts without cgroup cleanup.
  */
 export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;

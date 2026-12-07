@@ -1029,7 +1029,7 @@ describe("sidebar thread card layout", () => {
       },
       heights: [62, 62, 62, 62, 62],
     },
-    // Ze Code selects machines in the header picker and omits environment labels from rows.
+    // Z3 Code selects machines in the header picker and omits environment labels from rows.
     {
       name: "two environments, default layout",
       layout: {},
@@ -1221,7 +1221,7 @@ describe("sidebar thread card layout", () => {
           timeLine === "top" ? 0 : timeLine === "bottom" ? lines.length - 1 : 1,
         );
       }
-      // Ze Code suppresses environment labels on sidebar thread rows in favor of the header picker.
+      // Z3 Code suppresses environment labels on sidebar thread rows in favor of the header picker.
       const environmentLabel = state === "long" && environments === 2 ? remoteLabel : "This Mac";
       const showsEnvironment =
         card.querySelector(`[aria-label="${environmentLabel}"]`) !== null ||

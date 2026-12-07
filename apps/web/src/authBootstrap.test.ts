@@ -72,7 +72,7 @@ function installTestBrowser(url: string) {
   };
 
   vi.stubGlobal("window", testWindow);
-  vi.stubGlobal("document", { title: "Ze Code" });
+  vi.stubGlobal("document", { title: "Z3 Code" });
 
   return testWindow;
 }

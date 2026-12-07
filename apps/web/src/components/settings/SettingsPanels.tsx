@@ -296,7 +296,7 @@ function AboutVersionSection() {
       return;
     }
 
-    // Ze Code has no update feed of its own; it checks T3 Code's stable releases instead.
+    // Z3 Code has no update feed of its own; it checks T3 Code's stable releases instead.
     void checkProviderUpdates();
     void upstreamUpdate.run();
   };
@@ -312,7 +312,7 @@ function AboutVersionSection() {
   const description =
     action === "download" || action === "install"
       ? gt`Update available.`
-      : gt`Ze Code follows T3 Code stable releases.`;
+      : gt`Z3 Code follows T3 Code stable releases.`;
 
   return (
     <>
@@ -2440,7 +2440,7 @@ export function MaintenanceSettingsPanel() {
           serverScoped
           settingKeys={["enableExternalSessionScanning"]}
           {...setting("external-session-scanning")}
-          description={gt`Scan local session and usage histories written by external AI coding tools outside Ze Code.`}
+          description={gt`Scan local session and usage histories written by external AI coding tools outside Z3 Code.`}
           resetAction={
             settings.enableExternalSessionScanning !==
             DEFAULT_UNIFIED_SETTINGS.enableExternalSessionScanning ? (
@@ -2559,7 +2559,7 @@ export function AboutSettingsPanel() {
             }
           />
         ) : null}
-        {/* Ze Code checks T3 Code releases from every surface, not only the desktop updater. */}
+        {/* Z3 Code checks T3 Code releases from every surface, not only the desktop updater. */}
         <AboutVersionSection />
         <MobileAppSettingsRow />
         {primaryEnvironmentId === null ? null : (
@@ -2580,7 +2580,7 @@ export function AboutSettingsPanel() {
           {...setting("privacy-policy")}
           description={
             telemetryOff === undefined
-              ? gt`How we handle your data, including the pseudonymous product usage data Ze Code collects.`
+              ? gt`How we handle your data, including the pseudonymous product usage data Z3 Code collects.`
               : gt`How we handle your data. ${{ telemetryOff }}`
           }
           control={
@@ -2595,7 +2595,7 @@ export function AboutSettingsPanel() {
         />
         <SettingsRow
           {...setting("open-source-licenses")}
-          description={gt`Notices for dependencies, assets, and optional tools used by Ze Code.`}
+          description={gt`Notices for dependencies, assets, and optional tools used by Z3 Code.`}
           control={
             <Button
               render={<Link to="/settings/open-source-licenses" />}

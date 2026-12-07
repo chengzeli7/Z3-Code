@@ -16,10 +16,10 @@
   "ece7c59acc26a52f": "Resolving deltas",
   "72ff7998c0bc5796": "Checking out files",
   "f999afca00c8768e": "Stalled",
-  "b505ed9376f16e3c": [["organization"], " manages Ze Code updates."],
-  "b61070fb95ade4ea": [
+  "fef86885061faf2d": [["organization"], " manages Z3 Code updates."],
+  "e6d9bc245b9095fe": [
     ["organization"],
-    " manages Ze Code updates. Only stable releases can be installed."
+    " manages Z3 Code updates. Only stable releases can be installed."
   ],
   "78f24f0bffc911e5": [["organization"], " limits threads to Supervised."],
   "3d01047596ba4f86": [["organization"], " limits threads to Auto-accept edits."],
@@ -48,7 +48,7 @@
   "173fdc5b4643db9d": "Not installed on this machine.",
   "844111bf06abda7b": "Needs Keychain access to read its cookies.",
   "5200d1e06ba2b6af": "No encryption key in your Keychain. Sign in to that browser once, then retry.",
-  "6d1807c9d39f52a3": "Give Ze Code Full Disk Access in System Settings → Privacy & Security, then retry.",
+  "7b9a94afabca44ac": "Give Z3 Code Full Disk Access in System Settings → Privacy & Security, then retry.",
   "0014fd338f658c7e": "Quit the browser first so its cookie database can be read.",
   "a9c9b92f663fa340": "Importing from this browser isn't possible on this platform.",
   "d8429a8868b599d8": "The system keyring could not be accessed. Make sure your desktop keyring is running and unlocked, then retry.",
@@ -2670,23 +2670,23 @@
     ["host"],
     "."
   ],
-  "3f10ffc029463f35": [
-    "This client requires a newer server. Update Ze Code on ",
+  "21a6867049c890e7": [
+    "This client requires a newer server. Update Z3 Code on ",
     ["host"],
     " to connect."
   ],
   "061db4286660c980": "This device is offline",
   "7ada273df5553bca": "This device is still loading its T3 Connect sign-in",
   "bc1e9f13486ec3a5": [["host"], " is waiting for someone to approve this device"],
-  "947202f4761c6b9b": [["host"], " runs an older Ze Code"],
+  "75269d1b4c7b3fca": [["host"], " runs an older Z3 Code"],
   "1264a8595d7f54c0": "This device's clock is off",
   "7f1fbbeca06af652": [["host"], " is not linked to your T3 Connect account"],
   "a74cb03733de05dd": "T3 Connect returned an error",
   "9cb566bb725d2984": [["host"], "'s tunnel is still being set up"],
   "57dea97fc7fb406f": ["T3 Connect is not turned on for ", ["host"]],
   "ec84381209552a7a": [["host"], "'s tunnel is offline"],
-  "02903b4fa9c1bc5a": ["Tunnel works, but Ze Code on ", ["host"], " did not answer"],
-  "a144fb6a9357bacb": ["Ze Code on ", ["host"], " sent an unexpected answer"],
+  "4e618df7392e7224": ["Tunnel works, but Z3 Code on ", ["host"], " did not answer"],
+  "feb504d822a88b27": ["Z3 Code on ", ["host"], " sent an unexpected answer"],
   "1eaee247ae41504e": [["host"], "'s tunnel address did not resolve"],
   "e10f24b8aaffb6cc": ["Secure connection to ", ["host"], "'s tunnel failed"],
   "89afd6fd3f7e1da0": [["host"], "'s tunnel refused the connection"],
@@ -2696,16 +2696,16 @@
   "c987a6d0235cc6c4": "This device can't reach T3 Connect",
   "8f820ec6dbabefd2": ["This device can't reach ", ["host"], "'s tunnel"],
   "5ec39810fe974f5c": ["T3 Connect could not reach ", ["host"], "'s tunnel"],
-  "d16c836512130102": ["Ze Code on ", ["host"], " did not accept this device"],
-  "0e5c9bc0ec27233d": ["Ze Code on ", ["host"], " did not answer"],
+  "11197b29ca749ea2": ["Z3 Code on ", ["host"], " did not accept this device"],
+  "48a1fb11f7cf3f81": ["Z3 Code on ", ["host"], " did not answer"],
   "bb54c41bcdcd711b": [
     "On ",
     ["host"],
     ", check Settings > Sharing & access or run `t3 connect status`."
   ],
-  "c9c5c6a2f11efc3d": "Connect this device to the internet. Ze Code reconnects on its own.",
-  "ab63c55ca9508446": "Wait a moment. Ze Code retries on its own.",
-  "12a6045f16ba80e5": "If it keeps waiting, reload or restart Ze Code on this device.",
+  "bed002eb12223557": "Connect this device to the internet. Z3 Code reconnects on its own.",
+  "4375156f32b158cf": "Wait a moment. Z3 Code retries on its own.",
+  "3be2b95b5cd6a32b": "If it keeps waiting, reload or restart Z3 Code on this device.",
   "d8acbd125d2486c5": [
     "On a device already connected to ",
     ["host"],
@@ -2719,7 +2719,7 @@
     ", open Settings > Sharing & access and approve this device."
   ],
   "f3e316ff9ac84c8f": ["Or run `t3 auth connect-device approve ", ["code"], "` on ", ["host"], "."],
-  "6938273ca12c4b74": ["Update Ze Code on ", ["host"], "."],
+  "1ac85a153076d816": ["Update Z3 Code on ", ["host"], "."],
   "1bac9f2b328d0f1a": [
     "Turn on automatic date and time on this device and on ",
     ["host"],
@@ -2731,18 +2731,18 @@
     ["host"],
     ", open Settings > Sharing & access and turn T3 Connect on."
   ],
-  "70eaf4f0ce32390f": "Wait a minute. Ze Code retries on its own.",
-  "aa00ee99ab1d3490": "Wait a few minutes. Ze Code retries on its own.",
+  "2788140d67725e53": "Wait a minute. Z3 Code retries on its own.",
+  "33e90bed887d9bff": "Wait a few minutes. Z3 Code retries on its own.",
   "e3f82d69d5f4af68": "If it keeps failing, copy the diagnostics and report it.",
-  "114a5dc8c5daddd6": ["Make sure ", ["host"], " is awake and Ze Code is running on it."],
+  "912f4b6c131201bf": ["Make sure ", ["host"], " is awake and Z3 Code is running on it."],
   "39eb7a38b5f05efa": [
     "A VPN or Tailscale exit node on ",
     ["host"],
     " can block the tunnel (port 7844). Turn it off or allow the tunnel."
   ],
-  "b8853e61a1b49ae0": ["Open or restart Ze Code on ", ["host"], "."],
+  "19c9b7a99f5b7652": ["Open or restart Z3 Code on ", ["host"], "."],
   "9bf7e48e6694d2cf": ["Make sure ", ["host"], " is awake and online."],
-  "408aee9c600ee0c5": "Restart Ze Code on this device.",
+  "3fe4e257bb77165e": "Restart Z3 Code on this device.",
   "a06bdd94d9a766d7": [
     "If it keeps failing, remove ",
     ["host"],
@@ -2760,11 +2760,11 @@
     ["host"],
     "."
   ],
-  "7c9b15a24be9a5e8": ["Make sure Ze Code is running on ", ["host"], "."],
+  "ab91daca691f5ecf": ["Make sure Z3 Code is running on ", ["host"], "."],
   "908211dc25baaa25": "Retry. If it keeps failing, copy the diagnostics.",
   "d794ec1b0592d85a": "This device",
   "febd60fc49e52e52": [["host"], " tunnel"],
-  "82331ee4944013cb": ["Ze Code on ", ["host"]],
+  "12c812258b0d240e": ["Z3 Code on ", ["host"]],
   "19525502f7f9d83d": "Cause",
   "142615b813f083e3": "HTTP status",
   "5097e97ca9105f0b": "Attempts",
@@ -2778,8 +2778,8 @@
   "1a0b465bc6ae14a6": [["host"], " did not answer on any saved route."],
   "f5ab5f07f6647836": ["Connection profile ", ["connectionId"], " is unavailable."],
   "1b71a62f4551088c": ["Connection credential ", ["connectionId"], " is unavailable."],
-  "15aa6f3ed92c1694": [
-    "This address now runs a different Ze Code install (",
+  "dd3788ede6e37eea": [
+    "This address now runs a different Z3 Code install (",
     ["actual"],
     ", not ",
     ["expected"],
@@ -2806,7 +2806,7 @@
     ],
     ")."
   ],
-  "501d31d9c08a38ac": ["Ze Code on ", ["host"], " was too busy to answer."],
+  "8b837b2f7139f019": ["Z3 Code on ", ["host"], " was too busy to answer."],
   "8abbb805af80b2a5": "The pairing details are invalid.",
   "f0d1a3ad1f6a872f": [
     "That address reaches ",
@@ -2817,8 +2817,8 @@
   "78b74c9039fcde9a": "Only saved bearer environments can be edited.",
   "3aebd53b885b54da": "The saved bearer credential is unavailable.",
   "91944040850cf263": "Environment label cannot be empty.",
-  "b3a3bc4105dd85cd": ["Update Ze Code on ", ["host"], " manually; it cannot update itself."],
-  "5a92e5d295f6b08e": [["host"], " did not come back on a compatible Ze Code version."],
+  "98b469da978ed76e": ["Update Z3 Code on ", ["host"], " manually; it cannot update itself."],
+  "1138f0db35ec4a2a": [["host"], " did not come back on a compatible Z3 Code version."],
   "967e098b5f1cd486": "Available",
   "7ca97056e5a14fad": "Offline",
   "e5178e2feb17b236": "Connecting...",
@@ -2944,7 +2944,7 @@
   "95690dfe04bff138": ["Relay encountered an internal error (", ["reason"], ")."],
   "451052f59781a678": "Relay timed out before it finished the request (HTTP 504). Try again in a few minutes. If it keeps failing, copy the trace ID when you report it.",
   "cd1b7f7fe4209f60": ["Relay returned an unexpected HTTP ", ["status"], "."],
-  "5d22c201102e1e69": "Offline for a while, so its T3 Connect tunnel was removed. Start Ze Code on that computer and update it to the latest version to reconnect.",
+  "b3c011f2bc639dd8": "Offline for a while, so its T3 Connect tunnel was removed. Start Z3 Code on that computer and update it to the latest version to reconnect.",
   "2047a3b7ca77f365": "Could not load relay DPoP proof key.",
   "9516251633488486": "Relay DPoP access token exchange timed out.",
   "1860144bdea16f13": "Relay environment listing timed out.",
@@ -3317,12 +3317,12 @@
   "94e485621988ab44": ["Path: ", ["path"]],
   "ff56417bdb195448": ["Environment: ", ["environment"]],
   "d4c2ae84e841347e": ["This removes ", ["count"], " grouped project entries."],
-  "0b26b979437a4019": "Those threads and any archived threads are deleted from Ze Code. Provider sessions are kept.",
-  "e71f9ea709f66585": "Any archived threads are deleted from Ze Code. Provider sessions are kept.",
+  "276564077245252d": "Those threads and any archived threads are deleted from Z3 Code. Provider sessions are kept.",
+  "11d29e9c75d5ca7a": "Any archived threads are deleted from Z3 Code. Provider sessions are kept.",
   "bebcd316dae945d9": "This removes only the project entries, not the files on disk.",
   "35dbd4fa0d95b57e": "Other entries in this grouped project are unaffected.",
   "0e54bead1984a4c7": "This action cannot be undone.",
-  "33e04d0dfb70f76f": "This environment session is no longer valid (invalid_credential). Refresh the page or quit and reopen Ze Code.",
+  "a3701318601e3e95": "This environment session is no longer valid (invalid_credential). Refresh the page or quit and reopen Z3 Code.",
   "f35ed412353e4761": "The environment did not respond to the PR request.",
   "fbd8f6c6e68baa18": "The environment was removed.",
   "d08ccb18ce9f350f": "The environment HTTP connection is not ready.",
@@ -6094,7 +6094,7 @@
   "6d29eb163aa86dc7": ["Expires in ", ["duration"]],
   "33097b99f6ffff3b": "The file is unavailable on this computer.",
   "5e082ee6394012c0": "Unable to drag file",
-  "fe219638cc10e0e9": "Version mismatch. Try syncing the client and server to the same Ze Code version.",
+  "0b25bd692764b40f": "Version mismatch. Try syncing the client and server to the same Z3 Code version.",
   "5a9071da109c45cb": "That theme file is not valid JSON.",
   "891e0ec4c7b45484": "VS Code theme",
   "a7bcc4ed3e4e3383": "That VS Code theme has no \"editor.background\" color, so there is nothing to build a palette from.",
@@ -6169,8 +6169,8 @@
   "71ef516a6e88d519": "Could not load DPoP proof key.",
   "3f9563182b529c14": "Could not sign DPoP proof.",
   "ff1dd4ea3170126c": "Could not check relay client availability.",
-  "05da2253d4157bc2": [
-    "Ze Code cannot install the relay client automatically on ",
+  "be53f8ca630e3fa2": [
+    "Z3 Code cannot install the relay client automatically on ",
     ["platform"],
     "-",
     ["arch"],
@@ -6483,7 +6483,7 @@
   "a3bf0c85c10be78d": "Side chats cannot start side chats.",
   "809d0e3585ae77f9": "Subagent threads cannot start side chats.",
   "2bf8fbd744403f7e": "Side chats are not ready yet. Try again in a moment.",
-  "9d320ff29e215bb2": "Update this environment's Ze Code server to use side chats.",
+  "c1162a161951eb5f": "Update this environment's Z3 Code server to use side chats.",
   "04c97ae61f290b83": "Side chats start after the first message.",
   "48b6684ebd5e0190": "Available once the thread's worktree is set up.",
   "f8abce94738017ae": "Failed to compact context.",
@@ -6569,7 +6569,7 @@
   "8253bf01dd74b3f5": "Go to file",
   "7ad1ff3a368cfe88": "New thread in...",
   "9a9813c9ac981d18": "Triage an issue",
-  "92cf4afef25fb666": "An agent investigates a Ze Code problem and helps file an issue",
+  "63ce3e1011f73c36": "An agent investigates a Z3 Code problem and helps file an issue",
   "1e4799a24780496c": "Copy prompt link",
   "e7c030ee935e6eff": "Copy prompt link with repo and model",
   "39314babd17a059d": "Copy PR link",
@@ -6586,7 +6586,7 @@
   "518bcedca1107e81": "Pin project",
   "48ac658eee08010e": "Project settings",
   "534ca1f3a56c84db": "Open settings",
-  "e31099cd0be6541a": "Use Ze Code in another app (MCP)",
+  "fc96a973527bdde8": "Use Z3 Code in another app (MCP)",
   "43bf8f748f083289": "Focus Next Workspace Area",
   "b67bb846c01caafa": "Focus Previous Workspace Area",
   "7bb1f03cc97c271a": "Failed to add project",
@@ -6889,7 +6889,7 @@
   "2c7dd1701c1e4878": "The provider recorded file content without a diff.",
   "7af7238975f15a8f": "Loading code...",
   "0b9f7b7a24d4faf3": ["Machine, ", ["label"]],
-  "c7dc73a2ed6f6f40": "Ze Code environment",
+  "f040c064666a4ba6": "Z3 Code environment",
   "6f06b922ea9c03e7": "Machine not in this app",
   "ad68fc61081a248e": "Cloud VM",
   "4d1054ac404cc03d": "Linux/WSL",
@@ -7227,7 +7227,7 @@
   "ae659281075cedc6": "No computer connected",
   "3ad17519c118edf8": "Turn it back on, or connect a different computer.",
   "1fa714c0c7855545": "Your agents run on your computer.",
-  "ae37571052187cb8": "Your agents run on your computer. Start Ze Code there first.",
+  "b02344ef0022207b": "Your agents run on your computer. Start Z3 Code there first.",
   "0e2f68b7c6915c72": "Open Environments",
   "6b4bbecf3df324fa": "Retry sign-in",
   "83be7aade7ff6360": "Signed in",
@@ -7571,7 +7571,7 @@
   "d71dae2d1974f886": ["Press ", ["shortcut"], " again to quit"],
   "95edd468c7119d8f": "Could not reopen view",
   "158a785cabe10dda": "Workspace panel",
-  "7df6e2e0bb295d20": "Browser previews are only available in the Ze Code desktop app.",
+  "e21c07d74b656045": "Browser previews are only available in the Z3 Code desktop app.",
   "0391227db64b87f9": "Terminal surfaces are only available from a project thread.",
   "102c7f0fb471514a": "Files are only available when a project is open.",
   "f50dec606ae09c8d": "Diff is only available for server threads in Git repositories.",
@@ -7686,8 +7686,8 @@
   "a44c52a5872e5f6a": "Failed to copy update command to the clipboard.",
   "d301890d58e8e79d": "Clipboard API is unavailable while copying relaunch command.",
   "2bf4d5fc40e2f0fa": "Failed to copy relaunch command to the clipboard.",
-  "ed17ca8cb74b33d3": [
-    "Update the Ze Code desktop apps on ",
+  "d936c83dff3db8c4": [
+    "Update the Z3 Code desktop apps on ",
     ["servers"],
     "? They will close and relaunch on those machines."
   ],
@@ -7709,8 +7709,8 @@
     "` using the same subcommand and options. This does not update an installed t3 command."
   ],
   "bb3c0629dd10fa7b": "Could not copy update command",
-  "9af37f0643c068f9": [
-    "Update the Ze Code desktop app that runs the ",
+  "bf1f92f8dd114273": [
+    "Update the Z3 Code desktop app that runs the ",
     ["serverLabel"],
     "? It will close and relaunch on that machine."
   ],
@@ -8370,9 +8370,9 @@
   "d8b012879dd4aea8": ["Image attachment, ", ["name"], ", ", ["size"]],
   "c8cd74c7315ff2e9": ["Unavailable context, ", ["label"]],
   "37f1cbba3275d771": "This install is using the correct architecture.",
-  "8b5c727b5d465b87": "This Mac has Apple Silicon, but Ze Code is still running the Intel build under Rosetta. Download the available update to switch to the native Apple Silicon build.",
-  "3f148cc64ea5defd": "This Mac has Apple Silicon, but Ze Code is still running the Intel build under Rosetta. Restart to install the downloaded Apple Silicon build.",
-  "895e99e851869dc9": "This Mac has Apple Silicon, but Ze Code is still running the Intel build under Rosetta. The next app update will replace it with the native Apple Silicon build.",
+  "776155fbcda7f7ea": "This Mac has Apple Silicon, but Z3 Code is still running the Intel build under Rosetta. Download the available update to switch to the native Apple Silicon build.",
+  "12d3426bfc17c973": "This Mac has Apple Silicon, but Z3 Code is still running the Intel build under Rosetta. Restart to install the downloaded Apple Silicon build.",
+  "b8dc31d1ee3e5a49": "This Mac has Apple Silicon, but Z3 Code is still running the Intel build under Rosetta. The next app update will replace it with the native Apple Silicon build.",
   "58403ab5a809153d": ["Update ", ["version"], " did not apply. Click to retry."],
   "5bfbd8914c1139f8": ["Download failed for ", ["version"], ". Click to retry."],
   "2e6c772c4d4be938": "Update available ready to download",
@@ -8392,12 +8392,12 @@
   ],
   "1d45e88138b4a837": "Update ready to download",
   "f44a122983fb1952": "Update ready to install",
-  "20f4a7720794bb72": [
+  "52eebbd80a4f2056": [
     "Install update ",
     ["version"],
-    " and restart Ze Code?\n\nAny running tasks will be interrupted. Make sure you're ready before continuing."
+    " and restart Z3 Code?\n\nAny running tasks will be interrupted. Make sure you're ready before continuing."
   ],
-  "171a3c3e5d350428": "Install update and restart Ze Code?\n\nAny running tasks will be interrupted. Make sure you're ready before continuing.",
+  "308c3e74864e2f18": "Install update and restart Z3 Code?\n\nAny running tasks will be interrupted. Make sure you're ready before continuing.",
   "592fa6b64e637926": "Automatic updates are not available in this build.",
   "21f3082feec7a4a3": "Updates unavailable",
   "785d723afe13e35d": "Check for updates",
@@ -8524,13 +8524,13 @@
     ["label"],
     ", a different machine. Add it as its own environment instead."
   ],
-  "549eb6bad27b5550": [
+  "a0c910b471259d8f": [
     ["label"],
-    " runs Ze Code ",
+    " runs Z3 Code ",
     ["serverVersion"],
     ", but this desktop is ",
     ["appVersion"],
-    ", and that server could not accept its pairing. Restart the Ze Code server on ",
+    ", and that server could not accept its pairing. Restart the Z3 Code server on ",
     ["label"],
     " so it runs ",
     ["appVersion"],
@@ -8706,7 +8706,7 @@
   "d13cfe60eca8e859": ["Created ", ["name"], " without a first commit"],
   "9415847bb6dca558": [["error"], " The project is in ", ["path"], "."],
   "6d9a543832f6486a": [["error"], " It will appear in the sidebar once this client catches up."],
-  "96ede53fe0426398": "Ze Code could not add the project.",
+  "4996597cb992e594": "Z3 Code could not add the project.",
   "fb68ae7ea4686b5e": "Connect the selected environment and try again.",
   "12c17fc60b42a941": ["Connect ", ["environment"], " and try again."],
   "03a98c96b3759e56": [["title"], " on the current environment"],
@@ -8745,7 +8745,7 @@
     ["command"],
     " in a terminal on that machine instead."
   ],
-  "6e4a69396c564a09": "Ze Code could not open a new thread.",
+  "7a32f8f185bbd2f4": "Z3 Code could not open a new thread.",
   "6e01e12de3f3f856": "This machine cannot start threads without a project.",
   "2154e532c4f5d9e7": "Starting triage…",
   "73a5d7d37a9886ae": "Thread actions unavailable",
@@ -8973,7 +8973,7 @@
     " to change its settings."
   ],
   "886648d451e3a22e": "Preview is desktop-only",
-  "8063cadf625aa300": "Open Ze Code in the desktop app to use the in-app preview.",
+  "381de604e0568fcc": "Open Z3 Code in the desktop app to use the in-app preview.",
   "ea57f4b5a0a6b25f": [
     [
       "mode",
@@ -9144,8 +9144,8 @@
   ],
   "c54cc9c75db9dc58": "Only approve a sign-in you just started.",
   "e9f4b93c4ec30453": "Sign-in code",
-  "c012286e91ff5217": [
-    "Get one from Use Ze Code in another app (MCP), Settings → Sharing & access, or",
+  "c6760568d0cc707d": [
+    "Get one from Use Z3 Code in another app (MCP), Settings → Sharing & access, or",
     " ",
     {
       "t": "code",
@@ -10267,13 +10267,13 @@
   "0a390286be34ef82": "Saving",
   "aa48b4d278b7fae5": "Editing in the composer",
   "49414ffb9aed57ab": "Remove from queue",
-  "717df6eb64076a54": "Sent by Ze Code",
+  "dad47de012e410c6": "Sent by Z3 Code",
   "ded43a280aed9f20": "Open thread",
   "7635dd64bbbe10ec": "Open automation",
   "6f0e108a57a89d78": "Pull requests unavailable",
-  "8f44626084eae129": "Update this environment's Ze Code server to browse pull requests.",
+  "8674f21c2eb62ec8": "Update this environment's Z3 Code server to browse pull requests.",
   "9d4dd7d1d3c2c1bf": "Issues unavailable",
-  "c831b752ae5d9398": "Update this environment's Ze Code server to browse issues.",
+  "e69d8d52138470b5": "Update this environment's Z3 Code server to browse issues.",
   "d11234c744676a1e": ["Show ", ["label"]],
   "993dcd04611f9571": "Save securely",
   "c4e024a0269050de": ["Delete side chat \"", ["title"], "\"?"],
@@ -11019,7 +11019,7 @@
   "75cdbffdefbbae3a": "Ultrafast mode on",
   "79c3a186139f8c86": "Fast mode on",
   "a772b49a38a3db40": "What went wrong?",
-  "f99352a6e37ece9e": "The agent reads Ze Code's logs and source here, and asks before it applies a fix or posts anything.",
+  "29a8d0217cae62bb": "The agent reads Z3 Code's logs and source here, and asks before it applies a fix or posts anything.",
   "b29e1856c4aab31f": "This machine",
   "275a97b4af3c6482": "Copy command, for a terminal",
   "e7588632064e0364": "Copied",
@@ -11565,7 +11565,7 @@
   "491887c4084c9d9a": "Could not disconnect server",
   "edf6969e56e3b571": "Failed to disconnect.",
   "bc57fdef2cf44507": [["environment"], " server"],
-  "f61697f427ced2de": "server",
+  "36458e802563634a": "server",
   "d64269d2c1506700": "Hide this server's threads. Switch it on again in Environments.",
   "b06850d51cab5711": [["environment"], " is waiting to approve this device"],
   "a6528cf818473317": [["environment"], " is reconnecting"],
@@ -11797,14 +11797,14 @@
   "cc1b93a186ef9ecd": "Validating executable",
   "3d8d39f959fa89d0": "Activating installation",
   "3b60fb128c3c1e17": "Install relay client?",
-  "7bfc1c6e36a17b2a": "Ze Code is preparing this environment for secure access through T3 Connect.",
-  "9b4362b935afb1e9": "Ze Code needs the relay client to make this environment available through T3 Connect.",
+  "d7ddeb8dd8c3b5e0": "Z3 Code is preparing this environment for secure access through T3 Connect.",
+  "6fc69e1f04be3a25": "Z3 Code needs the relay client to make this environment available through T3 Connect.",
   "6ea64dac7a097177": [["step"], " of ", ["total"]],
   "8ad71d41ce8a808e": "Relay client installation progress",
-  "c9016bf5df0207b0": "Keep Ze Code open while the relay client is installed.",
+  "98d263b0674a6fc1": "Keep Z3 Code open while the relay client is installed.",
   "0932e0330e2f409d": "Managed relay client",
-  "73cb47e4191bf881": [
-    "Ze Code will download and install version",
+  "352dcc5e84a2018f": [
+    "Z3 Code will download and install version",
     " ",
     {
       "i": 1,
@@ -11856,7 +11856,7 @@
   "be40f211fbbc30c2": "SSH verification prompt failed.",
   "525b4957642458df": "This SSH verification prompt expired. Try connecting again.",
   "f76ea65218a25f9f": "SSH verification required",
-  "586557b515a67b3e": [
+  "24a28e54c0a200c2": [
     "Enter the password or verification code required by",
     " ",
     {
@@ -11867,7 +11867,7 @@
         "v": "v"
       }
     },
-    ". Ze Code passes your response to the local SSH process and keeps it in memory to reuse for this host. Ze Code does not write it to disk."
+    ". Z3 Code passes your response to the local SSH process and keeps it in memory to reuse for this host. Z3 Code does not write it to disk."
   ],
   "1c26f62937f27d39": "SSH keys may replace a password, but your server can still require a verification code.",
   "542ef10ed251b050": "Fold command timed out.",
@@ -12789,7 +12789,7 @@
     " that address. Each app still needs your approval."
   ],
   "0433d09e488ada99": ["Connect to ", ["environment"], " first."],
-  "05254e1684d1a89a": ["Update Ze Code on ", ["environment"]],
+  "abd4ea8077369cfb": ["Update Z3 Code on ", ["environment"]],
   "77270e69fabec88c": ["This device needs the View relay permission on ", ["environment"], "."],
   "a9698336bd4db2c3": ["Fix: ", ["fix"]],
   "36416b5a3acb3ea3": ["Turn on T3 Connect for ", ["environment"]],
@@ -12824,8 +12824,8 @@
   "9ec433045537acfc": "Check again",
   "88f60e3d23ebcdd8": "Checking T3 Connect…",
   "5492129175e04f8d": "Your T3 Connect account is out of tunnels.",
-  "ed8c906c1e2a8df0": [
-    "Restart Ze Code on ",
+  "1346b65c3b47d3b1": [
+    "Restart Z3 Code on ",
     {
       "i": 1,
       "v": "v"
@@ -12919,7 +12919,7 @@
   "4c55f95d7bf70897": "Could not read settings",
   "a88b5d1676f9a308": "Still connecting",
   "a57764994115b134": "Your saved settings could not be loaded.",
-  "58841454f18c84eb": "Ze Code could not confirm this workspace.",
+  "df8fd18b6523b0eb": "Z3 Code could not confirm this workspace.",
   "cc423ba542c74378": "Reload",
   "d3552539c76d387a": "Scan limit reached. Some projects or conversations may be missing.",
   "27e2c59b9e59f246": "This connection cannot import projects or thread history.",
@@ -13053,7 +13053,7 @@
     ]
   ],
   "e91952ce5869d80c": "now",
-  "a18ea5fe9b564663": "Welcome to Ze Code",
+  "698d06d119b51051": "Welcome to Z3 Code",
   "85e54785ad23f0a9": [
     "Setting up",
     " ",
@@ -13069,8 +13069,8 @@
   ],
   "216ab7514aea1d61": "Start without an agent",
   "501ce2d99da8bfd1": "Set up one agent to start.",
-  "a310789ddd083d14": [
-    "Ze Code collects pseudonymous product usage data to improve the app. To opt out, see the",
+  "e9efd6cd6ad28deb": [
+    "Z3 Code collects pseudonymous product usage data to improve the app. To opt out, see the",
     " ",
     {
       "t": "a",
@@ -13233,7 +13233,7 @@
   ],
   "ea8745cfdf25286d": "Clear cookies",
   "2f7b5572591cd41e": "Clear cache",
-  "b12dbf75e9532b05": "Preview is only available in the Ze Code desktop app.",
+  "bdf202fa40f3d9ce": "Preview is only available in the Z3 Code desktop app.",
   "4c3c081c81a78125": "Pair this client again with preview access to control browser previews.",
   "62b5ae473fdf126c": ["Remove ", ["url"], " from history"],
   "88520f583bd9918c": "Hide details",
@@ -13302,7 +13302,7 @@
   "b0a1af4e89b4e8f3": "Could not capture the picked element",
   "41ac21fdaa637d6d": "The annotation was kept without the screenshot.",
   "9549a160004549ab": "Page didn't load. Pick is unavailable until the page renders",
-  "7788ffaa9d28ba86": "This tab is open in the Ze Code desktop app.",
+  "1fe3eeb933824faa": "This tab is open in the Z3 Code desktop app.",
   "f106196e1bc1a00a": "Unable to pop out preview",
   "0e3e43dd1a4b9723": "Floating browser preview",
   "8e68e7854bab1b9f": "Close popped-out preview",
@@ -13333,7 +13333,7 @@
   "38227f5b6b4c543f": "Open this prompt",
   "167cf684e9d85641": "It opens as a draft. Nothing runs until you press Send.",
   "7c0f0bd5e505a698": "Open this thread",
-  "3427325813fcae78": "It opens in Ze Code if you're connected to the machine it runs on.",
+  "52032e9806e40169": "It opens in Z3 Code if you're connected to the machine it runs on.",
   "cbc73ea0c2e9b6cb": "Opens one of your threads.",
   "368639f5fb5b6e49": ["Pull request ", ["pullRequest"]],
   "b70691c3397cbb6f": ["Repository ", ["repository"]],
@@ -13375,7 +13375,7 @@
     " does not offer here, so its default model is used."
   ],
   "4b20f4873b1cf837": "None of your machines can start a thread without a project right now.",
-  "6da2e5980e9d41de": "This machine cannot clone from a link. Update Ze Code on it, or clone the repository from the command palette.",
+  "d20890361ceb68b3": "This machine cannot clone from a link. Update Z3 Code on it, or clone the repository from the command palette.",
   "d15324f768b3e25e": "The clone started, but its project did not appear.",
   "59be9c259fa76f57": ["Cloning ", ["repository"]],
   "1fe57bd1a1dcff23": "Open this link again when the clone finishes.",
@@ -15079,7 +15079,7 @@
   "a29603c0eaad2794": "Search pull requests, or label:bug",
   "15ee8bc75c1646fe": "Select a pull request first",
   "73b5306b70c02abc": "Loading pull requests…",
-  "385adda67caa35be": "Update your Ze Code servers to browse pull requests.",
+  "feb5d1dd450bd58e": "Update your Z3 Code servers to browse pull requests.",
   "afacf4f25b6a2a2a": [["error"], " Showing the last pull requests loaded."],
   "0dbb6316a2cd3f42": "Updating pull requests",
   "46980a32845968e2": "Loading more",
@@ -15846,8 +15846,8 @@
   "cd5e05a529847cb4": "Could not open System Settings. Try Allow again.",
   "47fc369e9a4a7dd4": "Full Disk Access",
   "a7d90441942c4c42": ["Read ", ["browser"], "'s cookies for this import."],
-  "f431fa91e71c9b9e": "Access is still required. Quit and reopen Ze Code if you just allowed it, then retry the import.",
-  "9c4e96c0e8ecb427": "If access doesn't update after you allow it, quit and reopen Ze Code, then retry the import.",
+  "602d05a1458c9b50": "Access is still required. Quit and reopen Z3 Code if you just allowed it, then retry the import.",
+  "6b3e450ba3353d65": "If access doesn't update after you allow it, quit and reopen Z3 Code, then retry the import.",
   "e4955b221bd7c8ed": "You've reached the profile limit. Choose an existing profile to import into.",
   "85ad4f28189b521f": "From",
   "d61bde17529b8cf1": "Into",
@@ -15924,21 +15924,21 @@
     " is open, so its cookies can’t be read yet. Quit it, then continue."
   ],
   "33e46d95a6e43975": "I’ve quit it",
-  "fa80d84108de0d6a": [
-    "Let Ze Code read ",
+  "c51a2d0916dae5e0": [
+    "Let Z3 Code read ",
     {
       "i": 1,
       "v": "v"
     },
     "’s cookies"
   ],
-  "54df89ae43677010": [
+  "4758a525f20db4e2": [
     "To import cookies from ",
     {
       "i": 1,
       "v": "v"
     },
-    ", Ze Code needs Full Disk Access. Turn it on in System Settings, then come back to finish the import. You can revoke it again once the import is done."
+    ", Z3 Code needs Full Disk Access. Turn it on in System Settings, then come back to finish the import. You can revoke it again once the import is done."
   ],
   "defcbc970d66a405": [
     "Import from ",
@@ -15989,7 +15989,7 @@
   "23c1cb8450787fa4": "Preparing changes…",
   "e5303c69b96c06dc": "Review changes",
   "c2ab637b0bf64772": "Connecting to your desktop…",
-  "ca047fb81771af61": "Restart Ze Code to finish connecting your shortcut.",
+  "f14b76e5e0e5b096": "Restart Z3 Code to finish connecting your shortcut.",
   "85474a0da7454f91": "Use your desktop's shortcut settings file. A custom --config or NIRI_CONFIG can change its location.",
   "b62fb1454a000d47": "Use your desktop's shortcut settings file. On Omarchy, use your own bindings file, not its defaults.",
   "1fea9b88e86bfcea": ["Backup: ", ["path"]],
@@ -16003,10 +16003,10 @@
   "256a718904049152": "Shortcut",
   "8e69f303e7e62311": "Press your shortcut. Esc cancels.",
   "8ab8ef3dc5c9ccbe": "Only these changes will be saved. We'll keep a backup.",
-  "f7da4dfb4e40f079": "Allow Ze Code to read your desktop settings. You'll review any changes here before saving.",
+  "fc2457f5baa28624": "Allow Z3 Code to read your desktop settings. You'll review any changes here before saving.",
   "0f3ce8b38a3b806f": "Troubleshooting",
   "b472a7b2482b54bf": "Settings file",
-  "9561c974e66d6c10": "Ze Code also reads any files included by this file.",
+  "81b43a4be23db2b0": "Z3 Code also reads any files included by this file.",
   "527020f2ae8b43af": [
     "Linked to ",
     {
@@ -16019,8 +16019,8 @@
   "e1fcc4b74faaae02": "Remove shortcut…",
   "efa55bbb1d3aa45e": "Review changes",
   "3e02b74615e20d82": "Manual setup",
-  "187ecd1afb0ce6a9": [
-    "Turn capture off in Ze Code to stop it. Remove the shortcut from ",
+  "183b696d69304bd3": [
+    "Turn capture off in Z3 Code to stop it. Remove the shortcut from ",
     {
       "i": 1,
       "v": "v"
@@ -16036,7 +16036,7 @@
   "647aa17e2ff223b1": "Remove connection",
   "182883a609f139c2": "Continue with ChatGPT",
   "6b9b6ebc5d641bc1": "Your ChatGPT plan is connected",
-  "6f0275905b3da5d7": "Eligible usage in Ze Code uses your ChatGPT plan. Manage your shared usage and any credit settings in ChatGPT.",
+  "18e506734d579d86": "Eligible usage in Z3 Code uses your ChatGPT plan. Manage your shared usage and any credit settings in ChatGPT.",
   "9fab133b45263f32": [
     {
       "i": 1,
@@ -16051,12 +16051,12 @@
   "e2965944edd98775": "Could not install t3",
   "53d25c6a8148e181": "Could not remove t3",
   "c5e4d388ae5d901d": "Could not add t3 to PATH",
-  "947976ef807b81be": [
+  "17c20b127d0294d9": [
     "Another t3 at ",
     ["path"],
-    " runs first in a new terminal. Remove it to use Ze Code's."
+    " runs first in a new terminal. Remove it to use Z3 Code's."
   ],
-  "cd1d62f8235bedd2": "Run Ze Code's CLI as `t3` from any terminal.",
+  "2f0d8fd05594f403": "Run Z3 Code's CLI as `t3` from any terminal.",
   "497204e7b2dfae2d": ["Installed at ", ["path"], ". Open a new terminal to use it."],
   "08a21c563e58a6e1": [
     "Installed at ",
@@ -16174,10 +16174,10 @@
   "73e395d4cb08ad28": "Installing Codex.",
   "2d911c334e9f2a0d": "Checking Codex.",
   "cbbe7293960a5d6f": ["Using your installed Codex · v", ["version"], "."],
-  "4c206fe000e4f498": ["Managed by Ze Code · v", ["version"], "."],
+  "e09d8966fa6932b2": ["Managed by Z3 Code · v", ["version"], "."],
   "ce84e0c74d921247": "Using your installed Codex.",
-  "94fae8eb97f61870": "Managed by Ze Code.",
-  "b7e3f2cc4745f249": "Ze Code downloads and manages Codex for you.",
+  "c27d8570b960bd52": "Managed by Z3 Code.",
+  "e959d43c665def6d": "Z3 Code downloads and manages Codex for you.",
   "66f98835467ce801": "Finishing sign-in...",
   "222f13f4adfb81ed": ["Continue as ", ["email"], " on OpenAI."],
   "ba40572040ee5f0f": "Finish signing in in your browser.",
@@ -16197,7 +16197,7 @@
   "9556324c52e143d4": "Codex setup",
   "564d9e9e3de4ea8d": "Could not read Codex setup status. Reconnect and try again.",
   "9a12ec418f919ea5": "Binary path",
-  "ed9b9090153b94d0": "Selected by Ze Code.",
+  "6c86dc1d5a523ca0": "Selected by Z3 Code.",
   "5154ad8f04662671": "Codex binary path",
   "3dade534f028d632": "Could not read runtime path",
   "9fe8ab688d5a67b8": "CODEX_HOME path",
@@ -16223,7 +16223,7 @@
   "71adc93e24141120": "Checking...",
   "adb02e7b08c65a4a": "Continue with ChatGPT",
   "ad6392ce4488c5dc": "Use existing CLI",
-  "93443d4a30907e38": "If sign-in doesn't return to Ze Code, paste the URL from the final localhost page.",
+  "e8a07a6da37fd3ba": "If sign-in doesn't return to Z3 Code, paste the URL from the final localhost page.",
   "90f46dbf8782cfde": "Connect",
   "2c2103f711ffceb5": "Try sign-in in your browser",
   "f2400365e53495c3": "Other ways to connect",
@@ -16366,7 +16366,7 @@
   "4b3ae2362abf9fda": "WSL backend",
   "40054beb65cb31c5": "(default)",
   "d239ed7c6e542da6": "WSL only",
-  "5c4be00536df6ee8": "Run only the WSL backend. Ze Code restarts when this changes.",
+  "1e6a751f021e6861": "Run only the WSL backend. Z3 Code restarts when this changes.",
   "ba3bf51fa2a6ae22": "Run WSL only",
   "6a8d63ab52d247dd": "Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.",
   "98d6a6eacdf5ff2b": "Enable Tailscale HTTPS",
@@ -16389,8 +16389,8 @@
   "a353886ba6693ab7": "Authorized clients",
   "320abbac2c297ca3": "Enable network access?",
   "e3f8e8aa11137a18": "Disable network access?",
-  "9573c30adf745d13": "Let your other devices connect to Ze Code over the network. Pair devices to give them access. Ze Code will restart.",
-  "94bceee0ca6fe5d9": "Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. Ze Code will restart.",
+  "2c9ab3c770df1bd8": "Let your other devices connect to Z3 Code over the network. Pair devices to give them access. Z3 Code will restart.",
+  "bc46081e9439bf4e": "Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. Z3 Code will restart.",
   "cbe80eca0e698d0a": "Restart and enable",
   "2628614d596fcd69": "Restart and disable",
   "a2d5eb6f5a1d67ea": "Turn off WSL and switch back to Windows?",
@@ -16399,12 +16399,12 @@
   "25514bc3306419ab": "Start the WSL backend",
   "05274816cd0b8669": "Run only the WSL backend?",
   "c3e67c8230a47a12": "Re-enable the Windows backend?",
-  "7f735f6c7c0515d8": "Ze Code will restart on the Windows backend. Threads and projects opened against WSL stay safe inside the distro and become available again when you re-enable WSL.",
-  "7f33f3808aa0fd7f": "The WSL backend will stop. Threads and projects opened against WSL stay safe inside the distro, but they'll be unavailable in Ze Code until you re-enable WSL.",
-  "4f4e69b94f45caa5": "Ze Code will restart the WSL backend on the new distro. Sessions still running on the current distro will be interrupted.",
+  "cbf79cb7127328c2": "Z3 Code will restart on the Windows backend. Threads and projects opened against WSL stay safe inside the distro and become available again when you re-enable WSL.",
+  "813913c70ea0da33": "The WSL backend will stop. Threads and projects opened against WSL stay safe inside the distro, but they'll be unavailable in Z3 Code until you re-enable WSL.",
+  "8af8703a053da8de": "Z3 Code will restart the WSL backend on the new distro. Sessions still running on the current distro will be interrupted.",
   "bf5ef5a44a36a059": "Run the WSL backend alongside the Windows one, or stop the Windows backend and use only WSL? You can change this later from Settings.",
-  "cc64cbe0eaf89941": "Ze Code will restart and start only the WSL backend. Your Windows-side projects won't be accessible until you turn this off again.",
-  "c45b6fb92a5930d9": "Ze Code will restart and bring the Windows backend back up alongside WSL.",
+  "685cf4647829fdca": "Z3 Code will restart and start only the WSL backend. Your Windows-side projects won't be accessible until you turn this off again.",
+  "29b0e75d096503be": "Z3 Code will restart and bring the Windows backend back up alongside WSL.",
   "033c5775e5fb5b00": "Use only WSL",
   "c920939b5c6dd8af": "Run both backends",
   "81c78109f4ae0e38": "Switch to Windows",
@@ -16433,10 +16433,10 @@
   "5efa21c55ba2ac54": "This connection can create access links but cannot view authorized clients.",
   "40335d08877bc746": "Applying…",
   "84fc63fcbcce915e": "Disable Tailscale HTTPS?",
-  "641e062f7e309c7f": "Ze Code will restart the local backend without Tailscale Serve.",
+  "2c826a05e6685e49": "Z3 Code will restart the local backend without Tailscale Serve.",
   "336b538d6e55ed78": "Restarting…",
   "cd7ad8d91a063d09": "Set up Tailscale HTTPS?",
-  "833f158dc00734e2": "Ze Code will restart the local backend with Tailscale Serve enabled and ask Tailscale to proxy HTTPS traffic to this backend.",
+  "5893f4481215a5ed": "Z3 Code will restart the local backend with Tailscale Serve enabled and ask Tailscale to proxy HTTPS traffic to this backend.",
   "2a0148ea9068a814": "HTTPS port",
   "7f4f2ba57d3d1c76": "Enter a port from 1 to 65535.",
   "82af9c66caf2f40c": "HTTPS endpoint",
@@ -16468,10 +16468,10 @@
   "60edca873aeab5aa": "These databases still hold space freed by history cleanup. Run the command on each machine to reclaim it. It restarts the background service. Quit the desktop app first if it hosts the environment.",
   "63e94f9165c2d8be": [["amount"], " on ", ["environment"]],
   "5e566004b35a229c": ["Reclaiming ", ["amount"], " on ", ["environment"]],
-  "a757fbf50dd3eb98": ["Ze Code there restarts and is back in about ", ["minutes"], " min."],
+  "b1d887ff6edccee6": ["Z3 Code there restarts and is back in about ", ["minutes"], " min."],
   "891e6a0042a5823d": ["Could not reclaim space on ", ["environment"]],
-  "30417a80548cf7b4": [
-    "Restarts Ze Code there. It will be offline for about ",
+  "057695bb1be01caa": [
+    "Restarts Z3 Code there. It will be offline for about ",
     ["minutes"],
     " min."
   ],
@@ -16491,8 +16491,8 @@
     },
     "?"
   ],
-  "3a308a5c9ebff741": [
-    "Ze Code on ",
+  "a1e809adf85449f5": [
+    "Z3 Code on ",
     {
       "i": 1,
       "v": "v"
@@ -17090,9 +17090,9 @@
   "82af8a0e0d14fc69": "Custom search URL",
   "31d7676b713825e4": "Use %s where the search terms go.",
   "a34a786b38317a5a": "Enter an http or https URL containing %s. Searches use DuckDuckGo until then.",
-  "2daf0e6a812d6855": "Clicking a pull request link opens it in Ze Code. Turn off to open pull request links like any other link, on your git host.",
-  "5b9d169ca6021f8a": "Reset open pull requests in Ze Code to default",
-  "8493a14e836ab535": "Open pull requests in Ze Code",
+  "1904b2df9202ad0a": "Clicking a pull request link opens it in Z3 Code. Turn off to open pull request links like any other link, on your git host.",
+  "bd890afabee53413": "Reset open pull requests in Z3 Code to default",
+  "819eed611a6ad587": "Open pull requests in Z3 Code",
   "62017ef7b25bf4cd": "Device settings not saved on all environments",
   "1fa14cc049b3d8bc": ["Could not update ", ["environments"], "."],
   "b54d5742ca89d371": "Update",
@@ -17316,7 +17316,7 @@
   "0d1271defa812dae": "Open keybindings.json",
   "ba861fd9cbf4595e": "Connect an environment to change keybindings.",
   "d2579ef5c9a5da83": "This connection can view keybindings but cannot change them.",
-  "04199c6b1f42a114": "Ze Code does not recognize this condition yet. It can still be saved, but it may not match unless the runtime provides it.",
+  "25e6f5bd5d057ab5": "Z3 Code does not recognize this condition yet. It can still be saved, but it may not match unless the runtime provides it.",
   "be1f3ea0fa490562": "The most recent matching binding wins when both conditions can apply.",
   "bc73d7a0c9ccc021": "Fix the expression above to continue editing visually.",
   "7189314b73d9fe61": "Unassigned",
@@ -17373,7 +17373,7 @@
     },
     ". While off, nothing new starts over a link; running tasks finish."
   ],
-  "2b05f153c2ed7735": [
+  "8d2e6ff33fb59f80": [
     "Let the Device panel lease simulators and emulators from your own",
     " ",
     {
@@ -17389,7 +17389,7 @@
       "i": 2,
       "c": "Devices"
     },
-    ". An alpha that may change or break. Ze Code never installs Simlock."
+    ". An alpha that may change or break. Z3 Code never installs Simlock."
   ],
   "3836976622328d61": "What agents here may do there",
   "b20c269e7ad96f42": "An agent never gets more access there than its own mode here. Below full access, it can change only threads this link started, not that machine's own threads, projects or settings.",
@@ -17477,7 +17477,7 @@
   "03860d65c4052ab5": "Checking which machines are already linked…",
   "6ae265d3fb660da8": "Could not load linked environments",
   "0b6c86f601844b68": "No linked environments",
-  "d41619f3ee9114be": "Link another machine running Ze Code, such as a VPS, so agents here can launch and drive threads there.",
+  "903ca5ba319e05cb": "Link another machine running Z3 Code, such as a VPS, so agents here can launch and drive threads there.",
   "193ef0f7d070bed2": [["via"], " could not get a pairing code from ", ["target"]],
   "bd3cdefd7c725f7f": "Enter its address and a pairing code from it instead.",
   "0e731b3862330fb5": "Could not link the environment",
@@ -17502,8 +17502,8 @@
     " ends too if it answers."
   ],
   "0c2beb684fd0c722": [["label"], " did not answer"],
-  "eb8a35be5fda3c4e": [
-    "Revoke \"Ze Code · …\" in ",
+  "478032e09e00ee69": [
+    "Revoke \"Z3 Code · …\" in ",
     ["label"],
     "'s Sharing & access to end the session there too."
   ],
@@ -17523,13 +17523,13 @@
   "0437f14dc850d81d": [["environment"], " load preference"],
   "a49a651079f9664d": "New threads in shared projects start on the machine with the most free CPU and memory, weighted by each machine's preference.",
   "eee9cceb562f819c": "Couldn't change this setting.",
-  "5b788090a63e3eb5": "Run agents on this computer. Turn off to use Ze Code only with remote environments.",
+  "5f00467963c34947": "Run agents on this computer. Turn off to use Z3 Code only with remote environments.",
   "6dae9abc78e31699": "Turned off. Agents only run in remote environments.",
   "c876a52d35e9bda6": "Local environment",
   "98f22d2462790e6b": "Turn off local environment?",
   "b0923967c1b81c03": "Turn on local environment?",
-  "d5761460c281f553": "Ze Code will restart without running a server on this computer. Any agents and terminals running here will stop, and other devices will no longer be able to connect to this computer. Your projects, history, and remote environments are unaffected.",
-  "ac7460d11fbe9b29": "Ze Code will restart and start running a server on this computer again.",
+  "ec7159b0074fa30a": "Z3 Code will restart without running a server on this computer. Any agents and terminals running here will stop, and other devices will no longer be able to connect to this computer. Your projects, history, and remote environments are unaffected.",
+  "5059f7599d2ba198": "Z3 Code will restart and start running a server on this computer again.",
   "ad4c0dc7cb149010": "Restart and turn off",
   "6cf55bab5d92fa90": "Restart and turn on",
   "46d479d1b152442f": ["Saved ", ["server"]],
@@ -17613,13 +17613,13 @@
   "9c44d877725e13a7": "Connect to your server from your phone or tablet.",
   "a70037f5ab490816": [["store"], " link"],
   "cdcdc54a444a3636": "Scan with your phone camera.",
-  "6e2584f93b68b241": [
+  "ac44278875a8792e": [
     "We do not recommend managing multiple ",
     {
       "i": 1,
       "v": "v"
     },
-    " accounts in Ze Code.",
+    " accounts in Z3 Code.",
     " ",
     {
       "t": "a",
@@ -17627,7 +17627,7 @@
       "c": "More info"
     }
   ],
-  "c2c84554db65c089": "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Ze Code is open.",
+  "c12eb538fbcd0f2e": "System alerts when a thread finishes, fails, or needs input or approval. Applies to this device while Z3 Code is open.",
   "8f3543ce0f2efc8f": "Notifications need a supported browser over HTTPS, or the desktop app. Sound only is still available.",
   "ef17f1556922239b": "Notifications are unavailable in this browser. Sound only is still available.",
   "9ee6f063bf6f5ed6": "Allow notifications in your browser or system settings, then choose this option again. Sound only is still available.",
@@ -18076,7 +18076,7 @@
   "49c842ce00271970": "Path to the Kiro CLI binary.",
   "8c50f508a32ef536": "Path to the Muse Code binary on this environment. Sign in with muse login on that host.",
   "55c5e772a15a272b": "Path to the OpenCode binary.",
-  "27ff01062daedaa2": "Leave blank to let Ze Code spawn the server when needed.",
+  "3e54758c351e9c12": "Leave blank to let Z3 Code spawn the server when needed.",
   "85ed7d87f9d82e97": "Stored separately on the host.",
   "05100e67460b0231": "Path to the Pi coding agent binary.",
   "0cd1d572e8d4d0de": "Additional CLI arguments passed to pi --mode rpc on session start.",
@@ -18447,7 +18447,7 @@
   "62af7bbbac72b205": "T3 Connect is on. Reachability has not been checked yet.",
   "fecead165d17a845": "T3 Connect is out of sync. This environment is linked only to publish agent activity, so other devices cannot connect. Turn T3 Connect on to repair it.",
   "96c9afd98d0a44c0": "This environment was removed from T3 Connect. Run `t3 connect link` on the host to link it again.",
-  "fafd2ff2f13dd7ab": "Run `t3 connect link` on the host, then restart Ze Code there.",
+  "1009ad8fe0c09d60": "Run `t3 connect link` on the host, then restart Z3 Code there.",
   "6e2e0ba1e1976ebf": "Sign in to send activity to mobile notifications and Live Activities.",
   "ca17332d83eb1bd3": "Send activity to mobile notifications and Live Activities without T3 Connect.",
   "d7034d415686736e": "Publish agent activity to mobile clients",
@@ -18557,7 +18557,7 @@
   "4f24fa4f183c947d": "Invalid interval",
   "20ff7cde5d7004c3": "Enter an interval of at least one minute.",
   "5e234c337a1af33b": "Once is not available here",
-  "be0a2b62b18fc3f9": "This environment runs an older Ze Code. Update it to schedule a one-time task, or pick another schedule.",
+  "9fb9ba23f2024341": "This environment runs an older Z3 Code. Update it to schedule a one-time task, or pick another schedule.",
   "99799e968e7056d2": "Checkout path is required",
   "cab08d42617e77cc": "Enter the path of the checkout to run in.",
   "e9cb2528597b7ea5": "Could not save scheduled task",
@@ -18701,8 +18701,8 @@
   "64f4418aeb64d5dc": "Add a 1Password account, then pick it as the source of a provider variable.",
   "89f807b5e63060fe": "Toggle account visibility",
   "c65abbd37077ac5b": ["Unsupported provider (", ["kind"], ")"],
-  "1d6accfbbd1ce8d9": [
-    "Update Ze Code on ",
+  "c2700d900e6db4e5": [
+    "Update Z3 Code on ",
     {
       "i": 1,
       "v": "v"
@@ -18833,7 +18833,7 @@
   "a2574f8f3909bcee": "Download",
   "93a0de7f3ff8287b": "Check for Updates",
   "68898ceffcc969e0": "Update available.",
-  "20c10394030d2a9e": "Ze Code follows T3 Code stable releases.",
+  "473ee431678f25b5": "Z3 Code follows T3 Code stable releases.",
   "57c78e9c8d07f649": [
     ["policy"],
     " Nightly builds are not available; switch to Stable to keep getting updates."
@@ -19024,7 +19024,7 @@
   "8c88a72754b6a0da": "Privacy & external tools",
   "dbb4e464b3f2561e": "Read external provider account credentials to check subscription limits and reset credits during health checks.",
   "0ea8f9387680f512": "Reset provider quota probes to default",
-  "a588ad571b2c04eb": "Scan local session and usage histories written by external AI coding tools outside Ze Code.",
+  "7cedb365c62e63cb": "Scan local session and usage histories written by external AI coding tools outside Z3 Code.",
   "6904f7646edc0822": "Reset external tool session scanning to default",
   "648e1a87627b7bf8": "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
   "6c79046ad1a11f7d": "Reset keep awake while agents work to default",
@@ -19039,9 +19039,9 @@
   ],
   "f21837892a7c1322": "See your agents, import projects, and set up your phone.",
   "4caaafb5bd6e5556": "Legal",
-  "3e5050b600f653cf": "How we handle your data, including the pseudonymous product usage data Ze Code collects.",
+  "1ffe7e79c6897c1c": "How we handle your data, including the pseudonymous product usage data Z3 Code collects.",
   "839480a750be0623": ["How we handle your data. ", ["telemetryOff"]],
-  "567ac56746099ee1": "Notices for dependencies, assets, and optional tools used by Ze Code.",
+  "08b2de9f1bfac305": "Notices for dependencies, assets, and optional tools used by Z3 Code.",
   "e39a57514be028e9": "Review",
   "7c0512387c3a42ea": "Stable",
   "3476687eaa175b32": "Nightly",
@@ -19404,7 +19404,7 @@
   "7c4ba57761477cff": "Couldn't allow app text capture",
   "f39eb68f8fe1edc6": "Could not check this shortcut.",
   "33de3826e1268c6a": "Press your shortcut. Esc cancels.",
-  "2775bc7b94da9b09": ["Ze Code already uses this for \"", ["command"], "\"."],
+  "d23bb71c20dfffa9": ["Z3 Code already uses this for \"", ["command"], "\"."],
   "eb34ce091b425e55": "Checking shortcut…",
   "8babdbdd84de9c84": "Ready to save.",
   "3f6cbae9912730a2": "Try a shortcut such as Ctrl+Shift+2.",
@@ -19443,7 +19443,7 @@
   "2d192f49e02b8859": "Access",
   "17c269657b2c23a1": "Shortcut",
   "1815b62081d354ef": "Install the extension",
-  "db104d5cda07e3a9": "The Ze Code GNOME extension lets you capture other windows and bring them into your draft. Sign out once after installing.",
+  "d722b413e9d6369d": "The Z3 Code GNOME extension lets you capture other windows and bring them into your draft. Sign out once after installing.",
   "08a52827eb121ee5": "Extension installed",
   "82803d4b15897dd5": "Save your work, then sign out and back in. Your setup will be waiting here.",
   "7fa9827113b721e0": "Update the extension",
@@ -19451,13 +19451,13 @@
   "c0b46f14d6e28750": "Allow GNOME extensions",
   "18d968335ebca0e2": "Open GNOME Extensions and turn on extensions, then check again.",
   "9f3f07294dea7d56": "Enable the extension",
-  "d3ba0317c5bffab6": "Enable Ze Code SnapShots to start capturing windows.",
+  "5ae8693db4bb3682": "Enable Z3 Code SnapShots to start capturing windows.",
   "a89203266254bb69": "Capture is ready",
   "f9e09253d998c3a3": "Next, choose your shortcut.",
   "76a265aaea458a65": "Automatic capture isn't available",
   "a34017c7bb90d72b": "Use Take snapshot from the command palette to choose a window.",
   "9368ba432b822921": "Couldn't set up the extension",
-  "f8f0ab36f3dfbfa4": "Check Ze Code SnapShots in GNOME Extensions, then try again.",
+  "2c3a85a509119a1a": "Check Z3 Code SnapShots in GNOME Extensions, then try again.",
   "b330a212b79494e3": "Let's try that again",
   "b2ade4e31e35e148": "Couldn't check snapshots. Try again to continue.",
   "40ad1b4baf743921": "Check capture access",
@@ -19466,7 +19466,7 @@
   "0cc7fef8947a1735": "Try reinstalling the capture helper, then check again.",
   "09b4a36d585552d2": "Update the capture helper",
   "b360e6afc4560223": "Allow snapshots",
-  "422af45fe261e605": "Ze Code's capture helper lets you capture other apps and return to your draft. It's included with Ze Code.",
+  "3bb3e2d4fbb43020": "Z3 Code's capture helper lets you capture other apps and return to your draft. It's included with Z3 Code.",
   "1c17416799e52ded": "Choose a window each time",
   "83c414f0c86928ae": "Your desktop doesn't support automatic capture. You'll choose the window to capture instead.",
   "f23678ed61f02362": "Your desktop may ask for permission when you first capture.",
@@ -19497,7 +19497,7 @@
   "065d4e8c98bf7fd1": "Reinstall helper",
   "96f626130ea0ccc5": "Capture needs attention. Go back to check access.",
   "435b1ca4e061c17d": "Couldn't finish this step. Try again or check Advanced for help.",
-  "5b3023c6940045cb": "Included with Ze Code. No download needed.",
+  "d5f9520f1b0f06d5": "Included with Z3 Code. No download needed.",
   "e67452f247cc5272": "Disable extension",
   "199401965e68b97b": "Remove capture helper",
   "1da20f6040c60f86": [
@@ -20292,7 +20292,7 @@
   "2d5c2ae988aab0e2": "That theme file is invalid.",
   "e0dba26c06830eb7": "Choose files",
   "7a0519cb192a9918": "Reading…",
-  "89ed0127d9d112b1": "Drop Ze Code or VS Code .json files",
+  "542a915db3f49935": "Drop Z3 Code or VS Code .json files",
   "d9b33fc9ec6e71e5": "Add a theme",
   "bd980445dcea2bc1": "or import a file",
   "00980f2deaad3a4c": "Theme JSON",
@@ -20502,7 +20502,7 @@
   "f33eefd0ed491c5f": ["This app downloaded ", ["downloaded"], ", not ", ["version"], " or newer."],
   "203b0c7de6b8a59b": ["Switch to ", ["label"], "?"],
   "b12bea69716ccd10": "This app's updates are off here, so reinstall it yourself to switch.",
-  "998f80005966b809": "If Ze Code does not reopen after it restarts, open it again.",
+  "7d119d73d92217a5": "If Z3 Code does not reopen after it restarts, open it again.",
   "af1ffbe630449b72": ["Switch to ", ["label"]],
   "3f2a49a89d19f97d": [
     "Switch to ",
@@ -20511,13 +20511,13 @@
       "v": "v"
     }
   ],
-  "4de3267872a4cabd": "Add the Ze Code repository as a project first, then try again.",
+  "675124a1c0e98c45": "Add the Z3 Code repository as a project first, then try again.",
   "7a75b7c410716876": "No provider is ready to start a thread on this machine.",
   "334f358dfb089a09": ["Sync T3 Code ", ["tag"]],
   "a7fc734a63c9c5a8": "Preparing the update notes…",
   "3ef224a6d1edb064": "Could not check for updates",
   "3bd99f4244a51051": "Update check failed.",
-  "c195e6a66d8a050e": "Ze Code is up to date",
+  "59cc3771a69ef8ec": "Z3 Code is up to date",
   "dccf1043bffe2ae0": [
     "Version ",
     ["current"],
@@ -20529,8 +20529,8 @@
   "45cd296101f0e338": "T3 Code stable release",
   "e6f46c16b8ae1106": ["New version ", ["tag"], " available"],
   "41c6e10c2a814a77": ["Released ", ["date"]],
-  "6e5a3eab7eaba525": "Ze Code could not prepare notes for this release. Open the release page to read what changed.",
-  "7cb306117163a797": "Update opens a new thread in the Ze Code project, where an agent reviews this release and lists what to sync before it changes anything.",
+  "2976bc741c0bd1d0": "Z3 Code could not prepare notes for this release. Open the release page to read what changed.",
+  "a0753ebd88de6182": "Update opens a new thread in the Z3 Code project, where an agent reviews this release and lists what to sync before it changes anything.",
   "789cbde553c8ad48": "Release page",
   "811e2f3f908db9bb": "Update",
   "72c93eccca3a0af2": "No usage sources configured.",
@@ -20763,7 +20763,7 @@
   "d0e96f3fe761fab8": "Custom API endpoint",
   "8666717172688da8": "Checking provider status",
   "e855a298a345f695": "Waiting for the server to report installation and authentication details.",
-  "2264106a21f992aa": "This provider is installed but disabled for new sessions in Ze Code.",
+  "252f22402fe8d36d": "This provider is installed but disabled for new sessions in Z3 Code.",
   "0e32cc7d63961210": "Not found",
   "f07b905ec4f8c3cb": "CLI not detected on PATH.",
   "08edaeb8f59af541": ["Not authenticated · ", ["method"]],
@@ -20816,7 +20816,7 @@
   "12036a935185b94f": "Connect an environment to save this setting.",
   "a13bf104e9658b64": "Connect the selected checkouts, or update their environments, to reset this override.",
   "ccbf9b85953438d9": "Connect the environments to reset these overrides.",
-  "5ffb0f2289eccb28": "This environment does not support this setting. Update Ze Code on it.",
+  "60f85671cec1b361": "This environment does not support this setting. Update Z3 Code on it.",
   "bb07d11abf370eed": "Background policy details",
   "0a8e9faa011e7f80": ["Reset ", ["title"], " to default"],
   "c0b6755ebd063022": "Reset override to default",
@@ -21125,7 +21125,7 @@
   "e50916f3db434d86": "No threads are waiting.",
   "2fbd421139ce3c29": "Go back",
   "c4828c33d09ed09c": "Go forward",
-  "da9a53cc38af73f5": "Ze Code home",
+  "63e5949f5955224e": "Z3 Code home",
   "aba2fe3ecdb4e1ed": [
     [
       "count",
@@ -21144,7 +21144,7 @@
   "559c03ba240f117f": "This computer's server is not connected yet",
   "4f9941ad8ed5c541": "Try again when it connects.",
   "9a31dcf7a4717ebd": ["Could not add \"", ["name"], "\""],
-  "fd15adb41f33e6e0": "Ze Code could not read the folder's path.",
+  "ab542a90b9399562": "Z3 Code could not read the folder's path.",
   "975137f883225ea8": "Only folders can be added as projects",
   "b1334089f58d4000": "Drop files on a thread to attach them.",
   "ba96aa0a018ba351": "Drop folders to add projects",
@@ -21453,7 +21453,7 @@
   "3d9a2f6b9c114039": "Providers",
   "f4baf8deafbb227d": "Skipped",
   "f938bb483eb3d189": "restarts last",
-  "f8bcf89559b1d787": "update Ze Code on that machine",
+  "e4cce8f532a65ccd": "update Z3 Code on that machine",
   "4a537961b4c9ed6d": "not connected",
   "b65827a0bb2842d9": "needs a manual update",
   "034c3b83bc55849a": ["on the ", ["channel"], " channel"],
@@ -21699,8 +21699,8 @@
   "ef55990f7990c126": [["machine"], ": ", ["failure"]],
   "a7be9c004ebea0fa": ["Not back after ", ["minutes"], " minutes"],
   "2d7f09fb99b5c4a9": "Update did not apply",
-  "7315acf16a13f300": [
-    "Ze Code is still on ",
+  "1db79654434b9ada": [
+    "Z3 Code is still on ",
     ["current"],
     ". Install ",
     ["version"],
@@ -22461,7 +22461,7 @@
   "16f1a3f1b6ae2035": "This thread is no longer there.",
   "4963c6955bddfb92": "Loading the thread…",
   "11dd359b78813cb2": "Workflows breadcrumb",
-  "faf380efb43317e1": "Environment",
+  "a162c3d950337902": "Environment",
   "1cc2901cea59419c": "How to show workflows",
   "5a91caa9e89d9378": "Definitions",
   "97c2f81dfd3f97c7": "Workflows are off",
