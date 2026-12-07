@@ -3370,4 +3370,80 @@ describe("live subagents after their parent turn settles", () => {
     expect(first?.kind === "message" && first.showAssistantAvatar).toBe(true);
     expect(second?.kind === "message" && second.showAssistantAvatar).toBeUndefined();
   });
+
+  it("attaches backgroundOrigin only to assistant replies triggered by background inbound messages", () => {
+    const humanRunId = RunId.make("run-human");
+    const agentRunId = RunId.make("run-agent");
+    const senderThreadId = ThreadId.make("thread-child-worker");
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: (
+          [
+            {
+              ...base("u-human", 0),
+              runId: humanRunId,
+              status: "completed",
+              type: "user_message",
+              messageId: MessageId.make("u-human"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              text: "How is the release going?",
+              attachments: [],
+            },
+            {
+              ...base("a-human", 1),
+              runId: humanRunId,
+              status: "completed",
+              type: "assistant_message",
+              messageId: MessageId.make("a-human"),
+              text: "Almost ready.",
+              streaming: false,
+            },
+            {
+              ...base("u-agent", 2),
+              runId: agentRunId,
+              status: "completed",
+              type: "user_message",
+              messageId: MessageId.make("u-agent"),
+              createdBy: "agent",
+              creationSource: "mcp",
+              senderThreadId,
+              inputIntent: "queued_turn",
+              text: "Build finished\n\nAll tests passed.",
+              attachments: [],
+            },
+            {
+              ...base("a-agent", 3),
+              runId: agentRunId,
+              status: "completed",
+              type: "assistant_message",
+              messageId: MessageId.make("a-agent"),
+              text: "Logged the child build result.",
+              streaming: false,
+            },
+          ] satisfies OrchestrationV2TurnItem[]
+        ).map(projected),
+        optimisticMessages: [],
+      }),
+      latestRun: {
+        runId: agentRunId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(2)),
+        completedAt: DateTime.formatIso(at(3)),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const humanReply = rows.find((row) => row.id === "a-human");
+    const agentReply = rows.find((row) => row.id === "a-agent");
+    expect(humanReply?.kind === "message" && humanReply.backgroundOrigin).toBeUndefined();
+    expect(agentReply?.kind === "message" ? agentReply.backgroundOrigin : undefined).toEqual({
+      triggerMessageId: MessageId.make("u-agent"),
+      attribution: "agent",
+      senderThreadId,
+      previewText: "Build finished",
+    });
+  });
 });

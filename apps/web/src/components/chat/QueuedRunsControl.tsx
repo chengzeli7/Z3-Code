@@ -22,7 +22,10 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import {
+  isBackgroundInboundMessage,
+  resolveUserMessagePresentation,
+} from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowUpIcon,
@@ -303,6 +306,8 @@ export function QueuedRunsControl({
           // The server decides on the agent's text, and a goal command can stop the turn.
           const sentText = { text: item.message?.text ?? item.text, attachments: item.attachments };
           const movesCommandFirst = isSlashCommand(sentText) && parseGoalCommand(sentText) === null;
+          const isQueuedBackgroundInbound =
+            item.message !== undefined && isBackgroundInboundMessage(item.message);
           return (
             <li
               key={item.key}
@@ -310,7 +315,10 @@ export function QueuedRunsControl({
               aria-posinset={position + 1}
               aria-setsize={items.length}
               aria-current={isEditing ? "true" : undefined}
-              className="group/queued flex w-full flex-col items-end gap-1"
+              className={cn(
+                "group/queued flex w-full flex-col gap-1",
+                isQueuedBackgroundInbound ? "items-start" : "items-end",
+              )}
             >
               <QueuedMessage
                 environmentId={props.environmentId}
@@ -525,8 +533,10 @@ function QueuedMessage(props: {
     props.message?.linkedSender?.environmentId ?? null,
   );
   const senderTitle = senderShell?.title.trim() || props.message?.linkedSender?.title.trim();
+  const isBackgroundInbound =
+    props.message !== undefined && isBackgroundInboundMessage(props.message);
   const summaryText =
-    attribution === "automation" || attribution === "agent"
+    attribution === "automation" || isBackgroundInbound
       ? assistantCitationsToPlainText(props.previewText).trim()
       : "";
   const fold =
@@ -537,13 +547,17 @@ function QueuedMessage(props: {
           fitLabel: true,
           summary: taskTitle ?? summaryText.split(/\r?\n/, 1)[0] ?? "",
         }
-      : attribution === "agent"
+      : isBackgroundInbound
         ? {
             icon: MessagesSquareIcon,
             label:
-              senderTitle ||
-              gt({ context: "fallback name of the agent that sent a message" })`Agent`,
-            fitLabel: !senderTitle,
+              attribution === "t3code"
+                ? gt({
+                    context: "label for a background update sent by Z3 Code",
+                  })`Background update`
+                : senderTitle ||
+                  gt({ context: "fallback name of the agent that sent a message" })`Agent`,
+            fitLabel: !senderTitle || attribution === "t3code",
             summary: summaryText.split(/\r?\n/).find((line) => line.trim()) ?? "",
           }
         : null;
@@ -551,25 +565,21 @@ function QueuedMessage(props: {
 
   return (
     <>
-      {attribution === "t3code" ? (
-        <p className="me-1 text-2xs text-muted-foreground/70">
-          <T>Sent by Z3 Code</T>
-        </p>
-      ) : null}
       {presentation?.guestName === undefined ? null : (
         <GuestMessageName name={presentation.guestName} />
       )}
       {/* Dashed and unfilled: a turn that has not been sent yet. */}
       <div
         className={cn(
-          "flex min-w-0 max-w-[80%] flex-col rounded-2xl border border-dashed text-sm",
+          "flex min-w-0 flex-col border border-dashed text-sm",
+          isBackgroundInbound ? "w-full rounded-xl bg-muted/20" : "max-w-[80%] rounded-2xl",
           props.isEditing
             ? "border-primary/60 text-foreground"
             : attribution === "guest"
               ? "border-guest/50 text-muted-foreground"
               : "border-muted-foreground/40 text-muted-foreground",
           fold === null && "px-3 py-2",
-          fold !== null && expanded && "w-full",
+          !isBackgroundInbound && fold !== null && expanded && "w-full",
         )}
       >
         {fold ? (

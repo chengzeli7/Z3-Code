@@ -27,6 +27,7 @@ import {
   type RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import { isBackgroundInboundMessage } from "@t3tools/client-runtime/user-message";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -355,6 +356,11 @@ interface MessagesTimelineProps {
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
+  backgroundRevealRequest?: {
+    readonly key: number;
+    readonly messageId: MessageId;
+    readonly runId: RunId | null;
+  } | null;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -452,6 +458,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  backgroundRevealRequest = null,
 }: MessagesTimelineProps) {
   const gt = useGT();
   const canvas = use(ChatCanvasTimelineContext);
@@ -475,6 +482,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const [expandedAttemptIds, setExpandedAttemptIds] = useState<ReadonlySet<RunAttemptId>>(
     () => listState.rememberedPosition?.disclosures?.attempts ?? new Set(),
   );
+  const [expandedInboundMessageIds, setExpandedInboundMessageIds] = useState<
+    ReadonlySet<MessageId>
+  >(() => new Set());
+  const [collapsedBackgroundReplyIds, setCollapsedBackgroundReplyIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
   // A list that opens on a thread with find open takes the opening step below,
   // so the restore runs and releases follow once for find.
   const [positionedThreadKey, setPositionedThreadKey] = useState<string | null>(() =>
@@ -490,6 +503,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   let paintedExpandedRunIds = expandedRunIds;
   let paintedExpandedWorkGroupIds = expandedWorkGroupIds;
   let paintedExpandedAttemptIds = expandedAttemptIds;
+  let paintedExpandedInboundMessageIds = expandedInboundMessageIds;
+  let paintedCollapsedBackgroundReplyIds = collapsedBackgroundReplyIds;
   const identityChanged = listState.identity !== listIdentityKey;
   const { rememberedPosition, workGroupViewState } = identityChanged
     ? timelineListStateFor(listIdentityKey)
@@ -510,9 +525,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
     paintedExpandedRunIds = rememberedPosition?.disclosures?.runs ?? new Set();
     paintedExpandedWorkGroupIds = rememberedPosition?.disclosures?.workGroups ?? new Set();
     paintedExpandedAttemptIds = rememberedPosition?.disclosures?.attempts ?? new Set();
+    paintedExpandedInboundMessageIds = new Set();
+    paintedCollapsedBackgroundReplyIds = new Set();
     setExpandedRunIds(paintedExpandedRunIds);
     setExpandedWorkGroupIds(paintedExpandedWorkGroupIds);
     setExpandedAttemptIds(paintedExpandedAttemptIds);
+    setExpandedInboundMessageIds(paintedExpandedInboundMessageIds);
+    setCollapsedBackgroundReplyIds(paintedCollapsedBackgroundReplyIds);
   }
   const citationThreadRef = parseScopedThreadKey(routeThreadKey);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
@@ -564,6 +583,64 @@ const ConversationTimeline = memo(function ConversationTimeline({
       return next;
     });
   };
+  const onToggleInboundMessage = (messageId: MessageId) => {
+    setExpandedInboundMessageIds((existing) => {
+      const next = new Set(existing);
+      if (next.has(messageId)) {
+        next.delete(messageId);
+      } else {
+        next.add(messageId);
+      }
+      return next;
+    });
+  };
+  const onRevealInboundMessage = (messageId: MessageId) => {
+    setExpandedInboundMessageIds((existing) =>
+      existing.has(messageId) ? existing : new Set(existing).add(messageId),
+    );
+  };
+  const onToggleBackgroundReply = (replyKey: string) => {
+    setCollapsedBackgroundReplyIds((existing) => {
+      const next = new Set(existing);
+      if (next.has(replyKey)) {
+        next.delete(replyKey);
+      } else {
+        next.add(replyKey);
+      }
+      return next;
+    });
+  };
+  const onRevealBackgroundReply = (replyKey: string) => {
+    setCollapsedBackgroundReplyIds((existing) => {
+      if (!existing.has(replyKey)) return existing;
+      const next = new Set(existing);
+      next.delete(replyKey);
+      return next;
+    });
+  };
+
+  const [handledBackgroundRevealKey, setHandledBackgroundRevealKey] = useState<number | null>(null);
+  if (
+    backgroundRevealRequest !== null &&
+    backgroundRevealRequest.key !== handledBackgroundRevealKey
+  ) {
+    setHandledBackgroundRevealKey(backgroundRevealRequest.key);
+    if (!paintedExpandedInboundMessageIds.has(backgroundRevealRequest.messageId)) {
+      paintedExpandedInboundMessageIds = new Set(paintedExpandedInboundMessageIds).add(
+        backgroundRevealRequest.messageId,
+      );
+      setExpandedInboundMessageIds(paintedExpandedInboundMessageIds);
+    }
+    if (
+      backgroundRevealRequest.runId !== null &&
+      paintedCollapsedBackgroundReplyIds.has(backgroundRevealRequest.runId)
+    ) {
+      const nextCollapsed = new Set(paintedCollapsedBackgroundReplyIds);
+      nextCollapsed.delete(backgroundRevealRequest.runId);
+      paintedCollapsedBackgroundReplyIds = nextCollapsed;
+      setCollapsedBackgroundReplyIds(nextCollapsed);
+    }
+  }
 
   // An interrupted run opens its fold; a newer run closes the previous run's.
   const [observedLatestRun, setObservedLatestRun] = useState({
@@ -1106,6 +1183,32 @@ const ConversationTimeline = memo(function ConversationTimeline({
     };
   };
 
+  const scrollToBackgroundRevealTarget = useStableCallback((messageId: MessageId) => {
+    const targetIndex = rows.findIndex(
+      (row) => row.kind === "message" && row.message.id === messageId,
+    );
+    if (targetIndex < 0) return;
+    navigateTimeline();
+    void listRef.current?.scrollToIndex({
+      index: targetIndex,
+      animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      viewPosition: 0,
+      viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+    });
+  });
+  const backgroundRevealScrollKeyRef = useRef<number | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls LegendList to a background receipt row after expanding it from the floating capsule
+  useLayoutEffect(() => {
+    if (
+      backgroundRevealRequest === null ||
+      backgroundRevealRequest.key === backgroundRevealScrollKeyRef.current
+    ) {
+      return;
+    }
+    backgroundRevealScrollKeyRef.current = backgroundRevealRequest.key;
+    scrollToBackgroundRevealTarget(backgroundRevealRequest.messageId);
+  }, [backgroundRevealRequest, scrollToBackgroundRevealTarget]);
+
   // Built from props after the last hook so the compiler can memoize the row context; a map
   // made before a hook would rebuild it, and re-render every row, on each streamed update.
   const pendingApprovalsByRequestId = new Map(
@@ -1157,6 +1260,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
     chatAvatars: chatAvatarSettings.enabled ? chatAvatarSettings : null,
+    expandedInboundMessageIds: paintedExpandedInboundMessageIds,
+    onToggleInboundMessage,
+    onRevealInboundMessage,
+    collapsedBackgroundReplyIds: paintedCollapsedBackgroundReplyIds,
+    onToggleBackgroundReply,
+    onRevealBackgroundReply,
   };
   const compactionAwaitingRow =
     isCompacting &&
@@ -1706,7 +1815,15 @@ function keyExtractor(item: MessagesTimelineRow) {
 // can differ in height by orders of magnitude, so each gets its own type to avoid nested-update loops.
 function getItemType(item: MessagesTimelineRow) {
   if (item.kind !== "message") return item.kind;
+  if (item.message.role === "user" && isBackgroundInboundMessage(item.message)) {
+    return "message:inbound-agent";
+  }
   const lengthBucket = Math.max(0, Math.floor(Math.log2(item.message.text.length / 1000)));
+  if (item.message.role === "assistant" && item.backgroundOrigin !== undefined) {
+    return lengthBucket < 2
+      ? `message:assistant-background:${lengthBucket}`
+      : `message:assistant-background:${item.message.id}`;
+  }
   return lengthBucket < 2
     ? `message:${item.message.role}:${lengthBucket}`
     : `message:${item.message.id}`;
@@ -1734,6 +1851,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
             : row.kind === "message" && row.groupedWithNext
               ? "pb-1"
               : (row.kind === "message" &&
+                    row.message.role === "user" &&
+                    isBackgroundInboundMessage(row.message)) ||
+                  (row.kind === "message" &&
                     row.message.role === "assistant" &&
                     !row.showAssistantMeta) ||
                   row.kind === "worktree-setup" ||

@@ -108,6 +108,12 @@ export interface TimelineRowSharedState {
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
   chatAvatars: ChatAvatarDisplayConfig | null;
+  expandedInboundMessageIds: ReadonlySet<MessageId>;
+  onToggleInboundMessage: (messageId: MessageId) => void;
+  onRevealInboundMessage: (messageId: MessageId) => void;
+  collapsedBackgroundReplyIds: ReadonlySet<string>;
+  onToggleBackgroundReply: (replyKey: string) => void;
+  onRevealBackgroundReply: (replyKey: string) => void;
 }
 
 export interface TimelineRowActivityState {

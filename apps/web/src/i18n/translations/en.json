@@ -9245,6 +9245,44 @@
   "9e1e62e0dcb6c4a6": "Cite selection in composer",
   "3f14c9a413fb5094": "Shorten selection",
   "66181bbbc33b88fc": "Cite",
+  "096c79b85b0ff4f5": "Background update",
+  "071df873d735b899": "Agent",
+  "9c9f8aa0eff64bdd": "Background receipt",
+  "b527ec6eaaa39e38": "Responding…",
+  "0e4adc886a80187b": "Background updates",
+  "a89fa5c26460ca5f": "Collapse background updates",
+  "e189d6665c5ac3d6": "Dismiss background updates",
+  "ded43a280aed9f20": "Open thread",
+  "d50c7e56a88d0d0c": {
+    "t": "Plural",
+    "i": 1,
+    "d": {
+      "b": {
+        "one": {
+          "t": "C2",
+          "i": 2,
+          "c": [
+            {
+              "i": 3,
+              "v": "v"
+            },
+            " background update"
+          ]
+        },
+        "other": [
+          {
+            "i": 2,
+            "v": "v"
+          },
+          " background updates"
+        ]
+      },
+      "t": "p"
+    }
+  },
+  "55ac75fa82ba2dbf": "Jump to latest",
+  "661d217e254bf7b9": "Mark read",
+  "00513a3b28638818": "View",
   "b4e94c16db1d9373": "subagent",
   "a296bc3c238859b9": "command",
   "b6ef047cb7b6c0dd": "monitor",
@@ -10268,8 +10306,6 @@
   "0a390286be34ef82": "Saving",
   "aa48b4d278b7fae5": "Editing in the composer",
   "49414ffb9aed57ab": "Remove from queue",
-  "dad47de012e410c6": "Sent by Z3 Code",
-  "ded43a280aed9f20": "Open thread",
   "7635dd64bbbe10ec": "Open automation",
   "6f0e108a57a89d78": "Pull requests unavailable",
   "8674f21c2eb62ec8": "Update this environment's Z3 Code server to browse pull requests.",
@@ -10829,6 +10865,11 @@
   "2eb5dc55455e0d27": "(empty response)",
   "afe99176d9110617": "Fork from this response",
   "11fc20f20336b19a": "Reply to this response",
+  "8094bf8973232027": "Replying to",
+  "d15d082015ca03cd": "Responding…",
+  "9d09a11ff4697af5": "Expand",
+  "2418e32afde270c2": "Collapse",
+  "1fb5e1920ec06776": "Show full response",
   "f6958f38dc87c712": "Fork from this response",
   "72f8e14b1246d224": "Reply to this response",
   "b4d65967585aebbc": ["Jump to message: ", ["text"]],
@@ -10856,7 +10897,6 @@
   "ff8499f923b0d7d6": "Thread moved from",
   "f58539dda26ef3a3": "Thread moved",
   "bec2ae5558e973aa": "from another machine",
-  "071df873d735b899": "Agent",
   "a15d535be88d2ed9": "The snapshot is too large to copy.",
   "62ded9fcbceb5b7b": [["name"], " (guest)"],
   "2f61fd8d7d7dc60d": "Waiting for the agent to read this. It reads steers between steps, after a running command finishes.",
@@ -10873,6 +10913,7 @@
       "v": "v"
     }
   ],
+  "eba899e2643347cd": "Subthread",
   "31c5a7eb89641aba": "Edit from here",
   "918cd5477d0c0e9b": "Show full message",
   "b11d48e47593e6a3": ["Tool input\n", ["input"]],

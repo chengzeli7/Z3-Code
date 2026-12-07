@@ -10,7 +10,21 @@ import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
-import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
+import {
+  ScrollToEndButton,
+  TimelineBottomFloatingSlot,
+  WorkspaceFileDropOverlay,
+} from "./chat/TimelineOverlays";
+import { BackgroundActivityCapsule } from "./chat/BackgroundActivityCapsule";
+import {
+  createInitialBackgroundRelayState,
+  deriveBackgroundRelayItems,
+  dismissBackgroundRelay,
+  markBackgroundRelayRead,
+  reconcileBackgroundRelayState,
+  releaseBackgroundScrollHold,
+  type BackgroundRelayNotification,
+} from "./chat/backgroundRelay.logic";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
 import { useFocusComposerOnThreadOpen } from "./chat/useFocusComposerOnThreadOpen";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -793,6 +807,10 @@ export default function ChatView(props: ChatViewProps) {
   const composerHasNonPromptContent = useComposerDraftStore((store) => {
     const draft = store.getComposerDraft(composerDraftTarget);
     return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
+  });
+  const composerHasPromptText = useComposerDraftStore((store) => {
+    const draft = store.getComposerDraft(composerDraftTarget);
+    return (draft?.prompt.trim().length ?? 0) > 0;
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
@@ -2436,6 +2454,17 @@ export default function ChatView(props: ChatViewProps) {
     return result;
   };
 
+  const backgroundRelayHydrated =
+    !isServerThread || (serverProjection !== null && threadStatus === "live");
+  const [backgroundRelayState, setBackgroundRelayState] = useState(() =>
+    createInitialBackgroundRelayState(activeThreadKey, backgroundRelayHydrated, timelineEntries),
+  );
+  const [backgroundRevealRequest, setBackgroundRevealRequest] = useState<{
+    readonly key: number;
+    readonly messageId: MessageId;
+    readonly runId: RunId | null;
+  } | null>(null);
+
   const {
     showScrollToBottom,
     timelineLiveFollowEnabled,
@@ -2463,7 +2492,52 @@ export default function ChatView(props: ChatViewProps) {
     timelineEntries,
     timelineAnchorMessageId,
     setTimelineAnchor,
+    backgroundScrollHold: backgroundRelayState.holdScroll,
   });
+
+  const revealBackgroundItem = (item: BackgroundRelayNotification, clearAll: boolean) => {
+    setBackgroundRelayState((current) =>
+      clearAll ? dismissBackgroundRelay(current) : markBackgroundRelayRead(current, item.messageId),
+    );
+    setBackgroundRevealRequest((current) => ({
+      key: (current?.key ?? 0) + 1,
+      messageId: item.messageId,
+      runId: item.runId,
+    }));
+  };
+  const onJumpToLatestBackgroundStable = useStableCallback((item: BackgroundRelayNotification) =>
+    revealBackgroundItem(item, true),
+  );
+  const onJumpToBackgroundItemStable = useStableCallback((item: BackgroundRelayNotification) =>
+    revealBackgroundItem(item, false),
+  );
+  const onDismissBackgroundRelayStable = useStableCallback(() => {
+    setBackgroundRelayState(dismissBackgroundRelay);
+  });
+  const onScrollToEndAndClearStable = useStableCallback(() => {
+    setBackgroundRelayState(dismissBackgroundRelay);
+    scrollToEnd(true);
+  });
+  const anchorNewHumanTurn = useStableCallback((nextThreadKey: string, messageId: MessageId) => {
+    setBackgroundRelayState(releaseBackgroundScrollHold);
+    anchorNewTurn(nextThreadKey, messageId);
+  });
+  const nextBackgroundRelayState = reconcileBackgroundRelayState(backgroundRelayState, {
+    threadKey: activeThreadKey,
+    hydrated: backgroundRelayHydrated,
+    timelineEntries,
+    isFollowingEnd: timelineLiveFollowEnabled,
+    composerHasContent:
+      composerHasNonPromptContent || composerHasPromptText || queuedRunEdit.isEditing,
+    composerFocused: false,
+  });
+  if (nextBackgroundRelayState !== backgroundRelayState) {
+    setBackgroundRelayState(nextBackgroundRelayState);
+  }
+  const backgroundRelayItems = deriveBackgroundRelayItems(
+    nextBackgroundRelayState.unreadIds,
+    timelineEntries,
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the visible timeline to explicit sidebar opens, including another click on the current thread
   useLayoutEffect(() => {
@@ -3544,7 +3618,7 @@ export default function ChatView(props: ChatViewProps) {
     setFeedbackSubmissionsByThreadKey,
     setThreadError,
     setKeepFullHistory,
-    anchorNewTurn,
+    anchorNewTurn: anchorNewHumanTurn,
     acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
@@ -4174,7 +4248,10 @@ export default function ChatView(props: ChatViewProps) {
                   onAnchorReady={onTimelineAnchorReadyStable}
                   onAnchorSizeChanged={onTimelineAnchorSizeChangedStable}
                   contentInsetEndAdjustment={composerTimelineInset}
-                  liveFollowEnabled={timelineLiveFollowEnabled}
+                  liveFollowEnabled={
+                    timelineLiveFollowEnabled && !nextBackgroundRelayState.holdScroll
+                  }
+                  backgroundRevealRequest={backgroundRevealRequest}
                   onIsAtEndChange={onIsAtEndChangeStable}
                   onViewportAttach={attachTimelineViewport}
                   onFooterGrow={onTimelineFooterGrowStable}
@@ -4187,12 +4264,29 @@ export default function ChatView(props: ChatViewProps) {
                 />
               </WorkspaceMutationIdContext>
 
-              {showScrollToBottom && !isThreadFindActive && (
-                <ScrollToEndButton
-                  bottom={scrollToEndClearance + 4}
-                  summary={scrollToEndSummary}
-                  onScrollToEnd={() => scrollToEnd(true)}
-                />
+              {!isThreadFindActive && (showScrollToBottom || backgroundRelayItems.length > 0) && (
+                <TimelineBottomFloatingSlot bottom={scrollToEndClearance + 4}>
+                  {backgroundRelayItems.length > 0 ? (
+                    <BackgroundActivityCapsule
+                      key={displayedTimelineKey}
+                      environmentId={
+                        displayedThreadRef?.environmentId ?? activeThread.environmentId
+                      }
+                      items={backgroundRelayItems}
+                      timestampFormat={timestampFormat}
+                      onJumpToLatest={onJumpToLatestBackgroundStable}
+                      onJumpToItem={onJumpToBackgroundItemStable}
+                      onDismissAll={onDismissBackgroundRelayStable}
+                      onOpenThread={onOpenRelatedThreadStable}
+                    />
+                  ) : null}
+                  {showScrollToBottom ? (
+                    <ScrollToEndButton
+                      summary={scrollToEndSummary}
+                      onScrollToEnd={onScrollToEndAndClearStable}
+                    />
+                  ) : null}
+                </TimelineBottomFloatingSlot>
               )}
             </div>
 
