@@ -186,6 +186,7 @@ function PullRequestRowImpl({
                 <PullRequestChecksPopover
                   variant="pill"
                   checksState={entry.checksState}
+                  checksProgress={entry.checksProgress}
                   environmentId={entry.environmentId}
                   reference={{
                     ...pullRequestPanelReference({ ...entry, host: entry.host.toLowerCase() }),

@@ -364,6 +364,16 @@ export type PullRequestStackMembership = typeof PullRequestStackMembership.Type;
 export const PullRequestVisibility = Schema.Literals(["public", "private"]);
 export type PullRequestVisibility = typeof PullRequestVisibility.Type;
 
+export const PullRequestChecksProgress = Schema.Struct({
+  total: PositiveInt,
+  completed: NonNegativeInt,
+  passed: NonNegativeInt,
+  failed: NonNegativeInt,
+  running: NonNegativeInt,
+  currentName: Schema.optional(TrimmedNonEmptyString),
+});
+export type PullRequestChecksProgress = typeof PullRequestChecksProgress.Type;
+
 export const PullRequestListEntry = Schema.Struct({
   stack: Schema.optional(PullRequestStackMembership),
   provider: SourceControlProviderKind,
@@ -391,6 +401,7 @@ export const PullRequestListEntry = Schema.Struct({
   labels: Schema.Array(PullRequestLabel),
   reviewDecision: Schema.optional(PullRequestReviewDecision),
   checksState: Schema.optional(PullRequestChecksState),
+  checksProgress: Schema.optional(PullRequestChecksProgress),
   /** Absent where the host has no private pull requests or names no visibility. */
   visibility: Schema.optional(PullRequestVisibility),
 });

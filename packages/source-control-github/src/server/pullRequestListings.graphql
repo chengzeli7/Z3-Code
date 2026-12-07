@@ -70,13 +70,33 @@ fragment PullRequestRow on PullRequest {
       description
     }
   }
-  # GitHub's rollup for the head commit, one enum, rather than the whole check list: measured at a
-  # hundred rows, 0.8s -> 3.0s and 15 KB, against 425 KB for the same verdict as a check array.
+  # GitHub's rollup enum plus state counts and lightweight latest contexts for list step progress
+  # (avoids full check detail fields like workflowRun/detailsUrl/description across listing rows).
   commits(last: 1) {
     nodes {
       commit {
         statusCheckRollup {
           state
+          contexts(last: 25) {
+            checkRunCountsByState {
+              state
+              count
+            }
+            statusContextCountsByState {
+              state
+              count
+            }
+            nodes {
+              ... on CheckRun {
+                name
+                status
+              }
+              ... on StatusContext {
+                context
+                state
+              }
+            }
+          }
         }
       }
     }

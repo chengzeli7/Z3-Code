@@ -11,6 +11,7 @@ import type {
   PullRequestPreview,
   PullRequestCheck,
   PullRequestCheckStatus,
+  PullRequestChecksProgress,
   PullRequestChecksState,
   PullRequestComment,
   PullRequestCommit,
@@ -373,6 +374,7 @@ export interface GitHubPullRequestListItem {
   readonly hasTeamReviewRequest: boolean;
   readonly labels: ReadonlyArray<PullRequestLabel>;
   readonly checksState: PullRequestChecksState | null;
+  readonly checksProgress?: PullRequestChecksProgress | null;
 }
 
 export interface GitHubPullRequestDetail extends GitHubPullRequestListItem {
@@ -907,6 +909,7 @@ function toRow(
   if (!Exit.isSuccess(decodedNode)) return null;
   const node = decodedNode.value;
   const stack = toStackMembership(node);
+  const checksProgress = toChecksProgress(node.commits);
   const reviewRequests = nodesOf(node.reviewRequests).flatMap(
     (request): ReadonlyArray<ReviewRequestFields> => {
       const reviewer = request.requestedReviewer;
@@ -926,6 +929,7 @@ function toRow(
         labels: nodesOf(node.labels),
         statusCheckRollup: rollupStates(node.commits),
       }),
+      ...(checksProgress === null ? {} : { checksProgress }),
       ...(stack === undefined ? {} : { stack }),
     },
     repository: trimmed(node.repository.nameWithOwner),
@@ -941,6 +945,103 @@ function rollupStates(commits: {
     const state = trimmed(commitNode.commit.statusCheckRollup?.state);
     return state === null ? [] : [{ state }];
   });
+}
+
+function toChecksProgress(commits: PullRequestRow["commits"]): PullRequestChecksProgress | null {
+  const contexts = nodesOf(commits)[0]?.commit.statusCheckRollup?.contexts;
+  if (!contexts) return null;
+
+  let passed = 0;
+  let failed = 0;
+  let running = 0;
+
+  for (const entry of contexts.checkRunCountsByState ?? []) {
+    if (entry.count <= 0) continue;
+    switch (entry.state) {
+      case "SUCCESS":
+      case "SKIPPED":
+      case "NEUTRAL":
+      case "COMPLETED":
+        passed += entry.count;
+        break;
+      case "FAILURE":
+      case "TIMED_OUT":
+      case "STARTUP_FAILURE":
+      case "CANCELLED":
+        failed += entry.count;
+        break;
+      case "IN_PROGRESS":
+      case "QUEUED":
+      case "PENDING":
+      case "WAITING":
+      case "ACTION_REQUIRED":
+        running += entry.count;
+        break;
+      case "STALE":
+        break;
+    }
+  }
+
+  for (const entry of contexts.statusContextCountsByState ?? []) {
+    if (entry.count <= 0) continue;
+    switch (entry.state) {
+      case "SUCCESS":
+        passed += entry.count;
+        break;
+      case "FAILURE":
+      case "ERROR":
+        failed += entry.count;
+        break;
+      case "PENDING":
+      case "EXPECTED":
+        running += entry.count;
+        break;
+    }
+  }
+
+  const completed = passed + failed;
+  const total = completed + running;
+  if (total <= 0) return null;
+
+  let currentName: string | null = null;
+  if (running > 0) {
+    let fallbackName: string | null = null;
+    for (const node of nodesOf(contexts)) {
+      if (node.__typename === "CheckRun") {
+        const name = trimmed(node.name);
+        if (name === null) continue;
+        if (node.status === "IN_PROGRESS") {
+          currentName = name;
+          break;
+        }
+        if (
+          fallbackName === null &&
+          (node.status === "QUEUED" ||
+            node.status === "PENDING" ||
+            node.status === "WAITING" ||
+            node.status === "REQUESTED")
+        ) {
+          fallbackName = name;
+        }
+      } else if (
+        node.__typename === "StatusContext" &&
+        fallbackName === null &&
+        (node.state === "PENDING" || node.state === "EXPECTED")
+      ) {
+        fallbackName = trimmed(node.context);
+      }
+    }
+    currentName ??= fallbackName;
+  }
+
+  return {
+    total,
+    completed,
+    passed,
+    failed,
+    running,
+    ...(currentName === null ? {} : { currentName }),
+  };
 }
 
 export interface GitHubPullRequestSearchItem extends GitHubPullRequestListItem {

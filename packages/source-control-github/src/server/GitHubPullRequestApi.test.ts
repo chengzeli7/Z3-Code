@@ -291,7 +291,24 @@ function rows(
           }),
       ...(checks === undefined
         ? {}
-        : { commits: { nodes: [{ commit: { statusCheckRollup: { state: checks } } }] } }),
+        : {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: checks,
+                      contexts: {
+                        checkRunCountsByState: [],
+                        statusContextCountsByState: [],
+                        nodes: [],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          }),
       ...rest,
     };
   });

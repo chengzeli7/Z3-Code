@@ -240,7 +240,24 @@ function listJson(entries: ReadonlyArray<Record<string, unknown>>): string {
                   }),
               ...(checks === undefined
                 ? {}
-                : { commits: { nodes: [{ commit: { statusCheckRollup: { state: checks } } }] } }),
+                : {
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: {
+                              state: checks,
+                              contexts: {
+                                checkRunCountsByState: [],
+                                statusContextCountsByState: [],
+                                nodes: [],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  }),
               ...entry,
             }),
           ),
@@ -305,6 +322,84 @@ describe("pull request list decoding", () => {
     );
     expect(batch.items).toHaveLength(1);
     expect(batch.rawCount).toBe(2);
+  });
+
+  it("summarizes checksProgress counts and current running check name from statusCheckRollup contexts", () => {
+    const batch = expectSuccess(
+      decodePullRequestListJson(
+        listJson([
+          {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: "PENDING",
+                      contexts: {
+                        checkRunCountsByState: [
+                          { state: "SUCCESS", count: 11 },
+                          { state: "SKIPPED", count: 1 },
+                          { state: "IN_PROGRESS", count: 2 },
+                          { state: "QUEUED", count: 1 },
+                        ],
+                        statusContextCountsByState: [],
+                        nodes: [
+                          { __typename: "CheckRun", name: "lint", status: "COMPLETED" },
+                          { __typename: "CheckRun", name: "build-release", status: "QUEUED" },
+                          {
+                            __typename: "CheckRun",
+                            name: "android-test-shard-4",
+                            status: "IN_PROGRESS",
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+          {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: {
+                        checkRunCountsByState: [
+                          { state: "SUCCESS", count: 13 },
+                          { state: "FAILURE", count: 1 },
+                        ],
+                        statusContextCountsByState: [{ state: "SUCCESS", count: 1 }],
+                        nodes: [],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ]),
+      ),
+    );
+    expect(batch.items.map((item) => item.checksProgress)).toEqual([
+      {
+        total: 15,
+        completed: 12,
+        passed: 12,
+        failed: 0,
+        running: 3,
+        currentName: "android-test-shard-4",
+      },
+      {
+        total: 15,
+        completed: 15,
+        passed: 14,
+        failed: 1,
+        running: 0,
+      },
+    ]);
   });
 });
 
