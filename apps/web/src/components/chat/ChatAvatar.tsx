@@ -68,7 +68,7 @@ export function GeometricPresetArtwork({ className }: { readonly className?: str
   );
 }
 
-export function ModelBrandIcon({
+function ModelBrandIcon({
   brand,
   driverKind,
   displayName,
@@ -234,10 +234,12 @@ function AssistantTurnAvatarWithProvider({
   environmentId,
   providerInstanceId,
   modelSlug,
+  className,
 }: {
   readonly environmentId: EnvironmentId;
   readonly providerInstanceId: ProviderInstanceId;
   readonly modelSlug: string;
+  readonly className?: string | undefined;
 }) {
   const providersAtom = serverEnvironment.providersValueAtom(environmentId);
   // Collapse provider fields into one primitive string so status pushes with unchanged
@@ -276,7 +278,10 @@ function AssistantTurnAvatarWithProvider({
 
   return (
     <div
-      className="absolute -start-9 top-0.5 hidden in-data-[chat-avatars-fit=true]:block"
+      className={cn(
+        "absolute -start-9 top-0 hidden in-data-[chat-avatars-fit=true]:block",
+        className,
+      )}
       data-chat-avatar="assistant"
       data-chat-avatar-brand={brand ?? effectiveDriver}
     >
@@ -299,16 +304,21 @@ export function AssistantTurnAvatar({
   environmentId,
   runId,
   runs,
+  className,
 }: {
   readonly environmentId: EnvironmentId;
   readonly runId: RunId | null;
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
+  readonly className?: string | undefined;
 }) {
   const run = resolveTurnRun(runId, runs);
   if (!run) {
     return (
       <div
-        className="pointer-events-none absolute -start-9 top-0.5 hidden in-data-[chat-avatars-fit=true]:block"
+        className={cn(
+          "pointer-events-none absolute -start-9 top-0 hidden in-data-[chat-avatars-fit=true]:block",
+          className,
+        )}
         aria-hidden="true"
         data-chat-avatar="assistant"
       >
@@ -321,6 +331,7 @@ export function AssistantTurnAvatar({
       environmentId={environmentId}
       providerInstanceId={run.providerInstanceId}
       modelSlug={run.modelSelection.model}
+      className={className}
     />
   );
 }

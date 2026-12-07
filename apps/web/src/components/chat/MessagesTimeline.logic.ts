@@ -594,6 +594,9 @@ type MessagesTimelineRowContent =
       createdAt: string | null;
       /** A running compaction owns the working row, so its divider appears only once it ends. */
       compacting?: true;
+      /** Anchors the model brand avatar while thinking/working before the first visible reply arrives. */
+      showAssistantAvatar?: boolean;
+      runId?: RunId | null;
     }
   | {
       kind: "thinking";
@@ -2715,7 +2718,7 @@ export function deriveMessagesTimelineRows(
   );
   const seenAssistantAvatarRunIds = new Set<RunId>();
   let seenUnrunAssistantAvatar = false;
-  return result.map((row, index) => {
+  const annotated = result.map((row, index) => {
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
     }
@@ -2736,6 +2739,7 @@ export function deriveMessagesTimelineRows(
       return { ...row, showAssistantAvatar: true };
     }
     if (row.kind === "message" && row.message.role === "user") {
+      seenAssistantAvatarRunIds.clear();
       seenUnrunAssistantAvatar = false;
     }
     if (!timelineRowIsOwnUserMessage(row)) return row;
@@ -2747,6 +2751,55 @@ export function deriveMessagesTimelineRows(
     if (!groupedWithNext && !groupedWithPrevious) return row;
     return { ...row, groupedWithNext, groupedWithPrevious, continuesSteer };
   });
+
+  const workingIndex = setupOwnsWorkingSlot
+    ? -1
+    : annotated.findIndex((row) => row.kind === "working" && row.compacting !== true);
+  if (workingIndex < 0) {
+    return annotated;
+  }
+
+  let turnStart = 0;
+  for (let index = workingIndex - 1; index >= 0; index -= 1) {
+    const candidate = annotated[index];
+    if (candidate?.kind === "message" && candidate.message.role === "user") {
+      turnStart = index + 1;
+      break;
+    }
+  }
+  let turnEnd = annotated.length;
+  for (let index = workingIndex + 1; index < annotated.length; index += 1) {
+    const candidate = annotated[index];
+    if (candidate?.kind === "message" && candidate.message.role === "user") {
+      turnEnd = index;
+      break;
+    }
+  }
+  let hasAssistantAvatarInWorkingTurn = false;
+  for (let index = turnStart; index < turnEnd; index += 1) {
+    const candidate = annotated[index];
+    if (
+      candidate?.kind === "message" &&
+      candidate.message.role === "assistant" &&
+      candidate.showAssistantAvatar === true
+    ) {
+      hasAssistantAvatarInWorkingTurn = true;
+      break;
+    }
+  }
+  if (hasAssistantAvatarInWorkingTurn) {
+    return annotated;
+  }
+
+  return annotated.map((row, index) =>
+    index === workingIndex && row.kind === "working"
+      ? {
+          ...row,
+          showAssistantAvatar: true,
+          runId: input.latestRun?.runId ?? null,
+        }
+      : row,
+  );
 }
 
 function timelineRowIsOwnUserMessage(
@@ -3081,10 +3134,15 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
   if (a.kind !== b.kind || a.id !== b.id || a.continuesWorkLog !== b.continuesWorkLog) return false;
 
   switch (a.kind) {
-    case "working":
+    case "working": {
+      const bw = b as typeof a;
       return (
-        a.createdAt === (b as typeof a).createdAt && a.compacting === (b as typeof a).compacting
+        a.createdAt === bw.createdAt &&
+        a.compacting === bw.compacting &&
+        a.showAssistantAvatar === bw.showAssistantAvatar &&
+        a.runId === bw.runId
       );
+    }
     case "thinking": {
       const bt = b as typeof a;
       return (

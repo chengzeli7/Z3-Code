@@ -371,7 +371,7 @@ export type EffortDisplay = typeof EffortDisplay.Type;
 
 export const ChatAvatarShape = Schema.Literals(["squircle", "circle"]);
 export type ChatAvatarShape = typeof ChatAvatarShape.Type;
-export const DEFAULT_CHAT_AVATAR_SHAPE: ChatAvatarShape = "squircle";
+const DEFAULT_CHAT_AVATAR_SHAPE: ChatAvatarShape = "squircle";
 
 export const UserAvatarPreset = Schema.Literals([
   "indigo",
@@ -382,7 +382,7 @@ export const UserAvatarPreset = Schema.Literals([
   "geometric",
 ]);
 export type UserAvatarPreset = typeof UserAvatarPreset.Type;
-export const DEFAULT_USER_AVATAR_PRESET: UserAvatarPreset = "indigo";
+const DEFAULT_USER_AVATAR_PRESET: UserAvatarPreset = "indigo";
 
 export const USER_AVATAR_INITIALS_MAX_LENGTH = 4;
 export const UserAvatarInitials = Schema.String.check(

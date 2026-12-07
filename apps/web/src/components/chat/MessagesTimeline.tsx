@@ -1390,10 +1390,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
         <div
           ref={observeLaneWidth}
           // An HTML preview can run wider than this lane, which stays the chat column's width.
-          // Message rows anchor gutter avatars outside this lane; their inner bodies clip overflow.
+          // Message and working rows anchor gutter avatars outside this lane; their inner bodies clip overflow.
           className={cn(
             "chat-content-lane",
-            item.kind === "message" ? "relative" : item.kind !== "html-render" && "overflow-x-clip",
+            item.kind === "message" || item.kind === "working"
+              ? "relative"
+              : item.kind !== "html-render" && "overflow-x-clip",
           )}
           data-timeline-root="true"
         >

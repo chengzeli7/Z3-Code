@@ -1974,14 +1974,6 @@ code {
 
 /* Chat markdown rendering */
 
-.chat-markdown > :first-child {
-  margin-top: 0;
-}
-
-.chat-markdown > :last-child {
-  margin-bottom: 0;
-}
-
 .chat-markdown:not(.user-message-markdown) {
   line-height: 1.68;
 }
@@ -1998,8 +1990,16 @@ code {
 }
 
 .chat-markdown:not(.user-message-markdown)
-  :is(p, ul, ol, blockquote, pre, .chat-markdown-table-container) {
+  :where(p, ul, ol, blockquote, pre, .chat-markdown-table-container) {
   margin: 0.8rem 0;
+}
+
+.chat-markdown > :first-child {
+  margin-top: 0;
+}
+
+.chat-markdown > :last-child {
+  margin-bottom: 0;
 }
 
 .chat-markdown:not(.user-message-markdown) li > :is(ul, ol) {
