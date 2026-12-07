@@ -151,6 +151,7 @@ import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
+import { resolveTimelineAvatarGutterVisible, selectChatAvatarSettings } from "./chatAvatar.logic";
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -605,6 +606,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const screenReaderAnnouncements = useClientSettings(
     (settings) => settings.screenReaderAnnouncements,
   );
+  const chatAvatarSettings = useClientSettings(selectChatAvatarSettings);
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
   const revealedMessageId = citationRequest?.citation.messageId ?? null;
@@ -824,6 +826,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setFindListReady(true);
   };
   const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
+  const rightObstacleLeft = canvas?.rightObstacleLeft ?? null;
+  const rightObstacleLeftRef = useRef<number | null>(null);
   // Every full-screen viewer reports false when it unmounts, so a row that leaves the list
   // while full screen releases its pin too.
   const onAppFullscreenChange = (rowId: string, fullscreen: boolean) => {
@@ -1031,13 +1035,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
 
   const measureTimelineGutter = (viewportElement: HTMLElement) => {
     const lane = viewportElement.querySelector<HTMLElement>("[data-timeline-root]");
-    // ChatCanvas can shift the lane off center, so measure the gutter the minimap sits in.
-    const sideGutter = lane
-      ? lane.getBoundingClientRect().left - viewportElement.getBoundingClientRect().left
-      : 0;
+    const viewportRect = viewportElement.getBoundingClientRect();
+    const laneRect = lane?.getBoundingClientRect();
+    // ChatCanvas can shift the lane off center, so measure both gutters against the viewport.
+    const sideGutter = laneRect ? laneRect.left - viewportRect.left : 0;
     const nextHasPersistentGutter = resolveTimelineMinimapHasPersistentGutter(sideGutter);
     setMinimapHasPersistentGutter((current) =>
       current === nextHasPersistentGutter ? current : nextHasPersistentGutter,
+    );
+    syncTimelineAvatarGutterAttribute(
+      viewportElement,
+      laneRect,
+      viewportRect,
+      rightObstacleLeftRef.current,
     );
     const nextHitStrip = resolveTimelineMinimapHitStrip(sideGutter);
     setMinimapHitStrip((current) =>
@@ -1046,6 +1056,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
         : nextHitStrip,
     );
   };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- updates the outer CSS data attribute when a floating right obstacle opens or closes without triggering row re-renders
+  useLayoutEffect(() => {
+    rightObstacleLeftRef.current = rightObstacleLeft;
+    if (!timelineViewportElement) return;
+    const lane = timelineViewportElement.querySelector<HTMLElement>("[data-timeline-root]");
+    syncTimelineAvatarGutterAttribute(
+      timelineViewportElement,
+      lane?.getBoundingClientRect(),
+      timelineViewportElement.getBoundingClientRect(),
+      rightObstacleLeft,
+    );
+  }, [rightObstacleLeft, timelineViewportElement]);
   // Rows added, removed or rewrapped (chat width) change the content size,
   // which moves the scroll position, the overflow, and the content lane width.
   const handleContentSizeChanged = useStableCallback((laidOutData: unknown) => {
@@ -1134,6 +1156,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
+    chatAvatars: chatAvatarSettings.enabled ? chatAvatarSettings : null,
   };
   const compactionAwaitingRow =
     isCompacting &&
@@ -1364,7 +1387,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
         <div
           ref={observeLaneWidth}
           // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
+          // Message rows anchor gutter avatars outside this lane; their inner bodies clip overflow.
+          className={cn(
+            "chat-content-lane",
+            item.kind === "message" ? "relative" : item.kind !== "html-render" && "overflow-x-clip",
+          )}
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
@@ -1605,6 +1632,24 @@ function TimelineHistoryDivider({
 
 function isMessageRow(row: MessagesTimelineRow) {
   return row.kind === "message" && row.message.role !== "system";
+}
+
+function syncTimelineAvatarGutterAttribute(
+  viewportElement: HTMLElement,
+  laneRect: DOMRect | undefined,
+  viewportRect: DOMRect,
+  obstacleLeft: number | null,
+) {
+  const leftGutter = laneRect ? laneRect.left - viewportRect.left : 0;
+  const rightLimit =
+    obstacleLeft !== null
+      ? Math.min(viewportRect.right, viewportRect.left + obstacleLeft)
+      : viewportRect.right;
+  const rightGutter = laneRect ? rightLimit - laneRect.right : 0;
+  const nextFit = resolveTimelineAvatarGutterVisible(leftGutter, rightGutter) ? "true" : "false";
+  if (viewportElement.dataset.chatAvatarsFit !== nextFit) {
+    viewportElement.dataset.chatAvatarsFit = nextFit;
+  }
 }
 
 // LegendList recycles a row's container once it leaves the draw buffer, which

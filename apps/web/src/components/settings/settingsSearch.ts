@@ -443,6 +443,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("latex tex katex equations formulas markdown")],
   },
   {
+    id: "chat-avatars",
+    title: msg("Chat avatars"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("avatar icon profile photo picture model brand squircle circle rounded user"),
+    ],
+  },
+  {
     id: "panel-animations",
     title: msg("Panel animations"),
     to: "/settings/appearance",

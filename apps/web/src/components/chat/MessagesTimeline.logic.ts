@@ -675,6 +675,8 @@ type MessagesTimelineRowContent =
       groupedWithPrevious?: boolean;
       /** Set when the message above is a steer too, so the label shows once. */
       continuesSteer?: boolean;
+      /** Anchors the model brand avatar once per assistant turn at the start of its visible body. */
+      showAssistantAvatar?: boolean;
     }
   | {
       kind: "assistant-meta";
@@ -2612,9 +2614,30 @@ export function deriveMessagesTimelineRows(
   const result = attachTrailingToolGroupsToAssistant(
     attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
   );
+  const seenAssistantAvatarRunIds = new Set<RunId>();
+  let seenUnrunAssistantAvatar = false;
   return result.map((row, index) => {
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
+    }
+    if (row.kind === "message" && row.message.role === "assistant") {
+      const hiddenEmpty =
+        row.suppressEmptyResponse === true &&
+        !row.message.streaming &&
+        row.message.text.trim().length === 0;
+      if (hiddenEmpty) return row;
+      const runId = row.message.runId;
+      if (runId !== null) {
+        if (seenAssistantAvatarRunIds.has(runId)) return row;
+        seenAssistantAvatarRunIds.add(runId);
+        return { ...row, showAssistantAvatar: true };
+      }
+      if (seenUnrunAssistantAvatar) return row;
+      seenUnrunAssistantAvatar = true;
+      return { ...row, showAssistantAvatar: true };
+    }
+    if (row.kind === "message" && row.message.role === "user") {
+      seenUnrunAssistantAvatar = false;
     }
     if (!timelineRowIsOwnUserMessage(row)) return row;
     const previous = result[index - 1];
@@ -3105,7 +3128,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.revertTurnCount === bm.revertTurnCount &&
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
-        a.continuesSteer === bm.continuesSteer
+        a.continuesSteer === bm.continuesSteer &&
+        a.showAssistantAvatar === bm.showAssistantAvatar
       );
     }
   }

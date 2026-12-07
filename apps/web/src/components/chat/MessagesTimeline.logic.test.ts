@@ -3309,4 +3309,65 @@ describe("live subagents after their parent turn settles", () => {
       subagents: [{ item: { id: "done" } }, { item: { id: "live" } }],
     });
   });
+
+  it("anchors showAssistantAvatar once per assistant turn and never on work folds", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: (
+          [
+            {
+              ...base("u1", 0),
+              status: "completed",
+              type: "user_message",
+              messageId: MessageId.make("u1"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              text: "Check status",
+              attachments: [],
+            },
+            {
+              ...base("a1-first", 1),
+              status: "completed",
+              type: "assistant_message",
+              messageId: MessageId.make("a1-first"),
+              text: "Checking now.",
+              streaming: false,
+            },
+            {
+              ...base("cmd1", 2),
+              status: "completed",
+              type: "command_execution",
+              input: "pwd",
+              output: "/repo",
+              exitCode: 0,
+            },
+            {
+              ...base("a1-final", 3),
+              status: "completed",
+              type: "assistant_message",
+              messageId: MessageId.make("a1-final"),
+              text: "All green.",
+              streaming: false,
+            },
+          ] satisfies OrchestrationV2TurnItem[]
+        ).map(projected),
+        optimisticMessages: [],
+      }),
+      latestRun: {
+        runId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: DateTime.formatIso(at(3)),
+      },
+      expandedRunIds: new Set([runId]),
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const first = rows.find((row) => row.id === "a1-first");
+    const second = rows.find((row) => row.id === "a1-final");
+    expect(first?.kind === "message" && first.showAssistantAvatar).toBe(true);
+    expect(second?.kind === "message" && second.showAssistantAvatar).toBeUndefined();
+  });
 });

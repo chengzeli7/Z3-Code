@@ -16,6 +16,9 @@ export interface ChatCanvasPreview {
 
 const GAP = 12;
 export const DETAILS_CARD_CLEARANCE = 32;
+// 12px bubble-to-avatar gap + 28px avatar + 24px breathing room before the floating details card.
+export const AVATAR_DETAILS_CARD_EXTRA_CLEARANCE = 32;
+const AVATAR_MIN_LEFT_MARGIN = 80;
 
 export function resolveChatCanvasLayout({
   container,
@@ -27,6 +30,7 @@ export function resolveChatCanvasLayout({
   composerHeight = 0,
   detailsCard = null,
   findBar = null,
+  avatarRightClearance = 0,
 }: {
   container: PreviewMiniPlayerSize;
   preview: ChatCanvasPreview | null;
@@ -37,14 +41,30 @@ export function resolveChatCanvasLayout({
   composerHeight?: number;
   detailsCard?: PreviewMiniPlayerObstacles["detailsCard"];
   findBar?: PreviewMiniPlayerObstacles["detailsCard"];
+  avatarRightClearance?: number;
 }) {
   const centeredWidth = Math.max(0, Math.min(maxChatWidth, container.width - padding * 2));
-  const laneRight = detailsCard
+  const baseLaneRight = detailsCard
     ? detailsCard.left - DETAILS_CARD_CLEARANCE
     : container.width - padding;
-  const normalWidth = Math.max(0, Math.min(centeredWidth, laneRight - padding));
+  const normalWidth = Math.max(0, Math.min(centeredWidth, baseLaneRight - padding));
   const canvasCenterLeft = (container.width - normalWidth) / 2;
-  const normalLeft = Math.max(padding, Math.min(canvasCenterLeft, laneRight - normalWidth));
+  const baseNormalLeft = Math.max(padding, Math.min(canvasCenterLeft, baseLaneRight - normalWidth));
+  // Shift the lane left only within spare left margin so outer avatars clear the details card
+  // without compressing the reading column or crowding the left minimap rail.
+  const currentDetailsClearance = detailsCard
+    ? detailsCard.left - (baseNormalLeft + normalWidth)
+    : Number.POSITIVE_INFINITY;
+  const neededAvatarShift = Math.max(
+    0,
+    DETAILS_CARD_CLEARANCE + avatarRightClearance - currentDetailsClearance,
+  );
+  const avatarShift =
+    detailsCard && neededAvatarShift > 0
+      ? Math.max(0, Math.min(neededAvatarShift, baseNormalLeft - AVATAR_MIN_LEFT_MARGIN))
+      : 0;
+  const normalLeft = baseNormalLeft - avatarShift;
+  const laneRight = detailsCard ? baseLaneRight - avatarShift : baseLaneRight;
   let chat = {
     left: normalLeft,
     width: normalWidth,

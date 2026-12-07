@@ -501,6 +501,13 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled
       ? [gt`Render math`]
       : []),
+    ...(settings.chatAvatarsEnabled !== DEFAULT_UNIFIED_SETTINGS.chatAvatarsEnabled ||
+    settings.chatAvatarShape !== DEFAULT_UNIFIED_SETTINGS.chatAvatarShape ||
+    settings.userAvatarPreset !== DEFAULT_UNIFIED_SETTINGS.userAvatarPreset ||
+    settings.userAvatarInitials !== DEFAULT_UNIFIED_SETTINGS.userAvatarInitials ||
+    settings.userAvatarImage !== DEFAULT_UNIFIED_SETTINGS.userAvatarImage
+      ? [gt`Chat avatars`]
+      : []),
     ...(settings.panelAnimationDurationMs !== DEFAULT_UNIFIED_SETTINGS.panelAnimationDurationMs
       ? [gt`Panel animations`]
       : []),
@@ -704,6 +711,11 @@ export function useSettingsRestore(onRestored?: () => void) {
       htmlPreviewWidth: DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth,
       effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
       mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
+      chatAvatarsEnabled: DEFAULT_UNIFIED_SETTINGS.chatAvatarsEnabled,
+      chatAvatarShape: DEFAULT_UNIFIED_SETTINGS.chatAvatarShape,
+      userAvatarPreset: DEFAULT_UNIFIED_SETTINGS.userAvatarPreset,
+      userAvatarInitials: DEFAULT_UNIFIED_SETTINGS.userAvatarInitials,
+      userAvatarImage: DEFAULT_UNIFIED_SETTINGS.userAvatarImage,
       language: DEFAULT_UNIFIED_SETTINGS.language,
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
       notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,

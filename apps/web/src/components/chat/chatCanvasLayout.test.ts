@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { resolveChatCanvasLayout, type ChatCanvasPreview } from "./chatCanvasLayout";
+import {
+  AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
+  resolveChatCanvasLayout,
+  type ChatCanvasPreview,
+} from "./chatCanvasLayout";
 
 const preview: ChatCanvasPreview = {
   key: "browser:one",
@@ -137,5 +141,35 @@ describe("workspace card beside chat", () => {
     expect(withCard(1108).chat).toMatchObject({ left: 48, width: 736 });
     expect(withCard(1028).chat).toEqual({ left: 48, width: 656, insetStart: 0, insetEnd: 276 });
     expect(withCard(1012).chat).toMatchObject({ left: 48, width: 640 });
+  });
+  it("shifts chat left within spare margin for outer avatars without shrinking chat width", () => {
+    const base = resolveChatCanvasLayout({
+      container: { width: 1220, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: { left: 928, right: 1208, bottom: 400 },
+      preview: null,
+    });
+    const withAvatar = resolveChatCanvasLayout({
+      container: { width: 1220, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: { left: 928, right: 1208, bottom: 400 },
+      preview: null,
+      avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
+    });
+    expect(base.chat).toMatchObject({ left: 160, width: 736 });
+    expect(withAvatar.chat).toMatchObject({ left: 128, width: 736 });
+
+    // Already clear on ultrawide: stays centered with zero extra shift.
+    const ultrawide = resolveChatCanvasLayout({
+      container: { width: 1500, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: { left: 1208, right: 1488, bottom: 400 },
+      preview: null,
+      avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
+    });
+    expect(ultrawide.chat).toEqual({ left: 382, width: 736, insetStart: 0, insetEnd: 0 });
   });
 });

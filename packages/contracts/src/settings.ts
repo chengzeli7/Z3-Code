@@ -369,6 +369,34 @@ export type HtmlPreviewWidth = typeof HtmlPreviewWidth.Type;
 export const EffortDisplay = Schema.Literals(["label", "bars"]);
 export type EffortDisplay = typeof EffortDisplay.Type;
 
+export const ChatAvatarShape = Schema.Literals(["squircle", "circle"]);
+export type ChatAvatarShape = typeof ChatAvatarShape.Type;
+export const DEFAULT_CHAT_AVATAR_SHAPE: ChatAvatarShape = "squircle";
+
+export const UserAvatarPreset = Schema.Literals([
+  "indigo",
+  "slate",
+  "emerald",
+  "amber",
+  "rose",
+  "geometric",
+]);
+export type UserAvatarPreset = typeof UserAvatarPreset.Type;
+export const DEFAULT_USER_AVATAR_PRESET: UserAvatarPreset = "indigo";
+
+export const USER_AVATAR_INITIALS_MAX_LENGTH = 4;
+export const UserAvatarInitials = Schema.String.check(
+  Schema.isMaxLength(USER_AVATAR_INITIALS_MAX_LENGTH),
+);
+export type UserAvatarInitials = typeof UserAvatarInitials.Type;
+
+export const USER_AVATAR_IMAGE_MAX_LENGTH = 40_000;
+export const UserAvatarImage = Schema.String.check(
+  Schema.isMaxLength(USER_AVATAR_IMAGE_MAX_LENGTH),
+  Schema.isPattern(/^data:image\/(?:webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/),
+);
+export type UserAvatarImage = typeof UserAvatarImage.Type;
+
 export const ToolCallVisibility = Schema.Literals(["showAll", "hideSuccessful", "hideAll", "zen"]);
 export type ToolCallVisibility = typeof ToolCallVisibility.Type;
 
@@ -648,6 +676,17 @@ export const ClientSettingsSchema = Schema.Struct({
   // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  chatAvatarsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  chatAvatarShape: ChatAvatarShape.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_AVATAR_SHAPE)),
+  ),
+  userAvatarPreset: UserAvatarPreset.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_USER_AVATAR_PRESET)),
+  ),
+  userAvatarInitials: UserAvatarInitials.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  userAvatarImage: Schema.NullOr(UserAvatarImage).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type ClientSettings = typeof ClientSettingsSchema.Type;
 
@@ -2292,5 +2331,10 @@ export const ClientSettingsPatch = Schema.Struct({
   snapShotAnimations: Schema.optionalKey(Schema.Boolean),
   wordWrap: Schema.optionalKey(Schema.Boolean),
   mathRenderingEnabled: Schema.optionalKey(Schema.Boolean),
+  chatAvatarsEnabled: Schema.optionalKey(Schema.Boolean),
+  chatAvatarShape: Schema.optionalKey(ChatAvatarShape),
+  userAvatarPreset: Schema.optionalKey(UserAvatarPreset),
+  userAvatarInitials: Schema.optionalKey(UserAvatarInitials),
+  userAvatarImage: Schema.optionalKey(Schema.NullOr(UserAvatarImage)),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;
