@@ -3372,27 +3372,26 @@ describe("live subagents after their parent turn settles", () => {
   });
 
   it("shows showAssistantAvatar again after an intervening user message in the same run", () => {
-    const runId = RunId.make("run-avatar-steer");
-    const base = (id: string, seconds: number) => ({
-      id: TurnItemId.make(id),
-      runId,
-      createdAt: at(seconds),
-      updatedAt: at(seconds),
-    });
+    const steerRunId = RunId.make("run-avatar-steer");
     const rows = deriveMessagesTimelineRows({
       timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
         visibleTurnItems: (
           [
             {
               ...base("u1", 0),
+              runId: steerRunId,
               status: "completed",
               type: "user_message",
               messageId: MessageId.make("u1"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
               text: "First question",
               attachments: [],
             },
             {
               ...base("a1", 1),
+              runId: steerRunId,
               status: "completed",
               type: "assistant_message",
               messageId: MessageId.make("a1"),
@@ -3401,14 +3400,19 @@ describe("live subagents after their parent turn settles", () => {
             },
             {
               ...base("u2-steer", 2),
+              runId: steerRunId,
               status: "completed",
               type: "user_message",
               messageId: MessageId.make("u2-steer"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "steer",
               text: "Mid-run follow-up",
               attachments: [],
             },
             {
               ...base("a2-after-steer", 3),
+              runId: steerRunId,
               status: "completed",
               type: "assistant_message",
               messageId: MessageId.make("a2-after-steer"),
@@ -3420,12 +3424,12 @@ describe("live subagents after their parent turn settles", () => {
         optimisticMessages: [],
       }),
       latestRun: {
-        runId,
+        runId: steerRunId,
         status: "completed",
         startedAt: DateTime.formatIso(at(0)),
         completedAt: DateTime.formatIso(at(3)),
       },
-      expandedRunIds: new Set([runId]),
+      expandedRunIds: new Set([steerRunId]),
       isWorking: false,
       turnDiffSummaries: [],
       supportsConversationRollback: false,
@@ -3437,13 +3441,7 @@ describe("live subagents after their parent turn settles", () => {
   });
 
   it("shows showAssistantAvatar on the working row while thinking, then hands off once reply text starts", () => {
-    const runId = RunId.make("run-avatar-thinking");
-    const base = (id: string, seconds: number) => ({
-      id: TurnItemId.make(id),
-      runId,
-      createdAt: at(seconds),
-      updatedAt: at(seconds),
-    });
+    const thinkingRunId = RunId.make("run-avatar-thinking");
 
     const thinkingRows = deriveMessagesTimelineRows({
       timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
@@ -3451,9 +3449,13 @@ describe("live subagents after their parent turn settles", () => {
           [
             {
               ...base("u1", 0),
+              runId: thinkingRunId,
               status: "completed",
               type: "user_message",
               messageId: MessageId.make("u1"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
               text: "Fix it",
               attachments: [],
             },
@@ -3462,12 +3464,12 @@ describe("live subagents after their parent turn settles", () => {
         optimisticMessages: [],
       }),
       latestRun: {
-        runId,
+        runId: thinkingRunId,
         status: "running",
         startedAt: DateTime.formatIso(at(0)),
         completedAt: null,
       },
-      expandedRunIds: new Set([runId]),
+      expandedRunIds: new Set([thinkingRunId]),
       isWorking: true,
       turnDiffSummaries: [],
       supportsConversationRollback: false,
@@ -3483,14 +3485,19 @@ describe("live subagents after their parent turn settles", () => {
           [
             {
               ...base("u1", 0),
+              runId: thinkingRunId,
               status: "completed",
               type: "user_message",
               messageId: MessageId.make("u1"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
               text: "Fix it",
               attachments: [],
             },
             {
               ...base("a1-streaming", 1),
+              runId: thinkingRunId,
               status: "running",
               type: "assistant_message",
               messageId: MessageId.make("a1-streaming"),
@@ -3502,12 +3509,12 @@ describe("live subagents after their parent turn settles", () => {
         optimisticMessages: [],
       }),
       latestRun: {
-        runId,
+        runId: thinkingRunId,
         status: "running",
         startedAt: DateTime.formatIso(at(0)),
         completedAt: null,
       },
-      expandedRunIds: new Set([runId]),
+      expandedRunIds: new Set([thinkingRunId]),
       isWorking: true,
       turnDiffSummaries: [],
       supportsConversationRollback: false,
