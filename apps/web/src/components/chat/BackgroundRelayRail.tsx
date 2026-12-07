@@ -789,24 +789,21 @@ export function BackgroundRelayRail(props: {
             >
               {(
                 [
-                  { id: "all", label: gt`All`, count: props.counts.all, dotClass: null },
+                  { id: "all", label: gt`All`, count: props.counts.all },
                   {
                     id: "action",
                     label: gt`Needs decision`,
                     count: props.counts.action,
-                    dotClass: props.counts.action > 0 ? "bg-warning" : null,
                   },
                   {
                     id: "feishu",
                     label: gt({ context: "filter tab for Feishu relay items" })`Feishu`,
                     count: props.counts.feishu,
-                    dotClass: props.counts.feishu > 0 ? "bg-info" : null,
                   },
                   {
                     id: "subthread",
                     label: gt`Subthreads`,
                     count: props.counts.subthread,
-                    dotClass: null,
                   },
                 ] as const
               ).map((tab) => (
@@ -826,12 +823,6 @@ export function BackgroundRelayRail(props: {
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {tab.dotClass !== null ? (
-                    <span
-                      aria-hidden="true"
-                      className={cn("size-1.5 shrink-0 rounded-full", tab.dotClass)}
-                    />
-                  ) : null}
                   <span>{tab.label}</span>
                   <span className="text-3xs opacity-75">{tab.count}</span>
                 </button>

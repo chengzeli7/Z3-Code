@@ -202,15 +202,43 @@ function cleanLine(line: string): string {
     .trim();
 }
 
-function extractSummary(text: string): string {
-  const lines = text
+function getMeaningfulLines(text: string): ReadonlyArray<string> {
+  return text
     .split(/\r?\n/)
     .map(cleanLine)
     .filter((line) => line.length > 0 && !line.startsWith("[T3 Code:"));
+}
+
+function extractSummary(text: string): string {
+  const lines = getMeaningfulLines(text);
   if (lines.length === 0) return "";
   const first = lines[0]!;
   if (first.length >= 28 || lines.length === 1) return first;
   return `${first}: ${lines[1]!}`;
+}
+
+const DRAFT_HINT_PREFIX_PATTERN =
+  /^(?:草稿|参考草稿|建议回复|回复文案)(?:\s*[（(][^）)]*[）)])?\s*[:：]\s*/;
+
+function stripOuterMatchedQuotes(value: string): string {
+  let current = value.trim();
+  while (current.length >= 2) {
+    const first = current[0];
+    const last = current[current.length - 1];
+    const isMatchedPair =
+      (first === "「" && last === "」") ||
+      (first === "“" && last === "”") ||
+      (first === '"' && last === '"');
+    if (!isMatchedPair) break;
+    current = current.slice(1, -1).trim();
+  }
+  return current;
+}
+
+function sanitizeDraftText(raw: string): string {
+  const withoutLead = stripOuterMatchedQuotes(raw.replace(/^[\s:：\-—]+/, "").trim());
+  const withoutPrefix = withoutLead.replace(DRAFT_HINT_PREFIX_PATTERN, "").trim();
+  return stripOuterMatchedQuotes(withoutPrefix);
 }
 
 function extractLabeledDraft(text: string, labelPattern: RegExp): string | null {
@@ -224,11 +252,7 @@ function extractLabeledDraft(text: string, labelPattern: RegExp): string | null 
       .trim();
     const match = labelPattern.exec(stripped);
     if (!match) continue;
-    const remainder = stripped
-      .slice(match[0].length)
-      .replace(/^[\s:：\-—]+/, "")
-      .replace(/^[「“"]|[」”"]$/g, "")
-      .trim();
+    const remainder = sanitizeDraftText(stripped.slice(match[0].length));
     if (remainder.length > 0) {
       return remainder;
     }
@@ -238,7 +262,10 @@ function extractLabeledDraft(text: string, labelPattern: RegExp): string | null 
       if (/^(?:稳妥版|简短版|备用版|回复目标|飞书|待拍板|说明)/.test(cleanLine(candidate))) {
         break;
       }
-      return candidate.replace(/^[「“"]|[」”"]$/g, "").trim();
+      const cleanedCandidate = sanitizeDraftText(candidate);
+      if (cleanedCandidate.length > 0) {
+        return cleanedCandidate;
+      }
     }
   }
   return null;
@@ -269,50 +296,120 @@ export function isSystemInternalHandoffText(text: string): boolean {
   return SYSTEM_HANDOFF_PATTERN.test(text);
 }
 
-const FEISHU_MESSAGE_PATTERN =
-  /飞书私聊|飞书群聊|【\s*飞书|飞书雷达|飞书消息|回复目标\s*[:：]|私聊对象\s*[:：]|目标群\s*[:：]|(?:^|[\s【（(·])飞书(?:[\s】）)·:：]|消息|提醒|草稿|私聊|群聊)|feishu|lark/i;
+const PR_NUMBER_PATTERN = /\bPR\s*#(\d+)\b/i;
+const RADAR_SYNC_HEADER_PATTERN =
+  /^(?:【\s*)?(?:飞书)?雷达(?:同步|提醒|消息|监控|巡检)(?:\s*】)?(?:\s*[:：·•\-—]|\s|$)/;
+const FEISHU_CHANNEL_ID_PATTERN = /applink\.feishu\.cn|\bopenChatId\b|\bopen_chat_id\b/i;
+const EXPLICIT_FEISHU_INBOUND_PATTERN =
+  /发来飞书私聊|新同事私聊|收到[^\n]{0,12}飞书(?:私聊|群聊|消息)|飞书\s*@\s*(?:我|你)|(?:飞书私聊|飞书群聊)(?:提醒|通知|消息|来信|\s*[:：])|【\s*飞书(?:私聊|群聊|消息|提醒)?\s*】|(?:回复目标|私聊对象|目标群)\s*[:：]/;
+const RADAR_FEISHU_HEADER_PATTERN = /飞书私聊|飞书群聊|飞书雷达/;
+const PR_REVIEW_NOTIFICATION_PATTERN =
+  /复审|审查|评审|审核|\breview\b|Android Master|\bCI\b|构建|单测|检查|合并|合入|冲突|评论|\bcomment\b/i;
+
+function isPrReviewNotification(text: string): boolean {
+  return PR_NUMBER_PATTERN.test(text) && PR_REVIEW_NOTIFICATION_PATTERN.test(text);
+}
+
+function isFeishuChannelRadarAlert(input: {
+  readonly fullText: string;
+  readonly headLines: ReadonlyArray<string>;
+  readonly hasThreadSender: boolean;
+  readonly isRadarSync: boolean;
+}): boolean {
+  // PR review / CI notifications arriving via a Feishu group belong with PR/subthread updates.
+  if (isPrReviewNotification(input.fullText)) return false;
+  if (FEISHU_CHANNEL_ID_PATTERN.test(input.fullText)) return true;
+  const headText = input.headLines.join("\n");
+  if (EXPLICIT_FEISHU_INBOUND_PATTERN.test(headText)) return true;
+  if ((!input.hasThreadSender || input.isRadarSync) && RADAR_FEISHU_HEADER_PATTERN.test(headText)) {
+    return true;
+  }
+  return false;
+}
 
 const PENDING_DECISION_PATTERN =
-  /待拍板|是否授权|确认后执行|授权解冲突|等待人工|等你拍板|请拍板|请确认是否|是否合并|需你确认|需要你确认|待确认/;
+  /待拍板|拍板合并|拍板决定|请[^\n，。]{0,4}拍板|等你拍板|等待[^\n，。]{0,4}人工确认|人工确认合并|是否授权|确认后执行|授权解冲突|请确认是否|是否合并|是否合入|决定是否合入|需你确认|需要你确认|待确认/;
+const EXPLICIT_MERGE_DECISION_PATTERN =
+  /拍板合并|人工确认合并|确认合并|是否合并|是否合入|决定是否合入|批准合并|批准合入/;
+const EXPLICIT_CONFLICT_DECISION_PATTERN =
+  /授权解冲突|待拍板[^\n，。]{0,8}冲突|是否授权[^\n，。]{0,6}解冲突|冲突[^\n，。]{0,16}(?:待拍板|是否授权|请[^\n，。]{0,4}拍板)/;
 
 function detectPendingAction(text: string): PendingDecisionAction | null {
   if (!PENDING_DECISION_PATTERN.test(text)) return null;
-  if (/解冲突|冲突/.test(text)) return { kind: "resolve-conflict" };
+  if (EXPLICIT_MERGE_DECISION_PATTERN.test(text)) return { kind: "merge" };
+  if (EXPLICIT_CONFLICT_DECISION_PATTERN.test(text)) return { kind: "resolve-conflict" };
   if (/合并|合入|\bmerge\b/i.test(text)) return { kind: "merge" };
+  if (/解冲突|冲突/.test(text)) return { kind: "resolve-conflict" };
   if (/发布|部署|上线/.test(text)) return { kind: "release" };
   return { kind: "approve" };
 }
 
-function inferSourceTitle(text: string): string | null {
-  const firstLine = text
-    .split(/\r?\n/)
-    .map(cleanLine)
-    .find((line) => line.length > 0 && !line.startsWith("[T3 Code:"));
+const FEISHU_SENDER_DM_PATTERN =
+  /^([^\s，。:：（）()「」『』]{2,12}?)(?:刚刚(?:[（(][^）)]*[）)])?|刚才|给你)?\s*(?:在\s*)?(?:发来|发起|发了)?\s*飞书(?:私聊|群聊)/;
+const FEISHU_SHORT_TARGET_PATTERN =
+  /^([^\s，。:：（）()「」『』]{2,12}?)(?:私聊|群聊)(?:追问|询问|消息|提醒|发来|问|\s|[·•:：]|$)/;
+const FEISHU_QUOTED_GROUP_PATTERN = /飞书[「『]([^」』]{2,24})[」』]/;
+const FEISHU_LABELED_TARGET_PATTERN =
+  /(?:飞书私聊|飞书群聊|新同事私聊)(?:提醒|通知|消息)?\s*[:：]\s*([^\s，。:：@]{2,16})/;
+
+function extractFeishuTarget(
+  headLines: ReadonlyArray<string>,
+  feishuDraft: FeishuDraftSuggestion | null,
+): string | null {
+  const explicitTarget = feishuDraft?.targetLabel?.trim();
+  if (explicitTarget) return explicitTarget;
+  for (const line of headLines) {
+    const normalized = line.replace(RADAR_SYNC_HEADER_PATTERN, "").trim();
+    if (!normalized) continue;
+    const dmMatch = FEISHU_SENDER_DM_PATTERN.exec(normalized);
+    if (dmMatch?.[1]) return dmMatch[1].trim();
+    const shortTargetMatch = FEISHU_SHORT_TARGET_PATTERN.exec(normalized);
+    if (shortTargetMatch?.[1]) return shortTargetMatch[1].trim();
+    const quotedGroupMatch = FEISHU_QUOTED_GROUP_PATTERN.exec(normalized);
+    if (quotedGroupMatch?.[1]) return quotedGroupMatch[1].trim();
+    const labeledTargetMatch = FEISHU_LABELED_TARGET_PATTERN.exec(normalized);
+    if (labeledTargetMatch?.[1]) return labeledTargetMatch[1].trim();
+  }
+  return null;
+}
+
+function inferSourceTitle(
+  headLines: ReadonlyArray<string>,
+  isFeishuMessage: boolean,
+  feishuTarget: string | null,
+): string | null {
+  if (isFeishuMessage && feishuTarget !== null) return feishuTarget;
+  const firstLine = headLines[0];
   if (!firstLine) return null;
   const prMatch = /(PR\s*#\d+(?:\s*[·•-]\s*[^\s，。,；;]{2,20})?)/i.exec(firstLine);
   if (prMatch?.[1]) return prMatch[1].trim();
-  const feishuMatch = /([^\s，。:：]{2,14}(?:私聊|群聊|飞书))/.exec(firstLine);
-  if (feishuMatch?.[1]) return feishuMatch[1].trim();
+  if (isFeishuMessage) {
+    const feishuMatch = /([^\s，。:：]{2,14}(?:私聊|群聊|飞书))/.exec(firstLine);
+    if (feishuMatch?.[1]) return feishuMatch[1].trim();
+  }
   if (isSystemInternalHandoffText(firstLine)) {
     return firstLine.replace(/^\[|\]$/g, "").slice(0, 32);
   }
   return null;
 }
 
-const PR_NUMBER_PATTERN = /\bPR\s*#(\d+)\b/i;
-const RADAR_HINT_PATTERN = /雷达|巡检|探针|简报|日报|radar/i;
-
 function computeSourceGroupKey(input: {
   readonly tab: BackgroundRelayTab;
+  readonly isRadarSync: boolean;
   readonly senderThreadId?: ThreadId | undefined;
   readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
   readonly inferredTitle: string | null;
   readonly fullText: string;
-  readonly feishuDraft: FeishuDraftSuggestion | null;
+  readonly feishuTarget: string | null;
 }): string | null {
   if (input.tab === "feishu") {
-    const target = input.feishuDraft?.targetLabel?.trim() || input.inferredTitle?.trim();
+    const target = input.feishuTarget?.trim() || input.inferredTitle?.trim();
     return target ? `feishu:${target.toLowerCase()}` : null;
+  }
+  if (input.isRadarSync) {
+    const prMatch =
+      PR_NUMBER_PATTERN.exec(input.inferredTitle ?? "") ?? PR_NUMBER_PATTERN.exec(input.fullText);
+    return prMatch?.[1] ? `pr:${prMatch[1]}` : null;
   }
   if (input.linkedSender !== undefined) {
     return `linked:${input.linkedSender.environmentId}:${input.linkedSender.threadId}`;
@@ -370,11 +467,14 @@ function parseRelayFields(input: {
   }
 
   const fullText = normalizePlainText(input.rawText);
+  const headLines = getMeaningfulLines(fullText).slice(0, 2);
   const replyFullTextRaw = input.replyText !== null ? normalizePlainText(input.replyText) : null;
   const replyFullText =
     replyFullTextRaw !== null && replyFullTextRaw.length > 0 ? replyFullTextRaw : null;
   const replySummary = replyFullText !== null ? extractSummary(replyFullText) : null;
   const isSystemHandoff = isSystemInternalHandoffText(fullText);
+  const hasThreadSender = input.senderThreadId !== undefined || input.linkedSender !== undefined;
+  const isRadarSync = headLines.some((line) => RADAR_SYNC_HEADER_PATTERN.test(line));
 
   let feishuDraft: FeishuDraftSuggestion | null = null;
   let pendingAction: PendingDecisionAction | null = null;
@@ -383,11 +483,13 @@ function parseRelayFields(input: {
   if (!isSystemHandoff) {
     const combinedForDetection = [fullText, replyFullText ?? ""].filter(Boolean).join("\n");
     feishuDraft = parseFeishuDraftSuggestion(combinedForDetection);
-    isFeishuMessage = feishuDraft !== null || FEISHU_MESSAGE_PATTERN.test(fullText);
+    isFeishuMessage =
+      feishuDraft !== null ||
+      isFeishuChannelRadarAlert({ fullText, headLines, hasThreadSender, isRadarSync });
     pendingAction = isFeishuMessage ? null : detectPendingAction(combinedForDetection);
   }
 
-  const hasThreadSender = input.senderThreadId !== undefined || input.linkedSender !== undefined;
+  const feishuTarget = isFeishuMessage ? extractFeishuTarget(headLines, feishuDraft) : null;
   const tab: BackgroundRelayTab = isFeishuMessage
     ? "feishu"
     : pendingAction !== null
@@ -397,19 +499,20 @@ function parseRelayFields(input: {
     ? "feishu"
     : pendingAction !== null
       ? "action"
-      : !hasThreadSender || RADAR_HINT_PATTERN.test(fullText)
+      : !hasThreadSender || isRadarSync
         ? "radar"
         : "subthread";
-  const inferredTitle = feishuDraft?.targetLabel ?? inferSourceTitle(fullText);
+  const inferredTitle = inferSourceTitle(headLines, isFeishuMessage, feishuTarget);
   const sourceGroupKey = isSystemHandoff
     ? null
     : computeSourceGroupKey({
         tab,
+        isRadarSync,
         senderThreadId: input.senderThreadId,
         linkedSender: input.linkedSender,
         inferredTitle,
         fullText,
-        feishuDraft,
+        feishuTarget,
       });
 
   const parsed: ParsedRelayFields = {

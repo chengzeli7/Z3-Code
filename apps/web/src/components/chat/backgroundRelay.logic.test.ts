@@ -437,4 +437,232 @@ describe("backgroundRelay.logic", () => {
     // Exact same feishuDraft object reference proves WeakMap cache hit without re-running regexes.
     expect(second.activeItems[0]?.feishuDraft).toBe(first.activeItems[0]?.feishuDraft);
   });
+
+  it("keeps dev subthreads and Feishu-group PR review notifications out of the Feishu tab", () => {
+    const radarThreadId = ThreadId.make("thread-feishu-radar");
+    const devThreadId = ThreadId.make("thread-z3-ui");
+    const prThreadId = ThreadId.make("thread-pr-1969");
+
+    const entries: TimelineEntry[] = [
+      userEntry(
+        "dev-z3-report",
+        "后台动态栏 V2（含自适应高度）已落地：4 组互斥页签（「全部 / 待拍板 / 飞书 / 子线程」），顶部「清空已读」不误伤待拍板和飞书。\n下一步由主线决定是否合入本地 main。",
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: devThreadId,
+          createdAt: "2026-12-07T19:40:00.000Z",
+        },
+      ),
+      userEntry("dev-pr-feishu-mention", "PR #1969 已在飞书群发起复审，当前等待 CI 终态。", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: prThreadId,
+        createdAt: "2026-12-07T19:41:00.000Z",
+      }),
+      userEntry(
+        "radar-pr-review-in-feishu-group",
+        "雷达同步：飞书『Android 原生』群收到 Android Master 对 PR #1969 的第 2 轮复审通知，openChatId=oc_android_native。",
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: radarThreadId,
+          createdAt: "2026-12-07T19:42:00.000Z",
+        },
+      ),
+      userEntry(
+        "radar-real-feishu-dm",
+        "雷达同步：黎星刚刚（19:43）发来飞书私聊，询问平时主力模型选择。\nhttps://applink.feishu.cn/client/chat/open?openChatId=oc_lixing",
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: radarThreadId,
+          createdAt: "2026-12-07T19:43:00.000Z",
+        },
+      ),
+    ];
+
+    const result = deriveBackgroundRelayFeed({
+      environmentId: ENV_ID,
+      timelineEntries: entries,
+      newArrivalIds: new Set(),
+    });
+
+    const byId = new Map(result.activeItems.map((item) => [item.id, item]));
+    expect(byId.get(MessageId.make("dev-z3-report"))?.tab).toBe("action");
+    expect(byId.get(MessageId.make("dev-z3-report"))?.pendingAction).toEqual({ kind: "merge" });
+    expect(byId.get(MessageId.make("dev-pr-feishu-mention"))?.tab).toBe("subthread");
+    expect(byId.get(MessageId.make("radar-pr-review-in-feishu-group"))?.tab).toBe("subthread");
+    expect(byId.get(MessageId.make("radar-real-feishu-dm"))?.tab).toBe("feishu");
+    expect(byId.get(MessageId.make("radar-real-feishu-dm"))?.inferredTitle).toBe("黎星");
+    expect(result.counts).toEqual({ all: 4, action: 1, feishu: 1, subthread: 2 });
+  });
+
+  it("detects natural-person merge decisions and auto-retires them after a later human reply", () => {
+    const pr1969Thread = ThreadId.make("thread-pr-1969");
+    const z3Thread = ThreadId.make("thread-z3-ui");
+
+    const beforeReply: TimelineEntry[] = [
+      userEntry(
+        "pr1969-final",
+        "PR #1969 冲突已全部解完且 CI 全绿，可请承泽拍板合并（等待承泽人工确认合并）。",
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: pr1969Thread,
+          createdAt: "2026-12-07T19:06:00.000Z",
+        },
+      ),
+      userEntry(
+        "z3-1940-final",
+        "后台动态栏 V2 与三处性能加固已验证提交，下一步由主线决定是否合入本地 main。",
+        {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: z3Thread,
+          createdAt: "2026-12-07T19:40:00.000Z",
+        },
+      ),
+    ];
+
+    const activeBefore = deriveBackgroundRelayFeed({
+      environmentId: ENV_ID,
+      timelineEntries: beforeReply,
+      newArrivalIds: new Set(),
+    });
+    expect(activeBefore.counts).toEqual({ all: 2, action: 2, feishu: 0, subthread: 0 });
+    expect(activeBefore.activeItems.map((item) => item.pendingAction)).toEqual([
+      { kind: "merge" },
+      { kind: "merge" },
+    ]);
+
+    const afterReply = deriveBackgroundRelayFeed({
+      environmentId: ENV_ID,
+      timelineEntries: [
+        beforeReply[0]!,
+        userEntry("human-merge-prs", "两个 PR 都压缩合并吧", {
+          createdAt: "2026-12-07T19:14:00.000Z",
+        }),
+        beforeReply[1]!,
+        userEntry("human-merge-main", "确认合入本地 main", {
+          createdAt: "2026-12-07T19:42:00.000Z",
+        }),
+      ],
+      newArrivalIds: new Set(),
+    });
+    expect(afterReply.activeItems).toHaveLength(0);
+    expect(afterReply.archivedItems.map((item) => [item.id, item.reason])).toEqual([
+      [MessageId.make("z3-1940-final"), "human-replied"],
+      [MessageId.make("pr1969-final"), "human-replied"],
+    ]);
+  });
+
+  it("groups by Feishu target, radar PR number, or dev thread without cross-collapsing unrelated alerts", () => {
+    const sharedRadarThread = ThreadId.make("thread-shared-radar-webhook");
+    const devThread = ThreadId.make("thread-dev-feature");
+
+    const entries: TimelineEntry[] = [
+      // Two different colleagues from the same radar webhook thread must NOT collapse together.
+      userEntry("dm-lixing-1", "雷达同步：黎星刚刚（19:10）发来飞书私聊：你开 Antigravity 了吗？", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sharedRadarThread,
+        createdAt: "2026-12-07T19:10:00.000Z",
+      }),
+      userEntry("dm-lixing-2", "雷达同步：黎星刚刚（19:12）发来飞书私聊：顺便问下额度够用吗？", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sharedRadarThread,
+        createdAt: "2026-12-07T19:12:00.000Z",
+      }),
+      userEntry("dm-lixinran", "雷达同步：李欣然刚刚（19:15）发来飞书私聊：提测今天能推吗？", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sharedRadarThread,
+        createdAt: "2026-12-07T19:15:00.000Z",
+      }),
+      // Two different PRs from the same radar webhook thread must group by PR number, not webhook thread.
+      userEntry("radar-pr-1969-1", "雷达同步：PR #1969 Android Master 第 1 轮复审开始", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sharedRadarThread,
+        createdAt: "2026-12-07T19:16:00.000Z",
+      }),
+      userEntry("radar-pr-1976-1", "雷达同步：PR #1976 Android Master 第 1 轮复审开始", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sharedRadarThread,
+        createdAt: "2026-12-07T19:17:00.000Z",
+      }),
+      userEntry("radar-pr-1969-2", "雷达同步：PR #1969 Android Master 第 2 轮复审通过", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: sharedRadarThread,
+        createdAt: "2026-12-07T19:18:00.000Z",
+      }),
+      // Dev subthread moving from subthread progress -> action stays collapsed under the same thread.
+      userEntry("dev-step-1", "正在补单测和类型检查", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: devThread,
+        createdAt: "2026-12-07T19:19:00.000Z",
+      }),
+      userEntry("dev-step-2", "全部验证通过，下一步由主线决定是否合入本地 main。", {
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: devThread,
+        createdAt: "2026-12-07T19:20:00.000Z",
+      }),
+    ];
+
+    const result = deriveBackgroundRelayFeed({
+      environmentId: ENV_ID,
+      timelineEntries: entries,
+      newArrivalIds: new Set(),
+    });
+
+    const byId = new Map(result.activeItems.map((item) => [item.id, item]));
+    expect(result.activeItems).toHaveLength(5);
+    expect(byId.get(MessageId.make("dm-lixing-2"))?.stackedHistory.map((item) => item.id)).toEqual([
+      MessageId.make("dm-lixing-1"),
+    ]);
+    expect(byId.get(MessageId.make("dm-lixinran"))?.stackedHistory).toEqual([]);
+    expect(
+      byId.get(MessageId.make("radar-pr-1969-2"))?.stackedHistory.map((item) => item.id),
+    ).toEqual([MessageId.make("radar-pr-1969-1")]);
+    expect(byId.get(MessageId.make("radar-pr-1976-1"))?.stackedHistory).toEqual([]);
+    expect(byId.get(MessageId.make("dev-step-2"))?.tab).toBe("action");
+    expect(byId.get(MessageId.make("dev-step-2"))?.stackedHistory.map((item) => item.id)).toEqual([
+      MessageId.make("dev-step-1"),
+    ]);
+  });
+
+  it("strips hint prefixes and outer matched quotes from Feishu reply drafts", () => {
+    const parsedSingleLine = parseFeishuDraftSuggestion(
+      [
+        "黎星刚刚（19:22）发来飞书私聊",
+        "- **稳妥版**：草稿（按实际改「开了 / 还没开」）：「开了，平时跑 Gemini 和 Codex 居多。」",
+        "- **简短版**：建议回复：「开了，日常主用 Gemini～」",
+      ].join("\n"),
+    );
+    expect(parsedSingleLine).toEqual({
+      targetLabel: null,
+      steady: "开了，平时跑 Gemini 和 Codex 居多。",
+      short: "开了，日常主用 Gemini～",
+    });
+
+    const parsedMultiline = parseFeishuDraftSuggestion(
+      [
+        "稳妥版：",
+        "> 参考草稿（可微调）：“还没正式提测，跑完真机就同步你。”",
+        "简短版：",
+        '> 回复文案："还没哈，跑完就推～"',
+      ].join("\n"),
+    );
+    expect(parsedMultiline).toEqual({
+      targetLabel: null,
+      steady: "还没正式提测，跑完真机就同步你。",
+      short: "还没哈，跑完就推～",
+    });
+  });
 });
