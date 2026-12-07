@@ -68,7 +68,13 @@ export function barColor(driver: ServerProvider["driver"]): string {
   return presentation?.color ?? "var(--foreground)";
 }
 
-export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
+export function PaceIcon({
+  pace,
+  iconClassName = "size-3.5",
+}: {
+  readonly pace: LimitPace;
+  readonly iconClassName?: string;
+}) {
   const Icon = PACE[pace].icon;
   const m = useMessages();
   return (
@@ -82,7 +88,7 @@ export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
       }
       label={m(PACE[pace].label)}
     >
-      <Icon className="size-3.5" aria-hidden />
+      <Icon className={iconClassName} aria-hidden />
     </SharedTooltipTrigger>
   );
 }

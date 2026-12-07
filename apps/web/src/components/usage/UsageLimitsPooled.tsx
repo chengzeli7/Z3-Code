@@ -408,7 +408,7 @@ function SegmentTriggers({
             type="button"
             style={{ gridColumn: index, gridRow: 1, ...paceMark?.gappedTrack }}
             aria-label={segmentLabel}
-            className="relative h-5 min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @2xl/pool:h-8"
+            className="relative h-4 min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @xl/pool:h-6"
           />
         }
       >
@@ -443,11 +443,11 @@ function SegmentTriggers({
         ) : null}
         <span
           aria-hidden
-          className="absolute inset-0 flex items-center justify-center overflow-hidden rounded-md text-3xs leading-none font-semibold text-foreground/80 tabular-nums @2xl/pool:hidden"
+          className="absolute inset-0 flex items-center justify-center overflow-hidden rounded-md text-3xs leading-none font-semibold text-foreground/80 tabular-nums @xl/pool:hidden"
         >
           {index}
         </span>
-        <div className="relative hidden h-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-2 text-xs @2xl/pool:flex">
+        <div className="relative hidden h-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-1.5 text-2xs @xl/pool:flex">
           {showAccountName ? (
             <AccountName
               account={account}
@@ -461,7 +461,7 @@ function SegmentTriggers({
             </span>
           ) : null}
           {refillIn ? (
-            <span className="ms-auto flex min-w-0 items-center overflow-hidden rounded-sm bg-background/85 px-1.5 py-0.5 text-2xs whitespace-nowrap text-foreground tabular-nums">
+            <span className="ms-auto flex min-w-0 items-center overflow-hidden rounded-sm bg-background/85 px-1.5 py-0.5 text-2xs leading-none whitespace-nowrap text-foreground tabular-nums">
               {refillIn}
             </span>
           ) : null}
@@ -496,7 +496,7 @@ function LegendRow({
       payload={payload}
       style={{ gridColumn: "1 / -1", gridRow: index + 1 }}
       render={<Button variant="ghost" size="compact" />}
-      className="min-w-0 @2xl/pool:hidden"
+      className="min-w-0 @xl/pool:hidden"
     >
       <span className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-3xs leading-none font-semibold text-foreground/80 tabular-nums">
         <span
@@ -571,11 +571,11 @@ function PoolBar({
             <div
               key={member.account.key}
               style={{ gridColumn: position + 1, gridRow: 1 }}
-              className="flex h-5 min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-md border border-dashed border-border text-3xs whitespace-nowrap text-muted-foreground @2xl/pool:h-8 @2xl/pool:justify-start @2xl/pool:px-2 @2xl/pool:text-xs"
+              className="flex h-4 min-w-0 items-center justify-center gap-1.5 overflow-hidden rounded-md border border-dashed border-border text-3xs whitespace-nowrap text-muted-foreground @xl/pool:h-6 @xl/pool:justify-start @xl/pool:px-1.5 @xl/pool:text-2xs"
             >
               <AccountName
                 account={member.account}
-                className="hidden min-w-0 truncate @2xl/pool:inline-flex"
+                className="hidden min-w-0 truncate @xl/pool:inline-flex"
               />
               {gt`$0 cap`}
             </div>
@@ -602,26 +602,26 @@ function PoolWindowCard({
   const m = useMessages();
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
   return (
-    <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
-      <div className="flex flex-col gap-1">
+    <div className="grid items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/60 px-3 py-2 md:grid-cols-[12.5rem_minmax(0,1fr)]">
+      <div className="flex min-w-0 flex-col gap-0.5">
         {label !== null ? (
-          <span className="text-sm font-medium text-foreground">
+          <span className="text-xs leading-snug font-medium text-foreground">
             {label ?? usageWindowLabel(pool.label, m)}
           </span>
         ) : null}
-        <span className="flex items-baseline gap-2">
-          <span className="text-3xl font-semibold text-foreground tabular-nums">
+        <span className="flex items-baseline gap-1.5">
+          <span className="text-xl leading-tight font-semibold tracking-tight text-foreground tabular-nums">
             {pool.remainingPercent}%
           </span>
-          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <span>
               <T context="remaining usage percentage">left</T>
             </span>
-            {pool.pace ? <PaceIcon pace={pool.pace} /> : null}
+            {pool.pace ? <PaceIcon pace={pool.pace} iconClassName="size-3" /> : null}
           </span>
         </span>
         {nextRefill && pool.columns.length > 1 ? (
-          <span className="text-xs text-muted-foreground tabular-nums">
+          <span className="text-2xs leading-tight text-muted-foreground tabular-nums">
             <T context="usage limit refill">
               <span className="font-medium text-foreground">
                 ↻ +<Var>{nextRefill.restoresPercent}</Var>%
@@ -633,7 +633,7 @@ function PoolWindowCard({
       </div>
       <PoolBar pool={pool} color={color} now={now} />
       {description ? (
-        <p className="text-xs text-muted-foreground md:col-span-2">{description}</p>
+        <p className="text-2xs text-muted-foreground md:col-span-2">{description}</p>
       ) : null}
     </div>
   );
@@ -645,14 +645,14 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
   const windows = displayLimitWindows(pool);
   const m = useMessages();
   return (
-    <section className="flex flex-col gap-3">
-      <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
+    <section className="flex flex-col gap-1.5">
+      <h2 className="flex items-center gap-1.5 text-xs font-medium text-foreground">
         <ProviderInstanceIcon
           driverKind={pool.driver}
           displayName={label}
           indicatorBackground="var(--background)"
-          className="size-5"
-          iconClassName="size-4 text-foreground/80"
+          className="size-4"
+          iconClassName="size-3.5 text-foreground/80"
         />
         {label}
       </h2>
@@ -699,9 +699,9 @@ function ResetCreditStrip({ pool, now }: { readonly pool: LimitPool; readonly no
   const [holder] = holders;
   const redeemable = holders.length === 1 && holder?.redeem ? holder : null;
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border/60 bg-muted/30 px-4 py-2.5">
+    <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-border/60 bg-muted/30 px-3 py-1.5">
       <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground tabular-nums">
-        <TicketIcon className="size-3.5" aria-hidden />
+        <TicketIcon className="size-3" aria-hidden />
         {gt`${plural(
           { count },
           {
@@ -714,7 +714,7 @@ function ResetCreditStrip({ pool, now }: { readonly pool: LimitPool; readonly no
         <span
           key={`${expiry.account.key}:${expiry.key}`}
           className={cn(
-            "inline-flex min-w-0 items-center gap-1.5 rounded-md border bg-card px-2 py-0.5 text-xs text-foreground tabular-nums",
+            "inline-flex min-w-0 items-center gap-1.5 rounded-md border bg-card px-1.5 py-0.5 text-2xs text-foreground tabular-nums",
             expiry.tone === "normal" ? "border-border/75" : "border-warning/50",
           )}
         >
@@ -854,13 +854,13 @@ function HttpQuotaWindowCard({
     .join(", ");
 
   return (
-    <div className="grid items-center gap-x-6 gap-y-3 rounded-lg border border-border/60 p-4 md:grid-cols-[11rem_minmax(0,1fr)]">
-      <div className="flex flex-col gap-1">
-        <span className="text-sm font-medium text-foreground">{windowLabel}</span>
-        <span className="flex items-baseline gap-2">
+    <div className="grid items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/60 px-3 py-2 md:grid-cols-[12.5rem_minmax(0,1fr)]">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-xs leading-snug font-medium text-foreground">{windowLabel}</span>
+        <span className="flex items-baseline gap-1.5">
           <span
             className={cn(
-              "text-3xl font-semibold tabular-nums",
+              "text-xl leading-tight font-semibold tracking-tight tabular-nums",
               tone === "error"
                 ? "text-error-foreground"
                 : tone === "warning"
@@ -870,15 +870,17 @@ function HttpQuotaWindowCard({
           >
             {remaining}%
           </span>
-          <span className="inline-flex items-center gap-2 text-sm text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
             <span>
               <T context="remaining usage percentage">left</T>
             </span>
-            {pace ? <PaceIcon pace={pace} /> : null}
+            {pace ? <PaceIcon pace={pace} iconClassName="size-3" /> : null}
           </span>
         </span>
         {resetsIn ? (
-          <span className="text-xs text-muted-foreground tabular-nums">{resetsIn}</span>
+          <span className="text-2xs leading-tight text-muted-foreground tabular-nums">
+            {resetsIn}
+          </span>
         ) : null}
       </div>
       <div className="@container/pool min-w-0">
@@ -891,7 +893,7 @@ function HttpQuotaWindowCard({
                 type="button"
                 style={paceMark?.gappedTrack}
                 aria-label={barLabel}
-                className="relative block h-5 w-full min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @2xl/pool:h-8"
+                className="relative block h-4 w-full min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @xl/pool:h-6"
               />
             }
           >
@@ -971,17 +973,17 @@ function HttpQuotaSourceSection({
     accounts.some((account) => !isRedundantAccountLabel(source.label, account.label));
 
   return (
-    <section className="flex flex-col gap-3">
-      <h2 className="flex items-center gap-2 text-sm font-medium text-foreground">
-        <span className="inline-flex size-5 shrink-0 items-center justify-center">
-          <GaugeIcon className="size-4 text-foreground/80" aria-hidden />
+    <section className="flex flex-col gap-1.5">
+      <h2 className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+        <span className="inline-flex size-4 shrink-0 items-center justify-center">
+          <GaugeIcon className="size-3.5 text-foreground/80" aria-hidden />
         </span>
         {source.label}
       </h2>
       {accounts.map((account) =>
         showAccountHeadings ? (
-          <div key={account.id} className="flex flex-col gap-2">
-            <h3 className="text-xs font-medium text-muted-foreground">{account.label}</h3>
+          <div key={account.id} className="flex flex-col gap-1.5">
+            <h3 className="text-2xs font-medium text-muted-foreground">{account.label}</h3>
             {account.windows.map((window) => (
               <HttpQuotaWindowCard
                 key={window.id}
@@ -1027,7 +1029,7 @@ export function UsageLimitsPooled({
   const externalLinks = collectExternalUsageLinks(presentations, m);
   const [firstPool, ...remainingPools] = pools;
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-4">
       {pools.length === 0 &&
       notices.length === 0 &&
       externalLinks.length === 0 &&
@@ -1061,14 +1063,14 @@ export function UsageLimitsPooled({
       {externalLinks.map((link) => (
         <section
           key={link.url}
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-4"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-border/60 px-3 py-2.5"
         >
-          <div className="flex min-w-0 flex-1 items-center gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
             {link.url === CHATGPT_USAGE_URL ? (
-              <OpenAI className="size-5 shrink-0" aria-hidden="true" />
+              <OpenAI className="size-4 shrink-0" aria-hidden="true" />
             ) : null}
-            <div className="min-w-0 space-y-1">
-              <h2 className="text-sm font-medium">{link.label}</h2>
+            <div className="min-w-0 space-y-0.5">
+              <h2 className="text-xs font-medium">{link.label}</h2>
               <p className="text-xs break-words text-muted-foreground">
                 {link.accounts.join(", ")}
               </p>
