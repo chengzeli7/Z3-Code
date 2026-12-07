@@ -39,6 +39,7 @@ import {
   AlarmClockIcon,
   AlarmClockOffIcon,
   ArrowRightLeftIcon,
+  BellOffIcon,
   BotIcon,
   CheckIcon,
   CircleAlertIcon,
@@ -77,6 +78,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
+import { setThreadMuted, useIsThreadMuted } from "../../threadMuteStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useNowSecond } from "../../hooks/useNowSecond";
@@ -894,7 +896,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
+  const isMuted = useIsThreadMuted(threadRef);
+  const isUnread = !isMuted && hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
@@ -1412,6 +1415,32 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     )
   ) : null;
 
+  const handleUnmuteClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    setThreadMuted(threadRef, false);
+  };
+  const muteIndicator = isMuted ? (
+    <SharedTooltipTrigger
+      render={
+        <button
+          type="button"
+          data-testid={`sidebar-mute-indicator-${thread.id}`}
+          aria-label={gt`Muted · Click to unmute`}
+          onClick={handleUnmuteClick}
+          onPointerDown={handleActionPointerDown}
+          className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/75 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        />
+      }
+      label={
+        <>
+          <T>Muted · Click to unmute</T>
+        </>
+      }
+    >
+      <BellOffIcon aria-hidden className="size-3 shrink-0" />
+    </SharedTooltipTrigger>
+  ) : null;
+
   const hostPressureIcon = (
     <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
   );
@@ -1685,6 +1714,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
     >
       {renderLine("bottom", tokensFor("bottom"))}
+      {titleLine === "bottom" ? muteIndicator : null}
     </div>
   );
   const titleLineItems = renderLine("middle", tokensFor("middle"));
@@ -1769,6 +1799,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {title}
             {multiline ? titleLineItems : null}
             {pinIndicator}
+            {muteIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
@@ -2016,6 +2047,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
               {pinIndicator}
+              {titleLine === "top" ||
+              (titleLine === "middle" && middleFolds) ||
+              (titleLine === "bottom" && bottomFolds)
+                ? muteIndicator
+                : null}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}
             </div>
@@ -2130,6 +2166,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               )}
             >
               {titleLineItems}
+              {titleLine === "middle" ? muteIndicator : null}
             </div>
           )}
           {metaLine}

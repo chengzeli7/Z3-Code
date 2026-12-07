@@ -1,6 +1,8 @@
 import type { ContextMenuItem, KeybindingCommand, ScopedThreadRef } from "@t3tools/contracts";
 import {
   ArchiveIcon,
+  BellIcon,
+  BellOffIcon,
   CircleCheckIcon,
   ClockIcon,
   CopyIcon,
@@ -31,6 +33,8 @@ import type { ThreadActionMenuId } from "./threadActionMenu.logic";
 
 const ICONS: Record<string, LucideIcon> = {
   archive: ArchiveIcon,
+  bell: BellIcon,
+  "bell-off": BellOffIcon,
   "circle-check": CircleCheckIcon,
   clock: ClockIcon,
   copy: CopyIcon,

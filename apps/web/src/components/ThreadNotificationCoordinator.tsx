@@ -25,6 +25,7 @@ import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
+import { isThreadMuted, removeMutedThread, useThreadMuteStore } from "../threadMuteStore";
 import {
   hasDesktopNotifications,
   hasNotificationSound,
@@ -117,7 +118,8 @@ export function startThreadNotifications(
     const live = registry.get(environmentThreadShells.anyEnvironmentHidingAtom)
       ? new Set(registry.get(environmentThreadShells.threadRefsAtom).map(threadKey))
       : null;
-    const shouldClose = (key: string) => hidden.has(key) || (live !== null && !live.has(key));
+    const shouldClose = (key: string) =>
+      hidden.has(key) || isThreadMuted(parseThreadKey(key)) || (live !== null && !live.has(key));
     closeToasts(shouldClose);
     const count = pending.size;
     for (const [tag, entry] of pending) {
@@ -140,6 +142,7 @@ export function startThreadNotifications(
   ) => {
     const { thread, status } = state;
     if (
+      isThreadMuted({ environmentId, threadId: thread.id }) ||
       registry
         .get(environmentThreadShells.hiddenThreadKeysAtom)
         .has(threadKey({ environmentId, threadId: thread.id }))
@@ -249,6 +252,9 @@ export function startThreadNotifications(
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
+      if (rawThread.deletedAt !== null) {
+        removeMutedThread({ environmentId, threadId: rawThread.id });
+      }
       if (
         isShownUnderParent(
           { environmentId, threadId: rawThread.id },
@@ -312,6 +318,7 @@ export function startThreadNotifications(
         archived: state.thread.archivedAt !== null,
         quiet: state.raw.latestRunStopRequested === true,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
+        muted: isThreadMuted({ environmentId, threadId: state.thread.id }),
       });
     }
   };
@@ -442,6 +449,7 @@ export function startThreadNotifications(
     registry.subscribe(environmentThreadShells.anyEnvironmentHidingAtom, closeHiddenPending),
     registry.subscribe(environmentThreadShells.threadRefsAtom, closeHiddenPending),
   ];
+  const unsubscribeMuted = useThreadMuteStore.subscribe(closeHiddenPending);
   const unsubscribeRoute = router.subscribe("onResolved", closeOpenedThreadToasts);
   onSettings();
 
@@ -449,6 +457,7 @@ export function startThreadNotifications(
     unsubscribeSettings();
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
+    unsubscribeMuted();
     unsubscribeRoute();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();

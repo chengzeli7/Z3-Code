@@ -1,5 +1,5 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -86,6 +86,7 @@ vi.mock(import("../threadNotifications"), async (original) => ({
 }));
 
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
+import { setThreadMuted, useThreadMuteStore } from "../threadMuteStore";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
@@ -193,6 +194,7 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 // starting the service.
 function setup() {
   vi.clearAllMocks();
+  useThreadMuteStore.setState({ mutedThreadKeys: [] });
   const stack = new AsyncDisposableStack();
   registry = AtomRegistry.make();
   const testRegistry = registry;
@@ -389,3 +391,66 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
     ]);
   },
 );
+
+it("suppresses desktop, in-app, sound, and badge for muted threads and clears existing alerts when muted", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.inApp = true;
+  const envId = EnvironmentId.make("one");
+  const mutedRef = { environmentId: envId, threadId: ThreadId.make("muted") };
+  const loudRef = { environmentId: envId, threadId: ThreadId.make("loud") };
+  setThreadMuted(mutedRef, true);
+
+  state.shells.set("one", shell({ id: "muted" }, { id: "loud" }));
+  app.start();
+
+  // Muted thread completes -> zero desktop notification, zero toast, zero sound, zero badge.
+  state.shells.set(
+    "one",
+    shell(
+      {
+        id: "muted",
+        latestTurn: {
+          turnId: "t1",
+          state: "completed",
+          completedAt: "2026-09-13T07:01:00.000Z",
+        },
+      },
+      { id: "loud" },
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(0);
+  expect(state.toast).not.toHaveBeenCalled();
+  expect(state.sound).not.toHaveBeenCalled();
+  expect(state.badge).not.toHaveBeenCalledWith(1);
+
+  // Unmuted thread completes -> desktop notification + badge 1.
+  state.shells.set(
+    "one",
+    shell(
+      {
+        id: "muted",
+        latestTurn: {
+          turnId: "t1",
+          state: "completed",
+          completedAt: "2026-09-13T07:01:00.000Z",
+        },
+      },
+      {
+        id: "loud",
+        latestTurn: {
+          turnId: "t2",
+          state: "completed",
+          completedAt: "2026-09-13T07:02:00.000Z",
+        },
+      },
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(1);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
+  // Muting the loud thread immediately closes its active notification and clears the badge.
+  setThreadMuted(loudRef, true);
+  expect(TestNotification.sent[0]?.close).toHaveBeenCalledTimes(1);
+  expect(state.badge).toHaveBeenLastCalledWith(0);
+});

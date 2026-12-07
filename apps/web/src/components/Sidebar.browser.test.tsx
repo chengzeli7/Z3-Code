@@ -58,6 +58,7 @@ import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
+import { isThreadMuted, setThreadMuted, useThreadMuteStore } from "../threadMuteStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
@@ -1234,4 +1235,66 @@ describe("sidebar thread card layout", () => {
       expect(overflowingParts(card), `${state} hovered`).toEqual([]);
     }
   });
+});
+
+it("shows a mute icon on muted sidebar threads and unmutes on direct click without leaving the list", async () => {
+  await using _viewport = await useDesktopViewport();
+  using stack = new DisposableStack();
+  const style = document.createElement("style");
+  style.textContent = appCss;
+  document.head.append(style);
+  stack.defer(() => style.remove());
+  useThreadMuteStore.setState({ mutedThreadKeys: [] });
+  stack.defer(() => useThreadMuteStore.setState({ mutedThreadKeys: [] }));
+
+  const proj = project("ze-dot");
+  const mutedThread = makeThreadFixture({
+    environmentId: proj.environmentId,
+    id: ThreadId.make("thread-radar"),
+    projectId: proj.id,
+    title: "Ze Dot Event Radar",
+  });
+  const loudThread = makeThreadFixture({
+    environmentId: proj.environmentId,
+    id: ThreadId.make("thread-main"),
+    projectId: proj.id,
+    title: "Main Control Thread",
+  });
+  const mutedRef = { environmentId: proj.environmentId, threadId: mutedThread.id };
+  setThreadMuted(mutedRef, true);
+
+  vi.mocked(useProjects).mockReturnValue([proj]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([mutedThread, loudThread]);
+  vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+  vi.mocked(useHandleNewThread).mockReturnValue({
+    activeDraftThread: null,
+    activeThread: null,
+    defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+    defaultProjectFallbackReady: true,
+    handleNewThread: vi.fn().mockResolvedValue(null),
+    routeDraftId: null,
+    routeThreadRef: null,
+  });
+
+  await using screen = await render(
+    <SidebarProvider>
+      <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </div>
+    </SidebarProvider>,
+  );
+
+  await expect.element(screen.getByText("Ze Dot Event Radar")).toBeVisible();
+  const muteButton = screen.getByTestId("sidebar-mute-indicator-thread-radar");
+  await expect.element(muteButton).toBeVisible();
+  expect(
+    screen.container.querySelector("[data-testid=sidebar-mute-indicator-thread-main]"),
+  ).toBeNull();
+
+  await userEvent.click(muteButton);
+  expect(isThreadMuted(mutedRef)).toBe(false);
+  await expect
+    .element(screen.getByTestId("sidebar-mute-indicator-thread-radar"))
+    .not.toBeInTheDocument();
+  await expect.element(screen.getByText("Ze Dot Event Radar")).toBeVisible();
 });

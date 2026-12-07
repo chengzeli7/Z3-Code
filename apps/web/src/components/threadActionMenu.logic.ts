@@ -20,6 +20,8 @@ export type ThreadActionMenuId =
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
+  | "mute"
+  | "unmute"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -112,6 +114,7 @@ export interface ThreadActionMenuState {
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
+  readonly isMuted?: boolean;
   readonly isRegeneratingTitle: boolean;
   /** Archive rejects attached providers, so disable it while running. */
   readonly isRunning: boolean;
@@ -140,6 +143,8 @@ export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean
     "find",
     "new-thread-on-branch",
     "project-settings",
+    "mute",
+    "unmute",
     "mark-unread",
     "share-guest",
     "copy",
@@ -229,6 +234,9 @@ export function buildThreadActionMenuItems(
               },
         ]
       : []),
+    state.isMuted
+      ? { id: "unmute" as const, label: resolve(msg("Unmute notifications")), icon: "bell" }
+      : { id: "mute" as const, label: resolve(msg("Mute notifications")), icon: "bell-off" },
     {
       id: "rename",
       label: resolve(msg("Rename thread")),

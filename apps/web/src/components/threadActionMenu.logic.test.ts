@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadActionMenuItems, type ThreadActionMenuState } from "./threadActionMenu.logic";
+import {
+  buildThreadActionMenuItems,
+  threadActionRequiresOperate,
+  type ThreadActionMenuState,
+} from "./threadActionMenu.logic";
 
 const baseState: ThreadActionMenuState = {
   canOperate: true,
@@ -76,5 +80,28 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "archive")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
+  });
+
+  it("places Mute / Unmute notifications right below Snooze and allows read-only clients", () => {
+    const unmutedItems = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      isMuted: false,
+    });
+    const snoozeIndex = unmutedItems.findIndex((item) => item.id === "snooze");
+    const muteItem = unmutedItems[snoozeIndex + 1];
+    expect(muteItem?.id).toBe("mute");
+    expect(muteItem?.icon).toBe("bell-off");
+    expect(muteItem?.disabled).not.toBe(true);
+    expect(threadActionRequiresOperate("mute")).toBe(false);
+    expect(threadActionRequiresOperate("unmute")).toBe(false);
+
+    const mutedItems = buildThreadActionMenuItems({
+      ...baseState,
+      isMuted: true,
+    });
+    const unmuteItem = mutedItems[mutedItems.findIndex((item) => item.id === "snooze") + 1];
+    expect(unmuteItem?.id).toBe("unmute");
+    expect(unmuteItem?.icon).toBe("bell");
   });
 });
