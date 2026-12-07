@@ -1003,70 +1003,12 @@ function toChecksProgress(commits: PullRequestRow["commits"]): PullRequestChecks
   const total = completed + running;
   if (total <= 0) return null;
 
-  let currentName: string | null = null;
-  if (running > 0) {
-    let fallbackName: string | null = null;
-    for (const node of nodesOf(contexts)) {
-      if (node.__typename === "CheckRun") {
-        const name = trimmed(node.name);
-        if (name === null) continue;
-        if (node.status === "IN_PROGRESS") {
-          currentName = name;
-          break;
-        }
-        if (
-          fallbackName === null &&
-          (node.status === "QUEUED" ||
-            node.status === "PENDING" ||
-            node.status === "WAITING" ||
-            node.status === "REQUESTED")
-        ) {
-          fallbackName = name;
-        }
-      } else if (
-        node.__typename === "StatusContext" &&
-        fallbackName === null &&
-        (node.state === "PENDING" || node.state === "EXPECTED")
-      ) {
-        fallbackName = trimmed(node.context);
-      }
-    }
-    currentName ??= fallbackName;
-  } else if (failed > 0) {
-    for (const node of nodesOf(contexts)) {
-      if (node.__typename === "CheckRun") {
-        if (
-          node.conclusion === "FAILURE" ||
-          node.conclusion === "TIMED_OUT" ||
-          node.conclusion === "STARTUP_FAILURE" ||
-          node.conclusion === "CANCELLED"
-        ) {
-          const name = trimmed(node.name);
-          if (name !== null) {
-            currentName = name;
-            break;
-          }
-        }
-      } else if (
-        node.__typename === "StatusContext" &&
-        (node.state === "FAILURE" || node.state === "ERROR")
-      ) {
-        const name = trimmed(node.context);
-        if (name !== null) {
-          currentName = name;
-          break;
-        }
-      }
-    }
-  }
-
   return {
     total,
     completed,
     passed,
     failed,
     running,
-    ...(currentName === null ? {} : { currentName }),
   };
 }
 

@@ -250,7 +250,6 @@ function listJson(entries: ReadonlyArray<Record<string, unknown>>): string {
                               contexts: {
                                 checkRunCountsByState: [],
                                 statusContextCountsByState: [],
-                                nodes: [],
                               },
                             },
                           },
@@ -324,7 +323,7 @@ describe("pull request list decoding", () => {
     expect(batch.rawCount).toBe(2);
   });
 
-  it("summarizes checksProgress counts and current running check name from statusCheckRollup contexts", () => {
+  it("summarizes checksProgress counts from statusCheckRollup aggregate state counts", () => {
     const batch = expectSuccess(
       decodePullRequestListJson(
         listJson([
@@ -343,26 +342,6 @@ describe("pull request list decoding", () => {
                           { state: "QUEUED", count: 1 },
                         ],
                         statusContextCountsByState: [],
-                        nodes: [
-                          {
-                            __typename: "CheckRun",
-                            name: "lint",
-                            status: "COMPLETED",
-                            conclusion: "SUCCESS",
-                          },
-                          {
-                            __typename: "CheckRun",
-                            name: "build-release",
-                            status: "QUEUED",
-                            conclusion: null,
-                          },
-                          {
-                            __typename: "CheckRun",
-                            name: "android-test-shard-4",
-                            status: "IN_PROGRESS",
-                            conclusion: null,
-                          },
-                        ],
                       },
                     },
                   },
@@ -383,14 +362,6 @@ describe("pull request list decoding", () => {
                           { state: "FAILURE", count: 1 },
                         ],
                         statusContextCountsByState: [{ state: "SUCCESS", count: 1 }],
-                        nodes: [
-                          {
-                            __typename: "CheckRun",
-                            name: "android-unit-test",
-                            status: "COMPLETED",
-                            conclusion: "FAILURE",
-                          },
-                        ],
                       },
                     },
                   },
@@ -408,7 +379,6 @@ describe("pull request list decoding", () => {
         passed: 12,
         failed: 0,
         running: 3,
-        currentName: "android-test-shard-4",
       },
       {
         total: 15,
@@ -416,7 +386,6 @@ describe("pull request list decoding", () => {
         passed: 14,
         failed: 1,
         running: 0,
-        currentName: "android-unit-test",
       },
     ]);
   });

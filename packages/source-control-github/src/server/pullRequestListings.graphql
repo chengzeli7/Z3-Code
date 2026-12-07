@@ -70,14 +70,14 @@ fragment PullRequestRow on PullRequest {
       description
     }
   }
-  # GitHub's rollup enum plus state counts and lightweight latest contexts for list step progress
-  # (avoids full check detail fields like workflowRun/detailsUrl/description across listing rows).
+  # GitHub's rollup enum plus lightweight state counts only (no per-check nodes array across
+  # listing rows; full check details load lazily on popover open).
   commits(last: 1) {
     nodes {
       commit {
         statusCheckRollup {
           state
-          contexts(last: 25) {
+          contexts {
             checkRunCountsByState {
               state
               count
@@ -85,17 +85,6 @@ fragment PullRequestRow on PullRequest {
             statusContextCountsByState {
               state
               count
-            }
-            nodes {
-              ... on CheckRun {
-                name
-                status
-                conclusion
-              }
-              ... on StatusContext {
-                context
-                state
-              }
             }
           }
         }

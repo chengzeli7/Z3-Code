@@ -1,25 +1,31 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
   ChevronDownIcon,
   CopyIcon,
   InboxIcon,
+  RotateCcwIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
+import type { BackgroundRelayHandledReason } from "../../backgroundRelayStore";
 import { useQuietThreadShell } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import {
   buildFeishuDirectSendInstruction,
   buildPendingDecisionInstruction,
+  type BackgroundRelayArchivedItem,
+  type BackgroundRelayArchiveReason,
+  type BackgroundRelayFeedCounts,
   type BackgroundRelayFeedItem,
   type BackgroundRelayFilter,
   type BackgroundRelayTagKind,
@@ -27,6 +33,8 @@ import {
 } from "./backgroundRelay.logic";
 
 const TWO_STEP_CONFIRM_TIMEOUT_MS = 3500;
+export const ACTIVE_RELAY_RENDER_LIMIT = 25;
+export const ARCHIVE_RELAY_RENDER_LIMIT = 20;
 
 function tagStyleClassName(tagKind: BackgroundRelayTagKind): string {
   switch (tagKind) {
@@ -52,6 +60,26 @@ function useTagLabel(tagKind: BackgroundRelayTagKind): string {
       return gt({ context: "compact tag for a subthread relay item" })`Subthread`;
     case "radar":
       return gt({ context: "compact tag for a background radar item" })`Radar`;
+  }
+}
+
+function useArchiveReasonLabel(reason: BackgroundRelayArchiveReason): string {
+  const gt = useGT();
+  switch (reason) {
+    case "system-handoff":
+      return gt`System handoff filtered`;
+    case "human-replied":
+      return gt`Replied in main chat`;
+    case "sender-settled":
+      return gt`Thread settled`;
+    case "feishu-sent":
+      return gt`Sent to Feishu`;
+    case "action-sent":
+      return gt`Confirmed`;
+    case "dismissed":
+      return gt`Marked handled`;
+    case "cleared-read":
+      return gt`Cleared read`;
   }
 }
 
@@ -142,11 +170,17 @@ function BackgroundRelayFeedRow(props: {
   readonly item: BackgroundRelayFeedItem;
   readonly timestampFormat: TimestampFormat;
   readonly expanded: boolean;
-  readonly completed: boolean;
+  readonly stackExpanded: boolean;
   readonly canExecuteAction: boolean;
   readonly onToggleExpanded: (id: MessageId) => void;
+  readonly onToggleStackExpanded: (id: MessageId) => void;
+  readonly onDismiss: (id: MessageId) => void;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
-  readonly onExecuteAction: (id: MessageId, instruction: string) => Promise<boolean>;
+  readonly onExecuteAction: (
+    id: MessageId,
+    instruction: string,
+    reason: Extract<BackgroundRelayHandledReason, "feishu-sent" | "action-sent">,
+  ) => Promise<boolean>;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -162,9 +196,11 @@ function BackgroundRelayFeedRow(props: {
   const sourceLabel =
     senderTitle ??
     item.inferredTitle ??
-    (item.tagKind === "radar"
-      ? gt({ context: "fallback title for a background radar item" })`Background radar`
-      : gt({ context: "sender of a message from another agent" })`Agent`);
+    (item.tagKind === "feishu"
+      ? gt({ context: "fallback title for a Feishu relay item" })`Feishu message`
+      : item.tagKind === "radar"
+        ? gt({ context: "fallback title for a background radar item" })`Background radar`
+        : gt({ context: "sender of a message from another agent" })`Agent`);
   const canOpenSender =
     senderRef !== null && (item.linkedSender === undefined || linkedSenderEnvironment !== null);
   const tagLabel = useTagLabel(item.tagKind);
@@ -190,9 +226,12 @@ function BackgroundRelayFeedRow(props: {
     );
   };
 
-  const dispatchAction = (instruction: string) => {
+  const dispatchAction = (
+    instruction: string,
+    reason: Extract<BackgroundRelayHandledReason, "feishu-sent" | "action-sent">,
+  ) => {
     setBusy(true);
-    void props.onExecuteAction(item.id, instruction).then((ok) => {
+    void props.onExecuteAction(item.id, instruction, reason).then((ok) => {
       setBusy(false);
       if (!ok) {
         toastManager.add({
@@ -206,11 +245,10 @@ function BackgroundRelayFeedRow(props: {
   return (
     <article
       data-background-relay-item={item.id}
-      data-background-relay-category={item.category}
+      data-background-relay-tab={item.tab}
       className={cn(
         "flex flex-col gap-1.5 border-b border-border/50 px-3 py-2.5 transition-colors last:border-b-0",
-        item.isNew && !props.completed && "bg-primary/6",
-        props.completed && "opacity-55",
+        item.isNew && "bg-primary/6",
       )}
     >
       <div className="flex min-w-0 items-center justify-between gap-2">
@@ -232,9 +270,31 @@ function BackgroundRelayFeedRow(props: {
             {sourceLabel}
           </span>
         </div>
-        <span className="shrink-0 text-3xs text-muted-foreground tabular-nums">
-          {formatDayAwareTimestamp(item.createdAt, props.timestampFormat, undefined, undefined, m)}
-        </span>
+        <div className="flex shrink-0 items-center gap-1">
+          <span className="text-3xs text-muted-foreground tabular-nums">
+            {formatDayAwareTimestamp(
+              item.createdAt,
+              props.timestampFormat,
+              undefined,
+              undefined,
+              m,
+            )}
+          </span>
+          <SharedTooltipTrigger
+            label={gt`Mark handled and archive`}
+            render={
+              <button
+                type="button"
+                data-background-relay-dismiss={item.id}
+                aria-label={gt`Mark handled`}
+                onClick={() => props.onDismiss(item.id)}
+                className="inline-flex size-5 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-success/16 hover:text-success focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+              />
+            }
+          >
+            <CheckIcon aria-hidden="true" className="size-3" />
+          </SharedTooltipTrigger>
+        </div>
       </div>
 
       <p className="line-clamp-3 text-xs leading-relaxed text-foreground/85">
@@ -248,7 +308,54 @@ function BackgroundRelayFeedRow(props: {
         </p>
       ) : null}
 
-      {item.feishuDraft !== null && !props.completed ? (
+      {item.stackedHistory.length > 0 ? (
+        <div className="flex flex-col gap-1 pt-0.5">
+          <button
+            type="button"
+            data-background-relay-stack-toggle={item.id}
+            aria-expanded={props.stackExpanded}
+            onClick={() => props.onToggleStackExpanded(item.id)}
+            className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-dashed border-border/80 bg-muted/45 px-2 py-1 text-left text-3xs text-muted-foreground transition-colors hover:bg-muted/75 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <span className="truncate tabular-nums">
+              {gt`Auto-collapsed ${{ count: item.stackedHistory.length }} older updates`}
+            </span>
+            <span className="inline-flex shrink-0 items-center gap-0.5">
+              {props.stackExpanded ? <T>Collapse</T> : <T>View</T>}
+              <ChevronDownIcon
+                aria-hidden="true"
+                className={cn("size-3 transition-transform", props.stackExpanded && "rotate-180")}
+              />
+            </span>
+          </button>
+          {props.stackExpanded ? (
+            <div
+              data-background-relay-stack-list={item.id}
+              className="flex flex-col gap-1 rounded-lg border border-border/55 bg-background/65 px-2 py-1.5"
+            >
+              {item.stackedHistory.map((older) => (
+                <div
+                  key={older.id}
+                  className="flex items-start gap-1.5 text-3xs leading-snug text-muted-foreground"
+                >
+                  <span className="shrink-0 tabular-nums opacity-70">
+                    {formatDayAwareTimestamp(
+                      older.createdAt,
+                      props.timestampFormat,
+                      undefined,
+                      undefined,
+                      m,
+                    )}
+                  </span>
+                  <span className="min-w-0 break-words">{older.summary}</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {item.feishuDraft !== null ? (
         <div className="flex flex-col gap-1.5 pt-0.5">
           <div className="flex items-center justify-between gap-2">
             {item.feishuDraft.short !== null ? (
@@ -328,7 +435,7 @@ function BackgroundRelayFeedRow(props: {
 
       <div className="flex flex-wrap items-center justify-between gap-1.5 pt-0.5">
         <div className="flex items-center gap-0.5">
-          {item.feishuDraft !== null && !props.completed ? (
+          {item.feishuDraft !== null ? (
             <Button
               type="button"
               size="micro"
@@ -368,12 +475,7 @@ function BackgroundRelayFeedRow(props: {
         </div>
 
         <div className="ms-auto flex items-center gap-1">
-          {props.completed ? (
-            <span className="inline-flex items-center gap-1 text-2xs font-medium text-success">
-              <CheckIcon aria-hidden="true" className="size-3" />
-              <T>Sent to manager</T>
-            </span>
-          ) : item.feishuDraft !== null ? (
+          {item.feishuDraft !== null ? (
             <TwoStepConfirmButton
               idleLabel={gt`Send to Feishu`}
               confirmLabel={
@@ -390,6 +492,7 @@ function BackgroundRelayFeedRow(props: {
                     targetLabel: item.feishuDraft?.targetLabel ?? null,
                     draftText,
                   }),
+                  "feishu-sent",
                 )
               }
             />
@@ -406,6 +509,7 @@ function BackgroundRelayFeedRow(props: {
                     sourceLabel,
                     summary: item.summary,
                   }),
+                  "action-sent",
                 )
               }
             />
@@ -428,43 +532,121 @@ function BackgroundRelayFeedRow(props: {
   );
 }
 
+function BackgroundRelayArchiveRow(props: {
+  readonly environmentId: EnvironmentId;
+  readonly item: BackgroundRelayArchivedItem;
+  readonly timestampFormat: TimestampFormat;
+  readonly onRestore: (id: MessageId) => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const { item } = props;
+  const senderRef =
+    item.linkedSender ??
+    (item.senderThreadId === undefined
+      ? null
+      : scopeThreadRef(props.environmentId, item.senderThreadId));
+  const senderShell = useQuietThreadShell(item.attribution === "agent" ? senderRef : null);
+  const sourceLabel =
+    senderShell?.title.trim() ||
+    item.linkedSender?.title.trim() ||
+    item.inferredTitle ||
+    (item.tagKind === "feishu"
+      ? gt({ context: "fallback title for a Feishu relay item" })`Feishu message`
+      : item.tagKind === "radar"
+        ? gt({ context: "fallback title for a background radar item" })`Background radar`
+        : gt({ context: "sender of a message from another agent" })`Agent`);
+  const reasonLabel = useArchiveReasonLabel(item.reason);
+
+  return (
+    <div
+      data-background-relay-archive-item={item.id}
+      data-background-relay-archive-reason={item.reason}
+      className="flex items-start justify-between gap-2 border-b border-border/40 px-3 py-2 last:border-b-0"
+    >
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <div className="flex min-w-0 items-center gap-1.5 text-3xs text-muted-foreground">
+          <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
+            {reasonLabel}
+          </span>
+          <span className="min-w-0 truncate text-foreground/75">{sourceLabel}</span>
+          <span className="shrink-0 tabular-nums opacity-75">
+            {formatDayAwareTimestamp(
+              item.createdAt,
+              props.timestampFormat,
+              undefined,
+              undefined,
+              m,
+            )}
+          </span>
+        </div>
+        <p className="truncate text-3xs text-muted-foreground">{item.summary}</p>
+      </div>
+      {item.restorable ? (
+        <Button
+          type="button"
+          size="micro"
+          variant="ghost-muted"
+          data-background-relay-restore={item.id}
+          onClick={() => props.onRestore(item.id)}
+        >
+          <RotateCcwIcon />
+          <T>Undo</T>
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * Floating right-gutter card stacked directly below `ThreadDetailsCard` (exact same width,
  * rounded-2xl hairline-border family, zero backdrop-blur, zero heavy shadow, 0 polling).
- * Degrades to a top-bar anchored popover on narrow viewports or when the right panel is open.
+ * Sizes naturally to its content with restrained min/max bounds so short feeds leave no empty
+ * void while long feeds scroll smoothly inside the feed region without clipping header/archive.
  */
 export function BackgroundRelayRail(props: {
   readonly environmentId: EnvironmentId;
-  readonly items: ReadonlyArray<BackgroundRelayFeedItem>;
-  readonly completedIds: ReadonlySet<MessageId>;
+  readonly activeItems: ReadonlyArray<BackgroundRelayFeedItem>;
+  readonly archivedItems: ReadonlyArray<BackgroundRelayArchivedItem>;
+  readonly counts: BackgroundRelayFeedCounts;
   readonly timestampFormat: TimestampFormat;
   readonly mode: "inline" | "popover";
   readonly collapsed: boolean;
   readonly canExecuteAction: boolean;
-  readonly shortcutLabel?: string | null;
   readonly onToggleCollapsed: () => void;
   readonly onClosePopover?: () => void;
   readonly onClearNewArrivals: () => void;
+  readonly onDismissItem: (id: MessageId) => void;
+  readonly onClearReadSubthreads: (ids: ReadonlyArray<MessageId>) => void;
+  readonly onRestoreArchived: (id: MessageId) => void;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
-  readonly onExecuteAction: (id: MessageId, instruction: string) => Promise<boolean>;
+  readonly onExecuteAction: (
+    id: MessageId,
+    instruction: string,
+    reason: Extract<BackgroundRelayHandledReason, "feishu-sent" | "action-sent">,
+  ) => Promise<boolean>;
 }) {
   const { mode, onClosePopover } = props;
   const gt = useGT();
   const [filter, setFilter] = useState<BackgroundRelayFilter>("all");
   const [expandedIds, setExpandedIds] = useState<ReadonlySet<MessageId>>(() => new Set());
+  const [expandedStackIds, setExpandedStackIds] = useState<ReadonlySet<MessageId>>(() => new Set());
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [activeLimit, setActiveLimit] = useState(ACTIVE_RELAY_RENDER_LIMIT);
+  const [archiveLimit, setArchiveLimit] = useState(ARCHIVE_RELAY_RENDER_LIMIT);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const topItemIdRef = useRef<MessageId | null>(props.items[0]?.id ?? null);
+  const topItemIdRef = useRef<MessageId | null>(props.activeItems[0]?.id ?? null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps newly prepended top items visible in the independent scroll container
   useEffect(() => {
-    const topId = props.items[0]?.id ?? null;
+    const topId = props.activeItems[0]?.id ?? null;
     if (topId !== null && topId !== topItemIdRef.current) {
       topItemIdRef.current = topId;
       if (scrollRef.current && scrollRef.current.scrollTop > 0) {
         scrollRef.current.scrollTop = 0;
       }
     }
-  }, [props.items]);
+  }, [props.activeItems]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes popover fallback on Escape
   useEffect(() => {
@@ -488,19 +670,29 @@ export function BackgroundRelayRail(props: {
     });
   };
 
-  let allCount = 0;
-  let actionCount = 0;
-  let relayCount = 0;
-  for (const item of props.items) {
-    if (props.completedIds.has(item.id)) continue;
-    allCount += 1;
-    if (item.category === "action") actionCount += 1;
-    else relayCount += 1;
-  }
+  const toggleStackExpanded = (id: MessageId) => {
+    setExpandedStackIds((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
-  const visibleItems = props.items.filter((item) =>
-    filter === "all" ? true : item.category === filter,
+  const filteredItems =
+    filter === "all" ? props.activeItems : props.activeItems.filter((item) => item.tab === filter);
+  const visibleItems = filteredItems.slice(0, activeLimit);
+  const remainingActiveCount = Math.max(0, filteredItems.length - visibleItems.length);
+
+  const visibleArchiveItems = props.archivedItems.slice(0, archiveLimit);
+  const remainingArchiveCount = Math.max(
+    0,
+    props.archivedItems.length - visibleArchiveItems.length,
   );
+
+  const subthreadIds = props.activeItems
+    .filter((item) => item.tab === "subthread")
+    .map((item) => item.id);
 
   const isCollapsed = props.mode === "inline" && props.collapsed;
 
@@ -514,10 +706,10 @@ export function BackgroundRelayRail(props: {
       className={cn(
         "pointer-events-auto isolate flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover/84 text-foreground [contain:content] dark:bg-popover/78",
         props.mode === "popover"
-          ? "fixed top-[calc(var(--workspace-topbar-height)+0.5rem)] right-3 z-40 max-h-[min(68dvh,35rem)] w-[min(var(--thread-details-panel-width,21rem),calc(100vw-1.5rem))]"
+          ? "fixed top-[calc(var(--workspace-topbar-height)+0.5rem)] right-3 z-40 min-h-40 max-h-[min(68dvh,38rem)] w-[min(var(--thread-details-panel-width,21rem),calc(100vw-1.5rem))]"
           : isCollapsed
             ? "shrink-0"
-            : "min-h-0 flex-1",
+            : "min-h-0 flex-initial max-h-152",
       )}
     >
       <div
@@ -531,19 +723,30 @@ export function BackgroundRelayRail(props: {
           <span className="truncate text-xs font-medium text-foreground">
             <T>Background activity</T>
           </span>
-          <span className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-muted px-1 text-3xs font-medium text-muted-foreground tabular-nums">
-            {allCount}
+          <span
+            data-background-relay-count-pill="true"
+            data-has-action={props.counts.action > 0 ? "true" : "false"}
+            className={cn(
+              "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-3xs font-semibold tabular-nums",
+              props.counts.action > 0
+                ? "bg-warning/18 text-warning"
+                : "bg-muted text-muted-foreground",
+            )}
+          >
+            {props.counts.all}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {!isCollapsed && expandedIds.size > 0 ? (
+          {!isCollapsed ? (
             <Button
               type="button"
               size="micro"
               variant="ghost-muted"
-              onClick={() => setExpandedIds(new Set())}
+              data-background-relay-clear-read="true"
+              disabled={subthreadIds.length === 0}
+              onClick={() => props.onClearReadSubthreads(subthreadIds)}
             >
-              <T>Collapse details</T>
+              <T>Clear read</T>
             </Button>
           ) : null}
           {props.mode === "popover" && props.onClosePopover ? (
@@ -565,7 +768,6 @@ export function BackgroundRelayRail(props: {
               aria-label={
                 isCollapsed ? gt`Expand background activity` : gt`Collapse background activity`
               }
-              {...(props.shortcutLabel ? { title: props.shortcutLabel } : {})}
               onClick={props.onToggleCollapsed}
             >
               <ChevronDownIcon
@@ -579,17 +781,33 @@ export function BackgroundRelayRail(props: {
 
       {!isCollapsed ? (
         <>
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/50 px-2.5 py-1.5">
+          <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/50 px-2.5 py-1.5">
             <div
-              className="flex items-center gap-1"
+              className="flex items-center gap-0.5"
               role="tablist"
               aria-label={gt`Filter background activity`}
             >
               {(
                 [
-                  { id: "all", label: gt`All`, count: allCount },
-                  { id: "action", label: gt`Needs decision`, count: actionCount },
-                  { id: "relay", label: gt`Subthreads`, count: relayCount },
+                  { id: "all", label: gt`All`, count: props.counts.all, dotClass: null },
+                  {
+                    id: "action",
+                    label: gt`Needs decision`,
+                    count: props.counts.action,
+                    dotClass: props.counts.action > 0 ? "bg-warning" : null,
+                  },
+                  {
+                    id: "feishu",
+                    label: gt({ context: "filter tab for Feishu relay items" })`Feishu`,
+                    count: props.counts.feishu,
+                    dotClass: props.counts.feishu > 0 ? "bg-info" : null,
+                  },
+                  {
+                    id: "subthread",
+                    label: gt`Subthreads`,
+                    count: props.counts.subthread,
+                    dotClass: null,
+                  },
                 ] as const
               ).map((tab) => (
                 <button
@@ -597,14 +815,23 @@ export function BackgroundRelayRail(props: {
                   type="button"
                   role="tab"
                   aria-selected={filter === tab.id}
-                  onClick={() => setFilter(tab.id)}
+                  onClick={() => {
+                    setFilter(tab.id);
+                    setActiveLimit(ACTIVE_RELAY_RENDER_LIMIT);
+                  }}
                   className={cn(
-                    "inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                    "inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs font-medium whitespace-nowrap tabular-nums transition-colors focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                     filter === tab.id
                       ? "bg-secondary text-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
+                  {tab.dotClass !== null ? (
+                    <span
+                      aria-hidden="true"
+                      className={cn("size-1.5 shrink-0 rounded-full", tab.dotClass)}
+                    />
+                  ) : null}
                   <span>{tab.label}</span>
                   <span className="text-3xs opacity-75">{tab.count}</span>
                 </button>
@@ -618,34 +845,111 @@ export function BackgroundRelayRail(props: {
             className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain"
           >
             {visibleItems.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-1 px-4 py-8 text-center">
-                <p className="text-xs font-medium text-muted-foreground">
+              <div className="flex min-h-24 flex-col items-center justify-center gap-1 px-4 py-7 text-center">
+                <p className="text-xs text-muted-foreground">
                   {filter === "action" ? (
                     <T>No pending decisions</T>
-                  ) : filter === "relay" ? (
-                    <T>No subthread updates yet</T>
+                  ) : filter === "feishu" ? (
+                    <T>No pending Feishu messages</T>
+                  ) : filter === "subthread" ? (
+                    <T>No unread subthread updates</T>
                   ) : (
-                    <T>No background activity yet</T>
+                    <T>All caught up</T>
                   )}
                 </p>
               </div>
             ) : (
-              visibleItems.map((item) => (
-                <BackgroundRelayFeedRow
-                  key={item.id}
-                  environmentId={props.environmentId}
-                  item={item}
-                  timestampFormat={props.timestampFormat}
-                  expanded={expandedIds.has(item.id)}
-                  completed={props.completedIds.has(item.id)}
-                  canExecuteAction={props.canExecuteAction}
-                  onToggleExpanded={toggleExpanded}
-                  onOpenThread={props.onOpenThread}
-                  onExecuteAction={props.onExecuteAction}
-                />
-              ))
+              <>
+                {visibleItems.map((item) => (
+                  <BackgroundRelayFeedRow
+                    key={item.id}
+                    environmentId={props.environmentId}
+                    item={item}
+                    timestampFormat={props.timestampFormat}
+                    expanded={expandedIds.has(item.id)}
+                    stackExpanded={expandedStackIds.has(item.id)}
+                    canExecuteAction={props.canExecuteAction}
+                    onToggleExpanded={toggleExpanded}
+                    onToggleStackExpanded={toggleStackExpanded}
+                    onDismiss={props.onDismissItem}
+                    onOpenThread={props.onOpenThread}
+                    onExecuteAction={props.onExecuteAction}
+                  />
+                ))}
+                {remainingActiveCount > 0 ? (
+                  <div className="flex justify-center border-t border-border/40 px-3 py-2">
+                    <Button
+                      type="button"
+                      size="micro"
+                      variant="ghost-muted"
+                      data-background-relay-load-more="active"
+                      onClick={() => setActiveLimit((limit) => limit + ACTIVE_RELAY_RENDER_LIMIT)}
+                    >
+                      <T>
+                        Load more (<Var>{remainingActiveCount}</Var>)
+                      </T>
+                    </Button>
+                  </div>
+                ) : null}
+              </>
             )}
           </div>
+
+          {props.archivedItems.length > 0 ? (
+            <div
+              data-background-relay-archive="true"
+              className="shrink-0 border-t border-border/60 bg-muted/30"
+            >
+              <button
+                type="button"
+                data-background-relay-archive-toggle="true"
+                aria-expanded={archiveOpen}
+                onClick={() => setArchiveOpen((open) => !open)}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-2 text-2xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <span className="tabular-nums">
+                  {gt`Handled & auto-archived (${{ count: props.archivedItems.length }})`}
+                </span>
+                <ChevronDownIcon
+                  aria-hidden="true"
+                  className={cn("size-3.5 transition-transform", archiveOpen && "rotate-180")}
+                />
+              </button>
+              {archiveOpen ? (
+                <div
+                  data-background-relay-archive-list="true"
+                  className="max-h-52 overflow-y-auto overscroll-y-contain border-t border-border/45"
+                >
+                  {visibleArchiveItems.map((archivedItem) => (
+                    <BackgroundRelayArchiveRow
+                      key={archivedItem.id}
+                      environmentId={props.environmentId}
+                      item={archivedItem}
+                      timestampFormat={props.timestampFormat}
+                      onRestore={props.onRestoreArchived}
+                    />
+                  ))}
+                  {remainingArchiveCount > 0 ? (
+                    <div className="flex justify-center border-t border-border/40 px-3 py-1.5">
+                      <Button
+                        type="button"
+                        size="micro"
+                        variant="ghost-muted"
+                        data-background-relay-load-more="archive"
+                        onClick={() =>
+                          setArchiveLimit((limit) => limit + ARCHIVE_RELAY_RENDER_LIMIT)
+                        }
+                      >
+                        <T>
+                          Load more (<Var>{remainingArchiveCount}</Var>)
+                        </T>
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </>
       ) : null}
     </section>

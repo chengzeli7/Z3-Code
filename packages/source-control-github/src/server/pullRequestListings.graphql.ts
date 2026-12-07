@@ -152,46 +152,12 @@ export const StatusContextStateCount = Schema.Struct({
 })
 export interface StatusContextStateCount extends Schema.Struct.Type<typeof StatusContextStateCount.fields> {}
 
-/** A check run. */
-export const CheckRun = Schema.Struct({
-  __typename: Schema.Literal("CheckRun"),
-  /** The name of the check for this check run. */
-  name: Schema.String,
-  /** The current status of the check run. */
-  status: GraphQL.enumLiterals(Shared.CheckStatusState.literals),
-  /** The conclusion of the check run. */
-  conclusion: Schema.NullOr(GraphQL.enumLiterals(Shared.CheckConclusionState.literals))
-})
-export interface CheckRun extends Schema.Struct.Type<typeof CheckRun.fields> {}
-
-/** Represents an individual commit status context */
-export const StatusContext = Schema.Struct({
-  __typename: Schema.Literal("StatusContext"),
-  /** The name of this status context. */
-  context: Schema.String,
-  /** The state of this status context. */
-  state: GraphQL.enumLiterals(Shared.StatusState.literals)
-})
-export interface StatusContext extends Schema.Struct.Type<typeof StatusContext.fields> {}
-
-/** Types that can be inside a StatusCheckRollup context. */
-export const StatusCheckRollupContextOther = Schema.Struct({
-  __typename: GraphQL.otherTypename<Shared.Typename.StatusCheckRollupContext>()(["CheckRun", "StatusContext"])
-})
-export interface StatusCheckRollupContextOther extends Schema.Struct.Type<typeof StatusCheckRollupContextOther.fields> {}
-
 /** The connection type for StatusCheckRollupContext. */
 export const StatusCheckRollupContextConnection = Schema.Struct({
   /** Counts of check runs by state. */
   checkRunCountsByState: Schema.NullOr(Schema.Array(CheckRunStateCount)),
   /** Counts of status contexts by state. */
-  statusContextCountsByState: Schema.NullOr(Schema.Array(StatusContextStateCount)),
-  /** A list of nodes. */
-  nodes: Schema.NullOr(Schema.Array(Schema.NullOr(Schema.Union([
-    CheckRun,
-    StatusContext,
-    StatusCheckRollupContextOther
-  ]))))
+  statusContextCountsByState: Schema.NullOr(Schema.Array(StatusContextStateCount))
 })
 export interface StatusCheckRollupContextConnection extends Schema.Struct.Type<typeof StatusCheckRollupContextConnection.fields> {}
 
@@ -333,7 +299,7 @@ export const PullRequestSearch = GraphQL.query("PullRequestSearch", {
       { name: "search", body: ["(query:$", "q", " type:ISSUE first:$", "first", " after:$", "after", "){pageInfo{hasNextPage endCursor}nodes{__typename...", "PullRequestRow", "}}"] }
     ],
     fragments: [
-      { name: "PullRequestRow", body: ["on PullRequest{stack@include(if:$", "stacks", "){number size baseRefName}stackEntry@include(if:$", "stacks", "){position}number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision latestReviews(first:20){nodes{state isMinimized author{__typename login}}}additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")createdAt updatedAt mergedAt repository{nameWithOwner}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{state contexts(last:25){checkRunCountsByState{state count}statusContextCountsByState{state count}nodes{__typename...on CheckRun{name status conclusion}...on StatusContext{context state}}}}}}}}"] }
+      { name: "PullRequestRow", body: ["on PullRequest{stack@include(if:$", "stacks", "){number size baseRefName}stackEntry@include(if:$", "stacks", "){position}number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision latestReviews(first:20){nodes{state isMinimized author{__typename login}}}additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")createdAt updatedAt mergedAt repository{nameWithOwner}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{state contexts{checkRunCountsByState{state count}statusContextCountsByState{state count}}}}}}}"] }
     ]
   },
   variables: {
@@ -385,7 +351,7 @@ export const PullRequestList = GraphQL.query("PullRequestList", {
       { name: "repository", body: ["(owner:$", "owner", " name:$", "name", "){pullRequests(first:$", "first", " after:$", "after", " states:$", "states", " orderBy:{field:CREATED_AT direction:DESC}){pageInfo{hasNextPage endCursor}nodes{...", "PullRequestRow", "}}}"] }
     ],
     fragments: [
-      { name: "PullRequestRow", body: ["on PullRequest{stack@include(if:$", "stacks", "){number size baseRefName}stackEntry@include(if:$", "stacks", "){position}number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision latestReviews(first:20){nodes{state isMinimized author{__typename login}}}additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")createdAt updatedAt mergedAt repository{nameWithOwner}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{state contexts(last:25){checkRunCountsByState{state count}statusContextCountsByState{state count}nodes{__typename...on CheckRun{name status conclusion}...on StatusContext{context state}}}}}}}}"] }
+      { name: "PullRequestRow", body: ["on PullRequest{stack@include(if:$", "stacks", "){number size baseRefName}stackEntry@include(if:$", "stacks", "){position}number title url author{__typename login avatarUrl...on User{name}}headRefName baseRefName state isDraft mergeable reviewDecision latestReviews(first:20){nodes{state isMinimized author{__typename login}}}additions@include(if:$", "stats", ")deletions@include(if:$", "stats", ")createdAt updatedAt mergedAt repository{nameWithOwner}reviewRequests(first:20){nodes{requestedReviewer{__typename...on User{login}...on Team{slug}}}}labels(first:20){nodes{name color description}}commits(last:1){nodes{commit{statusCheckRollup{state contexts{checkRunCountsByState{state count}statusContextCountsByState{state count}}}}}}}"] }
     ]
   },
   variables: {

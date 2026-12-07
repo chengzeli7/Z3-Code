@@ -1,15 +1,32 @@
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
   isBackgroundInboundMessage,
   resolveUserMessagePresentation,
 } from "@t3tools/client-runtime/user-message";
-import type { MessageId, OrchestrationV2LinkedSender, RunId, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  MessageId,
+  OrchestrationV2LinkedSender,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import { composerFileLinksToPlainText } from "@t3tools/shared/composerInlineTokens";
+import type { BackgroundRelayHandledEntry } from "../../backgroundRelayStore";
 import type { TimelineEntry } from "../../session-logic";
 
-export type BackgroundRelayFilter = "all" | "action" | "relay";
-
+export type BackgroundRelayTab = "action" | "feishu" | "subthread";
+export type BackgroundRelayFilter = "all" | BackgroundRelayTab;
 export type BackgroundRelayTagKind = "feishu" | "action" | "subthread" | "radar";
+
+export type BackgroundRelayArchiveReason =
+  | "system-handoff"
+  | "human-replied"
+  | "sender-settled"
+  | "feishu-sent"
+  | "action-sent"
+  | "dismissed"
+  | "cleared-read";
 
 export interface FeishuDraftSuggestion {
   readonly targetLabel: string | null;
@@ -23,6 +40,12 @@ export interface PendingDecisionAction {
   readonly kind: PendingActionKind;
 }
 
+export interface BackgroundRelayStackedUpdate {
+  readonly id: MessageId;
+  readonly createdAt: string;
+  readonly summary: string;
+}
+
 export interface BackgroundRelayFeedItem {
   readonly id: MessageId;
   readonly runId: RunId | null;
@@ -33,7 +56,7 @@ export interface BackgroundRelayFeedItem {
   readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
   readonly inferredTitle: string | null;
   readonly tagKind: BackgroundRelayTagKind;
-  readonly category: "action" | "relay";
+  readonly tab: BackgroundRelayTab;
   readonly summary: string;
   readonly fullText: string;
   readonly replySummary: string | null;
@@ -41,7 +64,35 @@ export interface BackgroundRelayFeedItem {
   readonly replyStreaming: boolean;
   readonly feishuDraft: FeishuDraftSuggestion | null;
   readonly pendingAction: PendingDecisionAction | null;
+  readonly stackedHistory: ReadonlyArray<BackgroundRelayStackedUpdate>;
   readonly isNew: boolean;
+}
+
+export interface BackgroundRelayArchivedItem {
+  readonly id: MessageId;
+  readonly createdAt: string;
+  readonly attribution: "agent" | "t3code";
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+  readonly inferredTitle: string | null;
+  readonly tagKind: BackgroundRelayTagKind;
+  readonly tab: BackgroundRelayTab;
+  readonly summary: string;
+  readonly reason: BackgroundRelayArchiveReason;
+  readonly restorable: boolean;
+}
+
+export interface BackgroundRelayFeedCounts {
+  readonly all: number;
+  readonly action: number;
+  readonly feishu: number;
+  readonly subthread: number;
+}
+
+export interface BackgroundRelayFeedResult {
+  readonly activeItems: ReadonlyArray<BackgroundRelayFeedItem>;
+  readonly archivedItems: ReadonlyArray<BackgroundRelayArchivedItem>;
+  readonly counts: BackgroundRelayFeedCounts;
 }
 
 export interface BackgroundRelayVisitState {
@@ -211,6 +262,16 @@ export function parseFeishuDraftSuggestion(text: string): FeishuDraftSuggestion 
   };
 }
 
+const SYSTEM_HANDOFF_PATTERN =
+  /\[系统内部\s*[·•\-—]|白天无感原地换脑交接|\[上一班总管主线|你已接棒上一班主线|换班交接消息|无感原地换脑|原地换脑交接/;
+
+export function isSystemInternalHandoffText(text: string): boolean {
+  return SYSTEM_HANDOFF_PATTERN.test(text);
+}
+
+const FEISHU_MESSAGE_PATTERN =
+  /飞书私聊|飞书群聊|【\s*飞书|飞书雷达|飞书消息|回复目标\s*[:：]|私聊对象\s*[:：]|目标群\s*[:：]|(?:^|[\s【（(·])飞书(?:[\s】）)·:：]|消息|提醒|草稿|私聊|群聊)|feishu|lark/i;
+
 const PENDING_DECISION_PATTERN =
   /待拍板|是否授权|确认后执行|授权解冲突|等待人工|等你拍板|请拍板|请确认是否|是否合并|需你确认|需要你确认|待确认/;
 
@@ -230,12 +291,148 @@ function inferSourceTitle(text: string): string | null {
   if (!firstLine) return null;
   const prMatch = /(PR\s*#\d+(?:\s*[·•-]\s*[^\s，。,；;]{2,20})?)/i.exec(firstLine);
   if (prMatch?.[1]) return prMatch[1].trim();
-  const feishuMatch = /([^\s，。:：]{2,12}(?:私聊|群聊|飞书))/.exec(firstLine);
+  const feishuMatch = /([^\s，。:：]{2,14}(?:私聊|群聊|飞书))/.exec(firstLine);
   if (feishuMatch?.[1]) return feishuMatch[1].trim();
+  if (isSystemInternalHandoffText(firstLine)) {
+    return firstLine.replace(/^\[|\]$/g, "").slice(0, 32);
+  }
   return null;
 }
 
-const RADAR_HINT_PATTERN = /雷达|巡检|探针|简报|日报|飞书|radar/i;
+const PR_NUMBER_PATTERN = /\bPR\s*#(\d+)\b/i;
+const RADAR_HINT_PATTERN = /雷达|巡检|探针|简报|日报|radar/i;
+
+function computeSourceGroupKey(input: {
+  readonly tab: BackgroundRelayTab;
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+  readonly inferredTitle: string | null;
+  readonly fullText: string;
+  readonly feishuDraft: FeishuDraftSuggestion | null;
+}): string | null {
+  if (input.tab === "feishu") {
+    const target = input.feishuDraft?.targetLabel?.trim() || input.inferredTitle?.trim();
+    return target ? `feishu:${target.toLowerCase()}` : null;
+  }
+  if (input.linkedSender !== undefined) {
+    return `linked:${input.linkedSender.environmentId}:${input.linkedSender.threadId}`;
+  }
+  if (input.senderThreadId !== undefined) {
+    return `thread:${input.senderThreadId}`;
+  }
+  const prMatch =
+    PR_NUMBER_PATTERN.exec(input.inferredTitle ?? "") ?? PR_NUMBER_PATTERN.exec(input.fullText);
+  if (prMatch?.[1]) {
+    return `pr:${prMatch[1]}`;
+  }
+  return null;
+}
+
+interface ParsedRelayFields {
+  readonly fullText: string;
+  readonly summary: string;
+  readonly replyTextKey: string | null;
+  readonly replyStreaming: boolean;
+  readonly replyFullText: string | null;
+  readonly replySummary: string | null;
+  readonly isSystemHandoff: boolean;
+  readonly feishuDraft: FeishuDraftSuggestion | null;
+  readonly pendingAction: PendingDecisionAction | null;
+  readonly tagKind: BackgroundRelayTagKind;
+  readonly tab: BackgroundRelayTab;
+  readonly inferredTitle: string | null;
+  readonly sourceGroupKey: string | null;
+}
+
+/**
+ * WeakMap cache keyed by immutable timeline message objects so streaming chunks on the main
+ * conversation never re-run regex parsing across unchanged historical background relay items.
+ */
+const parsedMessageCache = new WeakMap<object, ParsedRelayFields>();
+
+function parseRelayFields(input: {
+  readonly cacheKey: object | null;
+  readonly rawText: string;
+  readonly replyText: string | null;
+  readonly replyStreaming: boolean;
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+}): ParsedRelayFields {
+  if (input.cacheKey !== null) {
+    const cached = parsedMessageCache.get(input.cacheKey);
+    if (
+      cached !== undefined &&
+      cached.replyTextKey === input.replyText &&
+      cached.replyStreaming === input.replyStreaming
+    ) {
+      return cached;
+    }
+  }
+
+  const fullText = normalizePlainText(input.rawText);
+  const replyFullTextRaw = input.replyText !== null ? normalizePlainText(input.replyText) : null;
+  const replyFullText =
+    replyFullTextRaw !== null && replyFullTextRaw.length > 0 ? replyFullTextRaw : null;
+  const replySummary = replyFullText !== null ? extractSummary(replyFullText) : null;
+  const isSystemHandoff = isSystemInternalHandoffText(fullText);
+
+  let feishuDraft: FeishuDraftSuggestion | null = null;
+  let pendingAction: PendingDecisionAction | null = null;
+  let isFeishuMessage = false;
+
+  if (!isSystemHandoff) {
+    const combinedForDetection = [fullText, replyFullText ?? ""].filter(Boolean).join("\n");
+    feishuDraft = parseFeishuDraftSuggestion(combinedForDetection);
+    isFeishuMessage = feishuDraft !== null || FEISHU_MESSAGE_PATTERN.test(fullText);
+    pendingAction = isFeishuMessage ? null : detectPendingAction(combinedForDetection);
+  }
+
+  const hasThreadSender = input.senderThreadId !== undefined || input.linkedSender !== undefined;
+  const tab: BackgroundRelayTab = isFeishuMessage
+    ? "feishu"
+    : pendingAction !== null
+      ? "action"
+      : "subthread";
+  const tagKind: BackgroundRelayTagKind = isFeishuMessage
+    ? "feishu"
+    : pendingAction !== null
+      ? "action"
+      : !hasThreadSender || RADAR_HINT_PATTERN.test(fullText)
+        ? "radar"
+        : "subthread";
+  const inferredTitle = feishuDraft?.targetLabel ?? inferSourceTitle(fullText);
+  const sourceGroupKey = isSystemHandoff
+    ? null
+    : computeSourceGroupKey({
+        tab,
+        senderThreadId: input.senderThreadId,
+        linkedSender: input.linkedSender,
+        inferredTitle,
+        fullText,
+        feishuDraft,
+      });
+
+  const parsed: ParsedRelayFields = {
+    fullText,
+    summary: extractSummary(fullText),
+    replyTextKey: input.replyText,
+    replyStreaming: input.replyStreaming,
+    replyFullText,
+    replySummary,
+    isSystemHandoff,
+    feishuDraft,
+    pendingAction,
+    tagKind,
+    tab,
+    inferredTitle,
+    sourceGroupKey,
+  };
+
+  if (input.cacheKey !== null) {
+    parsedMessageCache.set(input.cacheKey, parsed);
+  }
+  return parsed;
+}
 
 export interface QueuedBackgroundRelaySource {
   readonly messageId: MessageId;
@@ -247,28 +444,70 @@ export interface QueuedBackgroundRelaySource {
   readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
 }
 
+interface IntermediateRelayItem {
+  readonly id: MessageId;
+  readonly runId: RunId | null;
+  readonly createdAt: string;
+  readonly queued: boolean;
+  readonly attribution: "agent" | "t3code";
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+  readonly timelineIndex: number;
+  readonly parsed: ParsedRelayFields;
+  readonly isNew: boolean;
+}
+
+function senderKeyOf(
+  environmentId: EnvironmentId | undefined,
+  item: {
+    readonly senderThreadId?: ThreadId | undefined;
+    readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+  },
+): string | null {
+  if (item.linkedSender !== undefined) {
+    return scopedThreadKey(
+      scopeThreadRef(item.linkedSender.environmentId, item.linkedSender.threadId),
+    );
+  }
+  if (environmentId !== undefined && item.senderThreadId !== undefined) {
+    return scopedThreadKey(scopeThreadRef(environmentId, item.senderThreadId));
+  }
+  return null;
+}
+
 /**
- * Derives newest-first background relay feed items from the thread's full timeline entries
- * plus any currently queued background runs.
+ * Derives active (grouped & deduplicated) and archived background relay items from the thread's
+ * timeline entries, queued background runs, persisted manual handle records, and settled sender states.
  */
 export function deriveBackgroundRelayFeed(input: {
+  readonly environmentId?: EnvironmentId;
   readonly timelineEntries: ReadonlyArray<TimelineEntry>;
   readonly queuedBackground?: ReadonlyArray<QueuedBackgroundRelaySource>;
   readonly newArrivalIds: ReadonlySet<MessageId>;
-}): ReadonlyArray<BackgroundRelayFeedItem> {
+  readonly handledEntries?: ReadonlyArray<BackgroundRelayHandledEntry>;
+  readonly settledSenderKeys?: ReadonlySet<string>;
+}): BackgroundRelayFeedResult {
+  const handledById = new Map<MessageId, BackgroundRelayArchiveReason>();
+  for (const entry of input.handledEntries ?? []) {
+    handledById.set(entry.id, entry.reason);
+  }
+
   const replyByRunId = new Map<RunId, { readonly text: string; readonly streaming: boolean }>();
   const unrunReplyByTriggerId = new Map<
     MessageId,
     { readonly text: string; readonly streaming: boolean }
   >();
 
+  let lastHumanMessageIndex = -1;
   let currentUnrunBackgroundTriggerId: MessageId | null = null;
-  for (const entry of input.timelineEntries) {
+  for (let index = 0; index < input.timelineEntries.length; index += 1) {
+    const entry = input.timelineEntries[index]!;
     if (entry.kind !== "message") continue;
     if (entry.message.role === "user") {
-      if (isBackgroundInboundMessage(entry.message) && entry.message.runId === null) {
-        currentUnrunBackgroundTriggerId = entry.message.id;
+      if (isBackgroundInboundMessage(entry.message)) {
+        currentUnrunBackgroundTriggerId = entry.message.runId === null ? entry.message.id : null;
       } else {
+        lastHumanMessageIndex = index;
         currentUnrunBackgroundTriggerId = null;
       }
       continue;
@@ -289,9 +528,10 @@ export function deriveBackgroundRelayFeed(input: {
   }
 
   const seenIds = new Set<MessageId>();
-  const chronological: BackgroundRelayFeedItem[] = [];
+  const chronological: IntermediateRelayItem[] = [];
 
-  for (const entry of input.timelineEntries) {
+  for (let index = 0; index < input.timelineEntries.length; index += 1) {
+    const entry = input.timelineEntries[index]!;
     if (entry.kind !== "message" || entry.message.role !== "user") continue;
     if (!isBackgroundInboundMessage(entry.message)) continue;
     if (seenIds.has(entry.message.id)) continue;
@@ -299,30 +539,19 @@ export function deriveBackgroundRelayFeed(input: {
 
     const presentation = resolveUserMessagePresentation(entry.message);
     const attribution = presentation.attribution === "t3code" ? "t3code" : "agent";
-    const fullText = normalizePlainText(presentation.text);
     const reply =
       entry.message.runId !== null
         ? replyByRunId.get(entry.message.runId)
         : unrunReplyByTriggerId.get(entry.message.id);
-    const replyFullText = reply ? normalizePlainText(reply.text) : null;
-    const replySummary =
-      replyFullText && replyFullText.length > 0 ? extractSummary(replyFullText) : null;
-    const combinedForDetection = [fullText, replyFullText ?? ""].filter(Boolean).join("\n");
-    const feishuDraft = parseFeishuDraftSuggestion(combinedForDetection);
-    const pendingAction = feishuDraft === null ? detectPendingAction(combinedForDetection) : null;
-    const hasThreadSender =
-      entry.message.senderThreadId !== undefined || entry.message.linkedSender !== undefined;
 
-    const tagKind: BackgroundRelayTagKind =
-      feishuDraft !== null
-        ? "feishu"
-        : pendingAction !== null
-          ? "action"
-          : !hasThreadSender || RADAR_HINT_PATTERN.test(fullText)
-            ? "radar"
-            : "subthread";
-    const category: "action" | "relay" =
-      tagKind === "feishu" || tagKind === "action" ? "action" : "relay";
+    const parsed = parseRelayFields({
+      cacheKey: entry.message,
+      rawText: presentation.text,
+      replyText: reply ? reply.text : null,
+      replyStreaming: reply?.streaming === true,
+      senderThreadId: entry.message.senderThreadId,
+      linkedSender: entry.message.linkedSender,
+    });
 
     chronological.push({
       id: entry.message.id,
@@ -336,39 +565,25 @@ export function deriveBackgroundRelayFeed(input: {
       ...(entry.message.linkedSender !== undefined
         ? { linkedSender: entry.message.linkedSender }
         : {}),
-      inferredTitle: feishuDraft?.targetLabel ?? inferSourceTitle(fullText),
-      tagKind,
-      category,
-      summary: extractSummary(fullText),
-      fullText,
-      replySummary,
-      replyFullText: replyFullText && replyFullText.length > 0 ? replyFullText : null,
-      replyStreaming: reply?.streaming === true,
-      feishuDraft,
-      pendingAction,
+      timelineIndex: index,
+      parsed,
       isNew: input.newArrivalIds.has(entry.message.id),
     });
   }
 
-  for (const queued of input.queuedBackground ?? []) {
+  const queuedBaseIndex = input.timelineEntries.length;
+  for (let offset = 0; offset < (input.queuedBackground ?? []).length; offset += 1) {
+    const queued = input.queuedBackground![offset]!;
     if (seenIds.has(queued.messageId)) continue;
     seenIds.add(queued.messageId);
-    const fullText = normalizePlainText(queued.text);
-    const feishuDraft = parseFeishuDraftSuggestion(fullText);
-    const pendingAction = feishuDraft === null ? detectPendingAction(fullText) : null;
-    const hasThreadSender =
-      queued.senderThreadId !== undefined || queued.linkedSender !== undefined;
-    const tagKind: BackgroundRelayTagKind =
-      feishuDraft !== null
-        ? "feishu"
-        : pendingAction !== null
-          ? "action"
-          : !hasThreadSender || RADAR_HINT_PATTERN.test(fullText)
-            ? "radar"
-            : "subthread";
-    const category: "action" | "relay" =
-      tagKind === "feishu" || tagKind === "action" ? "action" : "relay";
-
+    const parsed = parseRelayFields({
+      cacheKey: queued,
+      rawText: queued.text,
+      replyText: null,
+      replyStreaming: false,
+      senderThreadId: queued.senderThreadId,
+      linkedSender: queued.linkedSender,
+    });
     chronological.push({
       id: queued.messageId,
       runId: queued.runId,
@@ -377,21 +592,157 @@ export function deriveBackgroundRelayFeed(input: {
       attribution: queued.attribution,
       ...(queued.senderThreadId !== undefined ? { senderThreadId: queued.senderThreadId } : {}),
       ...(queued.linkedSender !== undefined ? { linkedSender: queued.linkedSender } : {}),
-      inferredTitle: feishuDraft?.targetLabel ?? inferSourceTitle(fullText),
-      tagKind,
-      category,
-      summary: extractSummary(fullText),
-      fullText,
-      replySummary: null,
-      replyFullText: null,
-      replyStreaming: false,
-      feishuDraft,
-      pendingAction,
+      timelineIndex: queuedBaseIndex + offset,
+      parsed,
       isNew: true,
     });
   }
 
-  return chronological.reverse();
+  // Stage 1: Filter system internal handoff messages directly into auto-archive.
+  const archivedItems: BackgroundRelayArchivedItem[] = [];
+  const candidatesNewestFirst: IntermediateRelayItem[] = [];
+  for (let index = chronological.length - 1; index >= 0; index -= 1) {
+    const item = chronological[index]!;
+    if (item.parsed.isSystemHandoff) {
+      archivedItems.push({
+        id: item.id,
+        createdAt: item.createdAt,
+        attribution: item.attribution,
+        ...(item.senderThreadId !== undefined ? { senderThreadId: item.senderThreadId } : {}),
+        ...(item.linkedSender !== undefined ? { linkedSender: item.linkedSender } : {}),
+        inferredTitle: item.parsed.inferredTitle,
+        tagKind: item.parsed.tagKind,
+        tab: item.parsed.tab,
+        summary: item.parsed.summary,
+        reason: "system-handoff",
+        restorable: false,
+      });
+      continue;
+    }
+    candidatesNewestFirst.push(item);
+  }
+
+  // Stage 2: Collapse older same-source progress updates under the newest item for each source.
+  const groupedHeadByKey = new Map<
+    string,
+    {
+      readonly head: IntermediateRelayItem;
+      readonly stackedHistory: BackgroundRelayStackedUpdate[];
+    }
+  >();
+  const collapsedHeads: Array<{
+    readonly head: IntermediateRelayItem;
+    readonly stackedHistory: BackgroundRelayStackedUpdate[];
+  }> = [];
+
+  for (const item of candidatesNewestFirst) {
+    const groupKey = item.parsed.sourceGroupKey;
+    if (groupKey !== null) {
+      const existing = groupedHeadByKey.get(groupKey);
+      if (existing !== undefined) {
+        existing.stackedHistory.push({
+          id: item.id,
+          createdAt: item.createdAt,
+          summary: item.parsed.summary,
+        });
+        continue;
+      }
+      const bucket = { head: item, stackedHistory: [] as BackgroundRelayStackedUpdate[] };
+      groupedHeadByKey.set(groupKey, bucket);
+      collapsedHeads.push(bucket);
+      continue;
+    }
+    collapsedHeads.push({ head: item, stackedHistory: [] });
+  }
+
+  // Stage 3: Retire manually handled items and auto-retire superseded/settled pending decisions.
+  const activeItems: BackgroundRelayFeedItem[] = [];
+  let actionCount = 0;
+  let feishuCount = 0;
+  let subthreadCount = 0;
+
+  for (const { head, stackedHistory } of collapsedHeads) {
+    const manualReason = handledById.get(head.id);
+    if (manualReason !== undefined) {
+      archivedItems.push({
+        id: head.id,
+        createdAt: head.createdAt,
+        attribution: head.attribution,
+        ...(head.senderThreadId !== undefined ? { senderThreadId: head.senderThreadId } : {}),
+        ...(head.linkedSender !== undefined ? { linkedSender: head.linkedSender } : {}),
+        inferredTitle: head.parsed.inferredTitle,
+        tagKind: head.parsed.tagKind,
+        tab: head.parsed.tab,
+        summary: head.parsed.summary,
+        reason: manualReason,
+        restorable: manualReason === "dismissed" || manualReason === "cleared-read",
+      });
+      continue;
+    }
+
+    if (head.parsed.tab === "action") {
+      const senderKey = senderKeyOf(input.environmentId, head);
+      const autoReason: BackgroundRelayArchiveReason | null =
+        !head.queued && head.timelineIndex < lastHumanMessageIndex
+          ? "human-replied"
+          : senderKey !== null && input.settledSenderKeys?.has(senderKey) === true
+            ? "sender-settled"
+            : null;
+      if (autoReason !== null) {
+        archivedItems.push({
+          id: head.id,
+          createdAt: head.createdAt,
+          attribution: head.attribution,
+          ...(head.senderThreadId !== undefined ? { senderThreadId: head.senderThreadId } : {}),
+          ...(head.linkedSender !== undefined ? { linkedSender: head.linkedSender } : {}),
+          inferredTitle: head.parsed.inferredTitle,
+          tagKind: head.parsed.tagKind,
+          tab: head.parsed.tab,
+          summary: head.parsed.summary,
+          reason: autoReason,
+          restorable: false,
+        });
+        continue;
+      }
+    }
+
+    if (head.parsed.tab === "action") actionCount += 1;
+    else if (head.parsed.tab === "feishu") feishuCount += 1;
+    else subthreadCount += 1;
+
+    activeItems.push({
+      id: head.id,
+      runId: head.runId,
+      createdAt: head.createdAt,
+      queued: head.queued,
+      attribution: head.attribution,
+      ...(head.senderThreadId !== undefined ? { senderThreadId: head.senderThreadId } : {}),
+      ...(head.linkedSender !== undefined ? { linkedSender: head.linkedSender } : {}),
+      inferredTitle: head.parsed.inferredTitle,
+      tagKind: head.parsed.tagKind,
+      tab: head.parsed.tab,
+      summary: head.parsed.summary,
+      fullText: head.parsed.fullText,
+      replySummary: head.parsed.replySummary,
+      replyFullText: head.parsed.replyFullText,
+      replyStreaming: head.parsed.replyStreaming,
+      feishuDraft: head.parsed.feishuDraft,
+      pendingAction: head.parsed.pendingAction,
+      stackedHistory,
+      isNew: head.isNew,
+    });
+  }
+
+  return {
+    activeItems,
+    archivedItems,
+    counts: {
+      all: activeItems.length,
+      action: actionCount,
+      feishu: feishuCount,
+      subthread: subthreadCount,
+    },
+  };
 }
 
 export function buildFeishuDirectSendInstruction(input: {

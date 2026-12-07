@@ -38,7 +38,7 @@ export function ThreadDetailsCard({
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
   /** Optional sibling card stacked directly below the details card in inline gutter mode. */
   belowCard?: ReactNode;
-  /** When true, the stack fills the remaining canvas height so belowCard can scroll cleanly. */
+  /** When true, caps the details card share so belowCard keeps space to expand and scroll cleanly. */
   belowCardExpanded?: boolean;
   children: (density: "full" | "compact" | "essential") => ReactNode;
 }) {
@@ -188,7 +188,7 @@ export function ThreadDetailsCard({
             right: placement.right,
             top: placement.y,
             width: placement.width,
-            ...(hasBelowCard && belowCardExpanded ? { height } : { maxHeight: height }),
+            maxHeight: height,
           }}
           data-density={density}
           data-thread-details-panel="inline"

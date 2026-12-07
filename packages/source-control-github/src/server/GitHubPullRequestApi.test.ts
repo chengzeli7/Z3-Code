@@ -301,7 +301,6 @@ function rows(
                       contexts: {
                         checkRunCountsByState: [],
                         statusContextCountsByState: [],
-                        nodes: [],
                       },
                     },
                   },

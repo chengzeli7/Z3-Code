@@ -57,26 +57,45 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const { group, collapsed, hiddenThreads } = props;
   const rowId = sidebarFolderRowId(group.projectKey);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
-  const mutedThreadKeys = useThreadMuteStore((state) => state.mutedThreadKeys);
+  const hiddenThreadKeys = hiddenThreads.map((thread) =>
+    scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+  );
+  // Subscribe only to the muted state of this folder's hidden threads so muting threads in
+  // other projects never re-renders unrelated folder headers.
+  const hiddenMutedMask = useThreadMuteStore((state) => {
+    if (hiddenThreadKeys.length === 0) return "";
+    let mask = "";
+    for (let index = 0; index < hiddenThreadKeys.length; index += 1) {
+      if (state.mutedThreadKeys.includes(hiddenThreadKeys[index]!)) {
+        mask += `${index},`;
+      }
+    }
+    return mask;
+  });
+  const mutedIndices =
+    hiddenMutedMask.length === 0
+      ? null
+      : new Set(
+          hiddenMutedMask
+            .split(",")
+            .filter(Boolean)
+            .map((value) => Number(value)),
+        );
   const hasHiddenThreads = hiddenThreads.length > 0;
   const dot = hasHiddenThreads
     ? resolveSidebarFolderDot(
-        hiddenThreads
-          .filter(
-            (thread) =>
-              !mutedThreadKeys.includes(
-                scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+        hiddenThreads.flatMap((thread, index) => {
+          if (mutedIndices?.has(index)) return [];
+          return [
+            {
+              ...thread,
+              lastVisitedAt: resolveThreadLastVisitedAt(
+                thread.lastVisitedAt,
+                localLastVisitedAtById[hiddenThreadKeys[index]!],
               ),
-          )
-          .map((thread) => ({
-            ...thread,
-            lastVisitedAt: resolveThreadLastVisitedAt(
-              thread.lastVisitedAt,
-              localLastVisitedAtById[
-                scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
-              ],
-            ),
-          })),
+            },
+          ];
+        }),
       )
     : null;
   const hasCount = collapsed && hiddenThreads.length > 0;

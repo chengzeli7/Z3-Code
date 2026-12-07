@@ -337,6 +337,7 @@ import {
   useThreadStatus,
   useThreadHistory,
   useQuietThreadShell,
+  useQuietThreadShells,
   useThreadCheckpointSummaries,
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
@@ -354,6 +355,12 @@ import {
   isBackgroundInboundMessage,
   resolveUserMessagePresentation,
 } from "@t3tools/client-runtime/user-message";
+import {
+  markBackgroundRelayHandled,
+  restoreBackgroundRelayHandled,
+  useBackgroundRelayHandledEntries,
+  type BackgroundRelayHandledReason,
+} from "../backgroundRelayStore";
 import { BackgroundRelayRail } from "./chat/BackgroundRelayRail";
 import {
   clearBackgroundRelayNewArrivals,
@@ -2470,18 +2477,16 @@ export default function ChatView(props: ChatViewProps) {
   );
   const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
   const [backgroundRelayPopoverOpen, setBackgroundRelayPopoverOpen] = useState(false);
-  const [completedBackgroundActionState, setCompletedBackgroundActionState] = useState<{
-    readonly threadKey: string | null;
-    readonly ids: ReadonlySet<MessageId>;
-  }>(() => ({ threadKey: activeThreadKey, ids: new Set() }));
-  if (completedBackgroundActionState.threadKey !== activeThreadKey) {
-    setCompletedBackgroundActionState({ threadKey: activeThreadKey, ids: new Set() });
+  const [backgroundRelayLastThreadKey, setBackgroundRelayLastThreadKey] = useState<string | null>(
+    activeThreadKey,
+  );
+  if (backgroundRelayLastThreadKey !== activeThreadKey) {
+    setBackgroundRelayLastThreadKey(activeThreadKey);
     setBackgroundRelayPopoverOpen(false);
   }
-  const completedBackgroundActionIds =
-    completedBackgroundActionState.threadKey === activeThreadKey
-      ? completedBackgroundActionState.ids
-      : new Set<MessageId>();
+  const backgroundRelayHandledEntries = useBackgroundRelayHandledEntries(
+    hideBackgroundRelayTurns ? activeThreadKey : null,
+  );
   const nextBackgroundRelayVisitState = reconcileBackgroundRelayVisitState(
     backgroundRelayVisitState,
     {
@@ -2514,17 +2519,44 @@ export default function ChatView(props: ChatViewProps) {
           ];
         })
       : [];
+  const hasBackgroundSenderRef =
+    hideBackgroundRelayTurns &&
+    (queuedBackgroundSources.some(
+      (item) => item.senderThreadId !== undefined || item.linkedSender !== undefined,
+    ) ||
+      timelineEntries.some(
+        (entry) =>
+          entry.kind === "message" &&
+          entry.message.role === "user" &&
+          isBackgroundInboundMessage(entry.message) &&
+          (entry.message.senderThreadId !== undefined || entry.message.linkedSender !== undefined),
+      ));
+  const quietThreadShellsForRelay = useQuietThreadShells(hasBackgroundSenderRef);
+  const settledSenderKeys = new Set<string>();
+  for (const shell of quietThreadShellsForRelay) {
+    if (shell.archivedAt !== null || shell.settledOverride === "settled") {
+      settledSenderKeys.add(scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id)));
+    }
+  }
   const backgroundRelayFeed = hideBackgroundRelayTurns
     ? deriveBackgroundRelayFeed({
+        ...(activeThread ? { environmentId: activeThread.environmentId } : {}),
         timelineEntries,
         queuedBackground: queuedBackgroundSources,
         newArrivalIds: nextBackgroundRelayVisitState.newArrivalIds,
+        handledEntries: backgroundRelayHandledEntries,
+        settledSenderKeys,
       })
-    : [];
-  const backgroundRelayActiveCount = backgroundRelayFeed.filter(
-    (item) => !completedBackgroundActionIds.has(item.id),
-  ).length;
-  const backgroundRelayHasUnread = nextBackgroundRelayVisitState.newArrivalIds.size > 0;
+    : {
+        activeItems: [],
+        archivedItems: [],
+        counts: { all: 0, action: 0, feishu: 0, subthread: 0 },
+      };
+  const backgroundRelayHasAny =
+    backgroundRelayFeed.activeItems.length > 0 || backgroundRelayFeed.archivedItems.length > 0;
+  const backgroundRelayActiveCount = backgroundRelayFeed.counts.all;
+  const backgroundRelayHasUnread =
+    nextBackgroundRelayVisitState.newArrivalIds.size > 0 || backgroundRelayFeed.counts.action > 0;
   const backgroundRelayShortcutLabel =
     typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌥⌘R" : "Ctrl+Alt+R";
   const clearBackgroundRelayNewArrivalsStable = useStableCallback(() => {
@@ -2545,15 +2577,33 @@ export default function ChatView(props: ChatViewProps) {
       setBackgroundRelayPopoverOpen((value) => !value);
     }
   });
+  const dismissBackgroundRelayItemStable = useStableCallback((id: MessageId) => {
+    if (!activeThreadKey) return;
+    markBackgroundRelayHandled(activeThreadKey, [id], "dismissed");
+    setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
+  });
+  const clearReadBackgroundRelaySubthreadsStable = useStableCallback(
+    (ids: ReadonlyArray<MessageId>) => {
+      if (!activeThreadKey || ids.length === 0) return;
+      markBackgroundRelayHandled(activeThreadKey, ids, "cleared-read");
+      setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
+    },
+  );
+  const restoreBackgroundRelayArchivedStable = useStableCallback((id: MessageId) => {
+    if (!activeThreadKey) return;
+    restoreBackgroundRelayHandled(activeThreadKey, id);
+  });
   const executeBackgroundRelayActionStable = useStableCallback(
-    async (id: MessageId, instruction: string): Promise<boolean> => {
+    async (
+      id: MessageId,
+      instruction: string,
+      reason: Extract<BackgroundRelayHandledReason, "feishu-sent" | "action-sent">,
+    ): Promise<boolean> => {
       return sendAppMessageStable(instruction).then(
         () => {
-          setCompletedBackgroundActionState((current) => {
-            const next = new Set(current.threadKey === activeThreadKey ? current.ids : []);
-            next.add(id);
-            return { threadKey: activeThreadKey, ids: next };
-          });
+          if (activeThreadKey) {
+            markBackgroundRelayHandled(activeThreadKey, [id], reason);
+          }
           setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
           return true;
         },
@@ -2563,7 +2613,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard shortcut (Opt+Cmd+R / Ctrl+Alt+R) for toggling the background activity rail
   useEffect(() => {
-    if (!hideBackgroundRelayTurns || backgroundRelayFeed.length === 0) return;
+    if (!hideBackgroundRelayTurns || !backgroundRelayHasAny) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat) return;
       const isMac = /mac/i.test(navigator.platform);
@@ -2578,7 +2628,7 @@ export default function ChatView(props: ChatViewProps) {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [hideBackgroundRelayTurns, backgroundRelayFeed.length, toggleBackgroundRelayControlStable]);
+  }, [hideBackgroundRelayTurns, backgroundRelayHasAny, toggleBackgroundRelayControlStable]);
 
   const {
     showScrollToBottom,
@@ -4047,7 +4097,7 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
-    showBackgroundRelayControl: hideBackgroundRelayTurns && backgroundRelayFeed.length > 0,
+    showBackgroundRelayControl: hideBackgroundRelayTurns && backgroundRelayHasAny,
     backgroundRelayOpen:
       threadPanelPresentation === "inline" ? !backgroundRelayCollapsed : backgroundRelayPopoverOpen,
     backgroundRelayBadgeCount: backgroundRelayActiveCount,
@@ -4785,20 +4835,23 @@ export default function ChatView(props: ChatViewProps) {
                   taskList={detailsTaskList}
                   belowCard={
                     hideBackgroundRelayTurns &&
-                    backgroundRelayFeed.length > 0 &&
+                    backgroundRelayHasAny &&
                     threadPanelPresentation === "inline" ? (
                       <BackgroundRelayRail
                         key={activeThreadKey}
                         environmentId={activeThread.environmentId}
-                        items={backgroundRelayFeed}
-                        completedIds={completedBackgroundActionIds}
+                        activeItems={backgroundRelayFeed.activeItems}
+                        archivedItems={backgroundRelayFeed.archivedItems}
+                        counts={backgroundRelayFeed.counts}
                         timestampFormat={timestampFormat}
                         mode="inline"
                         collapsed={backgroundRelayCollapsed}
                         canExecuteAction={canOperateThread && isServerThread}
-                        shortcutLabel={backgroundRelayShortcutLabel}
                         onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
                         onClearNewArrivals={clearBackgroundRelayNewArrivalsStable}
+                        onDismissItem={dismissBackgroundRelayItemStable}
+                        onClearReadSubthreads={clearReadBackgroundRelaySubthreadsStable}
+                        onRestoreArchived={restoreBackgroundRelayArchivedStable}
                         onOpenThread={onOpenRelatedThreadStable}
                         onExecuteAction={executeBackgroundRelayActionStable}
                       />
@@ -4808,22 +4861,25 @@ export default function ChatView(props: ChatViewProps) {
                 />
 
                 {hideBackgroundRelayTurns &&
-                backgroundRelayFeed.length > 0 &&
+                backgroundRelayHasAny &&
                 threadPanelPresentation === "popover" &&
                 backgroundRelayPopoverOpen ? (
                   <BackgroundRelayRail
                     key={`${activeThreadKey}:popover`}
                     environmentId={activeThread.environmentId}
-                    items={backgroundRelayFeed}
-                    completedIds={completedBackgroundActionIds}
+                    activeItems={backgroundRelayFeed.activeItems}
+                    archivedItems={backgroundRelayFeed.archivedItems}
+                    counts={backgroundRelayFeed.counts}
                     timestampFormat={timestampFormat}
                     mode="popover"
                     collapsed={false}
                     canExecuteAction={canOperateThread && isServerThread}
-                    shortcutLabel={backgroundRelayShortcutLabel}
                     onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
                     onClosePopover={closeBackgroundRelayPopoverStable}
                     onClearNewArrivals={clearBackgroundRelayNewArrivalsStable}
+                    onDismissItem={dismissBackgroundRelayItemStable}
+                    onClearReadSubthreads={clearReadBackgroundRelaySubthreadsStable}
+                    onRestoreArchived={restoreBackgroundRelayArchivedStable}
                     onOpenThread={onOpenRelatedThreadStable}
                     onExecuteAction={executeBackgroundRelayActionStable}
                   />
