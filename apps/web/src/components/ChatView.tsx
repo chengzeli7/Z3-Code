@@ -4387,6 +4387,7 @@ export default function ChatView(props: ChatViewProps) {
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
                   hideBackgroundRelayTurns={hideBackgroundRelayTurns}
+                  hideMinimap={hideBackgroundRelayTurns}
                   {...(threadHistoryControls === undefined
                     ? {}
                     : { historyControls: threadHistoryControls })}

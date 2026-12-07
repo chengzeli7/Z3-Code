@@ -191,3 +191,50 @@ it("keeps agent-dispatched messages in the main timeline without showing backgro
   expect(screen.container.querySelector("[data-background-relay-rail]")).toBeNull();
   expect(screen.container.querySelector("[data-background-relay-rail-toggle]")).toBeNull();
 });
+
+it("hides the left timeline minimap only in the Ze Dot primary manager thread", async () => {
+  using _dismissals = withResetDismissals();
+  const zeDotProjectId = ProjectId.make("project-ze-dot-minimap");
+  const managerThread = {
+    ...threadWithHistory("thread-ze-dot-manager-minimap", 4),
+    projectId: zeDotProjectId,
+    title: "总管 · 工作与雷达中心",
+  };
+  const normalThread = {
+    ...threadWithHistory("thread-normal-project-minimap", 4),
+    title: "ze-code 常规会话",
+  };
+  using _environment = installFakeEnvironment([managerThread, normalThread], {
+    acceptCommands: true,
+    providers: [CODEX_PROVIDER],
+    extraProjects: [
+      {
+        id: zeDotProjectId,
+        title: "Ze Dot",
+        workspaceRoot: "/Users/chengze/.ze-code-dot",
+      },
+    ],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  // 1) Manager primary thread hides the left minimap rail.
+  const managerRouter = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${managerThread.id}`] }),
+  );
+  await managerRouter.load();
+  await using managerScreen = await render(<AppRoot router={managerRouter} />, { router: false });
+  await expect.element(page.getByText("thread-ze-dot-manager-minimap: question 3")).toBeVisible();
+  expect(managerScreen.container.querySelector('[data-testid="timeline-minimap"]')).toBeNull();
+
+  // 2) Normal project thread still renders the left minimap rail as before.
+  const normalRouter = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${normalThread.id}`] }),
+  );
+  await normalRouter.load();
+  await using normalScreen = await render(<AppRoot router={normalRouter} />, { router: false });
+  await expect.element(page.getByText("thread-normal-project-minimap: question 3")).toBeVisible();
+  await expect.element(normalScreen.getByTestId("timeline-minimap")).toBeInTheDocument();
+});
