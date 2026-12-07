@@ -1982,6 +1982,10 @@ code {
   margin-bottom: 0;
 }
 
+.chat-markdown:not(.user-message-markdown) {
+  line-height: 1.68;
+}
+
 .chat-markdown p,
 .chat-markdown ul,
 .chat-markdown ol,
@@ -1991,6 +1995,19 @@ code {
 .composer-tiptap ul,
 .composer-tiptap ol {
   margin: 0.65rem 0;
+}
+
+.chat-markdown:not(.user-message-markdown)
+  :is(p, ul, ol, blockquote, pre, .chat-markdown-table-container) {
+  margin: 0.8rem 0;
+}
+
+.chat-markdown:not(.user-message-markdown) li > :is(ul, ol) {
+  margin: 0.35rem 0;
+}
+
+.chat-markdown:not(.user-message-markdown) li > p + p {
+  margin-top: 0.45rem;
 }
 
 :is(.chat-markdown, .composer-tiptap) h1,
@@ -2127,6 +2144,10 @@ code {
 
 .chat-markdown li + li {
   margin-top: 0.25rem;
+}
+
+.chat-markdown:not(.user-message-markdown) li + li {
+  margin-top: 0.45rem;
 }
 
 /* GitHub-style task lists: the checkbox replaces the list marker. */
@@ -2271,17 +2292,18 @@ code {
 }
 
 .chat-markdown :not(pre) > code {
-  border: 1px solid transparent;
-  border-radius: 0.25rem;
+  border: 1px solid color-mix(in srgb, var(--contrast-foreground) 7%, transparent);
+  border-radius: 0.3rem;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
-  background: color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
-  padding: 0.1em 0.35em;
+  background: color-mix(in srgb, var(--contrast-foreground) 5.5%, transparent);
+  padding: 0.08em 0.34em;
   color: var(--contrast-foreground);
-  font-size: 0.85em;
+  font-size: 0.84em;
 }
 
 .chat-markdown.user-message-markdown :not(pre) > code {
+  border-color: transparent;
   background: color-mix(in srgb, var(--contrast-message-foreground) 10%, transparent);
   color: var(--contrast-message-foreground);
 }

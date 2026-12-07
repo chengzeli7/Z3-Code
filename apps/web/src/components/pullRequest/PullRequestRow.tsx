@@ -160,16 +160,6 @@ function PullRequestRowImpl({
               {entry.visibility === "private" ? (
                 <PullRequestPrivateMark className="size-3 text-muted-foreground" />
               ) : null}
-              {entry.checksState === undefined ? null : (
-                <PullRequestChecksPopover
-                  checksState={entry.checksState}
-                  environmentId={entry.environmentId}
-                  reference={{
-                    ...pullRequestPanelReference({ ...entry, host: entry.host.toLowerCase() }),
-                    allowStale: false,
-                  }}
-                />
-              )}
               {entry.reviewDecision === undefined ? null : (
                 <PullRequestReviewDecisionGlyph decision={entry.reviewDecision} />
               )}
@@ -192,6 +182,17 @@ function PullRequestRowImpl({
                   }
                 />
               ) : null}
+              {entry.checksState === undefined ? null : (
+                <PullRequestChecksPopover
+                  variant="pill"
+                  checksState={entry.checksState}
+                  environmentId={entry.environmentId}
+                  reference={{
+                    ...pullRequestPanelReference({ ...entry, host: entry.host.toLowerCase() }),
+                    allowStale: false,
+                  }}
+                />
+              )}
               <PullRequestChangeBreakdownStat
                 environmentId={entry.environmentId}
                 reference={{
@@ -202,7 +203,7 @@ function PullRequestRowImpl({
                 }}
                 additions={entry.additions}
                 deletions={entry.deletions}
-                className="font-mono"
+                className="min-w-22 justify-end font-mono"
               />
             </>
           }

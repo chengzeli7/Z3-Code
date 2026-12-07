@@ -158,7 +158,7 @@ export function PullRequestChecksPopover({
   environmentId?: EnvironmentId;
   reference?: PullRequestRef;
   threadRef?: ScopedThreadRef | null;
-  variant?: "icon" | "count";
+  variant?: "icon" | "count" | "pill";
   className?: string;
   render?: React.ReactElement;
 }) {
@@ -180,6 +180,16 @@ export function PullRequestChecksPopover({
         render={
           variant === "count" ? (
             (render ?? <Button variant="ghost" size="sm" className={className} />)
+          ) : variant === "pill" ? (
+            <span
+              role="button"
+              tabIndex={0}
+              className={cn(
+                "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-2xs leading-none font-medium whitespace-nowrap transition-colors hover:brightness-110 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                presentation.pillClassName,
+                className,
+              )}
+            />
           ) : (
             <span
               role="button"
@@ -189,14 +199,33 @@ export function PullRequestChecksPopover({
           )
         }
         onClick={(event) => event.stopPropagation()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.stopPropagation();
+          }
+        }}
       >
-        <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
+        <presentation.Icon
+          aria-hidden
+          className={cn(
+            variant === "pill" ? "size-3 shrink-0" : "size-3.5",
+            presentation.toneClassName,
+          )}
+        />
+        {variant === "pill" ? (
+          <>
+            <span>{presentation.shortLabel}</span>
+            {countLabel !== null ? (
+              <span className="opacity-80 tabular-nums">{countLabel}</span>
+            ) : null}
+          </>
+        ) : null}
         {variant === "count" && countLabel !== null ? (
           <span className="min-w-0 truncate tabular-nums">{countLabel}</span>
         ) : null}
       </PopoverTrigger>
       <PopoverPopup
-        align="start"
+        align={variant === "pill" ? "end" : "start"}
         width="md"
         side="bottom"
         onClick={(event) => event.stopPropagation()}

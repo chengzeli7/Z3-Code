@@ -286,22 +286,36 @@ export function PullRequestCheckStatusIcon({ status }: { status: PullRequestChec
 const CHECKS_STATE_PRESENTATION = {
   passing: {
     label: msg("All checks have passed"),
+    shortLabel: msg("CI Passing"),
     Icon: CircleCheckIcon,
     toneClassName: CHECK_STATUS_PRESENTATION.success.toneClassName,
+    pillClassName:
+      "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/10 dark:text-emerald-300",
   },
   failing: {
     label: msg("Some checks were not successful"),
+    shortLabel: msg("CI Failing"),
     Icon: CircleXIcon,
     toneClassName: "text-destructive",
+    pillClassName: "border-destructive/30 bg-destructive/10 text-destructive",
   },
   pending: {
     label: msg("Some checks haven't completed yet"),
+    shortLabel: msg("CI Running"),
     Icon: CircleDotIcon,
     toneClassName: "text-amber-600 dark:text-amber-400/90",
+    pillClassName:
+      "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-300",
   },
 } as const satisfies Record<
   PullRequestChecksState,
-  { label: string; Icon: typeof CircleCheckIcon; toneClassName: string }
+  {
+    label: string;
+    shortLabel: string;
+    Icon: typeof CircleCheckIcon;
+    toneClassName: string;
+    pillClassName: string;
+  }
 >;
 
 export function pullRequestChecksStatePresentation(
@@ -309,7 +323,11 @@ export function pullRequestChecksStatePresentation(
   resolve: MessageResolver = m,
 ) {
   const presentation = CHECKS_STATE_PRESENTATION[state];
-  return { ...presentation, label: resolve(presentation.label) };
+  return {
+    ...presentation,
+    label: resolve(presentation.label),
+    shortLabel: resolve(presentation.shortLabel),
+  };
 }
 
 export function pullRequestChecksState(
