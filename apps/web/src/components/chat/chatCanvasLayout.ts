@@ -19,6 +19,7 @@ export const DETAILS_CARD_CLEARANCE = 32;
 // 12px bubble-to-avatar gap + 28px avatar + 24px breathing room before the floating details card.
 export const AVATAR_DETAILS_CARD_EXTRA_CLEARANCE = 32;
 const AVATAR_MIN_LEFT_MARGIN = 80;
+const DETAILS_CARD_VISUAL_CENTER_OFFSET = 28;
 
 export function resolveChatCanvasLayout({
   container,
@@ -48,11 +49,15 @@ export function resolveChatCanvasLayout({
     ? detailsCard.left - DETAILS_CARD_CLEARANCE
     : container.width - padding;
   const normalWidth = Math.max(0, Math.min(centeredWidth, baseLaneRight - padding));
-  // Center within the unobstructed visual span (0..detailsCard.left) when a right-side card
-  // is present so left/right whitespace stays balanced instead of leaning into the card.
+  const canvasCenterLeft = (container.width - normalWidth) / 2;
+  // Center within the unobstructed visual span (0..detailsCard.left) with a gentle +28px optical
+  // nudge toward the full-canvas center so left-aligned assistant copy stays balanced.
   const visualCenterLeft = detailsCard
-    ? (detailsCard.left - normalWidth) / 2
-    : (container.width - normalWidth) / 2;
+    ? Math.min(
+        canvasCenterLeft,
+        (detailsCard.left - normalWidth) / 2 + DETAILS_CARD_VISUAL_CENTER_OFFSET,
+      )
+    : canvasCenterLeft;
   const baseNormalLeft = Math.max(padding, Math.min(visualCenterLeft, baseLaneRight - normalWidth));
   // Shift the lane left only within spare left margin so outer avatars clear the details card
   // without compressing the reading column or crowding the left minimap rail.

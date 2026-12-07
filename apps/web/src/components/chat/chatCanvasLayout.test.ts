@@ -134,11 +134,12 @@ describe("workspace card beside chat", () => {
       detailsCard: { left: width - 292, right: width - 12, bottom: 400 },
       preview: player,
     });
-  it("centers chat symmetrically inside the visual span left of the details card", () => {
+  it("centers chat inside the visual span left of the details card with a +28px optical nudge", () => {
     const result = withCard(1500);
-    // detailsCard.left = 1208 -> visualCenterLeft = (1208 - 736) / 2 = 236 (equal 236px gutters on both sides).
-    expect(result.chat).toEqual({ left: 236, width: 736, insetStart: 0, insetEnd: 292 });
-    expect(1208 - (result.chat.left + result.chat.width)).toBe(result.chat.left);
+    // detailsCard.left = 1208 -> visual center 236 + 28px optical nudge = 264 (< full-canvas center 382).
+    expect(result.chat).toEqual({ left: 264, width: 736, insetStart: 0, insetEnd: 236 });
+    expect(result.chat.left).toBeLessThan(382);
+    expect(1208 - (result.chat.left + result.chat.width)).toBe(208);
   });
   it("centers across the full canvas width when no details card is present", () => {
     const withoutCard = resolveChatCanvasLayout({
@@ -155,7 +156,7 @@ describe("workspace card beside chat", () => {
     expect(withCard(1028).chat).toEqual({ left: 48, width: 656, insetStart: 0, insetEnd: 276 });
     expect(withCard(1012).chat).toMatchObject({ left: 48, width: 640 });
   });
-  it("keeps avatar clearance balanced and shifts within spare left margin when extra clearance is requested", () => {
+  it("keeps avatar clearance balanced and shifts within spare left margin when needed", () => {
     const medium = resolveChatCanvasLayout({
       container: { width: 1220, height: 900 },
       maxChatWidth: 736,
@@ -171,22 +172,23 @@ describe("workspace card beside chat", () => {
       preview: null,
       avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
     });
-    // Symmetrical 96px clearance already exceeds DETAILS_CARD_CLEARANCE + AVATAR_DETAILS_CARD_EXTRA_CLEARANCE (64px).
-    expect(medium.chat).toMatchObject({ left: 96, width: 736 });
-    expect(mediumWithAvatar.chat).toMatchObject({ left: 96, width: 736 });
+    // detailsCard.left = 928 -> 96 + 28 = 124; right gap 68px already clears 32 + 32 = 64px.
+    expect(medium.chat).toMatchObject({ left: 124, width: 736 });
+    expect(mediumWithAvatar.chat).toMatchObject({ left: 124, width: 736 });
 
-    // Larger clearance shifts left only down to AVATAR_MIN_LEFT_MARGIN (80px) without shrinking chat width.
-    const extraClearance = resolveChatCanvasLayout({
-      container: { width: 1220, height: 900 },
+    // Tighter width: nudged position (109) leaves 53px right clearance, so avatars pull it back 11px to 98px (64px clearance).
+    const tighterWithAvatar = resolveChatCanvasLayout({
+      container: { width: 1190, height: 900 },
       maxChatWidth: 736,
       composerHeight: 180,
-      detailsCard: { left: 928, right: 1208, bottom: 400 },
+      detailsCard: { left: 898, right: 1178, bottom: 400 },
       preview: null,
-      avatarRightClearance: 80,
+      avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
     });
-    expect(extraClearance.chat).toMatchObject({ left: 80, width: 736 });
+    expect(tighterWithAvatar.chat).toMatchObject({ left: 98, width: 736 });
+    expect(898 - (tighterWithAvatar.chat.left + tighterWithAvatar.chat.width)).toBe(64);
 
-    // Ultrawide stays symmetrically centered between 0 and detailsCard.left with zero extra shift.
+    // Ultrawide keeps the +28px optical nudge with zero extra avatar shift.
     const ultrawide = resolveChatCanvasLayout({
       container: { width: 1500, height: 900 },
       maxChatWidth: 736,
@@ -195,6 +197,6 @@ describe("workspace card beside chat", () => {
       preview: null,
       avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
     });
-    expect(ultrawide.chat).toEqual({ left: 236, width: 736, insetStart: 0, insetEnd: 292 });
+    expect(ultrawide.chat).toEqual({ left: 264, width: 736, insetStart: 0, insetEnd: 236 });
   });
 });

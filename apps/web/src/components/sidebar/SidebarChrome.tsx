@@ -64,10 +64,11 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
     stageLabel,
     environmentIdentificationMode,
   );
-  const pillLabel =
+  const resolvedPillLabel =
     environmentIdentificationMode === "pill"
       ? resolveEnvironmentIdentificationPillLabel(stageLabel)
       : null;
+  const pillLabel = resolvedPillLabel === "Dev" ? null : resolvedPillLabel;
 
   return (
     <div
@@ -210,12 +211,18 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
+function matchesUtilityRoute(pathname: string, route: string): boolean {
+  return pathname === route || pathname.startsWith(`${route}/`);
+}
+
 function SidebarUtilityItem({
   icon,
+  isActive = false,
   label,
   onClick,
 }: {
   icon: ReactNode;
+  isActive?: boolean;
   label: string;
   onClick: () => void;
 }) {
@@ -223,7 +230,19 @@ function SidebarUtilityItem({
     <SidebarMenuItem className="shrink-0">
       <SharedTooltipTrigger
         render={
-          <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
+          <SidebarMenuButton
+            aria-current={isActive ? "page" : undefined}
+            aria-label={label}
+            isActive={isActive}
+            onClick={(event) => {
+              if (event.detail > 0) {
+                event.currentTarget.blur();
+              }
+              onClick();
+            }}
+            size="icon"
+            variant="utility"
+          >
             {icon}
           </SidebarMenuButton>
         }
@@ -239,13 +258,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const gt = useGT();
   const resolve = useMessages();
   const { isMobile, setOpenMobile } = useSidebarMobile();
-  const showBackButton = useLocation({
-    select: ({ pathname }) =>
-      isSidebarUtilityPage(pathname) &&
-      pathname !== "/scheduled-tasks" &&
-      pathname !== "/attention" &&
-      pathname !== "/pull-requests",
-  });
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const showBackButton =
+    isSidebarUtilityPage(pathname) &&
+    pathname !== "/scheduled-tasks" &&
+    pathname !== "/attention" &&
+    pathname !== "/pull-requests";
   const pullRequestsSupported = usePullRequestsSupported();
   const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
@@ -297,12 +315,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         <>
           <SidebarUtilityItem
             icon={<SettingsIcon />}
+            isActive={matchesUtilityRoute(pathname, "/settings")}
             label={gt`Settings`}
             onClick={handleSettingsClick}
           />
           {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}
+              isActive={matchesUtilityRoute(pathname, "/pull-requests")}
               label={gt`Pull requests`}
               onClick={handlePullRequestsClick}
             />
@@ -310,6 +330,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           {issuesSupported && !hiddenEntries.includes("issues") ? (
             <SidebarUtilityItem
               icon={<IssueGlyph.issue />}
+              isActive={matchesUtilityRoute(pathname, "/issues")}
               label={gt({ context: "sidebar link to the list of issues" })`Issues`}
               onClick={handleIssuesClick}
             />
@@ -317,12 +338,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem
               icon={<ChartNoAxesColumnIcon />}
+              isActive={matchesUtilityRoute(pathname, "/usage")}
               label={gt`Usage`}
               onClick={handleUsageClick}
             />
           ) : null}
           <SidebarUtilityItem
             icon={<CalendarClockIcon />}
+            isActive={matchesUtilityRoute(pathname, "/scheduled-tasks")}
             label={resolve(msg("Scheduled tasks"))}
             onClick={() => {
               closeMobileSidebar();
@@ -331,6 +354,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
           />
           <SidebarUtilityItem
             icon={<InboxIcon />}
+            isActive={matchesUtilityRoute(pathname, "/attention")}
             label={resolve(msg("Needs your attention"))}
             onClick={() => {
               closeMobileSidebar();
