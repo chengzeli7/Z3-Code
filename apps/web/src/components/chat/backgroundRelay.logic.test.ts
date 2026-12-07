@@ -739,4 +739,57 @@ describe("backgroundRelay.logic", () => {
       }),
     ).toBe(false);
   });
+
+  it("does not attach a post-steer human reply to an earlier background relay item sharing the same runId", () => {
+    const sharedRunId = RunId.make("run-shared-steer");
+    const withPreSteerReply = deriveBackgroundRelayFeed({
+      environmentId: ENV_ID,
+      timelineEntries: [
+        userEntry("bg-1", "PR #1976 · 构建通过", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("thread-pr-1976"),
+          runId: sharedRunId,
+          createdAt: "2026-12-07T20:00:00.000Z",
+        }),
+        assistantEntry("asst-bg-ack", "总管已登记 PR #1976 绿灯。", {
+          runId: sharedRunId,
+          createdAt: "2026-12-07T20:00:02.000Z",
+        }),
+        userEntry("human-steer", "顺便查一下晚间发版时间", {
+          runId: sharedRunId,
+          createdAt: "2026-12-07T20:00:05.000Z",
+        }),
+        assistantEntry("asst-human-answer", "晚间发版时间定在 21:00。", {
+          runId: sharedRunId,
+          createdAt: "2026-12-07T20:00:08.000Z",
+        }),
+      ],
+      newArrivalIds: new Set(),
+    });
+    expect(withPreSteerReply.activeItems[0]?.replySummary).toBe("总管已登记 PR #1976 绿灯。");
+
+    const withoutPreSteerReply = deriveBackgroundRelayFeed({
+      environmentId: ENV_ID,
+      timelineEntries: [
+        userEntry("bg-2", "PR #1980 · 单测跑完", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("thread-pr-1980"),
+          runId: sharedRunId,
+          createdAt: "2026-12-07T20:01:00.000Z",
+        }),
+        userEntry("human-steer-2", "帮我总结一下今天进展", {
+          runId: sharedRunId,
+          createdAt: "2026-12-07T20:01:02.000Z",
+        }),
+        assistantEntry("asst-human-answer-2", "今天完成了 3 个 PR。", {
+          runId: sharedRunId,
+          createdAt: "2026-12-07T20:01:05.000Z",
+        }),
+      ],
+      newArrivalIds: new Set(),
+    });
+    expect(withoutPreSteerReply.activeItems[0]?.replySummary).toBeNull();
+  });
 });

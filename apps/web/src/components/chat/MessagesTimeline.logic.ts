@@ -1763,61 +1763,82 @@ function entryRunIdForBackgroundFilter(entry: TimelineEntry): RunId | null {
 }
 
 /**
- * Strips background/subthread inbound turns (trigger message + that run's work/assistant rows)
- * from the main human conversation stream when routed to the right-side background relay rail.
- * Keeps threads without any human messages intact so opening a subagent thread always shows it.
+ * Strips background/subthread inbound segments (trigger message + that segment's work/assistant
+ * rows before any subsequent human steer in the same run) from the main human conversation stream
+ * when routed to the right-side background relay rail. Once a human message appears in a run, the
+ * human message and all following entries in that run stay visible and keep `isWorking` active.
  */
 function stripBackgroundRelayTimelineEntries(timelineEntries: ReadonlyArray<TimelineEntry>): {
   readonly entries: ReadonlyArray<TimelineEntry>;
-  readonly backgroundRunIds: ReadonlySet<RunId>;
+  readonly activeBackgroundRunIds: ReadonlySet<RunId>;
 } {
-  const backgroundRunIds = new Set<RunId>();
-  const seenRunTriggers = new Set<RunId>();
   let hasBackgroundEntries = false;
   let hasHumanMessage = false;
   for (const entry of timelineEntries) {
     if (entry.kind !== "message" || entry.message.role !== "user") continue;
     if (isBackgroundInboundMessage(entry.message)) {
       hasBackgroundEntries = true;
-      const runId = entry.message.runId;
-      if (runId !== null && !seenRunTriggers.has(runId)) {
-        seenRunTriggers.add(runId);
-        backgroundRunIds.add(runId);
-      }
-    } else {
-      if (resolveUserMessagePresentation(entry.message).attribution === null) {
-        hasHumanMessage = true;
-      }
-      if (entry.message.runId !== null) {
-        seenRunTriggers.add(entry.message.runId);
-      }
+    } else if (resolveUserMessagePresentation(entry.message).attribution === null) {
+      hasHumanMessage = true;
     }
   }
   if (!hasBackgroundEntries || !hasHumanMessage) {
-    return { entries: timelineEntries, backgroundRunIds: new Set() };
+    return { entries: timelineEntries, activeBackgroundRunIds: new Set() };
   }
-  let inRunlessBackgroundTurn = false;
+
+  const runOwnerByRunId = new Map<RunId, "background" | "human">();
+  let runlessOwner: "background" | "human" = "human";
   const filtered: TimelineEntry[] = [];
   for (const entry of timelineEntries) {
     if (entry.kind === "message" && entry.message.role === "user") {
       if (isBackgroundInboundMessage(entry.message)) {
-        if (entry.message.runId === null) inRunlessBackgroundTurn = true;
+        const runId = entry.message.runId;
+        if (runId !== null) {
+          if (runOwnerByRunId.get(runId) !== "human") {
+            runOwnerByRunId.set(runId, "background");
+          }
+        } else {
+          runlessOwner = "background";
+        }
         continue;
       }
-      inRunlessBackgroundTurn = false;
-      filtered.push(entry);
+      const runId = entry.message.runId;
+      const tookOverBackgroundRun =
+        runId !== null
+          ? runOwnerByRunId.get(runId) === "background"
+          : runlessOwner === "background";
+      if (runId !== null) {
+        runOwnerByRunId.set(runId, "human");
+      } else {
+        runlessOwner = "human";
+      }
+      // Once the preceding background trigger in this run is stripped, the first human steer
+      // becomes the visible turn start so the working indicator and reply anchor directly below it.
+      filtered.push(
+        tookOverBackgroundRun && entry.message.inputIntent === "steer"
+          ? { ...entry, message: { ...entry.message, inputIntent: "turn_start" as const } }
+          : entry,
+      );
       continue;
     }
     const runId = entryRunIdForBackgroundFilter(entry);
-    if (runId !== null && backgroundRunIds.has(runId)) {
-      continue;
-    }
-    if (runId === null && inRunlessBackgroundTurn) {
+    if (runId !== null) {
+      if (runOwnerByRunId.get(runId) === "background") {
+        continue;
+      }
+    } else if (runlessOwner === "background") {
       continue;
     }
     filtered.push(entry);
   }
-  return { entries: filtered, backgroundRunIds };
+
+  const activeBackgroundRunIds = new Set<RunId>();
+  for (const [runId, owner] of runOwnerByRunId) {
+    if (owner === "background") {
+      activeBackgroundRunIds.add(runId);
+    }
+  }
+  return { entries: filtered, activeBackgroundRunIds };
 }
 
 export function deriveMessagesTimelineRows(
@@ -1851,15 +1872,15 @@ export function deriveMessagesTimelineRows(
   const stripped = rawInput.hideBackgroundRelayTurns
     ? stripBackgroundRelayTimelineEntries(rawInput.timelineEntries)
     : null;
-  const backgroundRunIds = stripped?.backgroundRunIds;
+  const activeBackgroundRunIds = stripped?.activeBackgroundRunIds;
   const runningIsBackground =
-    backgroundRunIds !== undefined &&
+    activeBackgroundRunIds !== undefined &&
     rawInput.runningRunId != null &&
-    backgroundRunIds.has(rawInput.runningRunId);
+    activeBackgroundRunIds.has(rawInput.runningRunId);
   const latestIsBackground =
-    backgroundRunIds !== undefined &&
+    activeBackgroundRunIds !== undefined &&
     rawInput.latestRun != null &&
-    backgroundRunIds.has(rawInput.latestRun.runId);
+    activeBackgroundRunIds.has(rawInput.latestRun.runId);
   const input: typeof rawInput =
     stripped === null || stripped.entries === rawInput.timelineEntries
       ? rawInput

@@ -623,34 +623,43 @@ export function deriveBackgroundRelayFeed(input: {
     handledById.set(entry.id, entry.reason);
   }
 
-  const replyByRunId = new Map<RunId, { readonly text: string; readonly streaming: boolean }>();
-  const unrunReplyByTriggerId = new Map<
+  // Pair each background trigger only with assistant replies that arrive before a later human
+  // steer takes over the same run.
+  const replyByTriggerId = new Map<
     MessageId,
     { readonly text: string; readonly streaming: boolean }
   >();
-
+  const activeBgTriggerByRunId = new Map<RunId, MessageId>();
+  let activeUnrunBgTriggerId: MessageId | null = null;
   let lastHumanMessageIndex = -1;
-  let currentUnrunBackgroundTriggerId: MessageId | null = null;
+
   for (let index = 0; index < input.timelineEntries.length; index += 1) {
     const entry = input.timelineEntries[index]!;
     if (entry.kind !== "message") continue;
     if (entry.message.role === "user") {
       if (isBackgroundInboundMessage(entry.message)) {
-        currentUnrunBackgroundTriggerId = entry.message.runId === null ? entry.message.id : null;
+        if (entry.message.runId !== null) {
+          activeBgTriggerByRunId.set(entry.message.runId, entry.message.id);
+          activeUnrunBgTriggerId = null;
+        } else {
+          activeUnrunBgTriggerId = entry.message.id;
+        }
       } else {
         lastHumanMessageIndex = index;
-        currentUnrunBackgroundTriggerId = null;
+        activeUnrunBgTriggerId = null;
+        if (entry.message.runId !== null) {
+          activeBgTriggerByRunId.delete(entry.message.runId);
+        }
       }
       continue;
     }
     if (entry.message.role === "assistant") {
-      if (entry.message.runId !== null) {
-        replyByRunId.set(entry.message.runId, {
-          text: entry.message.text,
-          streaming: entry.message.streaming,
-        });
-      } else if (currentUnrunBackgroundTriggerId !== null) {
-        unrunReplyByTriggerId.set(currentUnrunBackgroundTriggerId, {
+      const triggerId =
+        entry.message.runId !== null
+          ? activeBgTriggerByRunId.get(entry.message.runId)
+          : activeUnrunBgTriggerId;
+      if (triggerId !== undefined && triggerId !== null) {
+        replyByTriggerId.set(triggerId, {
           text: entry.message.text,
           streaming: entry.message.streaming,
         });
@@ -670,10 +679,7 @@ export function deriveBackgroundRelayFeed(input: {
 
     const presentation = resolveUserMessagePresentation(entry.message);
     const attribution = presentation.attribution === "t3code" ? "t3code" : "agent";
-    const reply =
-      entry.message.runId !== null
-        ? replyByRunId.get(entry.message.runId)
-        : unrunReplyByTriggerId.get(entry.message.id);
+    const reply = replyByTriggerId.get(entry.message.id);
 
     const parsed = parseRelayFields({
       cacheKey: entry.message,

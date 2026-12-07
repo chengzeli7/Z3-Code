@@ -3610,4 +3610,137 @@ describe("live subagents after their parent turn settles", () => {
     });
     expect(subagentRows.map((row) => row.id)).toEqual(["u-bg", "a-bg"]);
   });
+
+  it("keeps human steer, live working row, and assistant reply visible when steering mid-run into a background relay run", () => {
+    const sharedRunId = RunId.make("run-bg-then-human-steer");
+    const liveEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: (
+        [
+          {
+            ...base("u-bg-start", 0),
+            runId: sharedRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-bg-start"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread-child"),
+            inputIntent: "queued_turn",
+            text: "PR #1976 CI 全部通过。",
+            attachments: [],
+          },
+          {
+            ...base("a-bg-ack", 1),
+            runId: sharedRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-bg-ack"),
+            text: "总管已记录 PR #1976 终态。",
+            streaming: false,
+          },
+          {
+            ...base("u-human-steer", 2),
+            runId: sharedRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-human-steer"),
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "steer",
+            text: "顺便帮我看下今天发版安排",
+            attachments: [],
+          },
+        ] satisfies OrchestrationV2TurnItem[]
+      ).map(projected),
+      optimisticMessages: [],
+    });
+
+    const runningRows = deriveMessagesTimelineRows({
+      timelineEntries: liveEntries,
+      latestRun: {
+        runId: sharedRunId,
+        status: "running",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: null,
+      },
+      runningRunId: sharedRunId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+    });
+
+    expect(runningRows.map((row) => row.id)).toEqual([
+      "u-human-steer",
+      "working-indicator-row",
+      "live-activity-row",
+    ]);
+
+    const completedEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: (
+        [
+          {
+            ...base("u-bg-start", 0),
+            runId: sharedRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-bg-start"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread-child"),
+            inputIntent: "queued_turn",
+            text: "PR #1976 CI 全部通过。",
+            attachments: [],
+          },
+          {
+            ...base("a-bg-ack", 1),
+            runId: sharedRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-bg-ack"),
+            text: "总管已记录 PR #1976 终态。",
+            streaming: false,
+          },
+          {
+            ...base("u-human-steer", 2),
+            runId: sharedRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-human-steer"),
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "steer",
+            text: "顺便帮我看下今天发版安排",
+            attachments: [],
+          },
+          {
+            ...base("a-human-reply", 3),
+            runId: sharedRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-human-reply"),
+            text: "今天发版窗口在 21:00。",
+            streaming: false,
+          },
+        ] satisfies OrchestrationV2TurnItem[]
+      ).map(projected),
+      optimisticMessages: [],
+    });
+
+    const completedRows = deriveMessagesTimelineRows({
+      timelineEntries: completedEntries,
+      latestRun: {
+        runId: sharedRunId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: DateTime.formatIso(at(3)),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+    });
+
+    expect(completedRows.map((row) => row.id)).toEqual(["u-human-steer", "a-human-reply"]);
+  });
 });

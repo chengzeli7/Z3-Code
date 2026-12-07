@@ -48,8 +48,12 @@ export function resolveChatCanvasLayout({
     ? detailsCard.left - DETAILS_CARD_CLEARANCE
     : container.width - padding;
   const normalWidth = Math.max(0, Math.min(centeredWidth, baseLaneRight - padding));
-  const canvasCenterLeft = (container.width - normalWidth) / 2;
-  const baseNormalLeft = Math.max(padding, Math.min(canvasCenterLeft, baseLaneRight - normalWidth));
+  // Center within the unobstructed visual span (0..detailsCard.left) when a right-side card
+  // is present so left/right whitespace stays balanced instead of leaning into the card.
+  const visualCenterLeft = detailsCard
+    ? (detailsCard.left - normalWidth) / 2
+    : (container.width - normalWidth) / 2;
+  const baseNormalLeft = Math.max(padding, Math.min(visualCenterLeft, baseLaneRight - normalWidth));
   // Shift the lane left only within spare left margin so outer avatars clear the details card
   // without compressing the reading column or crowding the left minimap rail.
   const currentDetailsClearance = detailsCard

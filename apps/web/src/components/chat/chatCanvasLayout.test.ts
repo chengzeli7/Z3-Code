@@ -134,23 +134,36 @@ describe("workspace card beside chat", () => {
       detailsCard: { left: width - 292, right: width - 12, bottom: 400 },
       preview: player,
     });
-  it("keeps chat centered while the card fits beside it", () => {
-    expect(withCard(1500).chat).toEqual({ left: 382, width: 736, insetStart: 0, insetEnd: 0 });
+  it("centers chat symmetrically inside the visual span left of the details card", () => {
+    const result = withCard(1500);
+    // detailsCard.left = 1208 -> visualCenterLeft = (1208 - 736) / 2 = 236 (equal 236px gutters on both sides).
+    expect(result.chat).toEqual({ left: 236, width: 736, insetStart: 0, insetEnd: 292 });
+    expect(1208 - (result.chat.left + result.chat.width)).toBe(result.chat.left);
+  });
+  it("centers across the full canvas width when no details card is present", () => {
+    const withoutCard = resolveChatCanvasLayout({
+      container: { width: 1500, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: null,
+      preview: null,
+    });
+    expect(withoutCard.chat).toEqual({ left: 382, width: 736, insetStart: 0, insetEnd: 0 });
   });
   it("narrows chat only after it reaches the left padding", () => {
     expect(withCard(1108).chat).toMatchObject({ left: 48, width: 736 });
     expect(withCard(1028).chat).toEqual({ left: 48, width: 656, insetStart: 0, insetEnd: 276 });
     expect(withCard(1012).chat).toMatchObject({ left: 48, width: 640 });
   });
-  it("shifts chat left within spare margin for outer avatars without shrinking chat width", () => {
-    const base = resolveChatCanvasLayout({
+  it("keeps avatar clearance balanced and shifts within spare left margin when extra clearance is requested", () => {
+    const medium = resolveChatCanvasLayout({
       container: { width: 1220, height: 900 },
       maxChatWidth: 736,
       composerHeight: 180,
       detailsCard: { left: 928, right: 1208, bottom: 400 },
       preview: null,
     });
-    const withAvatar = resolveChatCanvasLayout({
+    const mediumWithAvatar = resolveChatCanvasLayout({
       container: { width: 1220, height: 900 },
       maxChatWidth: 736,
       composerHeight: 180,
@@ -158,10 +171,22 @@ describe("workspace card beside chat", () => {
       preview: null,
       avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
     });
-    expect(base.chat).toMatchObject({ left: 160, width: 736 });
-    expect(withAvatar.chat).toMatchObject({ left: 128, width: 736 });
+    // Symmetrical 96px clearance already exceeds DETAILS_CARD_CLEARANCE + AVATAR_DETAILS_CARD_EXTRA_CLEARANCE (64px).
+    expect(medium.chat).toMatchObject({ left: 96, width: 736 });
+    expect(mediumWithAvatar.chat).toMatchObject({ left: 96, width: 736 });
 
-    // Already clear on ultrawide: stays centered with zero extra shift.
+    // Larger clearance shifts left only down to AVATAR_MIN_LEFT_MARGIN (80px) without shrinking chat width.
+    const extraClearance = resolveChatCanvasLayout({
+      container: { width: 1220, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: { left: 928, right: 1208, bottom: 400 },
+      preview: null,
+      avatarRightClearance: 80,
+    });
+    expect(extraClearance.chat).toMatchObject({ left: 80, width: 736 });
+
+    // Ultrawide stays symmetrically centered between 0 and detailsCard.left with zero extra shift.
     const ultrawide = resolveChatCanvasLayout({
       container: { width: 1500, height: 900 },
       maxChatWidth: 736,
@@ -170,6 +195,6 @@ describe("workspace card beside chat", () => {
       preview: null,
       avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
     });
-    expect(ultrawide.chat).toEqual({ left: 382, width: 736, insetStart: 0, insetEnd: 0 });
+    expect(ultrawide.chat).toEqual({ left: 236, width: 736, insetStart: 0, insetEnd: 292 });
   });
 });
