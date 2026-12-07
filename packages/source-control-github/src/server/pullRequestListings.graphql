@@ -90,6 +90,7 @@ fragment PullRequestRow on PullRequest {
               ... on CheckRun {
                 name
                 status
+                conclusion
               }
               ... on StatusContext {
                 context

@@ -344,12 +344,23 @@ describe("pull request list decoding", () => {
                         ],
                         statusContextCountsByState: [],
                         nodes: [
-                          { __typename: "CheckRun", name: "lint", status: "COMPLETED" },
-                          { __typename: "CheckRun", name: "build-release", status: "QUEUED" },
+                          {
+                            __typename: "CheckRun",
+                            name: "lint",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                          },
+                          {
+                            __typename: "CheckRun",
+                            name: "build-release",
+                            status: "QUEUED",
+                            conclusion: null,
+                          },
                           {
                             __typename: "CheckRun",
                             name: "android-test-shard-4",
                             status: "IN_PROGRESS",
+                            conclusion: null,
                           },
                         ],
                       },
@@ -372,7 +383,14 @@ describe("pull request list decoding", () => {
                           { state: "FAILURE", count: 1 },
                         ],
                         statusContextCountsByState: [{ state: "SUCCESS", count: 1 }],
-                        nodes: [],
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "android-unit-test",
+                            status: "COMPLETED",
+                            conclusion: "FAILURE",
+                          },
+                        ],
                       },
                     },
                   },
@@ -398,6 +416,7 @@ describe("pull request list decoding", () => {
         passed: 14,
         failed: 1,
         running: 0,
+        currentName: "android-unit-test",
       },
     ]);
   });

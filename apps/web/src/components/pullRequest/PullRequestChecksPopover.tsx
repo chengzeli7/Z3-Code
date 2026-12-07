@@ -184,9 +184,11 @@ export function PullRequestChecksPopover({
       ? presentation.label
       : checksProgress.running > 0 && checksProgress.currentName
         ? gt`Running: ${{ name: checksProgress.currentName }} (${{ ratio: pillRatio }})`
-        : pillFailedLabel !== null
-          ? `${presentation.label} (${pillRatio} · ${pillFailedLabel})`
-          : `${presentation.label} (${pillRatio})`;
+        : pillFailedLabel !== null && checksProgress.currentName
+          ? gt`Failed: ${{ name: checksProgress.currentName }} (${{ ratio: pillRatio }} · ${{ failed: pillFailedLabel }})`
+          : pillFailedLabel !== null
+            ? `${presentation.label} (${pillRatio} · ${pillFailedLabel})`
+            : `${presentation.label} (${pillRatio})`;
   const pillTrigger = (
     <PopoverTrigger
       nativeButton={false}
@@ -223,10 +225,6 @@ export function PullRequestChecksPopover({
               </span>
               <span>{pillFailedLabel}</span>
             </>
-          ) : checksProgress.running > 0 && checksProgress.currentName ? (
-            <span className="hidden max-w-28 truncate opacity-80 xl:inline">
-              · {checksProgress.currentName}
-            </span>
           ) : null}
         </>
       ) : (

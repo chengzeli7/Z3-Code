@@ -13676,6 +13676,7 @@
   "0b74a6dd72e244e7": "Loading checks…",
   "2e27dde274c005b2": "No checks reported",
   "2b6959c2a9092259": ["Running: ", ["name"], " (", ["ratio"], ")"],
+  "1552520325fc2836": ["Failed: ", ["name"], " (", ["ratio"], " · ", ["failed"], ")"],
   "fa82bf44ddb6ac2b": ["Checks: ", ["summary"]],
   "3f0916d8b927f5ff": ["Open checks: ", ["summary"]],
   "cb116c139cdace98": "No checks reported",
