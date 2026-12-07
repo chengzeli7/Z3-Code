@@ -1,6 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { THREAD_HANDOFF_REQUEST_PROMPT } from "@t3tools/client-runtime/state/long-thread-handoff";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId, ThreadId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -155,4 +155,39 @@ it("suppresses the automatic long-thread offer banner in the Ze Dot project", as
 
   await expect.element(page.getByText("thread-ze-dot-40: question 39")).toBeVisible();
   await expect.element(page.getByText("This thread has reached 40 turns")).not.toBeInTheDocument();
+});
+
+it("keeps agent-dispatched messages in the main timeline without showing background relay UI in non-manager projects", async () => {
+  using _dismissals = withResetDismissals();
+  const base = threadWithHistory("thread-normal-agent-dispatch", 1);
+  const dispatchText = "请修复 PR #1969 的冲突并运行定向单测";
+  const items = base.items.map((item) =>
+    item.type === "user_message"
+      ? {
+          ...item,
+          text: dispatchText,
+          createdBy: "agent" as const,
+          creationSource: "mcp" as const,
+          senderThreadId: ThreadId.make("thread-ze-dot-manager"),
+        }
+      : item,
+  );
+  const thread = { ...base, title: "ze-code 修复线程", items };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    providers: [CODEX_PROVIDER],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+
+  await expect.element(page.getByText(dispatchText)).toBeVisible();
+  expect(screen.container.querySelector("[data-background-relay-rail]")).toBeNull();
+  expect(screen.container.querySelector("[data-background-relay-rail-toggle]")).toBeNull();
 });

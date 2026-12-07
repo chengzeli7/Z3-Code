@@ -1,5 +1,9 @@
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
+  isLongThreadHandoffAutoOfferSuppressedForProject,
+  type LongThreadHandoffProject,
+} from "@t3tools/client-runtime/state/long-thread-handoff";
+import {
   isBackgroundInboundMessage,
   resolveUserMessagePresentation,
 } from "@t3tools/client-runtime/user-message";
@@ -18,6 +22,30 @@ import type { TimelineEntry } from "../../session-logic";
 export type BackgroundRelayTab = "action" | "feishu" | "subthread";
 export type BackgroundRelayFilter = "all" | BackgroundRelayTab;
 export type BackgroundRelayTagKind = "feishu" | "action" | "subthread" | "radar";
+
+/**
+ * Restricts background relay hiding and the right-gutter activity rail strictly to the primary
+ * manager thread inside the Ze Dot project so normal coding projects never hide agent dispatches.
+ */
+export function isBackgroundRelayEnabledForThread(input: {
+  readonly embedded: boolean;
+  readonly isServerThread: boolean;
+  readonly isSubagentConversation: boolean;
+  readonly project: LongThreadHandoffProject | null | undefined;
+  readonly thread:
+    | {
+        readonly title?: string | null | undefined;
+        readonly pinnedAt?: string | null | undefined;
+      }
+    | null
+    | undefined;
+}): boolean {
+  if (input.embedded || !input.isServerThread || input.isSubagentConversation) return false;
+  if (!isLongThreadHandoffAutoOfferSuppressedForProject(input.project)) return false;
+  if (input.thread == null) return false;
+  if (input.thread.pinnedAt != null) return true;
+  return input.thread.title?.includes("总管") === true;
+}
 
 export type BackgroundRelayArchiveReason =
   | "system-handoff"

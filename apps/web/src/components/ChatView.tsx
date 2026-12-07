@@ -366,6 +366,7 @@ import {
   clearBackgroundRelayNewArrivals,
   createInitialBackgroundRelayVisitState,
   deriveBackgroundRelayFeed,
+  isBackgroundRelayEnabledForThread,
   reconcileBackgroundRelayVisitState,
   type QueuedBackgroundRelaySource,
 } from "./chat/backgroundRelay.logic";
@@ -2465,7 +2466,16 @@ export default function ChatView(props: ChatViewProps) {
   };
 
   const isSubagentConversation = activeThreadShell?.lineage.relationshipToParent === "subagent";
-  const hideBackgroundRelayTurns = !embedded && isServerThread && !isSubagentConversation;
+  const hideBackgroundRelayTurns = isBackgroundRelayEnabledForThread({
+    embedded,
+    isServerThread,
+    isSubagentConversation,
+    project: activeProject,
+    thread: {
+      title: activeThreadShell?.title ?? activeThread?.title ?? null,
+      pinnedAt: activeThreadShell?.pinnedAt ?? null,
+    },
+  });
   const backgroundRelayHydrated =
     !isServerThread || (serverProjection !== null && threadStatus === "live");
   const [backgroundRelayVisitState, setBackgroundRelayVisitState] = useState(() =>

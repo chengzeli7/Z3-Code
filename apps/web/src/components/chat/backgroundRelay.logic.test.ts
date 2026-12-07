@@ -8,6 +8,7 @@ import {
   clearBackgroundRelayNewArrivals,
   createInitialBackgroundRelayVisitState,
   deriveBackgroundRelayFeed,
+  isBackgroundRelayEnabledForThread,
   isSystemInternalHandoffText,
   parseFeishuDraftSuggestion,
   reconcileBackgroundRelayVisitState,
@@ -664,5 +665,78 @@ describe("backgroundRelay.logic", () => {
       steady: "还没正式提测，跑完真机就同步你。",
       short: "还没哈，跑完就推～",
     });
+  });
+
+  it("enables background relay rail only on primary manager threads inside the Ze Dot project", () => {
+    const zeDotByRoot = { title: "Workspace", workspaceRoot: "/Users/chengze/.ze-code-dot" };
+    const zeDotByTitle = { title: "Ze Dot", workspaceRoot: "/tmp/custom-dot" };
+    const normalProject = {
+      title: "ze-code",
+      workspaceRoot: "/Users/chengze/StudioProjects/ze-code",
+    };
+    const androidProject = {
+      title: "emochi-android",
+      workspaceRoot: "/Users/chengze/StudioProjects/emochi-android",
+    };
+
+    // Allowed: pinned or manager-titled thread inside Ze Dot project.
+    expect(
+      isBackgroundRelayEnabledForThread({
+        embedded: false,
+        isServerThread: true,
+        isSubagentConversation: false,
+        project: zeDotByRoot,
+        thread: { title: "工作台", pinnedAt: "2026-12-01T00:00:00.000Z" },
+      }),
+    ).toBe(true);
+    expect(
+      isBackgroundRelayEnabledForThread({
+        embedded: false,
+        isServerThread: true,
+        isSubagentConversation: false,
+        project: zeDotByTitle,
+        thread: { title: "总管 · 工作与雷达中心", pinnedAt: null },
+      }),
+    ).toBe(true);
+
+    // Disallowed: non-manager scheduled/radar threads inside Ze Dot.
+    expect(
+      isBackgroundRelayEnabledForThread({
+        embedded: false,
+        isServerThread: true,
+        isSubagentConversation: false,
+        project: zeDotByRoot,
+        thread: { title: "Ze Dot Event Radar", pinnedAt: null },
+      }),
+    ).toBe(false);
+    expect(
+      isBackgroundRelayEnabledForThread({
+        embedded: false,
+        isServerThread: true,
+        isSubagentConversation: true,
+        project: zeDotByRoot,
+        thread: { title: "总管 · 子代理", pinnedAt: "2026-12-01T00:00:00.000Z" },
+      }),
+    ).toBe(false);
+
+    // Disallowed: any other project, even when pinned or titled with 总管.
+    expect(
+      isBackgroundRelayEnabledForThread({
+        embedded: false,
+        isServerThread: true,
+        isSubagentConversation: false,
+        project: normalProject,
+        thread: { title: "总管派活测试", pinnedAt: "2026-12-01T00:00:00.000Z" },
+      }),
+    ).toBe(false);
+    expect(
+      isBackgroundRelayEnabledForThread({
+        embedded: false,
+        isServerThread: true,
+        isSubagentConversation: false,
+        project: androidProject,
+        thread: { title: "PR #1969", pinnedAt: null },
+      }),
+    ).toBe(false);
   });
 });
