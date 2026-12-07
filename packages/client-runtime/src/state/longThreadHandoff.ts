@@ -31,6 +31,33 @@ export function isThreadHandoffRequest(text: string): boolean {
   return text.trim().startsWith(THREAD_HANDOFF_REQUEST_PREFIX);
 }
 
+const SUPPRESSED_AUTO_OFFER_PROJECT_DIR_NAME = ".ze-code-dot";
+const SUPPRESSED_AUTO_OFFER_PROJECT_TITLE = "Ze Dot";
+
+export type LongThreadHandoffProject = {
+  readonly title?: string | null | undefined;
+  readonly workspaceRoot?: string | null | undefined;
+};
+
+function workspaceRootBasename(workspaceRoot: string | null | undefined): string | null {
+  if (typeof workspaceRoot !== "string") return null;
+  const trimmed = workspaceRoot.trim().replace(/[\\/]+$/, "");
+  if (trimmed.length === 0) return null;
+  const lastSeparator = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const basename = lastSeparator === -1 ? trimmed : trimmed.slice(lastSeparator + 1);
+  return basename.length > 0 ? basename : null;
+}
+
+export function isLongThreadHandoffAutoOfferSuppressedForProject(
+  project: LongThreadHandoffProject | null | undefined,
+): boolean {
+  if (project == null) return false;
+  if (workspaceRootBasename(project.workspaceRoot) === SUPPRESSED_AUTO_OFFER_PROJECT_DIR_NAME) {
+    return true;
+  }
+  return project.title?.trim() === SUPPRESSED_AUTO_OFFER_PROJECT_TITLE;
+}
+
 type HandoffEligibleThread = Pick<
   ThreadStructure["thread"],
   "lineage" | "delegatedFrom" | "workflowRun" | "archivedAt"
@@ -239,6 +266,7 @@ export type LongThreadHandoffState =
 
 export function deriveLongThreadHandoffState(input: {
   readonly projection: HandoffProjection | null | undefined;
+  readonly project?: LongThreadHandoffProject | null | undefined;
   readonly canOperateThread: boolean;
   readonly dismissedMilestone: number | null;
   readonly dismissedReadyRunId?: RunId | null;
@@ -267,6 +295,9 @@ export function deriveLongThreadHandoffState(input: {
       runId: summaryRun.runId,
       assistantItemId: summaryRun.assistantItemId,
     };
+  }
+  if (isLongThreadHandoffAutoOfferSuppressedForProject(input.project)) {
+    return { kind: "none", turnCount };
   }
   const milestone = longThreadHandoffMilestone(turnCount, input.threshold, input.reminderStep);
   if (

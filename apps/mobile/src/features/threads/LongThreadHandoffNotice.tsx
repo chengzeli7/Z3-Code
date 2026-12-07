@@ -1,3 +1,4 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   buildNewThreadHandoffDraft,
@@ -18,7 +19,11 @@ import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
 import { Notice } from "../../components/ui/Notice";
 import { uuidv4 } from "../../lib/uuid";
-import { readAssistantMessageText, useQuietThreadProjection } from "../../state/entities";
+import {
+  readAssistantMessageText,
+  useProject,
+  useQuietThreadProjection,
+} from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -83,6 +88,7 @@ export function LongThreadHandoffNotice(props: {
   const gt = useGT();
   const messages = useMessages();
   const selectDetail = useSelectWorkspaceDetail();
+  const project = useProject(scopeProjectRef(props.thread.environmentId, props.thread.projectId));
   const quietProjection = useQuietThreadProjection(props.threadRef);
   const draftSettings = useComposerDraftSettings(props.threadKey);
   const dismissal = useThreadDismissal(props.threadKey);
@@ -94,6 +100,7 @@ export function LongThreadHandoffNotice(props: {
   const projection = quietProjection?.projection ?? null;
   const handoffState = deriveLongThreadHandoffState({
     projection,
+    project,
     canOperateThread: props.canOperateThread,
     dismissedMilestone: dismissal.milestone,
     dismissedReadyRunId: dismissal.readyRunId,

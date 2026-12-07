@@ -18,6 +18,7 @@ import {
   buildNewThreadHandoffDraft,
   deriveLongThreadHandoffState,
   isEligibleForLongThreadHandoff,
+  isLongThreadHandoffAutoOfferSuppressedForProject,
   isThreadHandoffRequest,
   latestHandoffSummaryRun,
   longThreadHandoffMilestone,
@@ -538,6 +539,116 @@ describe("longThreadHandoff", () => {
       ],
     };
     expect(latestHandoffSummaryRun(continuedProjection)).toBeNull();
+  });
+
+  it("suppresses automatic handoff offers for the Ze Dot project while keeping manual handoff and other projects intact", () => {
+    expect(
+      isLongThreadHandoffAutoOfferSuppressedForProject({
+        title: "Ze Dot",
+        workspaceRoot: "/Users/chengze/.ze-code-dot",
+      }),
+    ).toBe(true);
+    expect(
+      isLongThreadHandoffAutoOfferSuppressedForProject({
+        title: "Custom Name",
+        workspaceRoot: "/Users/chengze/.ze-code-dot/",
+      }),
+    ).toBe(true);
+    expect(
+      isLongThreadHandoffAutoOfferSuppressedForProject({
+        title: "Custom Name",
+        workspaceRoot: "C:\\Users\\chengze\\.ze-code-dot\\",
+      }),
+    ).toBe(true);
+    expect(
+      isLongThreadHandoffAutoOfferSuppressedForProject({
+        title: "Ze Dot",
+        workspaceRoot: "/Users/chengze/other-dir",
+      }),
+    ).toBe(true);
+    expect(
+      isLongThreadHandoffAutoOfferSuppressedForProject({
+        title: "ze-code",
+        workspaceRoot: "/Users/chengze/StudioProjects/ze-code",
+      }),
+    ).toBe(false);
+    expect(
+      isLongThreadHandoffAutoOfferSuppressedForProject({
+        title: "Ze Dot Backup",
+        workspaceRoot: "/Users/chengze/.ze-code-dot-backup",
+      }),
+    ).toBe(false);
+    expect(
+      isLongThreadHandoffAutoOfferSuppressedForProject({
+        title: "Subdir",
+        workspaceRoot: "/Users/chengze/.ze-code-dot/sub",
+      }),
+    ).toBe(false);
+    expect(isLongThreadHandoffAutoOfferSuppressedForProject(null)).toBe(false);
+    expect(isLongThreadHandoffAutoOfferSuppressedForProject(undefined)).toBe(false);
+
+    const forty = makeTurns(LONG_THREAD_HANDOFF_TURN_THRESHOLD);
+    const projection = { thread: makeThread(), ...forty };
+    const zeDotProject = { title: "Ze Dot", workspaceRoot: "/Users/chengze/.ze-code-dot" };
+    const regularProject = {
+      title: "ze-code",
+      workspaceRoot: "/Users/chengze/StudioProjects/ze-code",
+    };
+
+    expect(
+      deriveLongThreadHandoffState({
+        projection,
+        project: zeDotProject,
+        canOperateThread: true,
+        dismissedMilestone: null,
+      }),
+    ).toEqual({ kind: "none", turnCount: 40 });
+
+    expect(
+      deriveLongThreadHandoffState({
+        projection,
+        project: regularProject,
+        canOperateThread: true,
+        dismissedMilestone: null,
+      }),
+    ).toEqual({ kind: "offer", turnCount: 40, milestone: 40 });
+
+    const summarizingProjection = {
+      thread: makeThread(),
+      runs: [...forty.runs, makeRun(41, { status: "running", completedAt: null })],
+      turnItems: [...forty.turnItems, makeUserItem(41, THREAD_HANDOFF_REQUEST_PROMPT)],
+    };
+    expect(
+      deriveLongThreadHandoffState({
+        projection: summarizingProjection,
+        project: zeDotProject,
+        canOperateThread: true,
+        dismissedMilestone: null,
+      }),
+    ).toEqual({ kind: "summarizing", turnCount: 41, runId: RunId.make("run-41") });
+
+    const readyProjection = {
+      thread: makeThread(),
+      runs: [...forty.runs, makeRun(41, { status: "completed" })],
+      turnItems: [
+        ...forty.turnItems,
+        makeUserItem(41, THREAD_HANDOFF_REQUEST_PROMPT),
+        makeAssistantItem(41),
+      ],
+    };
+    expect(
+      deriveLongThreadHandoffState({
+        projection: readyProjection,
+        project: zeDotProject,
+        canOperateThread: true,
+        dismissedMilestone: null,
+      }),
+    ).toEqual({
+      kind: "ready",
+      turnCount: 41,
+      runId: RunId.make("run-41"),
+      assistantItemId: TurnItemId.make("item-assistant-41"),
+    });
   });
 
   it("formats the new thread handoff draft with optional unsent follow-up", () => {

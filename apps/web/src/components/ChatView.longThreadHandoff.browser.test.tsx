@@ -1,5 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { THREAD_HANDOFF_REQUEST_PROMPT } from "@t3tools/client-runtime/state/long-thread-handoff";
+import { ProjectId } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import { expect, it, vi } from "vite-plus/test";
@@ -125,4 +126,33 @@ it("opens a fresh pre-filled draft thread once the handoff summary reply is read
     expect(content).toContain("Goal: ship long-thread handoff.");
     expect(content).toContain("Next step: verify mobile notice.");
   });
+});
+
+it("suppresses the automatic long-thread offer banner in the Ze Dot project", async () => {
+  using _dismissals = withResetDismissals();
+  const zeDotProjectId = ProjectId.make("project-ze-dot");
+  const thread = { ...threadWithHistory("thread-ze-dot-40", 40), projectId: zeDotProjectId };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    providers: [CODEX_PROVIDER],
+    extraProjects: [
+      {
+        id: zeDotProjectId,
+        title: "Ze Dot",
+        workspaceRoot: "/Users/chengze/.ze-code-dot",
+      },
+    ],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  await expect.element(page.getByText("thread-ze-dot-40: question 39")).toBeVisible();
+  await expect.element(page.getByText("This thread has reached 40 turns")).not.toBeInTheDocument();
 });

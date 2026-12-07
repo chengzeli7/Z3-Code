@@ -2933,6 +2933,7 @@ export default function ChatView(props: ChatViewProps) {
     isServerThread && activePendingApproval === null && pendingUserInputs.length === 0
       ? deriveLongThreadHandoffState({
           projection: serverProjection,
+          project: activeProject,
           canOperateThread,
           dismissedMilestone: longThreadHandoffDismissal.milestone,
           dismissedReadyRunId: longThreadHandoffDismissal.readyRunId,
