@@ -641,9 +641,8 @@ const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target"]);
 
 /**
  * Unfinished runs outrank finished runs of the same check across push/PR workflows. A newer pull
- * request run of a workflow supersedes the older one's cancelled checks, whose names can differ
- * (an unexpanded matrix). Other events can run one commit in different scopes (a branch and a
- * tag, dispatch inputs), so their runs replace nothing.
+ * request run supersedes older runs of the same workflow (including unstarted downstream jobs).
+ * Other events can run one commit in different scopes (branch vs tag, dispatch inputs).
  */
 function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): ReadonlyArray<{
   readonly check: PullRequestCheck;
@@ -652,27 +651,22 @@ function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): Rea
 }> {
   const lineageOf = (run: WorkflowRunFields) => `${run.workflow.id} ${run.event}`;
   const newestRunNumber = new Map<string, number>();
-  const note = (key: string, runNumber: number) => {
-    if (runNumber > (newestRunNumber.get(key) ?? Number.NEGATIVE_INFINITY)) {
-      newestRunNumber.set(key, runNumber);
-    }
-  };
   for (const check of raw ?? []) {
     const run = check.workflowRun;
-    if (run == null || !PULL_REQUEST_EVENTS.has(run.event)) continue;
-    note(lineageOf(run), run.runNumber);
-    note(`${lineageOf(run)} ${trimmed(check.name) ?? ""}`, run.runNumber);
+    if (run == null || !PULL_REQUEST_EVENTS.has(run.event) || isNamelessCheck(check)) continue;
+    const lineage = lineageOf(run);
+    if (run.runNumber > (newestRunNumber.get(lineage) ?? Number.NEGATIVE_INFINITY)) {
+      newestRunNumber.set(lineage, run.runNumber);
+    }
   }
   return (raw ?? []).flatMap((check) => {
     const name = trimmed(check.name) ?? trimmed(check.context);
     if (name === null) return [];
-    const status = toCheckStatus(check);
     const run = check.workflowRun;
-    if (status === "cancelled" && run != null) {
-      // Branch protection names required checks, so only a newer same-name check replaces one.
-      const replacedBy = check.isRequired === true ? `${lineageOf(run)} ${name}` : lineageOf(run);
-      if (run.runNumber < (newestRunNumber.get(replacedBy) ?? run.runNumber)) return [];
+    if (run != null && run.runNumber < (newestRunNumber.get(lineageOf(run)) ?? run.runNumber)) {
+      return [];
     }
+    const status = toCheckStatus(check);
     return [
       {
         check: {

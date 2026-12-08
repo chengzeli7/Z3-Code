@@ -858,34 +858,244 @@ describe("pull request detail decoding", () => {
     ]);
   });
 
-  it.each([["a pull request run", "pull_request", "pull_request", "FAILURE", false, "failure"]])(
-    "keeps an older run's check when the newer run is %s",
-    (_label, olderEvent, newerEvent, conclusion, isRequired, status) => {
-      const detail = detailOf([
+  it("drops stale downstream failures from an older run while a newer run of the same workflow is in progress", () => {
+    const run1 = {
+      workflowName: "PR Checks",
+      workflowId: "W_kwDOR-G3684QhEjQ",
+      event: "pull_request",
+      runNumber: 5866,
+      status: "COMPLETED",
+      startedAt: "2026-12-08T10:00:00Z",
+      completedAt: "2026-12-08T10:10:00Z",
+    };
+    const run2 = {
+      workflowName: "PR Checks",
+      workflowId: "W_kwDOR-G3684QhEjQ",
+      event: "pull_request",
+      runNumber: 5869,
+      status: "IN_PROGRESS",
+      conclusion: null,
+      startedAt: "2026-12-08T10:20:00Z",
+      completedAt: "0001-01-01T00:00:00Z",
+    };
+    const shards = [1, 2, 3, 4, 5, 6];
+    const detail = detailOf([
+      ...shards.map((shard) =>
         inWorkflow({
-          name: "test (packages/shared)",
-          workflowName: "CI",
-          event: olderEvent,
-          runNumber: 41,
-          conclusion,
-          isRequired,
+          ...run1,
+          name: `Unit Tests (shard ${shard})`,
+          conclusion: shard === 5 ? "FAILURE" : "SUCCESS",
         }),
-        inWorkflow({
-          name: "test (apps/server)",
-          workflowName: "CI",
-          event: newerEvent,
-          runNumber: 42,
-          conclusion: "SUCCESS",
-        }),
-      ]);
+      ),
+      inWorkflow({
+        ...run1,
+        name: "Unit Tests (testDebugUnitTest)",
+        conclusion: "FAILURE",
+        isRequired: true,
+      }),
+      ...shards.map((shard) => inWorkflow({ ...run2, name: `Unit Tests (shard ${shard})` })),
+    ]);
 
-      expect(detail.checks.map((check) => [check.name, check.status])).toContainEqual([
-        "test (packages/shared)",
-        status,
-      ]);
-      expect(detail.checksState).toBe("failing");
-    },
-  );
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual(
+      shards.map((shard) => [`Unit Tests (shard ${shard})`, "pending"]),
+    );
+    expect(detail.checks.filter((check) => check.status === "failure")).toHaveLength(0);
+    expect(detail.checksState).toBe("pending");
+  });
+
+  it("keeps failures from independent workflows and non-matching events when another workflow reruns", () => {
+    const detail = detailOf([
+      inWorkflow({
+        name: "Unit Tests (testDebugUnitTest)",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        event: "pull_request",
+        runNumber: 5866,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "Unit Tests (shard 1)",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        event: "pull_request",
+        runNumber: 5869,
+        status: "IN_PROGRESS",
+        conclusion: null,
+      }),
+      inWorkflow({
+        name: "lint",
+        workflowName: "Android Lint",
+        workflowId: "W_android_lint",
+        event: "pull_request",
+        runNumber: 12,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "analyze",
+        workflowName: "CodeQL",
+        workflowId: "W_codeql",
+        event: "pull_request",
+        runNumber: 8,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "push-only-job",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        event: "push",
+        runNumber: 5865,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "push-newer-job",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        event: "push",
+        runNumber: 5870,
+        conclusion: "SUCCESS",
+      }),
+    ]);
+
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+      ["lint", "failure"],
+      ["analyze", "failure"],
+      ["push-only-job", "failure"],
+      ["Unit Tests (shard 1)", "pending"],
+      ["push-newer-job", "success"],
+    ]);
+    expect(detail.checksState).toBe("failing");
+  });
+
+  it("preserves passed jobs and updates rerun jobs within the same workflow run", () => {
+    const sameRun = {
+      workflowName: "PR Checks",
+      workflowId: "W_pr_checks",
+      event: "pull_request",
+      runNumber: 5866,
+    };
+    const rerunning = detailOf([
+      inWorkflow({
+        ...sameRun,
+        name: "Build (assembleDebug)",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: "2026-12-08T10:00:00Z",
+        completedAt: "2026-12-08T10:05:00Z",
+      }),
+      inWorkflow({
+        ...sameRun,
+        name: "Unit Tests (shard 5)",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        startedAt: "2026-12-08T10:00:00Z",
+        completedAt: "2026-12-08T10:06:00Z",
+      }),
+      inWorkflow({
+        ...sameRun,
+        name: "Unit Tests (shard 5)",
+        status: "IN_PROGRESS",
+        conclusion: null,
+        startedAt: "2026-12-08T10:15:00Z",
+        completedAt: "0001-01-01T00:00:00Z",
+      }),
+    ]);
+
+    expect(rerunning.checks.map((check) => [check.name, check.status])).toEqual([
+      ["Build (assembleDebug)", "success"],
+      ["Unit Tests (shard 5)", "pending"],
+    ]);
+    expect(rerunning.checksState).toBe("pending");
+
+    const passed = detailOf([
+      inWorkflow({
+        ...sameRun,
+        name: "Build (assembleDebug)",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: "2026-12-08T10:00:00Z",
+        completedAt: "2026-12-08T10:05:00Z",
+      }),
+      inWorkflow({
+        ...sameRun,
+        name: "Unit Tests (shard 5)",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        startedAt: "2026-12-08T10:00:00Z",
+        completedAt: "2026-12-08T10:06:00Z",
+      }),
+      inWorkflow({
+        ...sameRun,
+        name: "Unit Tests (shard 5)",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: "2026-12-08T10:15:00Z",
+        completedAt: "2026-12-08T10:20:00Z",
+      }),
+    ]);
+
+    expect(passed.checks.map((check) => [check.name, check.status])).toEqual([
+      ["Build (assembleDebug)", "success"],
+      ["Unit Tests (shard 5)", "success"],
+    ]);
+    expect(passed.checksState).toBe("passing");
+  });
+
+  it("keeps name-based deduplication for third-party check runs and commit status contexts", () => {
+    const detail = detailOf([
+      inWorkflow({
+        name: "Unit Tests (testDebugUnitTest)",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        runNumber: 1,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "Unit Tests (shard 1)",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        runNumber: 2,
+        conclusion: "SUCCESS",
+      }),
+      check({
+        name: "codecov/patch",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        completedAt: "2026-12-08T10:00:00Z",
+      }),
+      check({
+        name: "codecov/patch",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        completedAt: "2026-12-08T10:10:00Z",
+      }),
+      check({
+        __typename: "StatusContext",
+        context: "ci/external",
+        state: "FAILURE",
+        createdAt: "2026-12-08T10:00:00Z",
+      }),
+      check({
+        __typename: "StatusContext",
+        context: "ci/external",
+        state: "SUCCESS",
+        createdAt: "2026-12-08T10:10:00Z",
+      }),
+      check({
+        __typename: "StatusContext",
+        context: "deploy/preview",
+        state: "PENDING",
+        createdAt: "2026-12-08T10:12:00Z",
+      }),
+    ]);
+
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+      ["Unit Tests (shard 1)", "success"],
+      ["codecov/patch", "success"],
+      ["ci/external", "success"],
+      ["deploy/preview", "pending"],
+    ]);
+    expect(detail.checksState).toBe("pending");
+  });
 
   it("merges reviews with comments in time order and keeps a bodyless approval", () => {
     const detail = expectSuccess(activity(JSON.parse(detailJson) as Record<string, unknown>));

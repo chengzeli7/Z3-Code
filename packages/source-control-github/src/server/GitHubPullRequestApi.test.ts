@@ -2944,6 +2944,80 @@ layer("GitHubPullRequestApi.layer", (it) => {
       }),
   );
 
+  it.effect("supersedes an older workflow run across paginated check context pages", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(
+          output(
+            encodeJson(
+              coreResponse({
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: {
+                          contexts: {
+                            nodes: [
+                              checkRun({
+                                name: "Unit Tests (testDebugUnitTest)",
+                                status: "COMPLETED",
+                                conclusion: "FAILURE",
+                                checkSuite: {
+                                  workflowRun: {
+                                    event: "pull_request",
+                                    runNumber: 5866,
+                                    workflow: { id: "W_pr_checks", name: "PR Checks" },
+                                  },
+                                },
+                              }),
+                            ],
+                            pageInfo: { hasNextPage: true, endCursor: "c1" },
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(
+          output(
+            checkContextsPage(
+              [
+                checkRun({
+                  name: "Unit Tests (shard 1)",
+                  status: "IN_PROGRESS",
+                  conclusion: null,
+                  checkSuite: {
+                    workflowRun: {
+                      event: "pull_request",
+                      runNumber: 5869,
+                      workflow: { id: "W_pr_checks", name: "PR Checks" },
+                    },
+                  },
+                }),
+              ],
+              null,
+            ),
+          ),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const detail = yield* cli.getPullRequestDetail({
+        ...pullRequestInput,
+        repository: "acme/paginated-rerun-checks",
+      });
+      expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+        ["Unit Tests (shard 1)", "pending"],
+      ]);
+      expect(detail.checksState).toBe("pending");
+    }),
+  );
+
   it.effect("pages an oversized patch by file rather than handing back a severed one", () =>
     Effect.gen(function* () {
       mockedExecute.mockReturnValueOnce(
