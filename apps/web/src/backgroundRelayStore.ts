@@ -1,165 +1,125 @@
-import type { MessageId } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
 import { resolveStorage } from "./lib/storage";
 
-export const BACKGROUND_RELAY_STORAGE_KEY = "t3code:background-relay-handled:v1";
+export const GUAGUA_RAIL_STORAGE_KEY = "t3code:guagua-rail-ui:v1";
 
-const MAX_PERSISTED_THREADS = 50;
-const MAX_ENTRIES_PER_THREAD = 200;
+const MAX_DRAFTS = 60;
+const MAX_DISMISSED_ORPHANS = 200;
 
-export type BackgroundRelayHandledReason =
-  | "dismissed"
-  | "cleared-read"
-  | "action-sent"
-  | "feishu-sent";
-
-export interface BackgroundRelayHandledEntry {
-  readonly id: MessageId;
-  readonly reason: BackgroundRelayHandledReason;
+interface GuaguaRailPersistedState {
+  readonly draftsByKey: Readonly<Record<string, string>>;
+  /** Maps `${environmentId}:${threadId}` -> dismissed `updatedAt` ISO string. */
+  readonly dismissedOrphansByKey: Readonly<Record<string, string>>;
 }
 
-interface BackgroundRelayPersistedState {
-  readonly handledByThreadKey: Readonly<Record<string, ReadonlyArray<BackgroundRelayHandledEntry>>>;
+interface GuaguaRailStoreState extends GuaguaRailPersistedState {
+  readonly setDraft: (key: string, value: string) => void;
+  readonly clearDraftsForQuestion: (prefix: string) => void;
+  readonly dismissOrphan: (key: string, updatedAt: string) => void;
+  readonly removeOrphanKey: (key: string) => void;
 }
 
-interface BackgroundRelayStoreState extends BackgroundRelayPersistedState {
-  readonly markHandled: (
-    threadKey: string,
-    ids: ReadonlyArray<MessageId>,
-    reason: BackgroundRelayHandledReason,
-  ) => void;
-  readonly restoreItem: (threadKey: string, id: MessageId) => void;
-  readonly removeThread: (threadKey: string) => void;
-}
-
-const VALID_REASONS = new Set<string>(["dismissed", "cleared-read", "action-sent", "feishu-sent"]);
-
-const EMPTY_HANDLED_ENTRIES: ReadonlyArray<BackgroundRelayHandledEntry> = [];
-
-function normalizeEntries(raw: unknown): ReadonlyArray<BackgroundRelayHandledEntry> {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const normalized: BackgroundRelayHandledEntry[] = [];
-  for (const candidate of raw) {
-    if (typeof candidate !== "object" || candidate === null) continue;
-    const record = candidate as { id?: unknown; reason?: unknown };
-    if (typeof record.id !== "string" || record.id.trim().length === 0) continue;
-    if (typeof record.reason !== "string" || !VALID_REASONS.has(record.reason)) continue;
-    if (seen.has(record.id)) continue;
-    seen.add(record.id);
-    normalized.push({
-      id: record.id as MessageId,
-      reason: record.reason as BackgroundRelayHandledReason,
-    });
-  }
-  return normalized.slice(-MAX_ENTRIES_PER_THREAD);
-}
-
-function normalizeHandledByThreadKey(
-  raw: unknown,
-): Readonly<Record<string, ReadonlyArray<BackgroundRelayHandledEntry>>> {
+function normalizeStringRecord(raw: unknown, maxEntries: number): Readonly<Record<string, string>> {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return {};
-  const entries = Object.entries(raw as Record<string, unknown>);
-  const normalized: Record<string, ReadonlyArray<BackgroundRelayHandledEntry>> = {};
-  for (const [threadKey, value] of entries.slice(-MAX_PERSISTED_THREADS)) {
-    if (threadKey.trim().length === 0) continue;
-    const list = normalizeEntries(value);
-    if (list.length > 0) {
-      normalized[threadKey] = list;
-    }
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(-maxEntries)) {
+    if (key.trim().length === 0 || typeof value !== "string") continue;
+    result[key] = value;
   }
-  return normalized;
+  return result;
 }
 
-export const useBackgroundRelayStore = create<BackgroundRelayStoreState>()(
+export function guaguaDraftKey(input: {
+  readonly environmentId: string;
+  readonly runId: string;
+  readonly questionName: string;
+  readonly tone: "steady" | "short";
+}): string {
+  return `${input.environmentId}:${input.runId}:${input.questionName}:${input.tone}`;
+}
+
+export function guaguaDraftQuestionPrefix(input: {
+  readonly environmentId: string;
+  readonly runId: string;
+  readonly questionName: string;
+}): string {
+  return `${input.environmentId}:${input.runId}:${input.questionName}:`;
+}
+
+export function guaguaOrphanKey(environmentId: string, threadId: string): string {
+  return `${environmentId}:${threadId}`;
+}
+
+export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
   persist(
     (set) => ({
-      handledByThreadKey: {},
-      markHandled: (threadKey, ids, reason) => {
-        if (threadKey.trim().length === 0 || ids.length === 0) return;
+      draftsByKey: {},
+      dismissedOrphansByKey: {},
+      setDraft: (key, value) => {
+        if (key.trim().length === 0) return;
         set((state) => {
-          const current = state.handledByThreadKey[threadKey] ?? EMPTY_HANDLED_ENTRIES;
-          const byId = new Map<MessageId, BackgroundRelayHandledEntry>();
-          for (const entry of current) {
-            byId.set(entry.id, entry);
-          }
-          let changed = false;
-          for (const id of ids) {
-            const existing = byId.get(id);
-            if (existing?.reason === reason) continue;
-            byId.delete(id);
-            byId.set(id, { id, reason });
-            changed = true;
-          }
-          if (!changed) return state;
-          const nextEntries = [...byId.values()].slice(-MAX_ENTRIES_PER_THREAD);
-          const nextMap: Record<string, ReadonlyArray<BackgroundRelayHandledEntry>> = {};
-          const keys = Object.keys(state.handledByThreadKey).filter((key) => key !== threadKey);
-          for (const key of keys.slice(-(MAX_PERSISTED_THREADS - 1))) {
-            const existing = state.handledByThreadKey[key];
-            if (existing) nextMap[key] = existing;
-          }
-          nextMap[threadKey] = nextEntries;
-          return { handledByThreadKey: nextMap };
+          if (state.draftsByKey[key] === value) return state;
+          const entries = Object.entries(state.draftsByKey).filter(([k]) => k !== key);
+          entries.push([key, value]);
+          return { draftsByKey: Object.fromEntries(entries.slice(-MAX_DRAFTS)) };
         });
       },
-      restoreItem: (threadKey, id) => {
+      clearDraftsForQuestion: (prefix) => {
+        if (prefix.trim().length === 0) return;
         set((state) => {
-          const current = state.handledByThreadKey[threadKey];
-          if (!current || !current.some((entry) => entry.id === id)) return state;
-          const remaining = current.filter((entry) => entry.id !== id);
-          const nextMap = { ...state.handledByThreadKey };
-          if (remaining.length === 0) {
-            delete nextMap[threadKey];
-          } else {
-            nextMap[threadKey] = remaining;
-          }
-          return { handledByThreadKey: nextMap };
+          const entries = Object.entries(state.draftsByKey);
+          const remaining = entries.filter(([k]) => !k.startsWith(prefix));
+          if (remaining.length === entries.length) return state;
+          return { draftsByKey: Object.fromEntries(remaining) };
         });
       },
-      removeThread: (threadKey) => {
+      dismissOrphan: (key, updatedAt) => {
+        if (key.trim().length === 0) return;
         set((state) => {
-          if (!(threadKey in state.handledByThreadKey)) return state;
-          const nextMap = { ...state.handledByThreadKey };
-          delete nextMap[threadKey];
-          return { handledByThreadKey: nextMap };
+          if (state.dismissedOrphansByKey[key] === updatedAt) return state;
+          const entries = Object.entries(state.dismissedOrphansByKey).filter(([k]) => k !== key);
+          entries.push([key, updatedAt]);
+          return {
+            dismissedOrphansByKey: Object.fromEntries(entries.slice(-MAX_DISMISSED_ORPHANS)),
+          };
+        });
+      },
+      removeOrphanKey: (key) => {
+        set((state) => {
+          if (!(key in state.dismissedOrphansByKey)) return state;
+          const next = { ...state.dismissedOrphansByKey };
+          delete next[key];
+          return { dismissedOrphansByKey: next };
         });
       },
     }),
     {
-      name: BACKGROUND_RELAY_STORAGE_KEY,
+      name: GUAGUA_RAIL_STORAGE_KEY,
       version: 1,
       storage: createJSONStorage(() =>
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),
-      partialize: (state): BackgroundRelayPersistedState => ({
-        handledByThreadKey: state.handledByThreadKey,
+      partialize: (state): GuaguaRailPersistedState => ({
+        draftsByKey: state.draftsByKey,
+        dismissedOrphansByKey: state.dismissedOrphansByKey,
       }),
       merge: (persistedState, currentState) => {
-        const persisted = persistedState as Partial<BackgroundRelayPersistedState> | undefined;
+        const persisted = persistedState as Partial<GuaguaRailPersistedState> | undefined;
         return {
           ...currentState,
-          handledByThreadKey: normalizeHandledByThreadKey(persisted?.handledByThreadKey),
+          draftsByKey: normalizeStringRecord(persisted?.draftsByKey, MAX_DRAFTS),
+          dismissedOrphansByKey: normalizeStringRecord(
+            persisted?.dismissedOrphansByKey,
+            MAX_DISMISSED_ORPHANS,
+          ),
         };
       },
     },
   ),
 );
 
-export function markBackgroundRelayHandled(
-  threadKey: string,
-  ids: ReadonlyArray<MessageId>,
-  reason: BackgroundRelayHandledReason,
-): void {
-  useBackgroundRelayStore.getState().markHandled(threadKey, ids, reason);
-}
-
-export function restoreBackgroundRelayHandled(threadKey: string, id: MessageId): void {
-  useBackgroundRelayStore.getState().restoreItem(threadKey, id);
-}
-
 export function removeBackgroundRelayThreadState(threadKey: string): void {
-  useBackgroundRelayStore.getState().removeThread(threadKey);
+  useGuaguaRailStore.getState().removeOrphanKey(threadKey);
 }

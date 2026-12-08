@@ -110,6 +110,7 @@ export function QueuedRunsControl({
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
   readonly hideBackgroundRelayTurns?: boolean;
+  readonly coveredBackgroundSenderThreadIds?: ReadonlySet<ThreadId> | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -131,12 +132,13 @@ export function QueuedRunsControl({
     queuedImageAttachmentResources,
   );
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
-  const queued = (workflow?.queuedRuns ?? []).filter(
-    (entry) =>
-      !props.hideBackgroundRelayTurns ||
-      entry.message === undefined ||
-      !isBackgroundInboundMessage(entry.message),
-  );
+  const queued = (workflow?.queuedRuns ?? []).filter((entry) => {
+    if (!props.hideBackgroundRelayTurns || entry.message === undefined) return true;
+    if (!isBackgroundInboundMessage(entry.message)) return true;
+    if (props.coveredBackgroundSenderThreadIds === undefined) return false;
+    const senderId = entry.message.senderThreadId ?? entry.message.linkedSender?.threadId;
+    return senderId === undefined || !props.coveredBackgroundSenderThreadIds.has(senderId);
+  });
   const activeRun = workflow?.activeRun ?? null;
   // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
   const canSendRun = (freshContext: boolean, stopBlocksPromotion = false) =>

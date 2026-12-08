@@ -3743,4 +3743,102 @@ describe("live subagents after their parent turn settles", () => {
 
     expect(completedRows.map((row) => row.id)).toEqual(["u-human-steer", "a-human-reply"]);
   });
+
+  it("only hides background inbound turns whose senderThreadId is covered by a handoff card when coveredBackgroundSenderThreadIds is supplied", () => {
+    const humanRunId = RunId.make("run-human-main");
+    const coveredRunId = RunId.make("run-bg-covered");
+    const legacyRunId = RunId.make("run-bg-legacy");
+    const coveredSender = ThreadId.make("thread-child-covered");
+    const legacySender = ThreadId.make("thread-child-legacy");
+
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: (
+        [
+          {
+            ...base("u-human", 0),
+            runId: humanRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-human"),
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "turn_start",
+            text: "Start front desk.",
+            attachments: [],
+          },
+          {
+            ...base("a-human", 1),
+            runId: humanRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-human"),
+            text: "Ready.",
+            streaming: false,
+          },
+          {
+            ...base("u-covered", 2),
+            runId: coveredRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-covered"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: coveredSender,
+            inputIntent: "queued_turn",
+            text: "Duplicate handoff ping.",
+            attachments: [],
+          },
+          {
+            ...base("a-covered", 3),
+            runId: coveredRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-covered"),
+            text: "Acknowledged duplicate.",
+            streaming: false,
+          },
+          {
+            ...base("u-legacy", 4),
+            runId: legacyRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-legacy"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: legacySender,
+            inputIntent: "queued_turn",
+            text: "Legacy t3_thread_send receipt without workflow card.",
+            attachments: [],
+          },
+          {
+            ...base("a-legacy", 5),
+            runId: legacyRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-legacy"),
+            text: "Received legacy receipt.",
+            streaming: false,
+          },
+        ] satisfies OrchestrationV2TurnItem[]
+      ).map(projected),
+      optimisticMessages: [],
+    });
+
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: entries,
+      latestRun: {
+        runId: legacyRunId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(4)),
+        completedAt: DateTime.formatIso(at(5)),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+      coveredBackgroundSenderThreadIds: new Set([coveredSender]),
+    });
+
+    expect(rows.map((row) => row.id)).toEqual(["u-human", "a-human", "u-legacy", "a-legacy"]);
+  });
 });

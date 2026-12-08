@@ -8,12 +8,15 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import {
   adaptGuaguaRelayModel,
+  collectCoveredHandoffThreadIds,
   countGuaguaPendingDecisions,
   type GuaguaChildThreadCandidate,
 } from "./guaguaRelayAdapter";
 
 const ENV_ID = EnvironmentId.make("env-test-1");
+const OTHER_ENV_ID = EnvironmentId.make("env-other");
 const MAIN_THREAD_ID = ThreadId.make("thread-main");
+const NOW_MS = Date.parse("2026-12-08T12:00:00.000Z");
 
 function makeRun(
   overrides: Partial<WorkflowRun> & { readonly runId: string; readonly workflow: string },
@@ -51,16 +54,19 @@ function makeQuestion(
 function makeChildThread(overrides: {
   readonly id: ThreadId;
   readonly title: string;
+  readonly environmentId?: EnvironmentId;
   readonly status?: string;
   readonly activityRunStatus?: string | null;
   readonly lastError?: string | null;
   readonly hasPendingApprovals?: boolean;
   readonly hasPendingUserInput?: boolean;
   readonly workflowStep?: boolean;
+  readonly settledAt?: string | null;
+  readonly updatedAt?: string;
 }): GuaguaChildThreadCandidate {
   return {
     id: overrides.id,
-    environmentId: ENV_ID,
+    environmentId: overrides.environmentId ?? ENV_ID,
     title: overrides.title,
     delegatedFrom: null,
     workflowRun: null,
@@ -69,7 +75,8 @@ function makeChildThread(overrides: {
     hasPendingUserInput: overrides.hasPendingUserInput ?? false,
     archivedAt: null,
     settledOverride: null,
-    updatedAt: "2026-12-08T01:20:00.000Z",
+    settledAt: overrides.settledAt ?? null,
+    updatedAt: overrides.updatedAt ?? "2026-12-08T11:20:00.000Z",
     source: {
       createdBy: "agent",
       creationSource: "mcp",
@@ -81,12 +88,13 @@ function makeChildThread(overrides: {
 }
 
 describe("guaguaRelayAdapter", () => {
-  it("maps structured workflow questions into 3 tabs with deterministic F1/P1/W1/R1/B1/L1/A1 codes", () => {
+  it("maps structured workflow questions into 3 tabs with deterministic binary code-point ordering", () => {
     const snapshot: WorkflowRunsSnapshot = {
       workflows: [],
       runs: [
-        makeRun({ runId: "run-f1", workflow: "guagua-feishu-topic", version: 4 }),
-        makeRun({ runId: "run-p1", workflow: "guagua-pr-watch", version: 3 }),
+        makeRun({ runId: "run-b", workflow: "guagua-feishu-topic", version: 5 }),
+        makeRun({ runId: "run-A", workflow: "guagua-feishu-topic", version: 5 }),
+        makeRun({ runId: "run-p1", workflow: "guagua-pr-watch", version: 4 }),
         makeRun({
           runId: "run-w1",
           workflow: "guagua-handoff",
@@ -96,7 +104,7 @@ describe("guaguaRelayAdapter", () => {
         makeRun({
           runId: "run-ci-1",
           workflow: "guagua-pr-watch",
-          version: 3,
+          version: 4,
           title: "PR #1990 · 等待 CI",
           status: "waiting",
           detail: "sleep recheck-wait-0",
@@ -106,8 +114,20 @@ describe("guaguaRelayAdapter", () => {
         makeRun({ runId: "run-alert-1", workflow: "guagua-feishu-alert", version: 1 }),
       ],
       questions: [
+        // Same askedAt: binary code-point puts "run-A" (65) before "run-b" (98), matching SQLite & guagua_inbox.mjs.
         makeQuestion({
-          runId: "run-f1",
+          runId: "run-b",
+          name: "decide-0",
+          kind: "danger",
+          askedAt: "2026-12-08T01:01:00.000Z",
+          request: {
+            title: "Second",
+            choices: ["发稳妥版", "edit_send", "暂不回复"],
+            data: { guaguaCardKind: "feishu", summary: "第二条", steadyDraft: "草稿二" },
+          },
+        }),
+        makeQuestion({
+          runId: "run-A",
           name: "decide-0",
           kind: "danger",
           askedAt: "2026-12-08T01:01:00.000Z",
@@ -222,44 +242,42 @@ describe("guaguaRelayAdapter", () => {
       ],
     };
 
-    const model = adaptGuaguaRelayModel({ snapshot, activeThreadId: MAIN_THREAD_ID });
+    const model = adaptGuaguaRelayModel({
+      snapshot,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      nowMs: NOW_MS,
+    });
 
     expect(model.counts).toEqual({
-      needs: 3,
-      workflowNeeds: 3,
+      needs: 4,
+      workflowNeeds: 4,
+      orphanNeeds: 0,
       working: 1,
       brief: 3,
       alerts: 1,
-      total: 7,
+      unlistedOpenQuestions: 0,
+      total: 8,
     });
-    expect(countGuaguaPendingDecisions(snapshot)).toBe(3);
+    expect(countGuaguaPendingDecisions(snapshot)).toBe(4);
+    expect([...collectCoveredHandoffThreadIds(snapshot)]).toEqual(["thread-child-1"]);
 
-    expect(model.needs.map((item) => ("code" in item ? item.code : item.kind))).toEqual([
-      "F1",
-      "P1",
-      "W1",
-    ]);
-    const feishu = model.needs[0]!;
-    expect(feishu.kind).toBe("feishu");
-    if (feishu.kind === "feishu") {
-      expect(feishu.steadyChoiceValue).toBe("发稳妥版");
-      expect(feishu.shortChoiceValue).toBe("发简短版");
-      expect(feishu.editSendChoiceValue).toBe("edit_send");
-      expect(feishu.dismissChoiceValue).toBe("暂不回复");
-      expect(feishu.steadyDraft).toBe("我看过了，我先帮你点合入。");
-    }
-
+    expect(
+      model.needs.map((item) => ("code" in item ? `${item.code}:${item.runId}` : item.kind)),
+    ).toEqual(["F1:run-A", "F2:run-b", "P1:run-p1", "W1:run-w1"]);
     expect(model.working[0]?.code).toBe("R1");
     expect(model.briefs.map((item) => item.code)).toEqual(["B1", "L1"]);
     expect(model.alerts.map((item) => item.code)).toEqual(["A1"]);
   });
 
-  it("appends pure-frontend fallback rows for agent-created child threads lacking handoff receipts", () => {
+  it("scopes orphan-child fallback to same environment, last 24h, non-settled, and non-dismissed (auto-resurfaces on new activity)", () => {
     const childCovered = ThreadId.make("thread-child-covered");
-    const childOrphanDone = ThreadId.make("thread-child-done");
-    const childOrphanStuck = ThreadId.make("thread-child-stuck");
-    const childWorking = ThreadId.make("thread-child-running");
-    const workflowSandbox = ThreadId.make("thread-workflow-step");
+    const childRecent = ThreadId.make("thread-child-recent");
+    const childStale = ThreadId.make("thread-child-stale");
+    const childOtherEnv = ThreadId.make("thread-child-other-env");
+    const childDismissed = ThreadId.make("thread-child-dismissed");
+    const childResurfaced = ThreadId.make("thread-child-resurfaced");
+    const childSettled = ThreadId.make("thread-child-settled");
 
     const snapshot: WorkflowRunsSnapshot = {
       workflows: [],
@@ -269,6 +287,7 @@ describe("guaguaRelayAdapter", () => {
           workflow: "guagua-handoff",
           tags: ["bot:guagua", "source:handoff", `thread:${childCovered}`],
           status: "completed",
+          endedAt: "2026-12-08T10:00:00.000Z",
         }),
       ],
       questions: [],
@@ -276,51 +295,49 @@ describe("guaguaRelayAdapter", () => {
 
     const model = adaptGuaguaRelayModel({
       snapshot,
+      environmentId: ENV_ID,
       activeThreadId: MAIN_THREAD_ID,
+      nowMs: NOW_MS,
+      dismissedOrphans: {
+        [`${ENV_ID}:${childDismissed}`]: "2026-12-08T11:00:00.000Z",
+        [`${ENV_ID}:${childResurfaced}`]: "2026-12-08T09:00:00.000Z",
+      },
       threads: [
-        makeChildThread({ id: MAIN_THREAD_ID, title: "呱呱", status: "completed" }),
-        makeChildThread({ id: childCovered, title: "已交回执子线程", status: "completed" }),
-        makeChildThread({ id: childOrphanDone, title: "未交回执完工线程", status: "completed" }),
+        makeChildThread({ id: MAIN_THREAD_ID, title: "呱呱" }),
+        makeChildThread({ id: childCovered, title: "已交回执子线程" }),
+        makeChildThread({ id: childRecent, title: "24h 内未交回执" }),
         makeChildThread({
-          id: childOrphanStuck,
-          title: "卡住子线程",
-          status: "failed",
-          lastError: "rate limited",
+          id: childStale,
+          title: "超过 24h 旧子线程",
+          updatedAt: "2026-12-06T11:00:00.000Z",
         }),
         makeChildThread({
-          id: childWorking,
-          title: "排查繁体文案回归",
-          status: "running",
-          activityRunStatus: "running",
+          id: childOtherEnv,
+          title: "跨环境子线程",
+          environmentId: OTHER_ENV_ID,
         }),
         makeChildThread({
-          id: workflowSandbox,
-          title: "内部起草沙箱",
-          status: "completed",
-          workflowStep: true,
+          id: childDismissed,
+          title: "已忽略子线程",
+          updatedAt: "2026-12-08T11:00:00.000Z",
+        }),
+        makeChildThread({
+          id: childResurfaced,
+          title: "有新活动自动恢复子线程",
+          updatedAt: "2026-12-08T11:45:00.000Z",
+        }),
+        makeChildThread({
+          id: childSettled,
+          title: "已自动收起子线程",
+          settledAt: "2026-12-08T11:30:00.000Z",
         }),
       ],
     });
 
-    expect(model.needs).toHaveLength(2);
-    expect(model.needs[0]).toMatchObject({
-      kind: "orphan-child",
-      threadId: childOrphanDone,
-      state: "completed",
-    });
-    expect(model.needs[1]).toMatchObject({
-      kind: "orphan-child",
-      threadId: childOrphanStuck,
-      state: "stuck",
-      errorDetail: "rate limited",
-    });
-    expect(model.working).toHaveLength(1);
-    expect(model.working[0]).toMatchObject({
-      kind: "child-thread",
-      threadId: childWorking,
-      code: "R1",
-    });
+    expect(
+      model.needs.map((item) => (item.kind === "orphan-child" ? item.threadId : null)),
+    ).toEqual([childRecent, childResurfaced]);
     expect(model.counts.workflowNeeds).toBe(0);
-    expect(model.counts.needs).toBe(2);
+    expect(model.counts.orphanNeeds).toBe(2);
   });
 });

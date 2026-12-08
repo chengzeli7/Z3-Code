@@ -1768,7 +1768,23 @@ function entryRunIdForBackgroundFilter(entry: TimelineEntry): RunId | null {
  * when routed to the right-side background relay rail. Once a human message appears in a run, the
  * human message and all following entries in that run stay visible and keep `isWorking` active.
  */
-function stripBackgroundRelayTimelineEntries(timelineEntries: ReadonlyArray<TimelineEntry>): {
+function isCoveredBackgroundRelayMessage(
+  message: {
+    readonly senderThreadId?: ThreadId | undefined;
+    readonly linkedSender?: { readonly threadId: ThreadId } | undefined;
+  },
+  coveredSenderThreadIds?: ReadonlySet<ThreadId>,
+): boolean {
+  if (coveredSenderThreadIds === undefined) return true;
+  if (coveredSenderThreadIds.size === 0) return false;
+  const senderId = message.senderThreadId ?? message.linkedSender?.threadId;
+  return senderId !== undefined && coveredSenderThreadIds.has(senderId);
+}
+
+function stripBackgroundRelayTimelineEntries(
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  coveredSenderThreadIds?: ReadonlySet<ThreadId>,
+): {
   readonly entries: ReadonlyArray<TimelineEntry>;
   readonly activeBackgroundRunIds: ReadonlySet<RunId>;
 } {
@@ -1776,7 +1792,10 @@ function stripBackgroundRelayTimelineEntries(timelineEntries: ReadonlyArray<Time
   let hasHumanMessage = false;
   for (const entry of timelineEntries) {
     if (entry.kind !== "message" || entry.message.role !== "user") continue;
-    if (isBackgroundInboundMessage(entry.message)) {
+    if (
+      isBackgroundInboundMessage(entry.message) &&
+      isCoveredBackgroundRelayMessage(entry.message, coveredSenderThreadIds)
+    ) {
       hasBackgroundEntries = true;
     } else if (resolveUserMessagePresentation(entry.message).attribution === null) {
       hasHumanMessage = true;
@@ -1791,7 +1810,10 @@ function stripBackgroundRelayTimelineEntries(timelineEntries: ReadonlyArray<Time
   const filtered: TimelineEntry[] = [];
   for (const entry of timelineEntries) {
     if (entry.kind === "message" && entry.message.role === "user") {
-      if (isBackgroundInboundMessage(entry.message)) {
+      if (
+        isBackgroundInboundMessage(entry.message) &&
+        isCoveredBackgroundRelayMessage(entry.message, coveredSenderThreadIds)
+      ) {
         const runId = entry.message.runId;
         if (runId !== null) {
           if (runOwnerByRunId.get(runId) !== "human") {
@@ -1866,11 +1888,16 @@ export function deriveMessagesTimelineRows(
     revealedMessageId?: MessageId | null;
     /** Route background/subthread inbound turns to the right rail instead of the main chat. */
     hideBackgroundRelayTurns?: boolean;
+    /** When provided, only hide background inbound messages from sender threads covered by workflow cards. */
+    coveredBackgroundSenderThreadIds?: ReadonlySet<ThreadId> | undefined;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
   const stripped = rawInput.hideBackgroundRelayTurns
-    ? stripBackgroundRelayTimelineEntries(rawInput.timelineEntries)
+    ? stripBackgroundRelayTimelineEntries(
+        rawInput.timelineEntries,
+        rawInput.coveredBackgroundSenderThreadIds,
+      )
     : null;
   const activeBackgroundRunIds = stripped?.activeBackgroundRunIds;
   const runningIsBackground =

@@ -356,6 +356,7 @@ interface MessagesTimelineProps {
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
   hideBackgroundRelayTurns?: boolean;
+  coveredBackgroundSenderThreadIds?: ReadonlySet<ThreadId> | undefined;
   hideMinimap?: boolean;
 }
 
@@ -455,6 +456,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   topFadeEnabled = false,
   historyControls,
   hideBackgroundRelayTurns = false,
+  coveredBackgroundSenderThreadIds,
   hideMinimap = false,
 }: MessagesTimelineProps) {
   const gt = useGT();
@@ -732,6 +734,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     toolCallVisibility,
     revealedMessageId,
     hideBackgroundRelayTurns,
+    ...(coveredBackgroundSenderThreadIds !== undefined ? { coveredBackgroundSenderThreadIds } : {}),
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   const matchedApprovalRequestIds = new Set<string>();

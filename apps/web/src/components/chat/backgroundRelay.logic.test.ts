@@ -11,14 +11,14 @@ describe("backgroundRelay.logic", () => {
     workspaceRoot: "/Users/chengze/StudioProjects/ze-code",
   };
 
-  it("enables the rail for Guagua, legacy manager, and pinned threads inside Ze Dot only", () => {
+  it("enables the rail strictly for Guagua or legacy manager titled threads inside Ze Dot", () => {
     expect(
       isBackgroundRelayEnabledForThread({
         embedded: false,
         isServerThread: true,
         isSubagentConversation: false,
         project: zeDotProject,
-        thread: { title: "呱呱", pinnedAt: null },
+        thread: { title: "呱呱", pinnedAt: "2026-12-08T01:00:00.000Z" },
       }),
     ).toBe(true);
 
@@ -32,23 +32,14 @@ describe("backgroundRelay.logic", () => {
       }),
     ).toBe(true);
 
+    // Ordinary pinned threads inside Ze Dot MUST NOT activate the Guagua rail.
     expect(
       isBackgroundRelayEnabledForThread({
         embedded: false,
         isServerThread: true,
         isSubagentConversation: false,
         project: zeDotProject,
-        thread: { title: "Daily desk", pinnedAt: "2026-12-08T01:00:00.000Z" },
-      }),
-    ).toBe(true);
-
-    expect(
-      isBackgroundRelayEnabledForThread({
-        embedded: false,
-        isServerThread: true,
-        isSubagentConversation: false,
-        project: zeDotProject,
-        thread: { title: "Unpinned scratch", pinnedAt: null },
+        thread: { title: "Daily notes", pinnedAt: "2026-12-08T01:00:00.000Z" },
       }),
     ).toBe(false);
 

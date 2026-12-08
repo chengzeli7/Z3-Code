@@ -336,7 +336,6 @@ import {
   useThreadStatus,
   useThreadHistory,
   useQuietThreadShell,
-  useQuietThreadShells,
   useThreadCheckpointSummaries,
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
@@ -350,9 +349,16 @@ import {
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
-import { BackgroundRelayRail, type GuaguaAnswerInput } from "./chat/BackgroundRelayRail";
+import {
+  BackgroundRelayRail,
+  type GuaguaAnswerInput,
+  type GuaguaBringToChatInput,
+} from "./chat/BackgroundRelayRail";
 import { isBackgroundRelayEnabledForThread } from "./chat/backgroundRelay.logic";
-import { adaptGuaguaRelayModel } from "./chat/guaguaRelayAdapter";
+import {
+  collectCoveredHandoffThreadIds,
+  countGuaguaPendingDecisions,
+} from "./chat/guaguaRelayAdapter";
 import {
   BranchRestoreConfirmHost,
   openBranchRestoreConfirm,
@@ -2482,22 +2488,13 @@ export default function ChatView(props: ChatViewProps) {
     label: "guagua workflow answer",
     reportFailure: false,
   });
-  const quietThreadShellsForRelay = useQuietThreadShells(hideBackgroundRelayTurns);
-  const guaguaRelayModel = hideBackgroundRelayTurns
-    ? adaptGuaguaRelayModel({
-        snapshot: guaguaWorkflowsLive.data,
-        threads: quietThreadShellsForRelay,
-        activeThreadId: activeThread?.id ?? null,
-      })
-    : {
-        needs: [],
-        working: [],
-        briefs: [],
-        alerts: [],
-        counts: { needs: 0, workflowNeeds: 0, working: 0, brief: 0, alerts: 0, total: 0 },
-      };
-  const backgroundRelayActiveCount = guaguaRelayModel.counts.needs;
-  const backgroundRelayHasUnread = guaguaRelayModel.counts.needs > 0;
+  const backgroundRelayActiveCount = hideBackgroundRelayTurns
+    ? countGuaguaPendingDecisions(guaguaWorkflowsLive.data)
+    : 0;
+  const coveredBackgroundSenderThreadIds = hideBackgroundRelayTurns
+    ? collectCoveredHandoffThreadIds(guaguaWorkflowsLive.data)
+    : undefined;
+  const backgroundRelayHasUnread = backgroundRelayActiveCount > 0;
   const backgroundRelayShortcutLabel =
     typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌥⌘R" : "Ctrl+Alt+R";
   const toggleBackgroundRelayInlineCollapsedStable = useStableCallback(() => {
@@ -2528,8 +2525,8 @@ export default function ChatView(props: ChatViewProps) {
       return result._tag === "Success";
     },
   );
-  const bringGuaguaCardToChatStable = useStableCallback((code: string, cardTitle: string) => {
-    const prefix = `[卡片 ${code} · ${cardTitle}] `;
+  const bringGuaguaCardToChatStable = useStableCallback((input: GuaguaBringToChatInput) => {
+    const prefix = `[卡片 ${input.code} · ${input.title} | ref:${input.runId}:${input.questionName}] `;
     const current =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
     const next =
@@ -3805,6 +3802,7 @@ export default function ChatView(props: ChatViewProps) {
           onOpenThread={onOpenRelatedThreadStable}
           onImageExpand={onExpandDraftImage}
           hideBackgroundRelayTurns={hideBackgroundRelayTurns}
+          coveredBackgroundSenderThreadIds={coveredBackgroundSenderThreadIds}
         />
       </>
     ) : null;
@@ -4307,6 +4305,7 @@ export default function ChatView(props: ChatViewProps) {
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
                   hideBackgroundRelayTurns={hideBackgroundRelayTurns}
+                  coveredBackgroundSenderThreadIds={coveredBackgroundSenderThreadIds}
                   hideMinimap={hideBackgroundRelayTurns}
                   {...(threadHistoryControls === undefined
                     ? {}
@@ -4769,7 +4768,8 @@ export default function ChatView(props: ChatViewProps) {
                       <BackgroundRelayRail
                         key={activeThreadKey}
                         environmentId={activeThread.environmentId}
-                        model={guaguaRelayModel}
+                        activeThreadId={activeThread.id}
+                        snapshot={guaguaWorkflowsLive.data}
                         timestampFormat={timestampFormat}
                         mode="inline"
                         collapsed={backgroundRelayCollapsed}
@@ -4790,7 +4790,8 @@ export default function ChatView(props: ChatViewProps) {
                   <BackgroundRelayRail
                     key={`${activeThreadKey}:popover`}
                     environmentId={activeThread.environmentId}
-                    model={guaguaRelayModel}
+                    activeThreadId={activeThread.id}
+                    snapshot={guaguaWorkflowsLive.data}
                     timestampFormat={timestampFormat}
                     mode="popover"
                     collapsed={false}

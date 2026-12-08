@@ -1,5 +1,6 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, WorkflowRunsSnapshot } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
+import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import {
   AlertTriangleIcon,
@@ -12,24 +13,43 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "~/lib/utils";
+import {
+  guaguaDraftKey,
+  guaguaDraftQuestionPrefix,
+  guaguaOrphanKey,
+  useGuaguaRailStore,
+} from "../../backgroundRelayStore";
+import { useQuietThreadShells } from "../../state/entities";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
-import type {
-  GuaguaFeishuCard,
-  GuaguaGenericDecisionCard,
-  GuaguaHandoffCard,
-  GuaguaNeedsItem,
-  GuaguaOrphanChildItem,
-  GuaguaPrCard,
-  GuaguaRelayTab,
-  GuaguaRelayViewModel,
-  GuaguaSummaryCard,
-  GuaguaWorkingItem,
+import {
+  adaptGuaguaRelayModel,
+  countGuaguaPendingDecisions,
+  type GuaguaFeishuCard,
+  type GuaguaGenericDecisionCard,
+  type GuaguaHandoffCard,
+  type GuaguaNeedsItem,
+  type GuaguaOrphanChildItem,
+  type GuaguaPrCard,
+  type GuaguaRelayTab,
+  type GuaguaRelayViewModel,
+  type GuaguaSummaryCard,
+  type GuaguaWorkingItem,
 } from "./guaguaRelayAdapter";
 
 const TWO_STEP_ARM_MS = 3500;
 const LEAVE_FEEDBACK_MS = 900;
+const FEISHU_DRAFT_MAX_CHARS = 800;
+
+const LIVE_MERGE_CHOICES: ReadonlySet<string> = new Set([
+  "Squash 合并",
+  "普通合并",
+  "Merge 合并",
+  "合并",
+  "Squash and merge",
+  "Merge pull request",
+]);
 
 export interface GuaguaAnswerInput {
   readonly runId: string;
@@ -38,9 +58,16 @@ export interface GuaguaAnswerInput {
   readonly reason?: string;
 }
 
+export interface GuaguaBringToChatInput {
+  readonly code: string;
+  readonly title: string;
+  readonly runId: string;
+  readonly questionName: string;
+}
+
 function isLiveMergeChoice(choice: string, shadowMode: boolean): boolean {
   if (shadowMode) return false;
-  return choice.includes("合并") || /merge/i.test(choice);
+  return LIVE_MERGE_CHOICES.has(choice.trim());
 }
 
 function TwoStepAnswerButton(props: {
@@ -135,34 +162,54 @@ function CardHeaderRow(props: {
 }
 
 function FeishuDecisionCard(props: {
+  readonly environmentId: EnvironmentId;
   readonly card: GuaguaFeishuCard;
   readonly timestampFormat: TimestampFormat;
   readonly canAnswer: boolean;
   readonly leaving: boolean;
-  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<void>;
-  readonly onBringToChat: (code: string, title: string) => void;
+  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<boolean>;
+  readonly onBringToChat: (input: GuaguaBringToChatInput) => void;
 }) {
   const gt = useGT();
-  const { card } = props;
+  const { card, environmentId } = props;
+  const hasStructuredDraft = card.steadyDraft.length > 0 || card.shortDraft.length > 0;
   const hasShort = card.shortDraft.length > 0 && card.shortChoiceValue !== null;
   const [variant, setVariant] = useState<"steady" | "short">("steady");
-  const [editedText, setEditedText] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [showFull, setShowFull] = useState(false);
+  const [showFull, setShowFull] = useState(!hasStructuredDraft && Boolean(card.body));
+
+  const draftKey = guaguaDraftKey({
+    environmentId,
+    runId: card.runId,
+    questionName: card.questionName,
+    tone: variant,
+  });
+  const persistedDraft = useGuaguaRailStore((state) => state.draftsByKey[draftKey]);
+  const setStoredDraft = useGuaguaRailStore((state) => state.setDraft);
+  const clearDraftsForQuestion = useGuaguaRailStore((state) => state.clearDraftsForQuestion);
 
   const baseDraft = variant === "short" && hasShort ? card.shortDraft : card.steadyDraft;
-  const currentText = editedText !== null ? editedText : baseDraft;
+  const currentText = persistedDraft !== undefined ? persistedDraft : baseDraft;
+  const trimmedText = currentText.trim();
+  const charCount = trimmedText.length;
+  const exceedsLimit = charCount > FEISHU_DRAFT_MAX_CHARS;
+
   const isEdited =
-    editedText !== null &&
+    persistedDraft !== undefined &&
     baseDraft.length > 0 &&
-    editedText.trim() !== baseDraft.trim() &&
+    trimmedText !== baseDraft.trim() &&
     card.editSendChoiceValue !== null;
 
-  const primaryChoice = isEdited
-    ? card.editSendChoiceValue
-    : variant === "short" && card.shortChoiceValue
-      ? card.shortChoiceValue
-      : (card.steadyChoiceValue ?? card.choices[0]?.value ?? null);
+  // Guard against blind sending on legacy live cards that lack structured draft text.
+  const requiresNativeVerification = !card.shadowMode && !hasStructuredDraft;
+
+  const primaryChoice = requiresNativeVerification
+    ? null
+    : isEdited
+      ? card.editSendChoiceValue
+      : variant === "short" && card.shortChoiceValue
+        ? card.shortChoiceValue
+        : (card.steadyChoiceValue ?? card.choices[0]?.value ?? null);
 
   const primaryLabel = isEdited
     ? card.shadowMode
@@ -178,33 +225,49 @@ function FeishuDecisionCard(props: {
 
   const submitPrimary = async () => {
     if (!primaryChoice || busy || !props.canAnswer) return;
-    if (isEdited && currentText.trim().length === 0) return;
+    if (isEdited && (trimmedText.length === 0 || exceedsLimit)) return;
     setBusy(true);
-    await props.onSubmit(
+    const ok = await props.onSubmit(
       {
         runId: card.runId,
         name: card.questionName,
         choice: primaryChoice,
-        ...(isEdited ? { reason: currentText.trim() } : {}),
+        ...(isEdited ? { reason: trimmedText } : {}),
       },
-      isEdited
-        ? gt`Submitted edited reply for ${{ code: card.code }}`
-        : gt`Submitted ${{ code: card.code }}`,
+      gt`Submitted ${{ code: card.code }}, awaiting background execution`,
     );
+    if (ok) {
+      clearDraftsForQuestion(
+        guaguaDraftQuestionPrefix({
+          environmentId,
+          runId: card.runId,
+          questionName: card.questionName,
+        }),
+      );
+    }
     setBusy(false);
   };
 
   const submitDismiss = async () => {
     if (!card.dismissChoiceValue || busy || !props.canAnswer) return;
     setBusy(true);
-    await props.onSubmit(
+    const ok = await props.onSubmit(
       {
         runId: card.runId,
         name: card.questionName,
         choice: card.dismissChoiceValue,
       },
-      gt`Dismissed ${{ code: card.code }}`,
+      gt`Submitted ${{ code: card.code }}, awaiting background execution`,
     );
+    if (ok) {
+      clearDraftsForQuestion(
+        guaguaDraftQuestionPrefix({
+          environmentId,
+          runId: card.runId,
+          questionName: card.questionName,
+        }),
+      );
+    }
     setBusy(false);
   };
 
@@ -237,48 +300,61 @@ function FeishuDecisionCard(props: {
         </blockquote>
       ) : null}
 
-      {card.steadyDraft || card.shortDraft ? (
+      {hasStructuredDraft ? (
         <div className="flex flex-col gap-1.5">
-          {hasShort ? (
-            <div
-              className="inline-flex w-fit items-center gap-0.5 rounded-md bg-muted/80 p-0.5"
-              role="group"
-              aria-label={gt`Draft tone`}
+          <div className="flex items-center justify-between gap-2">
+            {hasShort ? (
+              <div
+                className="inline-flex w-fit items-center gap-0.5 rounded-md bg-muted/80 p-0.5"
+                role="group"
+                aria-label={gt`Draft tone`}
+              >
+                <button
+                  type="button"
+                  aria-pressed={variant === "steady"}
+                  onClick={() => {
+                    if (variant !== "steady") setVariant("steady");
+                  }}
+                  className={cn(
+                    "cursor-pointer rounded px-2 py-0.5 text-3xs transition-colors",
+                    variant === "steady"
+                      ? "bg-background font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <T>Steady</T>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={variant === "short"}
+                  onClick={() => {
+                    if (variant !== "short") setVariant("short");
+                  }}
+                  className={cn(
+                    "cursor-pointer rounded px-2 py-0.5 text-3xs transition-colors",
+                    variant === "short"
+                      ? "bg-background font-medium text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <T>Short</T>
+                </button>
+              </div>
+            ) : (
+              <span className="text-3xs text-muted-foreground">
+                <T>Draft</T>
+              </span>
+            )}
+            <span
+              data-guagua-draft-count={card.code}
+              className={cn(
+                "text-3xs tabular-nums",
+                exceedsLimit ? "font-semibold text-destructive" : "text-muted-foreground",
+              )}
             >
-              <button
-                type="button"
-                aria-pressed={variant === "steady"}
-                onClick={() => {
-                  setVariant("steady");
-                  setEditedText(null);
-                }}
-                className={cn(
-                  "cursor-pointer rounded px-2 py-0.5 text-3xs transition-colors",
-                  variant === "steady"
-                    ? "bg-background font-medium text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <T>Steady</T>
-              </button>
-              <button
-                type="button"
-                aria-pressed={variant === "short"}
-                onClick={() => {
-                  setVariant("short");
-                  setEditedText(null);
-                }}
-                className={cn(
-                  "cursor-pointer rounded px-2 py-0.5 text-3xs transition-colors",
-                  variant === "short"
-                    ? "bg-background font-medium text-foreground"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <T>Short</T>
-              </button>
-            </div>
-          ) : null}
+              {charCount}/{FEISHU_DRAFT_MAX_CHARS}
+            </span>
+          </div>
 
           <textarea
             aria-label={gt`Feishu reply draft`}
@@ -286,26 +362,59 @@ function FeishuDecisionCard(props: {
             rows={3}
             value={currentText}
             readOnly={card.editSendChoiceValue === null}
-            onChange={(event) => setEditedText(event.target.value)}
-            className="min-h-14 w-full resize-y rounded-lg border border-border/80 bg-card px-2 py-1.5 text-xs leading-relaxed text-foreground focus-visible:border-ring focus-visible:outline-none"
+            onChange={(event) => setStoredDraft(draftKey, event.target.value)}
+            className={cn(
+              "min-h-14 w-full resize-y rounded-lg border bg-card px-2 py-1.5 text-xs leading-relaxed text-foreground focus-visible:outline-none",
+              exceedsLimit
+                ? "border-destructive focus-visible:border-destructive"
+                : "border-border/80 focus-visible:border-ring",
+            )}
           />
+
+          {exceedsLimit ? (
+            <p className="text-3xs text-destructive">
+              <T>Exceeds the 800-character limit. Shorten before sending.</T>
+            </p>
+          ) : isEdited ? (
+            <p
+              data-guagua-final-preview={card.code}
+              className="rounded-md bg-muted/60 px-2 py-1 text-3xs leading-snug text-muted-foreground"
+            >
+              {gt`Will send edited text (${{ count: charCount }} chars)`}
+            </p>
+          ) : null}
         </div>
       ) : null}
 
       {showFull && card.body ? (
-        <div className="max-h-44 overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
+        <div
+          data-guagua-full-body={card.code}
+          className="max-h-44 overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words"
+        >
           {card.body}
         </div>
       ) : null}
 
       <div className="flex flex-wrap items-center gap-1 pt-0.5">
-        {primaryChoice ? (
+        {requiresNativeVerification ? (
+          <Link
+            to="/workflows"
+            search={{ env: environmentId, run: card.runId }}
+            data-guagua-native-detail={card.code}
+            className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-secondary px-2 text-3xs font-medium text-foreground hover:bg-accent"
+          >
+            <T>Review in Workflows</T>
+            <ArrowUpRightIcon aria-hidden="true" className="size-3" />
+          </Link>
+        ) : primaryChoice ? (
           <Button
             type="button"
             size="micro"
             variant="default"
             data-guagua-primary-action={card.code}
-            disabled={busy || !props.canAnswer || (isEdited && currentText.trim().length === 0)}
+            disabled={
+              busy || !props.canAnswer || (isEdited && (trimmedText.length === 0 || exceedsLimit))
+            }
             onClick={() => void submitPrimary()}
           >
             {busy ? gt`Submitting…` : primaryLabel}
@@ -317,7 +426,14 @@ function FeishuDecisionCard(props: {
           size="micro"
           variant="outline"
           data-guagua-bring-to-chat={card.code}
-          onClick={() => props.onBringToChat(card.code, card.summary || card.title)}
+          onClick={() =>
+            props.onBringToChat({
+              code: card.code,
+              title: card.summary || card.title,
+              runId: card.runId,
+              questionName: card.questionName,
+            })
+          }
         >
           <MessageSquarePlusIcon />
           <T>Bring to chat</T>
@@ -336,26 +452,41 @@ function FeishuDecisionCard(props: {
           </Button>
         ) : null}
 
-        {card.links[0] ? (
-          <a
-            href={card.links[0].url}
-            target="_blank"
-            rel="noreferrer"
-            className="ms-auto inline-flex items-center gap-0.5 text-3xs text-muted-foreground hover:text-foreground"
-          >
-            <T>Source</T>
-            <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
-          </a>
-        ) : card.body ? (
-          <Button
-            type="button"
-            size="micro"
-            variant="ghost-muted"
-            onClick={() => setShowFull((open) => !open)}
-          >
-            {showFull ? <T>Collapse</T> : <T>Details</T>}
-          </Button>
-        ) : null}
+        <div className="ms-auto flex items-center gap-1.5">
+          {card.body ? (
+            <Button
+              type="button"
+              size="micro"
+              variant="ghost-muted"
+              data-guagua-toggle-body={card.code}
+              onClick={() => setShowFull((open) => !open)}
+            >
+              {showFull ? <T>Collapse</T> : <T>Details</T>}
+            </Button>
+          ) : null}
+          {!requiresNativeVerification ? (
+            <Link
+              to="/workflows"
+              search={{ env: environmentId, run: card.runId }}
+              data-guagua-native-link={card.code}
+              className="inline-flex items-center gap-0.5 text-3xs text-muted-foreground hover:text-foreground"
+            >
+              <T>Native</T>
+              <ArrowUpRightIcon aria-hidden="true" className="size-2.5" />
+            </Link>
+          ) : null}
+          {card.links[0] ? (
+            <a
+              href={card.links[0].url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-0.5 text-3xs text-muted-foreground hover:text-foreground"
+            >
+              <T>Source</T>
+              <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
+            </a>
+          ) : null}
+        </div>
       </div>
     </article>
   );
@@ -366,8 +497,8 @@ function PrDecisionCard(props: {
   readonly timestampFormat: TimestampFormat;
   readonly canAnswer: boolean;
   readonly leaving: boolean;
-  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<void>;
-  readonly onBringToChat: (code: string, title: string) => void;
+  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<boolean>;
+  readonly onBringToChat: (input: GuaguaBringToChatInput) => void;
 }) {
   const gt = useGT();
   const { card } = props;
@@ -378,7 +509,7 @@ function PrDecisionCard(props: {
     setBusyChoice(choice);
     await props.onSubmit(
       { runId: card.runId, name: card.questionName, choice },
-      gt`Submitted ${{ choice }} for ${{ code: card.code }}`,
+      gt`Submitted ${{ code: card.code }}, awaiting background execution`,
     );
     setBusyChoice(null);
   };
@@ -450,7 +581,14 @@ function PrDecisionCard(props: {
           size="micro"
           variant="outline"
           data-guagua-bring-to-chat={card.code}
-          onClick={() => props.onBringToChat(card.code, displayTitle)}
+          onClick={() =>
+            props.onBringToChat({
+              code: card.code,
+              title: displayTitle,
+              runId: card.runId,
+              questionName: card.questionName,
+            })
+          }
         >
           <MessageSquarePlusIcon />
           <T>Bring to chat</T>
@@ -478,8 +616,8 @@ function HandoffDecisionCard(props: {
   readonly timestampFormat: TimestampFormat;
   readonly canAnswer: boolean;
   readonly leaving: boolean;
-  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<void>;
-  readonly onBringToChat: (code: string, title: string) => void;
+  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<boolean>;
+  readonly onBringToChat: (input: GuaguaBringToChatInput) => void;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const gt = useGT();
@@ -493,7 +631,7 @@ function HandoffDecisionCard(props: {
     setBusy(true);
     await props.onSubmit(
       { runId: card.runId, name: card.questionName, choice: card.ackChoiceValue },
-      gt`Acknowledged ${{ code: card.code }}`,
+      gt`Submitted ${{ code: card.code }}, awaiting background execution`,
     );
     setBusy(false);
   };
@@ -509,7 +647,7 @@ function HandoffDecisionCard(props: {
         choice: card.rejectChoiceValue,
         reason: trimmed,
       },
-      gt`Sent rework request to child thread (${{ code: card.code }})`,
+      gt`Submitted rework for ${{ code: card.code }}, awaiting background delivery`,
     );
     setBusy(false);
   };
@@ -602,7 +740,14 @@ function HandoffDecisionCard(props: {
           size="micro"
           variant="ghost-muted"
           data-guagua-bring-to-chat={card.code}
-          onClick={() => props.onBringToChat(card.code, card.taskTitle)}
+          onClick={() =>
+            props.onBringToChat({
+              code: card.code,
+              title: card.taskTitle,
+              runId: card.runId,
+              questionName: card.questionName,
+            })
+          }
         >
           <MessageSquarePlusIcon />
           <T>Bring to chat</T>
@@ -614,20 +759,24 @@ function HandoffDecisionCard(props: {
           data-guagua-reject-box={card.code}
           className="flex flex-col gap-1.5 border-t border-dashed border-border pt-2"
         >
-          <input
-            type="text"
+          <textarea
+            rows={2}
             aria-label={gt`Rework reason`}
             data-guagua-reject-input={card.code}
-            placeholder={gt`Describe changes for the child thread…`}
+            placeholder={gt`Describe changes for the child thread… (⌘/Ctrl+Enter to submit)`}
             value={reason}
             onChange={(event) => setReason(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && reason.trim().length > 0) {
+              if (
+                event.key === "Enter" &&
+                (event.metaKey || event.ctrlKey) &&
+                reason.trim().length > 0
+              ) {
                 event.preventDefault();
                 void submitReject();
               }
             }}
-            className="w-full rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none"
+            className="min-h-12 w-full resize-y rounded-md border border-border bg-card px-2 py-1.5 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none"
           />
           <div className="flex items-center gap-1">
             <Button
@@ -638,7 +787,7 @@ function HandoffDecisionCard(props: {
               disabled={busy || !props.canAnswer || reason.trim().length === 0}
               onClick={() => void submitReject()}
             >
-              {busy ? gt`Sending…` : gt`Confirm rework`}
+              {busy ? gt`Submitting…` : gt`Confirm rework`}
             </Button>
             <Button
               type="button"
@@ -660,21 +809,42 @@ function GenericDecisionCard(props: {
   readonly timestampFormat: TimestampFormat;
   readonly canAnswer: boolean;
   readonly leaving: boolean;
-  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<void>;
-  readonly onBringToChat: (code: string, title: string) => void;
+  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<boolean>;
+  readonly onBringToChat: (input: GuaguaBringToChatInput) => void;
 }) {
   const gt = useGT();
   const { card } = props;
   const [busyChoice, setBusyChoice] = useState<string | null>(null);
   const [showFull, setShowFull] = useState(false);
+  const [reasonChoice, setReasonChoice] = useState<string | null>(null);
+  const [reasonText, setReasonText] = useState("");
 
-  const handleChoice = async (choice: string) => {
+  const handleChoice = async (choice: string, requireReason: boolean) => {
     if (busyChoice !== null || !props.canAnswer) return;
+    if (requireReason) {
+      setReasonChoice(choice);
+      return;
+    }
     setBusyChoice(choice);
     await props.onSubmit(
       { runId: card.runId, name: card.questionName, choice },
-      gt`Submitted ${{ choice }} for ${{ code: card.code }}`,
+      gt`Submitted ${{ code: card.code }}, awaiting background execution`,
     );
+    setBusyChoice(null);
+  };
+
+  const submitReasonChoice = async () => {
+    const trimmed = reasonText.trim();
+    if (!reasonChoice || trimmed.length === 0 || busyChoice !== null || !props.canAnswer) return;
+    setBusyChoice(reasonChoice);
+    const ok = await props.onSubmit(
+      { runId: card.runId, name: card.questionName, choice: reasonChoice, reason: trimmed },
+      gt`Submitted ${{ code: card.code }}, awaiting background execution`,
+    );
+    if (ok) {
+      setReasonChoice(null);
+      setReasonText("");
+    }
     setBusyChoice(null);
   };
 
@@ -713,7 +883,7 @@ function GenericDecisionCard(props: {
             size="micro"
             variant={index === 0 ? "default" : "ghost-muted"}
             disabled={busyChoice !== null || !props.canAnswer}
-            onClick={() => void handleChoice(choice.value)}
+            onClick={() => void handleChoice(choice.value, choice.requireReason)}
           >
             {busyChoice === choice.value ? gt`Submitting…` : choice.value}
           </Button>
@@ -723,7 +893,14 @@ function GenericDecisionCard(props: {
           type="button"
           size="micro"
           variant="outline"
-          onClick={() => props.onBringToChat(card.code, card.title)}
+          onClick={() =>
+            props.onBringToChat({
+              code: card.code,
+              title: card.title,
+              runId: card.runId,
+              questionName: card.questionName,
+            })
+          }
         >
           <MessageSquarePlusIcon />
           <T>Bring to chat</T>
@@ -740,6 +917,51 @@ function GenericDecisionCard(props: {
           </Button>
         ) : null}
       </div>
+
+      {reasonChoice ? (
+        <div
+          data-guagua-generic-reason-box={card.code}
+          className="flex flex-col gap-1.5 border-t border-dashed border-border pt-2"
+        >
+          <textarea
+            rows={2}
+            aria-label={gt`Decision reason`}
+            placeholder={gt`Enter required reason… (⌘/Ctrl+Enter to submit)`}
+            value={reasonText}
+            onChange={(event) => setReasonText(event.target.value)}
+            onKeyDown={(event) => {
+              if (
+                event.key === "Enter" &&
+                (event.metaKey || event.ctrlKey) &&
+                reasonText.trim().length > 0
+              ) {
+                event.preventDefault();
+                void submitReasonChoice();
+              }
+            }}
+            className="min-h-12 w-full resize-y rounded-md border border-border bg-card px-2 py-1.5 text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus-visible:border-ring focus-visible:outline-none"
+          />
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="micro"
+              variant="default"
+              disabled={busyChoice !== null || !props.canAnswer || reasonText.trim().length === 0}
+              onClick={() => void submitReasonChoice()}
+            >
+              {busyChoice !== null ? gt`Submitting…` : reasonChoice}
+            </Button>
+            <Button
+              type="button"
+              size="micro"
+              variant="ghost-muted"
+              onClick={() => setReasonChoice(null)}
+            >
+              <T>Cancel</T>
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </article>
   );
 }
@@ -747,6 +969,7 @@ function GenericDecisionCard(props: {
 function OrphanChildRow(props: {
   readonly item: GuaguaOrphanChildItem;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onDismiss: (item: GuaguaOrphanChildItem) => void;
 }) {
   const gt = useGT();
   const { item } = props;
@@ -775,15 +998,27 @@ function OrphanChildRow(props: {
           <p className="truncate text-3xs text-muted-foreground">{item.errorDetail}</p>
         ) : null}
       </div>
-      <Button
-        type="button"
-        size="micro"
-        variant="ghost-muted"
-        onClick={() => props.onOpenThread(item.threadId, item.environmentId)}
-      >
-        <T>Open thread</T>
-        <ArrowUpRightIcon />
-      </Button>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <Button
+          type="button"
+          size="micro"
+          variant="ghost-muted"
+          data-guagua-orphan-open={item.threadId}
+          onClick={() => props.onOpenThread(item.threadId, item.environmentId)}
+        >
+          <T>Open thread</T>
+          <ArrowUpRightIcon />
+        </Button>
+        <Button
+          type="button"
+          size="micro"
+          variant="ghost-muted"
+          data-guagua-orphan-dismiss={item.threadId}
+          onClick={() => props.onDismiss(item)}
+        >
+          <T>Ignore</T>
+        </Button>
+      </div>
     </div>
   );
 }
@@ -852,7 +1087,7 @@ function SummaryCard(props: {
   readonly timestampFormat: TimestampFormat;
   readonly canAnswer: boolean;
   readonly leaving: boolean;
-  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<void>;
+  readonly onSubmit: (input: GuaguaAnswerInput, successToast: string) => Promise<boolean>;
 }) {
   const gt = useGT();
   const { card } = props;
@@ -871,7 +1106,7 @@ function SummaryCard(props: {
     setBusy(true);
     await props.onSubmit(
       { runId: card.runId, name: card.questionName, choice: card.ackChoiceValue },
-      gt`Dismissed ${{ code: card.code }}`,
+      gt`Submitted ${{ code: card.code }}, awaiting background execution`,
     );
     setBusy(false);
   };
@@ -955,14 +1190,34 @@ function SummaryCard(props: {
   );
 }
 
+const EMPTY_VIEW_MODEL: GuaguaRelayViewModel = {
+  needs: [],
+  working: [],
+  briefs: [],
+  alerts: [],
+  counts: {
+    needs: 0,
+    workflowNeeds: 0,
+    orphanNeeds: 0,
+    working: 0,
+    brief: 0,
+    alerts: 0,
+    unlistedOpenQuestions: 0,
+    total: 0,
+  },
+};
+
 /**
  * Direct-connected right-hand workflow activity rail for Guagua (呱呱).
- * Subscribes to native workflow questions/runs via `workflowsLive` and answers directly through
- * `workflows.answer` (0 model turns, never writes confirmation chatter into the front-desk chat).
+ * Subscribes to thread shells ONLY while expanded (zero ChatView scan overhead when collapsed),
+ * and answers directly via `workflows.answer` (0 model turns).
  */
 export function BackgroundRelayRail(props: {
   readonly environmentId: EnvironmentId;
-  readonly model: GuaguaRelayViewModel;
+  readonly activeThreadId?: ThreadId | null;
+  readonly snapshot?: WorkflowRunsSnapshot | null;
+  /** Optional pre-built model for isolated component tests. */
+  readonly model?: GuaguaRelayViewModel;
   readonly timestampFormat: TimestampFormat;
   readonly mode: "inline" | "popover";
   readonly collapsed: boolean;
@@ -970,7 +1225,7 @@ export function BackgroundRelayRail(props: {
   readonly onToggleCollapsed: () => void;
   readonly onClosePopover?: () => void;
   readonly onAnswerQuestion: (input: GuaguaAnswerInput) => Promise<boolean>;
-  readonly onBringToChat: (code: string, title: string) => void;
+  readonly onBringToChat: (input: GuaguaBringToChatInput) => void;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
   const { mode, onClosePopover } = props;
@@ -979,6 +1234,31 @@ export function BackgroundRelayRail(props: {
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [leavingKeys, setLeavingKeys] = useState<ReadonlySet<string>>(() => new Set());
   const leaveTimersRef = useRef<Map<string, number>>(new Map());
+
+  const isCollapsed = props.mode === "inline" && props.collapsed;
+  const shouldAdaptLive = props.model === undefined && !isCollapsed;
+  const threadShells = useQuietThreadShells(shouldAdaptLive);
+  const dismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
+  const dismissOrphan = useGuaguaRailStore((state) => state.dismissOrphan);
+
+  const model: GuaguaRelayViewModel =
+    props.model !== undefined
+      ? props.model
+      : isCollapsed
+        ? EMPTY_VIEW_MODEL
+        : adaptGuaguaRelayModel({
+            snapshot: props.snapshot,
+            environmentId: props.environmentId,
+            threads: threadShells,
+            activeThreadId: props.activeThreadId ?? null,
+            dismissedOrphans,
+          });
+
+  // Header badge always matches the sidebar pending-decisions count (workflowNeeds).
+  const headerBadgeCount =
+    props.model !== undefined
+      ? props.model.counts.workflowNeeds
+      : countGuaguaPendingDecisions(props.snapshot);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending leave-animation timers on unmount
   useEffect(() => {
@@ -1004,7 +1284,7 @@ export function BackgroundRelayRail(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [mode, onClosePopover]);
 
-  const submitAnswer = async (input: GuaguaAnswerInput, successToast: string) => {
+  const submitAnswer = async (input: GuaguaAnswerInput, successToast: string): Promise<boolean> => {
     const key = `${input.runId}:${input.name}`;
     const ok = await props.onAnswerQuestion(input);
     if (!ok) {
@@ -1012,7 +1292,7 @@ export function BackgroundRelayRail(props: {
         type: "error",
         title: gt`Could not submit decision`,
       });
-      return;
+      return false;
     }
     setLeavingKeys((current) => {
       const next = new Set(current);
@@ -1037,19 +1317,30 @@ export function BackgroundRelayRail(props: {
       type: "success",
       title: successToast,
     });
+    return true;
   };
 
-  const isCollapsed = props.mode === "inline" && props.collapsed;
+  const handleDismissOrphan = (item: GuaguaOrphanChildItem) => {
+    dismissOrphan(guaguaOrphanKey(item.environmentId, item.threadId), item.updatedAt);
+  };
 
   const renderNeedsItem = (item: GuaguaNeedsItem) => {
     if (item.kind === "orphan-child") {
-      return <OrphanChildRow key={item.key} item={item} onOpenThread={props.onOpenThread} />;
+      return (
+        <OrphanChildRow
+          key={item.key}
+          item={item}
+          onOpenThread={props.onOpenThread}
+          onDismiss={handleDismissOrphan}
+        />
+      );
     }
     const leaving = leavingKeys.has(item.key);
     if (item.kind === "feishu") {
       return (
         <FeishuDecisionCard
           key={item.key}
+          environmentId={props.environmentId}
           card={item}
           timestampFormat={props.timestampFormat}
           canAnswer={props.canAnswer}
@@ -1128,15 +1419,15 @@ export function BackgroundRelayRail(props: {
           </span>
           <span
             data-background-relay-count-pill="true"
-            data-has-action={props.model.counts.needs > 0 ? "true" : "false"}
+            data-has-action={headerBadgeCount > 0 ? "true" : "false"}
             className={cn(
               "inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 text-3xs font-semibold tabular-nums",
-              props.model.counts.needs > 0
+              headerBadgeCount > 0
                 ? "bg-warning/18 text-warning"
                 : "bg-muted text-muted-foreground",
             )}
           >
-            {props.model.counts.needs}
+            {headerBadgeCount}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
@@ -1180,12 +1471,13 @@ export function BackgroundRelayRail(props: {
             >
               {(
                 [
-                  { id: "needs", label: gt`Needs decision`, count: props.model.counts.needs },
-                  { id: "working", label: gt`In progress`, count: props.model.counts.working },
-                  { id: "brief", label: gt`Summary`, count: props.model.counts.brief },
+                  { id: "needs", label: gt`Needs decision`, count: model.counts.needs },
+                  { id: "working", label: gt`In progress`, count: model.counts.working },
+                  { id: "brief", label: gt`Summary`, count: model.counts.brief },
                 ] as const
               ).map((entry) => {
                 const active = tab === entry.id;
+                const hasAlertDot = entry.id === "brief" && model.counts.alerts > 0;
                 return (
                   <button
                     key={entry.id}
@@ -1200,6 +1492,12 @@ export function BackgroundRelayRail(props: {
                         : "border-transparent text-muted-foreground hover:text-foreground",
                     )}
                   >
+                    {hasAlertDot ? (
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full bg-warning"
+                      />
+                    ) : null}
                     <span className="truncate">{entry.label}</span>
                     <span className="text-3xs opacity-75 tabular-nums">{entry.count}</span>
                   </button>
@@ -1209,8 +1507,26 @@ export function BackgroundRelayRail(props: {
           </div>
 
           <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-2">
+            {model.counts.unlistedOpenQuestions > 0 ? (
+              <div
+                data-guagua-unlisted-notice="true"
+                className="flex items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-3xs text-warning"
+              >
+                <span>
+                  {gt`${{ count: model.counts.unlistedOpenQuestions }} older open cards fall outside the recent run window`}
+                </span>
+                <Link
+                  to="/workflows"
+                  search={{ env: props.environmentId }}
+                  className="shrink-0 font-medium underline"
+                >
+                  <T>View all</T>
+                </Link>
+              </div>
+            ) : null}
+
             {tab === "needs" ? (
-              props.model.needs.length === 0 ? (
+              model.needs.length === 0 ? (
                 <div className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground">
                   <T>
                     All pending decisions are clear. New items appear here quietly without
@@ -1218,15 +1534,15 @@ export function BackgroundRelayRail(props: {
                   </T>
                 </div>
               ) : (
-                props.model.needs.map(renderNeedsItem)
+                model.needs.map(renderNeedsItem)
               )
             ) : tab === "working" ? (
-              props.model.working.length === 0 ? (
+              model.working.length === 0 ? (
                 <div className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground">
                   <T>No background tasks running right now.</T>
                 </div>
               ) : (
-                props.model.working.map((item) => (
+                model.working.map((item) => (
                   <WorkingCard
                     key={item.key}
                     item={item}
@@ -1235,13 +1551,13 @@ export function BackgroundRelayRail(props: {
                   />
                 ))
               )
-            ) : props.model.briefs.length === 0 && props.model.alerts.length === 0 ? (
+            ) : model.briefs.length === 0 && model.alerts.length === 0 ? (
               <div className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground">
                 <T>No morning briefs or alerts right now.</T>
               </div>
             ) : (
               <>
-                {props.model.briefs.map((item) => (
+                {model.briefs.map((item) => (
                   <SummaryCard
                     key={item.key}
                     card={item}
@@ -1252,18 +1568,18 @@ export function BackgroundRelayRail(props: {
                   />
                 ))}
 
-                {props.model.alerts.length > 0 ? (
+                {model.alerts.length > 0 ? (
                   <div className="flex flex-col gap-1.5">
                     <button
                       type="button"
                       data-guagua-alerts-toggle="true"
                       aria-expanded={alertsExpanded}
                       onClick={() => setAlertsExpanded((open) => !open)}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-dashed border-border/80 bg-muted/45 px-2.5 py-1.5 text-left text-2xs text-muted-foreground transition-colors hover:bg-muted/75 hover:text-foreground"
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-dashed border-warning/40 bg-warning/8 px-2.5 py-1.5 text-left text-2xs text-foreground transition-colors hover:bg-warning/14"
                     >
                       <span className="inline-flex items-center gap-1.5">
                         <AlertTriangleIcon aria-hidden="true" className="size-3 text-warning" />
-                        <span>{gt`Health alerts (${{ count: props.model.alerts.length }})`}</span>
+                        <span>{gt`Health alerts (${{ count: model.alerts.length }})`}</span>
                       </span>
                       <ChevronDownIcon
                         aria-hidden="true"
@@ -1274,7 +1590,7 @@ export function BackgroundRelayRail(props: {
                       />
                     </button>
                     {alertsExpanded
-                      ? props.model.alerts.map((alert) => (
+                      ? model.alerts.map((alert) => (
                           <SummaryCard
                             key={alert.key}
                             card={alert}

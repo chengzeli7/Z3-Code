@@ -1,89 +1,91 @@
-import { MessageId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
-  BACKGROUND_RELAY_STORAGE_KEY,
-  markBackgroundRelayHandled,
+  GUAGUA_RAIL_STORAGE_KEY,
+  guaguaDraftKey,
+  guaguaDraftQuestionPrefix,
+  guaguaOrphanKey,
   removeBackgroundRelayThreadState,
-  restoreBackgroundRelayHandled,
-  useBackgroundRelayStore,
+  useGuaguaRailStore,
 } from "./backgroundRelayStore";
 
-describe("backgroundRelayStore", () => {
+describe("backgroundRelayStore (Guagua rail drafts & dismissed orphans)", () => {
   beforeEach(() => {
-    useBackgroundRelayStore.setState({ handledByThreadKey: {} });
+    useGuaguaRailStore.setState({ draftsByKey: {}, dismissedOrphansByKey: {} });
   });
 
-  it("marks, updates, restores, and removes per-thread handled entries", () => {
-    const m1 = MessageId.make("msg-1");
-    const m2 = MessageId.make("msg-2");
+  it("persists per-tone Feishu drafts and clears all tones for a submitted question", () => {
+    const steadyKey = guaguaDraftKey({
+      environmentId: "env-1",
+      runId: "run-1",
+      questionName: "decide-0",
+      tone: "steady",
+    });
+    const shortKey = guaguaDraftKey({
+      environmentId: "env-1",
+      runId: "run-1",
+      questionName: "decide-0",
+      tone: "short",
+    });
+    const otherKey = guaguaDraftKey({
+      environmentId: "env-1",
+      runId: "run-2",
+      questionName: "decide-0",
+      tone: "steady",
+    });
 
-    markBackgroundRelayHandled("env:thread-a", [m1, m2], "cleared-read");
-    expect(useBackgroundRelayStore.getState().handledByThreadKey["env:thread-a"]).toEqual([
-      { id: m1, reason: "cleared-read" },
-      { id: m2, reason: "cleared-read" },
-    ]);
+    const store = useGuaguaRailStore.getState();
+    store.setDraft(steadyKey, "稳妥版微调文案");
+    store.setDraft(shortKey, "简短版微调文案");
+    store.setDraft(otherKey, "另一张卡片文案");
 
-    // Updating the reason moves the entry to the newest slot without duplicating it.
-    markBackgroundRelayHandled("env:thread-a", [m1], "dismissed");
-    expect(useBackgroundRelayStore.getState().handledByThreadKey["env:thread-a"]).toEqual([
-      { id: m2, reason: "cleared-read" },
-      { id: m1, reason: "dismissed" },
-    ]);
+    expect(useGuaguaRailStore.getState().draftsByKey[steadyKey]).toBe("稳妥版微调文案");
+    expect(useGuaguaRailStore.getState().draftsByKey[shortKey]).toBe("简短版微调文案");
 
-    restoreBackgroundRelayHandled("env:thread-a", m1);
-    expect(useBackgroundRelayStore.getState().handledByThreadKey["env:thread-a"]).toEqual([
-      { id: m2, reason: "cleared-read" },
-    ]);
+    store.clearDraftsForQuestion(
+      guaguaDraftQuestionPrefix({
+        environmentId: "env-1",
+        runId: "run-1",
+        questionName: "decide-0",
+      }),
+    );
 
-    restoreBackgroundRelayHandled("env:thread-a", m2);
-    expect(useBackgroundRelayStore.getState().handledByThreadKey["env:thread-a"]).toBeUndefined();
-
-    markBackgroundRelayHandled("env:thread-b", [m1], "feishu-sent");
-    removeBackgroundRelayThreadState("env:thread-b");
-    expect(useBackgroundRelayStore.getState().handledByThreadKey["env:thread-b"]).toBeUndefined();
+    expect(useGuaguaRailStore.getState().draftsByKey[steadyKey]).toBeUndefined();
+    expect(useGuaguaRailStore.getState().draftsByKey[shortKey]).toBeUndefined();
+    expect(useGuaguaRailStore.getState().draftsByKey[otherKey]).toBe("另一张卡片文案");
   });
 
-  it("bounds persisted entries per thread and thread count", () => {
-    const manyIds = Array.from({ length: 220 }, (_, index) => MessageId.make(`m-${index}`));
-    markBackgroundRelayHandled("env:busy", manyIds, "dismissed");
-    const stored = useBackgroundRelayStore.getState().handledByThreadKey["env:busy"] ?? [];
-    expect(stored).toHaveLength(200);
-    expect(stored[0]?.id).toBe(MessageId.make("m-20"));
-    expect(stored[199]?.id).toBe(MessageId.make("m-219"));
+  it("tracks dismissed orphan child threads by updatedAt and cleans up on thread delete", () => {
+    const key = guaguaOrphanKey("env-1", "thread-child-1");
+    useGuaguaRailStore.getState().dismissOrphan(key, "2026-12-08T01:00:00.000Z");
+    expect(useGuaguaRailStore.getState().dismissedOrphansByKey[key]).toBe(
+      "2026-12-08T01:00:00.000Z",
+    );
 
-    for (let index = 0; index < 55; index += 1) {
-      markBackgroundRelayHandled(`env:t-${index}`, [MessageId.make(`x-${index}`)], "dismissed");
-    }
-    const keys = Object.keys(useBackgroundRelayStore.getState().handledByThreadKey);
-    expect(keys).toHaveLength(50);
-    expect(keys).not.toContain("env:busy");
-    expect(keys).toContain("env:t-54");
+    removeBackgroundRelayThreadState(key);
+    expect(useGuaguaRailStore.getState().dismissedOrphansByKey[key]).toBeUndefined();
   });
 
   it("sanitizes persisted payloads on merge", () => {
-    const merge = useBackgroundRelayStore.persist.getOptions().merge;
+    const merge = useGuaguaRailStore.persist.getOptions().merge;
     expect(merge).toBeDefined();
-    expect(useBackgroundRelayStore.persist.getOptions().name).toBe(BACKGROUND_RELAY_STORAGE_KEY);
+    expect(useGuaguaRailStore.persist.getOptions().name).toBe(GUAGUA_RAIL_STORAGE_KEY);
 
     const merged = merge!(
       {
-        handledByThreadKey: {
-          "env:valid": [
-            { id: "msg-1", reason: "dismissed" },
-            { id: "msg-1", reason: "cleared-read" },
-            { id: "", reason: "dismissed" },
-            { id: "msg-bad", reason: "invalid-reason" },
-          ],
-          "": [{ id: "msg-2", reason: "dismissed" }],
-          "env:empty": "not-an-array",
+        draftsByKey: {
+          "env:r1:q1:steady": "hello",
+          "": "ignored",
+          "env:bad": 123 as unknown as string,
+        },
+        dismissedOrphansByKey: {
+          "env:t1": "2026-12-08T00:00:00.000Z",
         },
       },
-      useBackgroundRelayStore.getState(),
+      useGuaguaRailStore.getState(),
     );
 
-    expect(merged.handledByThreadKey).toEqual({
-      "env:valid": [{ id: MessageId.make("msg-1"), reason: "dismissed" }],
-    });
+    expect(merged.draftsByKey).toEqual({ "env:r1:q1:steady": "hello" });
+    expect(merged.dismissedOrphansByKey).toEqual({ "env:t1": "2026-12-08T00:00:00.000Z" });
   });
 });

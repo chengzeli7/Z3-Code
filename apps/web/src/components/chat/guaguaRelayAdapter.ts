@@ -19,6 +19,8 @@ export type GuaguaCardKind =
   | "alert"
   | "other";
 
+const ORPHAN_CHILD_MAX_AGE_MS = 24 * 3_600_000;
+
 export interface GuaguaQuestionChoice {
   readonly value: string;
   readonly description: string | null;
@@ -145,9 +147,11 @@ export interface GuaguaSummaryCard extends GuaguaQuestionCardBase {
 export interface GuaguaRelayCounts {
   readonly needs: number;
   readonly workflowNeeds: number;
+  readonly orphanNeeds: number;
   readonly working: number;
   readonly brief: number;
   readonly alerts: number;
+  readonly unlistedOpenQuestions: number;
   readonly total: number;
 }
 
@@ -175,6 +179,7 @@ export interface GuaguaChildThreadCandidate {
   readonly hasPendingUserInput: boolean;
   readonly archivedAt: string | null;
   readonly settledOverride: "settled" | "active" | null;
+  readonly settledAt?: string | null | undefined;
   readonly updatedAt: string;
   readonly source: {
     readonly createdBy: string;
@@ -183,6 +188,12 @@ export interface GuaguaChildThreadCandidate {
     readonly activityRunStatus?: string | null | undefined;
     readonly lastError?: string | null | undefined;
   };
+}
+
+/** Binary code-point comparison matching SQLite `ORDER BY` & `guagua_inbox.mjs` 1:1. */
+function compareCodePoint(left: string, right: string): number {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
 }
 
 function asRecord(value: unknown): Readonly<Record<string, unknown>> | null {
@@ -208,6 +219,10 @@ function readStringArray(
   const value = record?.[key];
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === "string" && item.trim() !== "");
+}
+
+function isActiveRunStatus(status: WorkflowRun["status"]): boolean {
+  return status === "running" || status === "waiting" || status === "paused";
 }
 
 function classifyGuaguaQuestionKind(
@@ -250,7 +265,30 @@ function isNeedsDecisionKind(kind: GuaguaCardKind): boolean {
   );
 }
 
-/** Fast count selector for sidebar badge — counts open workflow questions needing human decision. */
+function filterActiveSnapshotQuestions(
+  snapshot: WorkflowRunsSnapshot,
+  runsById: ReadonlyMap<string, WorkflowRun>,
+): {
+  readonly questions: ReadonlyArray<WorkflowQuestion>;
+  readonly unlistedCount: number;
+} {
+  const active: WorkflowQuestion[] = [];
+  let unlistedCount = 0;
+  for (const question of snapshot.questions) {
+    const run = runsById.get(question.runId);
+    if (run !== undefined) {
+      if (!isActiveRunStatus(run.status) || run.endedAt !== null) continue;
+      active.push(question);
+    } else {
+      // Run fell outside snapshot's recent runs window, yet question is still open on the server.
+      unlistedCount += 1;
+      active.push(question);
+    }
+  }
+  return { questions: active, unlistedCount };
+}
+
+/** Fast count selector for sidebar & header badges — counts open workflow decision questions. */
 export function countGuaguaPendingDecisions(
   snapshot: WorkflowRunsSnapshot | null | undefined,
 ): number {
@@ -259,21 +297,53 @@ export function countGuaguaPendingDecisions(
   for (const run of snapshot.runs) {
     runsById.set(run.runId, run);
   }
+  const { questions } = filterActiveSnapshotQuestions(snapshot, runsById);
   let count = 0;
-  for (const question of snapshot.questions) {
+  for (const question of questions) {
     const kind = classifyGuaguaQuestionKind(question, runsById.get(question.runId));
     if (isNeedsDecisionKind(kind)) count += 1;
   }
   return count;
 }
 
+/**
+ * Collects child thread IDs explicitly covered by a `guagua-handoff` card/run so the main
+ * front-desk timeline hides ONLY those covered receipts (never creating a black hole for
+ * legacy `t3_thread_send` replies!).
+ */
+export function collectCoveredHandoffThreadIds(
+  snapshot: WorkflowRunsSnapshot | null | undefined,
+): ReadonlySet<ThreadId> {
+  const covered = new Set<ThreadId>();
+  if (!snapshot) return covered;
+  for (const question of snapshot.questions) {
+    const tid = readThreadIdFromQuestionData(question);
+    if (tid) covered.add(tid as ThreadId);
+  }
+  for (const run of snapshot.runs) {
+    if (run.workflow !== "guagua-handoff") continue;
+    for (const tag of run.tags ?? []) {
+      if (tag.startsWith("thread:") && tag.length > "thread:".length) {
+        covered.add(tag.slice("thread:".length) as ThreadId);
+      }
+    }
+    if (run.subject?.kind === "thread" && run.subject.key) {
+      covered.add(run.subject.key as ThreadId);
+    }
+  }
+  return covered;
+}
+
 function isAgentCreatedChildThread(
   thread: GuaguaChildThreadCandidate,
+  environmentId: EnvironmentId | null | undefined,
   activeThreadId: ThreadId | null | undefined,
 ): boolean {
+  if (environmentId != null && thread.environmentId !== environmentId) return false;
   if (activeThreadId != null && thread.id === activeThreadId) return false;
   if (thread.archivedAt != null) return false;
   if (thread.settledOverride === "settled") return false;
+  if (thread.settledAt != null && thread.settledOverride !== "active") return false;
   if (thread.workflowRun != null) return false;
   if (thread.lineage.workflowStep === true) return false;
   if (thread.lineage.sideChat === true) return false;
@@ -290,7 +360,7 @@ function readThreadIdFromQuestionData(question: WorkflowQuestion): string | null
 }
 
 function isRunActiveForWorkingTab(run: WorkflowRun): boolean {
-  if (run.status !== "running" && run.status !== "waiting" && run.status !== "paused") {
+  if (!isActiveRunStatus(run.status) || run.endedAt !== null) {
     return false;
   }
   if (
@@ -308,32 +378,40 @@ function isRunActiveForWorkingTab(run: WorkflowRun): boolean {
 /**
  * Pure structured adapter mapping `workflowsLive` snapshots + optional thread shells into the
  * 3-tab right-hand Guagua activity rail (`needs` / `working` / `brief`), with deterministic
- * short codes (`F1/P1/W1/S1/Q1/R1/B1/L1/A1`) matching `guagua_inbox.mjs`.
+ * binary-codepoint short codes (`F1/P1/W1/S1/Q1/R1/B1/L1/A1`) matching `guagua_inbox.mjs`.
  */
 export function adaptGuaguaRelayModel(input: {
   readonly snapshot: WorkflowRunsSnapshot | null | undefined;
+  readonly environmentId?: EnvironmentId | null | undefined;
   readonly threads?: ReadonlyArray<GuaguaChildThreadCandidate> | undefined;
   readonly activeThreadId?: ThreadId | null | undefined;
+  readonly dismissedOrphans?: Readonly<Record<string, string>> | undefined;
+  readonly nowMs?: number | undefined;
 }): GuaguaRelayViewModel {
   const snapshot = input.snapshot;
   const runs = snapshot?.runs ?? [];
-  const questions = snapshot?.questions ?? [];
+  const nowMs = input.nowMs ?? Date.now();
+  const dismissedOrphans = input.dismissedOrphans ?? {};
 
   const runsById = new Map<string, WorkflowRun>();
   for (const run of runs) {
     runsById.set(run.runId, run);
   }
 
-  // Deterministic oldest-first ordering so F1/P1/W1 codes stay stable as new cards arrive.
-  const orderedQuestions = [...questions].sort(
+  const { questions: activeQuestions, unlistedCount } = snapshot
+    ? filterActiveSnapshotQuestions(snapshot, runsById)
+    : { questions: [], unlistedCount: 0 };
+
+  // Deterministic binary code-point ordering matching SQLite & `guagua_inbox.mjs`.
+  const orderedQuestions = [...activeQuestions].sort(
     (left, right) =>
-      left.askedAt.localeCompare(right.askedAt) ||
-      left.runId.localeCompare(right.runId) ||
-      left.name.localeCompare(right.name),
+      compareCodePoint(left.askedAt, right.askedAt) ||
+      compareCodePoint(left.runId, right.runId) ||
+      compareCodePoint(left.name, right.name),
   );
 
   const openRunIds = new Set<string>();
-  const coveredHandoffThreadIds = new Set<string>();
+  const coveredHandoffThreadIds = collectCoveredHandoffThreadIds(snapshot);
 
   const counters = { F: 0, P: 0, W: 0, S: 0, Q: 0, R: 0, B: 0, L: 0, A: 0 };
   const nextCode = (prefix: keyof typeof counters) => {
@@ -415,7 +493,6 @@ export function adaptGuaguaRelayModel(input: {
 
     if (kind === "handoff") {
       const rawThreadId = readThreadIdFromQuestionData(question);
-      if (rawThreadId) coveredHandoffThreadIds.add(rawThreadId);
       const handoffStatus =
         readString(data, "status") === "blocked" ? ("blocked" as const) : ("completed" as const);
       needs.push({
@@ -486,19 +563,6 @@ export function adaptGuaguaRelayModel(input: {
 
   const workflowNeedsCount = needs.length;
 
-  // Record child thread IDs covered by any guagua-handoff run via `thread:<id>` tag or thread subject.
-  for (const run of runs) {
-    if (run.workflow !== "guagua-handoff") continue;
-    for (const tag of run.tags ?? []) {
-      if (tag.startsWith("thread:") && tag.length > "thread:".length) {
-        coveredHandoffThreadIds.add(tag.slice("thread:".length));
-      }
-    }
-    if (run.subject?.kind === "thread" && run.subject.key) {
-      coveredHandoffThreadIds.add(run.subject.key);
-    }
-  }
-
   const working: GuaguaWorkingItem[] = [];
   for (const run of runs) {
     if (openRunIds.has(run.runId)) continue;
@@ -517,10 +581,11 @@ export function adaptGuaguaRelayModel(input: {
     });
   }
 
-  // Pure-frontend fallback: scan agent-created child threads for active or unreceipted finished work.
+  // Scoped pure-frontend fallback: same environment, active or updated within 24h, non-dismissed.
   const threads = input.threads ?? [];
+  let orphanNeedsCount = 0;
   for (const thread of threads) {
-    if (!isAgentCreatedChildThread(thread, input.activeThreadId)) continue;
+    if (!isAgentCreatedChildThread(thread, input.environmentId, input.activeThreadId)) continue;
     const status = thread.source.status;
     const activity = thread.source.activityRunStatus;
     const hasPendingRequest = thread.hasPendingApprovals || thread.hasPendingUserInput;
@@ -549,11 +614,21 @@ export function adaptGuaguaRelayModel(input: {
 
     if (coveredHandoffThreadIds.has(thread.id)) continue;
 
+    const updatedMs = Date.parse(thread.updatedAt);
+    if (!Number.isFinite(updatedMs) || nowMs - updatedMs > ORPHAN_CHILD_MAX_AGE_MS) {
+      continue;
+    }
+
+    const dismissKey = `${thread.environmentId}:${thread.id}`;
+    if (dismissedOrphans[dismissKey] === thread.updatedAt) {
+      continue;
+    }
+
     const isStuck = status === "failed" || status === "interrupted" || hasPendingRequest;
     const isCompleted = status === "completed";
-
     if (!isStuck && !isCompleted) continue;
 
+    orphanNeedsCount += 1;
     needs.push({
       kind: "orphan-child",
       key: `orphan:${thread.id}`,
@@ -575,9 +650,11 @@ export function adaptGuaguaRelayModel(input: {
     counts: {
       needs: needs.length,
       workflowNeeds: workflowNeedsCount,
+      orphanNeeds: orphanNeedsCount,
       working: working.length,
       brief: briefCount,
       alerts: alerts.length,
+      unlistedOpenQuestions: unlistedCount,
       total: needs.length + working.length + briefCount,
     },
   };
