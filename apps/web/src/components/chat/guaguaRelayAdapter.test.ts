@@ -454,5 +454,42 @@ describe("guaguaRelayAdapter", () => {
     };
     const openSummary = summarizeGuaguaRelaySnapshot(openSnapshot);
     expect(openSummary.coveredHandoffCutoffByThreadId.get(handoffChild)).toBe(cutoffAfterClose);
+
+    // Invalid `run.startedAt` skips writing cutoff on BOTH open and closed paths (never falls back to askedAt).
+    const invalidStartedAtThread = ThreadId.make("thread-invalid-started-at");
+    const invalidSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({
+          runId: "run-handoff-invalid-started-at",
+          workflow: "guagua-handoff",
+          status: "waiting",
+          tags: ["bot:guagua", "source:handoff", `thread:${invalidStartedAtThread}`],
+          startedAt: "not-a-timestamp",
+          updatedAt: "2026-12-08T10:10:00.000Z",
+        }),
+      ],
+      questions: [
+        makeQuestion({
+          runId: "run-handoff-invalid-started-at",
+          name: "review-handoff",
+          kind: "handoff",
+          askedAt: "2026-12-08T10:00:06.000Z",
+          request: {
+            title: "[完工] 异常启动时间测试",
+            choices: ["已知晓"],
+            data: {
+              guaguaCardKind: "handoff",
+              threadId: invalidStartedAtThread,
+              title: "异常启动时间测试",
+              summary: "已完成",
+              status: "completed",
+            },
+          },
+        }),
+      ],
+    };
+    const invalidSummary = summarizeGuaguaRelaySnapshot(invalidSnapshot);
+    expect(invalidSummary.coveredHandoffCutoffByThreadId.has(invalidStartedAtThread)).toBe(false);
   });
 });

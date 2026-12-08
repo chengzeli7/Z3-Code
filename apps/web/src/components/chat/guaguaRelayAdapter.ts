@@ -416,9 +416,9 @@ export function summarizeGuaguaRelaySnapshot(
     const data = asRecord(asRecord(question.request)?.data);
     const tid = readString(data, "threadId");
     if (!tid) continue;
-    // Always pin to `run.startedAt` (fallback `question.askedAt` only if run timestamp missing)
-    // so open and acknowledged/closed states share the exact same cutoff without moving.
-    const cutoffMs = parseIsoMs(run.startedAt) || parseIsoMs(question.askedAt);
+    // Always pin strictly to `run.startedAt` (skip invalid timestamps on both open & closed paths)
+    // so open and acknowledged/closed states share the exact same cutoff without ever shifting.
+    const cutoffMs = parseIsoMs(run.startedAt);
     recordCutoff(coveredHandoffCutoffByThreadId, tid, cutoffMs);
   }
 
