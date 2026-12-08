@@ -1,5 +1,5 @@
 import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
@@ -13,12 +13,7 @@ interface ThreadMutePersistedState {
 
 interface ThreadMuteStoreState extends ThreadMutePersistedState {
   readonly setMuted: (ref: ScopedThreadRef, muted: boolean) => void;
-  readonly toggleMuted: (ref: ScopedThreadRef) => boolean;
   readonly removeThread: (ref: ScopedThreadRef) => void;
-  readonly pruneEnvironmentThreads: (
-    environmentId: EnvironmentId,
-    retainedThreadIds: ReadonlySet<ThreadId>,
-  ) => void;
 }
 
 function normalizeMutedThreadKeys(raw: unknown): ReadonlyArray<string> {
@@ -51,30 +46,8 @@ export const useThreadMuteStore = create<ThreadMuteStoreState>()(
           };
         });
       },
-      toggleMuted: (ref) => {
-        const nextMuted = !get().mutedThreadKeys.includes(scopedThreadKey(ref));
-        get().setMuted(ref, nextMuted);
-        return nextMuted;
-      },
       removeThread: (ref) => {
         get().setMuted(ref, false);
-      },
-      pruneEnvironmentThreads: (environmentId, retainedThreadIds) => {
-        set((state) => {
-          let changed = false;
-          const nextKeys = state.mutedThreadKeys.filter((key) => {
-            const parsed = parseScopedThreadKey(key);
-            if (!parsed) {
-              changed = true;
-              return false;
-            }
-            if (parsed.environmentId !== environmentId) return true;
-            if (retainedThreadIds.has(parsed.threadId)) return true;
-            changed = true;
-            return false;
-          });
-          return changed ? { mutedThreadKeys: nextKeys } : state;
-        });
       },
     }),
     {
@@ -103,10 +76,6 @@ export function isThreadMuted(ref: ScopedThreadRef): boolean {
 
 export function setThreadMuted(ref: ScopedThreadRef, muted: boolean): void {
   useThreadMuteStore.getState().setMuted(ref, muted);
-}
-
-export function toggleThreadMuted(ref: ScopedThreadRef): boolean {
-  return useThreadMuteStore.getState().toggleMuted(ref);
 }
 
 export function removeMutedThread(ref: ScopedThreadRef): void {

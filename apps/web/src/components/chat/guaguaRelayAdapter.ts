@@ -24,13 +24,13 @@ export type GuaguaCardKind =
 
 const ORPHAN_CHILD_MAX_AGE_MS = 24 * 3_600_000;
 
-export interface GuaguaQuestionChoice {
+interface GuaguaQuestionChoice {
   readonly value: string;
   readonly description: string | null;
   readonly requireReason: boolean;
 }
 
-export interface GuaguaQuestionLink {
+interface GuaguaQuestionLink {
   readonly label: string;
   readonly url: string;
 }
@@ -90,10 +90,9 @@ export interface GuaguaHandoffCard extends GuaguaQuestionCardBase {
 
 export interface GuaguaGenericDecisionCard extends GuaguaQuestionCardBase {
   readonly kind: "shadow_exit" | "other";
-  readonly subtitle: string | null;
 }
 
-export type GuaguaNeedsWorkflowCard =
+type GuaguaNeedsWorkflowCard =
   | GuaguaFeishuCard
   | GuaguaPrCard
   | GuaguaHandoffCard
@@ -130,7 +129,7 @@ export type GuaguaWorkingStepKind =
   | "paused"
   | "running";
 
-export interface GuaguaWorkingRunItem {
+interface GuaguaWorkingRunItem {
   readonly kind: "workflow-run";
   readonly key: string;
   readonly code: string;
@@ -148,7 +147,7 @@ export interface GuaguaWorkingRunItem {
   readonly subjectUrl: string | null;
 }
 
-export interface GuaguaWorkingThreadItem {
+interface GuaguaWorkingThreadItem {
   readonly kind: "child-thread";
   readonly key: string;
   readonly code: string;
@@ -171,7 +170,7 @@ export interface GuaguaSummaryCard extends GuaguaQuestionCardBase {
   readonly ackChoiceValue: string | null;
 }
 
-export interface GuaguaRelayCounts {
+interface GuaguaRelayCounts {
   readonly needs: number;
   readonly workflowNeeds: number;
   readonly orphanNeeds: number;
@@ -198,7 +197,6 @@ export interface GuaguaChildThreadCandidate {
   readonly delegatedFrom: unknown;
   readonly workflowRun: unknown;
   readonly lineage: {
-    readonly relationshipToParent?: string | null | undefined;
     readonly sideChat?: boolean | undefined;
     readonly workflowStep?: boolean | undefined;
   };
@@ -344,13 +342,9 @@ function isAllowedFeishuDraftUrl(rawUrl: string): boolean {
   }
 }
 
-export type FeishuDraftValidationIssue =
-  | "empty"
-  | "too_long"
-  | "forbidden_content"
-  | "disallowed_url";
+type FeishuDraftValidationIssue = "empty" | "too_long" | "forbidden_content" | "disallowed_url";
 
-export interface FeishuDraftValidationResult {
+interface FeishuDraftValidationResult {
   readonly normalizedText: string;
   readonly charCount: number;
   readonly issue: FeishuDraftValidationIssue | null;
@@ -456,13 +450,6 @@ export function summarizeGuaguaRelaySnapshot(
     if (isNeedsDecisionKind(kind)) pendingDecisionCount += 1;
   }
   return { pendingDecisionCount, coveredHandoffCutoffByThreadId };
-}
-
-/** Fast count selector for sidebar & header badges — counts open workflow decision questions. */
-export function countGuaguaPendingDecisions(
-  snapshot: WorkflowRunsSnapshot | null | undefined,
-): number {
-  return summarizeGuaguaRelaySnapshot(snapshot).pendingDecisionCount;
 }
 
 const SHADOW_MARKER_RE = /\[影子\]|（影子期）|\(影子期\)|影子仅记录|影子安全期/;
@@ -852,7 +839,7 @@ export type GuaguaExecutionReceiptKind =
   | "blocked"
   | "generic_done";
 
-export interface GuaguaResolvedExecution {
+interface GuaguaResolvedExecution {
   readonly outcome: GuaguaExecutionOutcome;
   readonly receiptKind: GuaguaExecutionReceiptKind;
   readonly hasAlertHint: boolean;
@@ -1105,7 +1092,6 @@ export function adaptGuaguaRelayModel(input: {
         ...base,
         kind,
         code: nextCode(kind === "shadow_exit" ? "S" : "Q"),
-        subtitle: null,
       });
       continue;
     }

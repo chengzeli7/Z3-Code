@@ -1,6 +1,6 @@
 name: CI
 
-# Ze Code: CI runs on pull requests only (upstream syncs); direct pushes to main skip it to save Actions minutes.
+# Z3 Code: CI runs on pull requests only (upstream syncs); direct pushes to main skip it to save Actions minutes.
 on:
   pull_request:
 

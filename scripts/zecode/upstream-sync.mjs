@@ -103,7 +103,7 @@ console.log(
     "",
     "Next:",
     `  cd ${worktree}`,
-    "  resolve conflicts, keep Ze Code customizations, pnpm install, run checks",
+    "  resolve conflicts, keep Z3 Code customizations, pnpm install, run checks",
     `  git commit -m "chore: sync upstream T3 Code ${tag}" and open a PR into main`,
   ].join("\n"),
 );

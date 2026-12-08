@@ -464,7 +464,6 @@ describe("BackgroundRelayRail", () => {
             { value: "保持影子", description: "保持", requireReason: false },
           ],
           links: [],
-          subtitle: "Shadow mode switch",
         },
       ],
       working: [],

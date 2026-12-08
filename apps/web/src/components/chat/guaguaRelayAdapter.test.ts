@@ -9,7 +9,6 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   adaptGuaguaRelayModel,
   countGuaguaActionableNeeds,
-  countGuaguaPendingDecisions,
   resolveGuaguaExecutionOutcome,
   summarizeGuaguaRelaySnapshot,
   validateFeishuEditDraft,
@@ -262,7 +261,6 @@ describe("guaguaRelayAdapter", () => {
       unlistedOpenQuestions: 0,
       total: 8,
     });
-    expect(countGuaguaPendingDecisions(snapshot)).toBe(4);
     const summary = summarizeGuaguaRelaySnapshot(snapshot);
     expect(summary.pendingDecisionCount).toBe(4);
     expect([...summary.coveredHandoffCutoffByThreadId.keys()]).toEqual(["thread-child-1"]);

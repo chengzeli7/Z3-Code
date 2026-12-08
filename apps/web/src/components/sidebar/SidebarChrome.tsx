@@ -251,7 +251,7 @@ function SidebarUtilityItem({
   );
 }
 
-// Permanently hide the bottom-left app/provider update controls in Ze Code desktop.
+// Permanently hide the bottom-left app/provider update controls in Z3 Code desktop.
 function shouldRenderSidebarUpdateControls(): boolean {
   return false;
 }

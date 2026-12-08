@@ -76,7 +76,7 @@ if (release.draft || release.prerelease || !parseVersion(tag)) {
   process.exit(0);
 }
 if (compareVersions(tag, baselineTag) <= 0) {
-  log(`Ze Code is on ${baselineTag}; latest stable is ${tag}. Up to date.`);
+  log(`Z3 Code is on ${baselineTag}; latest stable is ${tag}. Up to date.`);
   process.exit(0);
 }
 if (state.notified[tag] && !force) {
@@ -84,7 +84,7 @@ if (state.notified[tag] && !force) {
   process.exit(0);
 }
 
-log(`New upstream stable ${tag} (Ze Code is on ${baselineTag}). Building report.`);
+log(`New upstream stable ${tag} (Z3 Code is on ${baselineTag}). Building report.`);
 const tagCommit = ensureTag(tag);
 // The checkout is shallow, so the commit list comes from GitHub's compare API.
 const commits = [];
@@ -105,7 +105,7 @@ const shortstat = run("git", ["diff", "--shortstat", baselineCommit, tagCommit])
 const upstreamFiles = run("git", ["diff", "--name-only", baselineCommit, tagCommit])
   .split("\n")
   .filter(Boolean);
-// Ze Code's committed customizations: everything main changed relative to its upstream base.
+// Z3 Code's committed customizations: everything main changed relative to its upstream base.
 const zeFiles = new Set(
   run("git", ["diff", "--name-only", pinned.commit, "HEAD"]).split("\n").filter(Boolean),
 );
@@ -125,13 +125,13 @@ const rawReport = [
   "",
   `- Release: ${release.html_url}`,
   `- Published: ${release.published_at}`,
-  `- Ze Code baseline: ${baselineTag} (${baselineCommit.slice(0, 10)})`,
+  `- Z3 Code baseline: ${baselineTag} (${baselineCommit.slice(0, 10)})`,
   `- Range: ${commits.length} commits, ${shortstat}`,
   "",
   "## Changed areas",
   ...topAreas.map(([area, count]) => `- ${area}: ${count} files`),
   "",
-  `## Files Ze Code also customized (${overlap.length}, likely merge conflicts)`,
+  `## Files Z3 Code also customized (${overlap.length}, likely merge conflicts)`,
   ...(overlap.length ? overlap.map((file) => `- ${file}`) : ["- none"]),
   "",
   "## Upstream release notes",
@@ -142,16 +142,16 @@ const rawReport = [
   "",
 ].join("\n");
 
-const summaryPrompt = `你在帮承泽维护 Ze Code。Ze Code 是 T3 Code 的私人 fork，当前基于 ${baselineTag}。
-上游发布了稳定版 ${tag}。下面是从 git 生成的完整报告（上游 release notes、提交列表、与 Ze Code 定制重叠的文件）。
+const summaryPrompt = `你在帮承泽维护 Z3 Code。Z3 Code 是 T3 Code 的私人 fork，当前基于 ${baselineTag}。
+上游发布了稳定版 ${tag}。下面是从 git 生成的完整报告（上游 release notes、提交列表、与 Z3 Code 定制重叠的文件）。
 
 请用简体中文输出一份简洁的更新建议，Markdown 格式，总长度控制在 1500 字以内：
 1. 一句话结论：建议全量更新、挑选更新，还是暂缓。
 2. 建议更新：对日常开发有实际价值的修复和功能（合并同类，每条一行，说明好处）。
 3. 可选：有用但不急的改动。
 4. 建议跳过或暂缓：与承泽无关（如 Windows/Linux 专属、营销、上游 CI/发布流程）或风险高的改动。
-5. 冲突风险：列出与 Ze Code 定制重叠的文件，说明可能影响哪些 Ze Code 改动。
-6. 下一步：告诉承泽在 Ze Code 里怎么让 agent 执行（例如“按 .zecode/UPSTREAM.md 把上游 ${tag} 同步到新分支，跳过 xxx”）。
+5. 冲突风险：列出与 Z3 Code 定制重叠的文件，说明可能影响哪些 Z3 Code 改动。
+6. 下一步：告诉承泽在 Z3 Code 里怎么让 agent 执行（例如“按 .zecode/UPSTREAM.md 把上游 ${tag} 同步到新分支，跳过 xxx”）。
 只根据报告内容判断，不要编造报告里没有的功能。
 
 ${rawReport.slice(0, 180_000)}`;
@@ -182,17 +182,17 @@ NodeFS.writeFileSync(reportPath, `${summary ? `${summary}\n\n---\n\n` : ""}${raw
 log(`Report written to ${reportPath}`);
 
 const message = [
-  `${option("--baseline") ? "[测试] " : ""}**T3 Code 稳定版 ${tag} 已发布**（Ze Code 当前基于 ${baselineTag}）`,
-  `${commits.length} 个提交，${overlap.length} 个文件与 Ze Code 定制重叠。`,
+  `${option("--baseline") ? "[测试] " : ""}**T3 Code 稳定版 ${tag} 已发布**（Z3 Code 当前基于 ${baselineTag}）`,
+  `${commits.length} 个提交，${overlap.length} 个文件与 Z3 Code 定制重叠。`,
   "",
   summary ??
     (skipSummary
       ? "本次未生成自动总结。"
-      : "自动总结失败，请在 Ze Code 里让 agent 读取本地报告后总结。"),
+      : "自动总结失败，请在 Z3 Code 里让 agent 读取本地报告后总结。"),
   "",
   `完整报告：${reportPath}`,
   `上游发布页：${release.html_url}`,
-  "Ze Code 不会自动覆盖。决定更新哪些后，在 Ze Code 里让 agent 按 .zecode/UPSTREAM.md 同步。",
+  "Z3 Code 不会自动覆盖。决定更新哪些后，在 Z3 Code 里让 agent 按 .zecode/UPSTREAM.md 同步。",
 ].join("\n");
 
 if (dryRun) {
@@ -232,7 +232,7 @@ if (openId) {
 }
 NodeChildProcess.spawnSync("osascript", [
   "-e",
-  `display notification "Ze Code 基于 ${baselineTag}，报告已生成" with title "T3 Code ${tag} 稳定版已发布"`,
+  `display notification "Z3 Code 基于 ${baselineTag}，报告已生成" with title "T3 Code ${tag} 稳定版已发布"`,
 ]);
 
 if (delivered && !option("--baseline")) {

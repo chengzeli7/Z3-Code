@@ -26,7 +26,7 @@ const LINEAR_TRACKER_HOST = "linear.app";
 const BACKLOG_STATE_PATTERN = /\bbacklog\b|待排期/i;
 const CLOSED_WORKFLOW_TYPES = new Set(["completed", "canceled", "duplicate"]);
 
-export type LinearIssueSectionKind = "active" | "backlog" | "completed";
+type LinearIssueSectionKind = "active" | "backlog" | "completed";
 
 export interface LinearContinuationTarget {
   readonly key: string;
@@ -35,7 +35,7 @@ export interface LinearContinuationTarget {
   readonly cursors: IssueListCursors;
 }
 
-export interface MergedLinearIssues {
+interface MergedLinearIssues {
   readonly tracker: IssueTrackerSummary | null;
   readonly active: ReadonlyArray<EnvironmentIssueEntry>;
   readonly backlog: ReadonlyArray<EnvironmentIssueEntry>;

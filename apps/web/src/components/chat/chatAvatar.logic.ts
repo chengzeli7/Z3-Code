@@ -17,11 +17,11 @@ export interface ChatAvatarDisplayConfig {
   readonly image: string | null;
 }
 
-export interface ChatAvatarSettingsSelection extends ChatAvatarDisplayConfig {
+interface ChatAvatarSettingsSelection extends ChatAvatarDisplayConfig {
   readonly enabled: boolean;
 }
 
-export interface UserAvatarPresetMeta {
+interface UserAvatarPresetMeta {
   readonly id: UserAvatarPreset;
   readonly label: string;
   readonly swatchClassName: string;
@@ -242,7 +242,7 @@ export function __resetAvatarObjectUrlCacheForTests(): void {
   staticAvatarObjectUrls.clear();
 }
 
-export interface CompressedAvatarImage {
+interface CompressedAvatarImage {
   readonly dataUrl: string;
   readonly sizeBytes: number;
   readonly format: "webp" | "jpeg" | "png";

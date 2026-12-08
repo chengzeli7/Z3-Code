@@ -566,7 +566,7 @@ describe("filter picker choices", () => {
   });
 });
 
-describe("Ze Code repository whitelist and simplified list preferences", () => {
+describe("Z3 Code repository whitelist and simplified list preferences", () => {
   it("excludes external repositories from pullRequestGroups across known, baseline, and partitions", () => {
     const own = entry({
       number: 10,

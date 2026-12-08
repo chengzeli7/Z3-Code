@@ -7,26 +7,24 @@ import {
   removeMutedThread,
   setThreadMuted,
   THREAD_MUTE_STORAGE_KEY,
-  toggleThreadMuted,
   useThreadMuteStore,
 } from "./threadMuteStore";
 
 const ENV_A = EnvironmentId.make("env-a");
 const ENV_B = EnvironmentId.make("env-b");
 const THREAD_1 = ThreadId.make("thread-1");
-const THREAD_2 = ThreadId.make("thread-2");
 
 describe("threadMuteStore", () => {
   beforeEach(() => {
     useThreadMuteStore.setState({ mutedThreadKeys: [] });
   });
 
-  it("mutes, toggles, unmutes, and removes threads keyed by scopedThreadKey", () => {
+  it("mutes, unmutes, and removes threads keyed by scopedThreadKey", () => {
     const refA1 = scopeThreadRef(ENV_A, THREAD_1);
     const refB1 = scopeThreadRef(ENV_B, THREAD_1);
 
     expect(isThreadMuted(refA1)).toBe(false);
-    expect(toggleThreadMuted(refA1)).toBe(true);
+    setThreadMuted(refA1, true);
     expect(isThreadMuted(refA1)).toBe(true);
     expect(isThreadMuted(refB1)).toBe(false);
 
@@ -39,24 +37,8 @@ describe("threadMuteStore", () => {
     expect(isThreadMuted(refA1)).toBe(false);
     expect(isThreadMuted(refB1)).toBe(true);
 
-    expect(toggleThreadMuted(refB1)).toBe(false);
+    setThreadMuted(refB1, false);
     expect(useThreadMuteStore.getState().mutedThreadKeys).toEqual([]);
-  });
-
-  it("prunes stale muted keys for a single environment without affecting others", () => {
-    const refA1 = scopeThreadRef(ENV_A, THREAD_1);
-    const refA2 = scopeThreadRef(ENV_A, THREAD_2);
-    const refB1 = scopeThreadRef(ENV_B, THREAD_1);
-
-    setThreadMuted(refA1, true);
-    setThreadMuted(refA2, true);
-    setThreadMuted(refB1, true);
-
-    useThreadMuteStore.getState().pruneEnvironmentThreads(ENV_A, new Set([THREAD_2]));
-
-    expect(isThreadMuted(refA1)).toBe(false);
-    expect(isThreadMuted(refA2)).toBe(true);
-    expect(isThreadMuted(refB1)).toBe(true);
   });
 
   it("sanitizes persisted mutedThreadKeys during merge", () => {
