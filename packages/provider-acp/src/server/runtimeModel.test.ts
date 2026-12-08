@@ -239,6 +239,7 @@ describe("AcpRuntimeModel", () => {
         entries: [
           { content: " Inspect state ", priority: "high", status: "completed" },
           { content: "", priority: "medium", status: "in_progress" },
+          { content: "Skip obsolete step", priority: "low", status: "skipped" as never },
         ],
       },
     } satisfies EffectAcpSchema.SessionNotification);
@@ -252,6 +253,7 @@ describe("AcpRuntimeModel", () => {
           plan: [
             { step: "Inspect state", status: "completed" },
             { step: "Step 2", status: "inProgress" },
+            { step: "Skip obsolete step", status: "cancelled" },
           ],
         },
         rawPayload: {
@@ -261,6 +263,7 @@ describe("AcpRuntimeModel", () => {
             entries: [
               { content: " Inspect state ", priority: "high", status: "completed" },
               { content: "", priority: "medium", status: "in_progress" },
+              { content: "Skip obsolete step", priority: "low", status: "skipped" },
             ],
           },
         },

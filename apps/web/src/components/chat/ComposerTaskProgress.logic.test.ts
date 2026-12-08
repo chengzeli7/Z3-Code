@@ -129,4 +129,66 @@ describe("deriveComposerTaskProgress", () => {
 
     expect(result).toBeNull();
   });
+
+  it("hides automatically once the latest run completes even if steps were left unfinished", () => {
+    const run1 = makeRun("run-1", 1, "completed");
+    const plan1 = makeTodoPlan("plan-1", "run-1", [
+      { id: "s1", text: "Step one", status: "completed" },
+      { id: "s2", text: "Step two", status: "pending" },
+    ]);
+
+    const result = deriveComposerTaskProgress(
+      {
+        runs: [run1],
+        plans: [plan1],
+        runtimeRequests: [],
+        providerTurns: [],
+      },
+      null,
+    );
+
+    expect(result).toBeNull();
+  });
+
+  it("keeps showing blocked when a completed run hit a usage limit", () => {
+    const run1 = makeRun("run-1", 1, "completed");
+    const plan1 = makeTodoPlan("plan-1", "run-1", [
+      { id: "s1", text: "Step one", status: "completed" },
+      { id: "s2", text: "Step two", status: "running" },
+    ]);
+
+    const result = deriveComposerTaskProgress(
+      {
+        runs: [run1],
+        plans: [plan1],
+        runtimeRequests: [],
+        providerTurns: [],
+      },
+      run1.id,
+    );
+
+    expect(result?.status).toBe("blocked");
+    expect(result?.step.text).toBe("Step two");
+  });
+
+  it("does not resurrect an older unfinished todo_list after an intervening run completed without one", () => {
+    const run1 = makeRun("run-1", 1, "completed");
+    const run2 = makeRun("run-2", 2, "completed");
+    const run3 = makeRun("run-3", 3, "running");
+    const plan1 = makeTodoPlan("plan-1", "run-1", [
+      { id: "s1", text: "Old step", status: "pending" },
+    ]);
+
+    const result = deriveComposerTaskProgress(
+      {
+        runs: [run1, run2, run3],
+        plans: [plan1],
+        runtimeRequests: [],
+        providerTurns: [],
+      },
+      null,
+    );
+
+    expect(result).toBeNull();
+  });
 });

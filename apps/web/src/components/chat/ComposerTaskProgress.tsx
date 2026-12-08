@@ -19,9 +19,7 @@ export function ComposerTaskProgress({
       ? gt({ context: "task progress" })`Blocked`
       : status === "failed"
         ? gt`Ended unexpectedly`
-        : status === "unfinished"
-          ? gt({ context: "task progress" })`Unfinished`
-          : null;
+        : null;
   const summary =
     statusLabel === null
       ? gt`${{ number }} · ${{ title: step.text }}`
@@ -44,7 +42,7 @@ export function ComposerTaskProgress({
                 "bg-info motion-safe:animate-task-progress-breathe motion-safe:will-change-[opacity]",
               status === "blocked" && "bg-warning",
               status === "failed" && "bg-destructive",
-              (status === "pending" || status === "unfinished") && "bg-muted-foreground",
+              status === "pending" && "bg-muted-foreground",
             )}
           />
           <span className="shrink-0 border-r border-border pr-1.5 text-xs text-muted-foreground tabular-nums">

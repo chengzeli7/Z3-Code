@@ -4250,10 +4250,12 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
                     [
                       { title: "Create a.txt", status: "in_progress" },
                       { title: "Create b.txt", status: "pending" },
+                      { title: "Drop c.txt", status: "pending" },
                     ],
                     [
                       { title: "Create a.txt", status: "done" },
                       { title: "Create b.txt", status: "in_progress" },
+                      { title: "Drop c.txt", status: "skipped" },
                     ],
                   ];
                   for (const [index, steps] of calls.entries()) {

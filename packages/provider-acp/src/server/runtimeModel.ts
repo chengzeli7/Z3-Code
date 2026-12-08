@@ -510,8 +510,11 @@ function normalizePlanStepStatus(
 ): "pending" | "inProgress" | "completed" | "cancelled" {
   switch (raw) {
     case "completed":
+    case "done":
       return "completed";
     case "cancelled":
+    case "canceled":
+    case "skipped":
       return "cancelled";
     case "in_progress":
     case "inProgress":
