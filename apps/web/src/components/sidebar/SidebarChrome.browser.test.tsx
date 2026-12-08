@@ -44,10 +44,12 @@ vi.mock("../../state/environments", async (importOriginal) => ({
 
 vi.mock("./SidebarThreadUndoNotice", () => ({ SidebarThreadUndoNotice: () => null }));
 vi.mock("./SidebarHostPressureWarning", () => ({ SidebarHostPressureWarning: () => null }));
-vi.mock("./SidebarProviderUpdatePill", () => ({ SidebarProviderUpdatePill: () => null }));
+vi.mock("./SidebarProviderUpdatePill", () => ({
+  SidebarProviderUpdatePill: () => <div data-testid="sidebar-provider-update-pill" />,
+}));
 vi.mock("./SidebarUpdatePill", () => ({
-  SidebarUpdateArchitectureWarning: () => null,
-  SidebarUpdatePill: () => null,
+  SidebarUpdateArchitectureWarning: () => <div data-testid="sidebar-update-arch-warning" />,
+  SidebarUpdatePill: () => <button type="button" data-testid="sidebar-update-pill" />,
 }));
 
 describe("SidebarChrome", () => {
@@ -112,5 +114,12 @@ describe("SidebarChrome", () => {
 
     expect(screen.getByRole("button", { name: "Pull requests" }).element()).toBeTruthy();
     expect(screen.container.querySelector('button[aria-label="Issues"]')).toBeNull();
+    expect(screen.container.querySelector('[data-testid="sidebar-update-pill"]')).toBeNull();
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-provider-update-pill"]'),
+    ).toBeNull();
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-update-arch-warning"]'),
+    ).toBeNull();
   });
 });

@@ -250,6 +250,11 @@ function SidebarUtilityItem({
   );
 }
 
+// Permanently hide the bottom-left app/provider update controls in Ze Code desktop.
+function shouldRenderSidebarUpdateControls(): boolean {
+  return false;
+}
+
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
@@ -349,19 +354,20 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         </>
       )}
       <SidebarThreadUndoNotice />
-      <SidebarUpdatePill />
+      {shouldRenderSidebarUpdateControls() ? <SidebarUpdatePill /> : null}
     </SidebarMenu>
   );
 });
 
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+  const showUpdateControls = shouldRenderSidebarUpdateControls();
   return (
     <SidebarFooter>
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
         <SidebarHostPressureWarning />
-        <SidebarProviderUpdatePill />
-        <SidebarUpdateArchitectureWarning />
+        {showUpdateControls ? <SidebarProviderUpdatePill /> : null}
+        {showUpdateControls ? <SidebarUpdateArchitectureWarning /> : null}
       </div>
       <SidebarUtilityMenu />
     </SidebarFooter>
