@@ -267,6 +267,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-diff-deletion-foreground: var(--diff-deletion-foreground);
   --color-info-foreground: var(--info-foreground);
   --color-info: var(--info);
+  --color-linear-progress: var(--linear-progress);
+  --color-linear-review: var(--linear-review);
+  --color-linear-test: var(--linear-test);
+  --color-linear-done: var(--linear-done);
+  --color-linear-triage: var(--linear-triage);
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);
   --color-guest-surface: var(--guest-surface);
@@ -1583,6 +1588,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --warning: var(--color-amber-500);
   --warning-foreground: var(--color-amber-700);
   --warning-surface: color-mix(in srgb, var(--warning) 8%, transparent);
+  --linear-progress: #ca8a04;
+  --linear-review: #16a34a;
+  --linear-test: #ea580c;
+  --linear-done: #5e6ad2;
+  --linear-triage: #dc4c1f;
   --update: var(--primary);
   --update-foreground: var(--primary);
   /* Keep every sidebar primitive on the same light surface hierarchy, including
@@ -1637,6 +1647,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --success-foreground: var(--color-emerald-400);
     --warning-foreground: var(--color-amber-400);
     --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
+    --linear-progress: #f2c94c;
+    --linear-review: #27ae60;
+    --linear-test: #f2994a;
+    --linear-done: #6875e5;
+    --linear-triage: #f26430;
     --update-foreground: var(--color-blue-400);
     --sidebar: var(--card);
     --sidebar-control-surface: var(--muted);

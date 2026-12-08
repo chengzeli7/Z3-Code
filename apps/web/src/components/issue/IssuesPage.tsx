@@ -47,7 +47,6 @@ import {
   useIssueIntentPrefetch,
 } from "~/components/issue/useIssueIntentPrefetch";
 import { PullRequestDetailPanel } from "~/components/pullRequest/PullRequestDetailPanel";
-import { PULL_REQUEST_STATE_PRESENTATION } from "~/components/pullRequest/pullRequestIcons";
 import { PullRequestListGhost } from "~/components/pullRequest/PullRequestGhosts";
 import { PullRequestSearchInput } from "~/components/pullRequest/PullRequestListFilters";
 import { PullRequestMarkdownPanelContext } from "~/components/pullRequest/PullRequestMarkdown";
@@ -672,7 +671,7 @@ export function IssuesPage() {
       <LinearIssueSection
         title={gt({ context: "linear issue group" })`Active`}
         count={activeRows.length}
-        icon={<CircleDotIcon aria-hidden className="size-3.5 text-warning" />}
+        icon={<CircleDotIcon aria-hidden className="size-3.5 text-linear-progress" />}
         expanded={activeExpanded}
         onToggle={() => setActiveExpanded((value) => !value)}
         rows={activeRows}
@@ -707,12 +706,7 @@ export function IssuesPage() {
       <LinearIssueSection
         title={gt({ context: "linear issue group" })`Completed`}
         count={completedCount}
-        icon={
-          <CircleCheckIcon
-            aria-hidden
-            className={`size-3.5 ${PULL_REQUEST_STATE_PRESENTATION.merged.toneClassName}`}
-          />
-        }
+        icon={<CircleCheckIcon aria-hidden className="size-3.5 text-linear-done" />}
         expanded={completedExpanded}
         onToggle={() => setCompletedExpanded((value) => !value)}
         loading={completedExpanded && closedList.isPending}
