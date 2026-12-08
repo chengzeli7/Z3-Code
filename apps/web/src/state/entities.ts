@@ -172,10 +172,18 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
   );
 }
 
-/** Every thread shell, held through streaming ticks; see quietThreadShellAtom. */
-export function useQuietThreadShells(enabled = true): ReadonlyArray<EnvironmentThreadShell> {
+/** Every thread shell, held through streaming ticks and recorded opens unless `live` is set. */
+export function useQuietThreadShells(
+  options: boolean | { readonly enabled?: boolean; readonly live?: boolean } = false,
+): ReadonlyArray<EnvironmentThreadShell> {
+  const live = typeof options === "boolean" ? options : (options.live ?? false);
+  const enabled = typeof options === "boolean" ? true : (options.enabled ?? true);
   return useAtomValue(
-    enabled ? environmentThreadShells.quietThreadShellsAtom : EMPTY_THREAD_SHELLS_ATOM,
+    !enabled
+      ? EMPTY_THREAD_SHELLS_ATOM
+      : live
+        ? environmentThreadShells.visibleThreadShellsAtom
+        : environmentThreadShells.quietThreadShellsAtom,
   );
 }
 

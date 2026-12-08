@@ -1,7 +1,7 @@
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { T, useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
-import { create } from "zustand";
+import { finishCustomSnooze } from "./customSnoozeDialogStore";
 import {
   localSnoozeDate,
   localSnoozeTime,
@@ -36,52 +36,18 @@ import {
   DialogFooter,
 } from "./ui/dialog";
 
-type SnoozeChoice = { readonly snoozedUntil: string };
-type Request = { readonly resolve: (choice: SnoozeChoice | null) => void };
-const useRequest = create<{ request: Request | null }>(() => ({ request: null }));
-
-export function requestCustomSnooze(): Promise<SnoozeChoice | null> {
-  useRequest.getState().request?.resolve(null);
-  return new Promise((resolve) => useRequest.setState({ request: { resolve } }));
-}
-
-function finish(choice: SnoozeChoice | null) {
-  const request = useRequest.getState().request;
-  useRequest.setState({ request: null });
-  request?.resolve(choice);
-}
-
 function startOfLocalDay(ms: number) {
   const day = new Date(ms);
   day.setHours(0, 0, 0, 0);
   return day;
 }
 
-export function CustomSnoozeDialogHost() {
-  const request = useRequest((state) => state.request);
-  const [mounted, setMounted] = useState(false);
-  if (request !== null && !mounted) {
-    setMounted(true);
-  }
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves any pending snooze request promise with null when the dialog host unmounts
-  useEffect(() => () => finish(null), []);
-  if (!mounted) return null;
-  return (
-    <CustomSnoozeDialog
-      open={request !== null}
-      onOpenChangeComplete={(open) => {
-        if (!open) setMounted(false);
-      }}
-    />
-  );
-}
-
-function CustomSnoozeDialog({
-  open,
+export function CustomSnoozeDialog({
+  open = true,
   onOpenChangeComplete,
 }: {
-  open: boolean;
-  onOpenChangeComplete: (open: boolean) => void;
+  open?: boolean;
+  onOpenChangeComplete?: (open: boolean) => void;
 }) {
   const gt = useGT();
   const locale = useFormattingLocale();
@@ -104,7 +70,7 @@ function CustomSnoozeDialog({
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen) finish(null);
+        if (!nextOpen) finishCustomSnooze(null);
       }}
       onOpenChangeComplete={onOpenChangeComplete}
     >
@@ -122,7 +88,7 @@ function CustomSnoozeDialog({
               );
               return;
             }
-            finish({ snoozedUntil });
+            finishCustomSnooze({ snoozedUntil });
           }}
         >
           <DialogHeader>
@@ -212,9 +178,11 @@ function CustomSnoozeDialog({
                 ) : (
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <NumberField
+                      key={locale ?? "system"}
                       id={`${id}-amount`}
                       min={0}
                       step="any"
+                      {...(locale === undefined ? {} : { locale })}
                       value={amount === "" ? null : Number(amount)}
                       onValueChange={(value) => {
                         setAmount(value === null ? "" : String(value));
@@ -273,7 +241,7 @@ function CustomSnoozeDialog({
               variant="ghost-muted"
               className="sm:mr-auto"
               onClick={() => {
-                finish(null);
+                finishCustomSnooze(null);
                 void navigate({
                   to: "/settings/threads",
                   hash: "snooze-options",
@@ -283,7 +251,7 @@ function CustomSnoozeDialog({
               <Settings2Icon />
               <T>Edit snooze options</T>
             </Button>
-            <Button type="button" variant="outline" onClick={() => finish(null)}>
+            <Button type="button" variant="outline" onClick={() => finishCustomSnooze(null)}>
               <T>Cancel</T>
             </Button>
             <Button type="submit">

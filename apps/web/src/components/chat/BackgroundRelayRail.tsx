@@ -1253,7 +1253,7 @@ export function BackgroundRelayRail(props: {
 
   const isCollapsed = props.mode === "inline" && props.collapsed;
   const shouldAdaptLive = props.model === undefined && !isCollapsed;
-  const threadShells = useQuietThreadShells(shouldAdaptLive);
+  const threadShells = useQuietThreadShells({ enabled: shouldAdaptLive });
   const dismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
   const dismissOrphan = useGuaguaRailStore((state) => state.dismissOrphan);
 

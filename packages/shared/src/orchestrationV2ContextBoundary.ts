@@ -5,6 +5,7 @@ import {
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type RunId,
+  type ScheduledTaskId,
 } from "@t3tools/contracts";
 
 type StartableRun = Pick<OrchestrationV2Run, "startedAt" | "restartContinuationOfRunId">;
@@ -80,13 +81,12 @@ export function isNonConversationWakeMessage(message: BoundaryMessage | undefine
   );
 }
 
-/** A fresh-session schedule run starts a side conversation; the thread's own one continues past it. */
-export function isScheduledFreshRun(
-  run: Pick<OrchestrationV2Run, "id" | "freshContext" | "userMessageId">,
+/** The schedule that sent the run's prompt, when one did. */
+export function scheduledRunTaskId(
+  run: Pick<OrchestrationV2Run, "id" | "userMessageId">,
   turnItems: ReadonlyArray<BoundaryTurnItem>,
   messages?: ReadonlyArray<Pick<BoundaryMessage, "id" | "scheduledTaskId">> | undefined,
-): boolean {
-  if (run.freshContext !== true) return false;
+): ScheduledTaskId | undefined {
   // A steering restart replaces userMessageId; the run's first prompt still records its origin.
   // A compacted thread's command read loads these prompts for every fresh-context run.
   let prompt: BoundaryTurnItem | undefined;
@@ -99,11 +99,20 @@ export function isScheduledFreshRun(
     }
   }
   if (prompt?.type === "user_message") {
-    return prompt.scheduledTaskId != null;
+    return (prompt.scheduledTaskId ?? undefined) as ScheduledTaskId | undefined;
   }
-  if (messages === undefined) return false;
+  if (messages === undefined) return undefined;
   const message = messages.find((candidate) => candidate.id === run.userMessageId);
-  return message?.scheduledTaskId != null;
+  return (message?.scheduledTaskId ?? undefined) as ScheduledTaskId | undefined;
+}
+
+/** A fresh-session schedule run starts a side conversation; the thread's own one continues past it. */
+export function isScheduledFreshRun(
+  run: Pick<OrchestrationV2Run, "id" | "freshContext" | "userMessageId">,
+  turnItems: ReadonlyArray<BoundaryTurnItem>,
+  messages?: ReadonlyArray<Pick<BoundaryMessage, "id" | "scheduledTaskId">> | undefined,
+): boolean {
+  return run.freshContext === true && scheduledRunTaskId(run, turnItems, messages) !== undefined;
 }
 
 /** Ordinal of the latest started fresh-context run. Runs before it never reach a provider again. */
