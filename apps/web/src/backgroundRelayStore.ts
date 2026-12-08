@@ -7,6 +7,41 @@ export const GUAGUA_RAIL_STORAGE_KEY = "t3code:guagua-rail-ui:v1";
 
 const MAX_DRAFTS = 60;
 const MAX_DISMISSED_ORPHANS = 200;
+const MAX_RECENT_RECEIPTS = 5;
+
+export type GuaguaExecutionOutcome = "done" | "shadow" | "rework" | "blocked";
+
+export interface GuaguaTrackedSubmission {
+  readonly key: string;
+  readonly runId: string;
+  readonly questionName: string;
+  readonly code: string;
+  readonly cardKind:
+    | "feishu"
+    | "pr"
+    | "handoff"
+    | "shadow_exit"
+    | "brief"
+    | "linear"
+    | "alert"
+    | "other";
+  readonly title: string;
+  readonly choice: string;
+  readonly shadowMode: boolean;
+  readonly instantDismiss: boolean;
+  readonly submittedAt: string;
+}
+
+export interface GuaguaExecutionReceipt {
+  readonly id: string;
+  readonly runId: string;
+  readonly code: string;
+  readonly title: string;
+  readonly outcome: GuaguaExecutionOutcome;
+  readonly summary: string;
+  readonly completedAt: string;
+  readonly hasAlertHint?: boolean;
+}
 
 interface GuaguaRailPersistedState {
   readonly draftsByKey: Readonly<Record<string, string>>;
@@ -15,10 +50,22 @@ interface GuaguaRailPersistedState {
 }
 
 interface GuaguaRailStoreState extends GuaguaRailPersistedState {
+  readonly pendingByEnv: Readonly<Record<string, ReadonlyArray<GuaguaTrackedSubmission>>>;
+  readonly recentReceiptsByEnv: Readonly<Record<string, ReadonlyArray<GuaguaExecutionReceipt>>>;
+  readonly activeBannerByEnv: Readonly<Record<string, GuaguaExecutionReceipt | null>>;
   readonly setDraft: (key: string, value: string) => void;
   readonly clearDraftsForQuestion: (prefix: string) => void;
   readonly dismissOrphan: (key: string, updatedAt: string) => void;
+  readonly dismissOrphans: (
+    entries: ReadonlyArray<{ readonly key: string; readonly updatedAt: string }>,
+  ) => void;
   readonly removeOrphanKey: (key: string) => void;
+  readonly trackSubmission: (environmentId: string, submission: GuaguaTrackedSubmission) => void;
+  readonly completeSubmissions: (
+    environmentId: string,
+    completed: ReadonlyArray<{ readonly key: string; readonly receipt: GuaguaExecutionReceipt }>,
+  ) => void;
+  readonly clearBannerReceipt: (environmentId: string, receiptId?: string) => void;
 }
 
 function normalizeStringRecord(raw: unknown, maxEntries: number): Readonly<Record<string, string>> {
@@ -57,6 +104,9 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
     (set) => ({
       draftsByKey: {},
       dismissedOrphansByKey: {},
+      pendingByEnv: {},
+      recentReceiptsByEnv: {},
+      activeBannerByEnv: {},
       setDraft: (key, value) => {
         if (key.trim().length === 0) return;
         set((state) => {
@@ -86,12 +136,88 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
           };
         });
       },
+      dismissOrphans: (items) => {
+        if (items.length === 0) return;
+        set((state) => {
+          const updates = new Map<string, string>();
+          for (const item of items) {
+            if (item.key.trim().length === 0) continue;
+            if (state.dismissedOrphansByKey[item.key] !== item.updatedAt) {
+              updates.set(item.key, item.updatedAt);
+            }
+          }
+          if (updates.size === 0) return state;
+          const entries = Object.entries(state.dismissedOrphansByKey).filter(
+            ([k]) => !updates.has(k),
+          );
+          for (const entry of updates) {
+            entries.push(entry);
+          }
+          return {
+            dismissedOrphansByKey: Object.fromEntries(entries.slice(-MAX_DISMISSED_ORPHANS)),
+          };
+        });
+      },
       removeOrphanKey: (key) => {
         set((state) => {
           if (!(key in state.dismissedOrphansByKey)) return state;
           const next = { ...state.dismissedOrphansByKey };
           delete next[key];
           return { dismissedOrphansByKey: next };
+        });
+      },
+      trackSubmission: (environmentId, submission) => {
+        set((state) => {
+          const existing = state.pendingByEnv[environmentId] ?? [];
+          const filtered = existing.filter((item) => item.key !== submission.key);
+          return {
+            pendingByEnv: {
+              ...state.pendingByEnv,
+              [environmentId]: [...filtered, submission],
+            },
+          };
+        });
+      },
+      completeSubmissions: (environmentId, completed) => {
+        if (completed.length === 0) return;
+        set((state) => {
+          const completedKeys = new Set(completed.map((entry) => entry.key));
+          const currentPending = state.pendingByEnv[environmentId] ?? [];
+          const nextPending = currentPending.filter((item) => !completedKeys.has(item.key));
+          const currentReceipts = state.recentReceiptsByEnv[environmentId] ?? [];
+          const existingIds = new Set(completed.map((entry) => entry.receipt.id));
+          const nextReceipts = [
+            ...completed.map((entry) => entry.receipt),
+            ...currentReceipts.filter((receipt) => !existingIds.has(receipt.id)),
+          ].slice(0, MAX_RECENT_RECEIPTS);
+          const latestReceipt = completed.at(-1)?.receipt ?? null;
+          return {
+            pendingByEnv: {
+              ...state.pendingByEnv,
+              [environmentId]: nextPending,
+            },
+            recentReceiptsByEnv: {
+              ...state.recentReceiptsByEnv,
+              [environmentId]: nextReceipts,
+            },
+            activeBannerByEnv: {
+              ...state.activeBannerByEnv,
+              [environmentId]: latestReceipt,
+            },
+          };
+        });
+      },
+      clearBannerReceipt: (environmentId, receiptId) => {
+        set((state) => {
+          const current = state.activeBannerByEnv[environmentId] ?? null;
+          if (current === null) return state;
+          if (receiptId !== undefined && current.id !== receiptId) return state;
+          return {
+            activeBannerByEnv: {
+              ...state.activeBannerByEnv,
+              [environmentId]: null,
+            },
+          };
         });
       },
     }),

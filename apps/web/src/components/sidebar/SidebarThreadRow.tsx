@@ -34,12 +34,15 @@ import {
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ScopedThreadRef,
+  type ThreadId,
   type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
+import { useGuaguaRailStore } from "../../backgroundRelayStore";
+import { useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentQuerySelector } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { isBackgroundRelayEnabledForThread } from "../chat/backgroundRelay.logic";
-import { countGuaguaPendingDecisions } from "../chat/guaguaRelayAdapter";
+import { countGuaguaActionableNeeds } from "../chat/guaguaRelayAdapter";
 import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -791,19 +794,33 @@ function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
   );
 }
 
-const selectGuaguaPendingDecisionCount = (
+const selectGuaguaWorkflowSnapshot = (
   result: AsyncResult.AsyncResult<WorkflowRunsSnapshot, unknown>,
-): number => countGuaguaPendingDecisions(AsyncResult.getOrElse(result, () => null));
+): WorkflowRunsSnapshot | null => AsyncResult.getOrElse(result, () => null);
 
-function GuaguaPendingBadge(props: { readonly environmentId: EnvironmentId }) {
+function GuaguaPendingBadge(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
   const gt = useGT();
   const enabled = useWorkflowEnvironmentIds().includes(props.environmentId);
-  const count = useEnvironmentQuerySelector(
+  const snapshot = useEnvironmentQuerySelector(
     enabled
       ? serverEnvironment.workflowsLive({ environmentId: props.environmentId, input: {} })
       : null,
-    selectGuaguaPendingDecisionCount,
+    selectGuaguaWorkflowSnapshot,
   );
+  const threads = useQuietThreadShells({ enabled });
+  const dismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
+  const count = enabled
+    ? countGuaguaActionableNeeds({
+        snapshot,
+        environmentId: props.environmentId,
+        activeThreadId: props.threadId,
+        threads,
+        dismissedOrphans,
+      })
+    : 0;
   if (count <= 0) return null;
   return (
     <span
@@ -1777,7 +1794,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       },
     });
   const guaguaPendingBadge = showGuaguaBadge ? (
-    <GuaguaPendingBadge environmentId={thread.environmentId} />
+    <GuaguaPendingBadge environmentId={thread.environmentId} threadId={thread.id} />
   ) : null;
 
   if (variant !== "card") {

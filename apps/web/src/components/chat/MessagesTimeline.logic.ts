@@ -1257,7 +1257,7 @@ function deriveFoldRetainedAssistantEntryIds(
 ): ReadonlySet<string> {
   // Cards and events that never fold are still work in the response they sit in.
   const { groupsByRunId } = groupTimelineEntriesByTurn(
-    timelineEntries,
+    repositionDisplacedSteerEntries(timelineEntries),
     (entry, runlessKey, responseKey) =>
       timelineEntryFoldRunId(entry, runlessKey) ??
       (entry.kind === "work" || entry.kind === "message" ? null : responseKey),
@@ -1698,6 +1698,45 @@ function runningSubagentsAtRunTail(entries: ReadonlyArray<TimelineEntry>, runId:
   return running;
 }
 
+function repositionDisplacedSteerEntries(
+  entries: ReadonlyArray<TimelineEntry>,
+): ReadonlyArray<TimelineEntry> {
+  let result: TimelineEntry[] | null = null;
+  const readEntries = (): ReadonlyArray<TimelineEntry> => result ?? entries;
+
+  for (let index = 1; index < entries.length; index += 1) {
+    const current = readEntries()[index];
+    if (!current || current.kind !== "message" || !timelineEntryIsSteer(current)) continue;
+    const runId = current.message.runId;
+    if (runId === null) continue;
+    const steerMs = Date.parse(current.createdAt);
+    if (!Number.isFinite(steerMs)) continue;
+    const steerAttemptId = current.attempt?.id ?? null;
+
+    let targetIndex = index;
+    let sawDisplacedAssistant = false;
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      const candidate = readEntries()[cursor]!;
+      if (timelineEntryStartsResponse(candidate)) break;
+      if (timelineEntryRunId(candidate) !== runId) break;
+      if ((candidate.attempt?.id ?? null) !== steerAttemptId) break;
+      const candidateMs = Date.parse(candidate.createdAt);
+      if (!Number.isFinite(candidateMs) || candidateMs <= steerMs) break;
+      if (candidate.kind === "message" && candidate.message.role === "assistant") {
+        sawDisplacedAssistant = true;
+      }
+      targetIndex = cursor;
+    }
+
+    if (!sawDisplacedAssistant || targetIndex === index) continue;
+    if (result === null) result = [...entries];
+    const [moved] = result.splice(index, 1);
+    result.splice(targetIndex, 0, moved!);
+  }
+
+  return result ?? entries;
+}
+
 function timelineRowEntries(
   input: Pick<
     MessagesTimelineRowsInput,
@@ -1711,7 +1750,9 @@ function timelineRowEntries(
   >,
 ) {
   const visibility = input.toolCallVisibility ?? "showAll";
-  const entries = withoutSupersededBlankReplies(input.timelineEntries);
+  const entries = withoutSupersededBlankReplies(
+    repositionDisplacedSteerEntries(input.timelineEntries),
+  );
   let shown = entries;
   if (visibility === "zen") {
     const answering = input.isWorking && input.latestRun?.turnEnded !== true;
@@ -1927,9 +1968,10 @@ export function deriveMessagesTimelineRows(
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
+  const normalizedEntries = repositionDisplacedSteerEntries(rawInput.timelineEntries);
   const stripped = rawInput.hideBackgroundRelayTurns
     ? stripBackgroundRelayTimelineEntries(
-        rawInput.timelineEntries,
+        normalizedEntries,
         rawInput.coveredBackgroundSenderCutoffs,
       )
     : null;
@@ -1944,7 +1986,9 @@ export function deriveMessagesTimelineRows(
     activeBackgroundRunIds.has(rawInput.latestRun.runId);
   const input: typeof rawInput =
     stripped === null || stripped.entries === rawInput.timelineEntries
-      ? rawInput
+      ? normalizedEntries === rawInput.timelineEntries
+        ? rawInput
+        : { ...rawInput, timelineEntries: normalizedEntries }
       : {
           ...rawInput,
           timelineEntries: stripped.entries,

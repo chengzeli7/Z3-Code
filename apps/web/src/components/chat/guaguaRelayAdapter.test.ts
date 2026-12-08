@@ -8,7 +8,9 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import {
   adaptGuaguaRelayModel,
+  countGuaguaActionableNeeds,
   countGuaguaPendingDecisions,
+  resolveGuaguaExecutionOutcome,
   summarizeGuaguaRelaySnapshot,
   validateFeishuEditDraft,
   type GuaguaChildThreadCandidate,
@@ -293,9 +295,11 @@ describe("guaguaRelayAdapter", () => {
     ).toBeNull();
   });
 
-  it("scopes orphan-child fallback to same environment, last 24h, non-settled, and non-dismissed (auto-resurfaces on new activity)", () => {
+  it("hides completed child threads completely and only surfaces stuck threads in needs with unified actionable counts", () => {
     const childCovered = ThreadId.make("thread-child-covered");
-    const childRecent = ThreadId.make("thread-child-recent");
+    const childCompleted = ThreadId.make("thread-child-completed");
+    const childStuckFailed = ThreadId.make("thread-child-stuck-failed");
+    const childStuckApproval = ThreadId.make("thread-child-stuck-approval");
     const childStale = ThreadId.make("thread-child-stale");
     const childOtherEnv = ThreadId.make("thread-child-other-env");
     const childDismissed = ThreadId.make("thread-child-dismissed");
@@ -318,52 +322,214 @@ describe("guaguaRelayAdapter", () => {
       questions: [],
     };
 
+    const threads = [
+      makeChildThread({ id: MAIN_THREAD_ID, title: "呱呱", status: "failed" }),
+      makeChildThread({ id: childCovered, title: "已交回执卡住子线程", status: "failed" }),
+      makeChildThread({ id: childCompleted, title: "普通已完工子线程", status: "completed" }),
+      makeChildThread({
+        id: childStuckFailed,
+        title: "编译失败卡住子线程",
+        status: "failed",
+        lastError: "Gradle exit 1",
+      }),
+      makeChildThread({
+        id: childStuckApproval,
+        title: "等待审批子线程",
+        status: "running",
+        activityRunStatus: "running",
+        hasPendingApprovals: true,
+      }),
+      makeChildThread({
+        id: childStale,
+        title: "超过 24h 旧卡住子线程",
+        status: "failed",
+        updatedAt: "2026-12-06T11:00:00.000Z",
+      }),
+      makeChildThread({
+        id: childOtherEnv,
+        title: "跨环境卡住子线程",
+        status: "failed",
+        environmentId: OTHER_ENV_ID,
+      }),
+      makeChildThread({
+        id: childDismissed,
+        title: "已忽略卡住子线程",
+        status: "failed",
+        updatedAt: "2026-12-08T11:00:00.000Z",
+      }),
+      makeChildThread({
+        id: childResurfaced,
+        title: "有新活动自动恢复卡住子线程",
+        status: "interrupted",
+        updatedAt: "2026-12-08T11:45:00.000Z",
+      }),
+      makeChildThread({
+        id: childSettled,
+        title: "已自动收起卡住子线程",
+        status: "failed",
+        settledAt: "2026-12-08T11:30:00.000Z",
+      }),
+    ];
+    const dismissedOrphans = {
+      [`${ENV_ID}:${childDismissed}`]: "2026-12-08T11:00:00.000Z",
+      [`${ENV_ID}:${childResurfaced}`]: "2026-12-08T09:00:00.000Z",
+    };
+
     const model = adaptGuaguaRelayModel({
       snapshot,
       environmentId: ENV_ID,
       activeThreadId: MAIN_THREAD_ID,
       nowMs: NOW_MS,
-      dismissedOrphans: {
-        [`${ENV_ID}:${childDismissed}`]: "2026-12-08T11:00:00.000Z",
-        [`${ENV_ID}:${childResurfaced}`]: "2026-12-08T09:00:00.000Z",
-      },
-      threads: [
-        makeChildThread({ id: MAIN_THREAD_ID, title: "呱呱" }),
-        makeChildThread({ id: childCovered, title: "已交回执子线程" }),
-        makeChildThread({ id: childRecent, title: "24h 内未交回执" }),
-        makeChildThread({
-          id: childStale,
-          title: "超过 24h 旧子线程",
-          updatedAt: "2026-12-06T11:00:00.000Z",
-        }),
-        makeChildThread({
-          id: childOtherEnv,
-          title: "跨环境子线程",
-          environmentId: OTHER_ENV_ID,
-        }),
-        makeChildThread({
-          id: childDismissed,
-          title: "已忽略子线程",
-          updatedAt: "2026-12-08T11:00:00.000Z",
-        }),
-        makeChildThread({
-          id: childResurfaced,
-          title: "有新活动自动恢复子线程",
-          updatedAt: "2026-12-08T11:45:00.000Z",
-        }),
-        makeChildThread({
-          id: childSettled,
-          title: "已自动收起子线程",
-          settledAt: "2026-12-08T11:30:00.000Z",
-        }),
-      ],
+      dismissedOrphans,
+      threads,
     });
 
     expect(
       model.needs.map((item) => (item.kind === "orphan-child" ? item.threadId : null)),
-    ).toEqual([childRecent, childResurfaced]);
+    ).toEqual([childStuckFailed, childStuckApproval, childResurfaced]);
     expect(model.counts.workflowNeeds).toBe(0);
-    expect(model.counts.orphanNeeds).toBe(2);
+    expect(model.counts.orphanNeeds).toBe(3);
+    expect(model.counts.needs).toBe(3);
+    expect(
+      countGuaguaActionableNeeds({
+        snapshot,
+        environmentId: ENV_ID,
+        activeThreadId: MAIN_THREAD_ID,
+        threads,
+        dismissedOrphans,
+        nowMs: NOW_MS,
+      }),
+    ).toBe(model.counts.needs);
+  });
+
+  it("cleans legacy jargon titles on PR watch runs and brief cards, filters periodic pollers, and resolves execution receipts", () => {
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({
+          runId: "run-poller",
+          workflow: "guagua-pr",
+          title: "guagua-pr trigger:guagua-pr/every:600000:2026-12-08T06:16:43.760Z",
+          status: "running",
+        }),
+        makeRun({
+          runId: "run-pr-legacy",
+          workflow: "guagua-pr-watch",
+          title:
+            "[影子] PR #1988 · CI 失败（Unit Tests (shard 5)、Unit Tests (testDebugUnitTest)） / GitHub mergeState=UNSTABLE · fix(startup): forward-port ad cache restore (APP-18112)",
+          status: "waiting",
+          detail: "sleep recheck-wait-2",
+          subject: {
+            kind: "pullRequest",
+            key: "1988",
+            address: {},
+            title: "PR #1988",
+            url: "https://github.com/FlowGPT/emochi-android/pull/1988",
+          },
+        }),
+        makeRun({
+          runId: "run-brief-legacy",
+          workflow: "guagua-brief-card",
+          title: "呱呱今日开盘 · 12-08 · 待拍板 1 · 开放 PR 1 · 内存余量 50%（影子期）",
+          status: "waiting",
+        }),
+      ],
+      questions: [
+        makeQuestion({
+          runId: "run-brief-legacy",
+          name: "open-brief",
+          kind: "brief",
+          request: {
+            title: "呱呱今日开盘 · 12-08 · 待拍板 1 · 开放 PR 1 · 内存余量 50%（影子期）",
+            choices: ["已知晓，进入收件箱处理"],
+            data: {
+              dateLabel: "12-08",
+              openPrCount: 1,
+              needsYouCount: 1,
+              shadowMode: true,
+              body: "- **16 GB 内存余量**：50% 可用",
+            },
+          },
+        }),
+      ],
+    };
+
+    const model = adaptGuaguaRelayModel({
+      snapshot,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      nowMs: NOW_MS,
+    });
+
+    // Periodic poller run is hidden; PR watch card is cleaned into crisp 2-line Chinese summary.
+    expect(model.working).toHaveLength(1);
+    const prRun = model.working[0]!;
+    expect(prRun.kind).toBe("workflow-run");
+    if (prRun.kind === "workflow-run") {
+      expect(prRun.title).toBe("PR #1988 · CI unit tests failed");
+      expect(prRun.subtitle).toBe("Unit tests failed, watching for recheck · APP-18112");
+      expect(prRun.stepKind).toBe("recheck_wait");
+      expect(prRun.shadowMode).toBe(true);
+      expect(prRun.statusTone).toBe("warning");
+    }
+
+    // Legacy brief title loses jargon/shadow suffix and populates 2 concise summary lines.
+    expect(model.briefs).toHaveLength(1);
+    expect(model.briefs[0]?.title).toBe("今日开盘 · 12-08");
+    expect(model.briefs[0]?.shadowMode).toBe(true);
+    expect(model.briefs[0]?.summaryLines).toEqual([
+      "1 个开放 PR 待盯 · 内存余量 50%",
+      "另有 1 条待你拍板",
+    ]);
+
+    // Execution outcome mapping covers trial, live, rework, dismiss, and blocked runs.
+    const baseSub = {
+      key: "r:q",
+      runId: "r",
+      questionName: "q",
+      code: "F1",
+      title: "回复黎星",
+      submittedAt: "2026-12-08T01:00:00.000Z",
+      instantDismiss: false,
+    } as const;
+    expect(
+      resolveGuaguaExecutionOutcome({
+        submission: {
+          ...baseSub,
+          cardKind: "feishu",
+          choice: "采用稳妥版（影子仅记录）",
+          shadowMode: true,
+        },
+        run: makeRun({ runId: "r", workflow: "guagua-feishu-topic", status: "completed" }),
+        hasActiveAlerts: false,
+      }).receiptKind,
+    ).toBe("feishu_shadow");
+    expect(
+      resolveGuaguaExecutionOutcome({
+        submission: { ...baseSub, cardKind: "feishu", choice: "发稳妥版", shadowMode: false },
+        run: makeRun({ runId: "r", workflow: "guagua-feishu-topic", status: "completed" }),
+        hasActiveAlerts: false,
+      }).receiptKind,
+    ).toBe("feishu_sent");
+    expect(
+      resolveGuaguaExecutionOutcome({
+        submission: { ...baseSub, cardKind: "pr", choice: "Squash 合并", shadowMode: false },
+        run: makeRun({
+          runId: "r",
+          workflow: "guagua-pr-watch",
+          status: "stopped",
+          detail: "合并已被拦截：headSha 已变化",
+        }),
+        hasActiveAlerts: true,
+      }),
+    ).toEqual({ outcome: "blocked", receiptKind: "blocked", hasAlertHint: true });
+    expect(
+      resolveGuaguaExecutionOutcome({
+        submission: { ...baseSub, cardKind: "handoff", choice: "打回重做", shadowMode: false },
+        run: makeRun({ runId: "r", workflow: "guagua-handoff", status: "completed" }),
+        hasActiveAlerts: false,
+      }).receiptKind,
+    ).toBe("handoff_rework");
   });
 
   it("keeps identical run.startedAt cutoff across open and closed states and ignores non-handoff workflows even if self-labeled handoff", () => {

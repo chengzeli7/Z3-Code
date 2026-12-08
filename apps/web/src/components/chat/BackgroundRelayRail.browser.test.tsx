@@ -1,4 +1,4 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type WorkflowRunsSnapshot } from "@t3tools/contracts";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
@@ -103,10 +103,10 @@ function makeViewModel(): GuaguaRelayViewModel {
         key: `orphan:${ORPHAN_THREAD_ID}`,
         threadId: ORPHAN_THREAD_ID,
         environmentId: ENV_ID,
-        title: "无回执完工子线程",
-        state: "completed",
+        title: "编译失败卡住子线程",
+        state: "stuck",
         updatedAt: "2026-12-08T01:08:00.000Z",
-        errorDetail: null,
+        errorDetail: "Gradle exit code 1",
       },
     ],
     working: [
@@ -129,11 +129,12 @@ function makeViewModel(): GuaguaRelayViewModel {
         questionName: "open-brief",
         workflow: "guagua-brief-card",
         askedAt: "2026-12-08T01:40:00.000Z",
-        title: "呱呱今日开盘 · 12-08",
+        title: "今日开盘 · 12-08",
         body: "full brief",
         choices: [{ value: "已知晓，进入收件箱处理", description: null, requireReason: false }],
         links: [],
-        summaryLines: ["开放 PR：1 个", "内存余量：58%"],
+        summaryLines: ["1 个开放 PR 待盯 · 内存余量 58%"],
+        shadowMode: false,
         severity: null,
         component: null,
         detail: null,
@@ -155,6 +156,7 @@ function makeViewModel(): GuaguaRelayViewModel {
         choices: [{ value: "已知晓", description: null, requireReason: false }],
         links: [],
         summaryLines: [],
+        shadowMode: false,
         severity: "warning",
         component: "feishu-token",
         detail: "剩余 18 小时",
@@ -179,12 +181,18 @@ function resetGuaguaStore(): Disposable {
   useGuaguaRailStore.setState({
     draftsByKey: {},
     dismissedOrphansByKey: {},
+    pendingByEnv: {},
+    recentReceiptsByEnv: {},
+    activeBannerByEnv: {},
   });
   return {
     [Symbol.dispose]() {
       useGuaguaRailStore.setState({
         draftsByKey: {},
         dismissedOrphansByKey: {},
+        pendingByEnv: {},
+        recentReceiptsByEnv: {},
+        activeBannerByEnv: {},
       });
     },
   };
@@ -215,11 +223,11 @@ describe("BackgroundRelayRail", () => {
       />,
     );
 
-    // Header badge reflects workflowNeeds (3), matching sidebar pending-decisions count (excluding orphan fallback).
+    // Header badge matches unified actionable needs count (4: 3 workflow cards + 1 stuck thread).
     const countPill = screen.container.querySelector<HTMLElement>(
       "[data-background-relay-count-pill]",
     );
-    expect(countPill?.textContent).toBe("3");
+    expect(countPill?.textContent).toBe("4");
     expect(countPill?.dataset.hasAction).toBe("true");
 
     // Unlisted open questions notice renders when snapshot has older open questions outside window.
@@ -533,5 +541,309 @@ describe("BackgroundRelayRail", () => {
       choice: "确认切出",
       reason: "48h 观察通过",
     });
+  });
+
+  it("auto-selects non-empty In progress tab when Needs is 0, closes execution feedback loop on snapshot update, and logs recent actions", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+
+    // 1. Needs = 0, Working = 1 -> defaults directly to "In progress" tab (never stares at empty Needs).
+    const workingOnlyModel: GuaguaRelayViewModel = {
+      needs: [],
+      working: [
+        {
+          kind: "workflow-run",
+          key: "run:run-pr-1988",
+          code: "R1",
+          runId: "run-pr-1988",
+          workflow: "guagua-pr-watch",
+          workflowKind: "pr_watch",
+          title: "PR #1988 · CI 单测失败",
+          subtitle: "单测未通过，正在盯复检 · APP-18112",
+          detail: "sleep recheck-wait-2",
+          stepKind: "recheck_wait",
+          statusTone: "warning",
+          shadowMode: true,
+          status: "waiting",
+          updatedAt: "2026-12-08T02:00:00.000Z",
+          subjectUrl: "https://github.com/FlowGPT/emochi-android/pull/1988",
+        },
+      ],
+      briefs: [
+        {
+          kind: "brief",
+          key: "run-b1:open-brief",
+          code: "B1",
+          runId: "run-b1",
+          questionName: "open-brief",
+          workflow: "guagua-brief-card",
+          askedAt: "2026-12-08T01:40:00.000Z",
+          title: "今日开盘 · 12-08",
+          body: "brief body",
+          choices: [{ value: "已知晓，进入收件箱处理", description: null, requireReason: false }],
+          links: [],
+          summaryLines: ["1 个开放 PR 待盯 · 内存余量 64%"],
+          shadowMode: true,
+          severity: null,
+          component: null,
+          detail: null,
+          hint: null,
+          ackChoiceValue: "已知晓，进入收件箱处理",
+        },
+      ],
+      alerts: [],
+      counts: {
+        needs: 0,
+        workflowNeeds: 0,
+        orphanNeeds: 0,
+        working: 1,
+        brief: 1,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 2,
+      },
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={workingOnlyModel}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const workingCard = screen.container.querySelector<HTMLElement>('[data-guagua-working="R1"]');
+    expect(workingCard).not.toBeNull();
+    expect(workingCard?.textContent).toContain("PR #1988 · CI 单测失败");
+    expect(workingCard?.textContent).toContain("Waiting for next recheck");
+    expect(workingCard?.textContent).not.toContain("guagua-pr-watch");
+    expect(workingCard?.textContent).not.toContain("sleep recheck-wait");
+
+    // 2. Switching to Summary and clicking "Mark read & hide" immediately shows dismissed feedback and populates Recent actions.
+    await userEvent.click(screen.getByRole("tab", { name: /^Summary/ }));
+    const ackBtn = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-summary-ack="B1"]',
+    )!;
+    expect(ackBtn.textContent).toBe("Mark read & hide");
+    await userEvent.click(ackBtn);
+
+    const banner = screen.container.querySelector<HTMLElement>("[data-guagua-execution-banner]");
+    expect(banner?.dataset.guaguaExecutionBanner).toBe("done");
+    expect(banner?.textContent).toContain("Dismissed: 今日开盘 · 12-08");
+
+    expect(screen.container.querySelector('[data-guagua-recent-executions="true"]')).not.toBeNull();
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-recent-toggle="true"]')!,
+    );
+    expect(
+      screen.container.querySelector('[data-guagua-recent-item="done"]')?.textContent,
+    ).toContain("Dismissed: 今日开盘 · 12-08");
+
+    // 3. When a new Needs item arrives while user manually picked Summary, Needs tab highlights cleanly.
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={{
+          ...workingOnlyModel,
+          needs: makeViewModel().needs.slice(0, 1),
+          counts: { ...workingOnlyModel.counts, needs: 1, workflowNeeds: 1, total: 3 },
+        }}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+    expect(
+      screen.container.querySelector<HTMLElement>('[data-guagua-tab="needs"]')?.dataset
+        .guaguaTabHighlight,
+    ).toBe("true");
+  });
+
+  it("tracks a Feishu trial decision from pending banner to final receipt when workflowsLive settles and supports Ignore all for stuck threads", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+    const openSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        {
+          runId: "run-f-trial",
+          workflow: "guagua-feishu-topic",
+          version: 5,
+          title: "私聊 · 黎星",
+          status: "waiting",
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          tags: ["bot:guagua"],
+          startedAt: "2026-12-08T02:00:00.000Z",
+          updatedAt: "2026-12-08T02:01:00.000Z",
+          endedAt: null,
+        },
+      ],
+      questions: [
+        {
+          runId: "run-f-trial",
+          name: "decide-0",
+          kind: "danger",
+          askedAt: "2026-12-08T02:01:00.000Z",
+          thread: null,
+          request: {
+            title: "私聊 · 黎星",
+            choices: ["采用稳妥版（影子仅记录）", "暂不回复"],
+            data: {
+              guaguaCardKind: "feishu",
+              summary: "黎星确认发布时间",
+              steadyDraft: "好的，今天下午发。",
+              shadowMode: true,
+            },
+          },
+        },
+      ],
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        snapshot={openSnapshot}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')!,
+    );
+    expect(
+      screen.container.querySelector<HTMLElement>("[data-guagua-execution-banner]")?.dataset
+        .guaguaExecutionBanner,
+    ).toBe("pending");
+
+    // Snapshot refresh reports the workflow run completed -> banner turns into explicit trial receipt.
+    const completedSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        {
+          ...openSnapshot.runs[0]!,
+          status: "completed",
+          updatedAt: "2026-12-08T02:01:04.000Z",
+          endedAt: "2026-12-08T02:01:04.000Z",
+        },
+      ],
+      questions: [],
+    };
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        snapshot={completedSnapshot}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const resolvedBanner = screen.container.querySelector<HTMLElement>(
+      "[data-guagua-execution-banner]",
+    );
+    expect(resolvedBanner?.dataset.guaguaExecutionBanner).toBe("shadow");
+    expect(resolvedBanner?.textContent).toContain(
+      "Trial run complete (not sent to Feishu): 黎星确认发布时间",
+    );
+
+    // Batch "Ignore all" clears multiple stuck child threads in one click.
+    const stuckA = ThreadId.make("thread-stuck-a");
+    const stuckB = ThreadId.make("thread-stuck-b");
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={{
+          needs: [
+            {
+              kind: "orphan-child",
+              key: `orphan:${stuckA}`,
+              threadId: stuckA,
+              environmentId: ENV_ID,
+              title: "构建失败任务 A",
+              state: "stuck",
+              updatedAt: "2026-12-08T02:02:00.000Z",
+              errorDetail: "exit 1",
+            },
+            {
+              kind: "orphan-child",
+              key: `orphan:${stuckB}`,
+              threadId: stuckB,
+              environmentId: ENV_ID,
+              title: "构建失败任务 B",
+              state: "stuck",
+              updatedAt: "2026-12-08T02:03:00.000Z",
+              errorDetail: "timeout",
+            },
+          ],
+          working: [],
+          briefs: [],
+          alerts: [],
+          counts: {
+            needs: 2,
+            workflowNeeds: 0,
+            orphanNeeds: 2,
+            working: 0,
+            brief: 0,
+            alerts: 0,
+            unlistedOpenQuestions: 0,
+            total: 2,
+          },
+        }}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>(
+        '[data-guagua-dismiss-all-orphans="true"]',
+      )!,
+    );
+    expect(useGuaguaRailStore.getState().dismissedOrphansByKey[`${ENV_ID}:${stuckA}`]).toBe(
+      "2026-12-08T02:02:00.000Z",
+    );
+    expect(useGuaguaRailStore.getState().dismissedOrphansByKey[`${ENV_ID}:${stuckB}`]).toBe(
+      "2026-12-08T02:03:00.000Z",
+    );
   });
 });

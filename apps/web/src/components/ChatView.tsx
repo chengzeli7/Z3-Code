@@ -340,8 +340,10 @@ import {
   useThreadStatus,
   useThreadHistory,
   useQuietThreadShell,
+  useQuietThreadShells,
   useThreadCheckpointSummaries,
 } from "../state/entities";
+import { useGuaguaRailStore } from "../backgroundRelayStore";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
 import { ComposerTaskProgress } from "./chat/ComposerTaskProgress";
@@ -359,7 +361,10 @@ import {
   type GuaguaBringToChatInput,
 } from "./chat/BackgroundRelayRail";
 import { isBackgroundRelayEnabledForThread } from "./chat/backgroundRelay.logic";
-import { summarizeGuaguaRelaySnapshot } from "./chat/guaguaRelayAdapter";
+import {
+  countGuaguaActionableNeeds,
+  summarizeGuaguaRelaySnapshot,
+} from "./chat/guaguaRelayAdapter";
 import {
   BranchRestoreConfirmHost,
   openBranchRestoreConfirm,
@@ -2505,10 +2510,21 @@ export default function ChatView(props: ChatViewProps) {
     label: "guagua workflow answer",
     reportFailure: false,
   });
+  const guaguaThreadShells = useQuietThreadShells({ enabled: hideBackgroundRelayTurns });
+  const guaguaDismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
   const guaguaSnapshotSummary = hideBackgroundRelayTurns
     ? summarizeGuaguaRelaySnapshot(guaguaWorkflowsLive.data)
     : null;
-  const backgroundRelayActiveCount = guaguaSnapshotSummary?.pendingDecisionCount ?? 0;
+  const backgroundRelayActiveCount = hideBackgroundRelayTurns
+    ? countGuaguaActionableNeeds({
+        snapshot: guaguaWorkflowsLive.data,
+        snapshotSummary: guaguaSnapshotSummary,
+        environmentId: activeThread?.environmentId ?? environmentId,
+        activeThreadId: activeThread?.id ?? null,
+        threads: guaguaThreadShells,
+        dismissedOrphans: guaguaDismissedOrphans,
+      })
+    : 0;
   const coveredBackgroundSenderCutoffs = guaguaSnapshotSummary?.coveredHandoffCutoffByThreadId;
   const backgroundRelayHasUnread = backgroundRelayActiveCount > 0;
   const backgroundRelayShortcutLabel =

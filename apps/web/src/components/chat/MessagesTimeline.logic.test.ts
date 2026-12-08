@@ -4348,3 +4348,139 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
     },
   );
 });
+
+describe("displaced mid-turn steer chronological restoration", () => {
+  const runId = RunId.make("run-displaced-steer");
+  const otherRunId = RunId.make("run-next-turn");
+  const at = (second: number) => new Date(Date.UTC(2026, 11, 8, 6, 3, second)).toISOString();
+
+  const makeMessage = (
+    id: string,
+    role: "user" | "assistant",
+    second: number,
+    options?: {
+      readonly runId?: RunId;
+      readonly inputIntent?: "turn_start" | "steer" | "promoted_queued_to_steer";
+      readonly phase?: "final_answer" | "commentary";
+    },
+  ): TimelineEntry => ({
+    kind: "message",
+    id,
+    createdAt: at(second),
+    ...(role === "assistant" && options?.phase
+      ? {
+          projectedItem: {
+            position: second,
+            visibility: "local",
+            sourceThreadId: ThreadId.make("thread-displaced-steer"),
+            sourceItemId: TurnItemId.make(`item:${id}`),
+            item: {
+              id: TurnItemId.make(`item:${id}`),
+              type: "assistant_message",
+              runId: options.runId ?? runId,
+              phase: options.phase,
+              text: id,
+              streaming: false,
+            },
+          } as never,
+        }
+      : {}),
+    message: {
+      id: MessageId.make(id),
+      role,
+      text: id,
+      runId: options?.runId ?? runId,
+      ...(options?.inputIntent ? { inputIntent: options.inputIntent } : {}),
+      createdAt: at(second),
+      updatedAt: at(second),
+      streaming: false,
+    },
+  });
+
+  const makeWork = (id: string, second: number, workRunId = runId): TimelineEntry => ({
+    kind: "work",
+    id,
+    createdAt: at(second),
+    entry: {
+      id,
+      createdAt: at(second),
+      runId: workRunId,
+      label: id,
+      tone: "tool",
+      itemType: "command_execution",
+      toolLifecycleStatus: "completed",
+    },
+  });
+
+  it("restores a single steer displaced after an assistant reply back to its chronological position in the same run", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 8, { inputIntent: "turn_start" }),
+        makeWork("work-before-steer", 20),
+        makeWork("work-after-steer", 40),
+        // Assistant started at +70s, AFTER the user sent steer at +30s, but moveTurnItemToEnd
+        // persisted the steer after the assistant reply.
+        makeMessage("assistant-combined", "assistant", 70, { phase: "final_answer" }),
+        makeMessage("user-b-steer", "user", 30, { inputIntent: "steer" }),
+        makeMessage("assistant-tail", "assistant", 86),
+      ],
+      latestRun: {
+        runId,
+        status: "completed",
+        startedAt: at(8),
+        completedAt: at(87),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    const ids = rows.map((row) => row.id);
+    expect(ids.indexOf("user-b-steer")).toBeGreaterThan(ids.indexOf("user-a"));
+    expect(ids.indexOf("user-b-steer")).toBeLessThan(ids.indexOf("assistant-combined"));
+    expect(ids.indexOf("assistant-combined")).toBeLessThan(ids.indexOf("assistant-tail"));
+    expect(ids).toContain(`turn-fold:${runId}:steer:user-b-steer`);
+  });
+
+  it("preserves relative order of multiple consecutive displaced steers and never crosses run boundaries", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start" }),
+        makeWork("work-mid", 25),
+        makeMessage("assistant-reply", "assistant", 60),
+        makeMessage("steer-1", "user", 10, { inputIntent: "steer" }),
+        makeMessage("steer-2", "user", 15, { inputIntent: "steer" }),
+        makeMessage("steer-3", "user", 20, { inputIntent: "promoted_queued_to_steer" }),
+        // A later turn with a normal post-reply steer stays intact.
+        makeMessage("user-next", "user", 100, { runId: otherRunId, inputIntent: "turn_start" }),
+        makeMessage("assistant-next-1", "assistant", 110, {
+          runId: otherRunId,
+          phase: "final_answer",
+        }),
+        makeMessage("steer-next-late", "user", 120, { runId: otherRunId, inputIntent: "steer" }),
+        makeMessage("assistant-next-2", "assistant", 130, { runId: otherRunId }),
+      ],
+      latestRun: {
+        runId: otherRunId,
+        status: "completed",
+        startedAt: at(100),
+        completedAt: at(131),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    expect(rows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "steer-1",
+      "steer-2",
+      "steer-3",
+      "assistant-reply",
+      "user-next",
+      "assistant-next-1",
+      "steer-next-late",
+      "assistant-next-2",
+    ]);
+  });
+});

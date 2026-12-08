@@ -1,4 +1,7 @@
+import type { GuaguaExecutionOutcome, GuaguaTrackedSubmission } from "../../backgroundRelayStore";
+import { m, type MessageResolver } from "../../i18n/messages";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
+import { msg } from "gt-react";
 import type {
   EnvironmentId,
   ThreadId,
@@ -102,12 +105,30 @@ export interface GuaguaOrphanChildItem {
   readonly threadId: ThreadId;
   readonly environmentId: EnvironmentId;
   readonly title: string | null;
-  readonly state: "completed" | "stuck";
+  readonly state: "stuck";
   readonly updatedAt: string;
   readonly errorDetail: string | null;
 }
 
 export type GuaguaNeedsItem = GuaguaNeedsWorkflowCard | GuaguaOrphanChildItem;
+
+export type GuaguaWorkflowKind =
+  | "pr_watch"
+  | "feishu"
+  | "brief"
+  | "handoff"
+  | "linear"
+  | "shadow_exit"
+  | "alert"
+  | "other";
+
+export type GuaguaWorkingStepKind =
+  | "recheck_wait"
+  | "ci_checks"
+  | "retry_wait"
+  | "watching"
+  | "paused"
+  | "running";
 
 export interface GuaguaWorkingRunItem {
   readonly kind: "workflow-run";
@@ -115,8 +136,13 @@ export interface GuaguaWorkingRunItem {
   readonly code: string;
   readonly runId: string;
   readonly workflow: string;
+  readonly workflowKind: GuaguaWorkflowKind;
   readonly title: string;
+  readonly subtitle: string | null;
   readonly detail: string | null;
+  readonly stepKind: GuaguaWorkingStepKind;
+  readonly statusTone: "warning" | "info" | "muted";
+  readonly shadowMode: boolean;
   readonly status: WorkflowRun["status"];
   readonly updatedAt: string;
   readonly subjectUrl: string | null;
@@ -137,6 +163,7 @@ export type GuaguaWorkingItem = GuaguaWorkingRunItem | GuaguaWorkingThreadItem;
 export interface GuaguaSummaryCard extends GuaguaQuestionCardBase {
   readonly kind: "brief" | "linear" | "alert";
   readonly summaryLines: ReadonlyArray<string>;
+  readonly shadowMode: boolean;
   readonly severity: "error" | "warning" | "info" | null;
   readonly component: string | null;
   readonly detail: string | null;
@@ -438,6 +465,279 @@ export function countGuaguaPendingDecisions(
   return summarizeGuaguaRelaySnapshot(snapshot).pendingDecisionCount;
 }
 
+const SHADOW_MARKER_RE = /\[影子\]|（影子期）|\(影子期\)|影子仅记录|影子安全期/;
+const LEADING_DECORATOR_RE = /^(?:\[(?:影子|PR|飞书|完工|阻塞|P[0-2])\]\s*)+/;
+const TRAILING_MODE_SUFFIX_RE = /\s*[（(](?:影子期|实操期|试跑)[）)]\s*$/;
+
+function hasShadowMarker(
+  rawTitle: string,
+  data: Readonly<Record<string, unknown>> | null,
+): boolean {
+  return data?.shadowMode === true || SHADOW_MARKER_RE.test(rawTitle);
+}
+
+function stripGuaguaTitleDecorators(raw: string): string {
+  return raw
+    .replace(LEADING_DECORATOR_RE, "")
+    .replace(TRAILING_MODE_SUFFIX_RE, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function classifyWorkflowKind(workflow: string): GuaguaWorkflowKind {
+  if (workflow === "guagua-pr-watch" || workflow === "guagua-pr") return "pr_watch";
+  if (workflow === "guagua-feishu-topic" || workflow === "guagua-feishu") return "feishu";
+  if (workflow === "guagua-brief-card" || workflow === "guagua-brief") return "brief";
+  if (workflow === "guagua-handoff") return "handoff";
+  if (workflow === "guagua-linear-triage" || workflow === "guagua-linear") return "linear";
+  if (workflow === "guagua-shadow-exit") return "shadow_exit";
+  if (workflow.endsWith("-alert")) return "alert";
+  return "other";
+}
+
+function classifyWorkingStepKind(
+  detail: string | null,
+  status: WorkflowRun["status"],
+): GuaguaWorkingStepKind {
+  if (status === "paused") return "paused";
+  const normalized = (detail ?? "").trim().toLowerCase();
+  if (normalized.includes("recheck-wait")) return "recheck_wait";
+  if (/^checks(?:-\d+)?$/.test(normalized)) return "ci_checks";
+  if (normalized.includes("retry")) return "retry_wait";
+  if (normalized.startsWith("sleep") || normalized.startsWith("wait")) return "watching";
+  if (status === "waiting") return "watching";
+  return "running";
+}
+
+function simplifyPrSubjectTitle(rawSubject: string): string {
+  const cleaned = rawSubject.replace(/\s+/g, " ").trim();
+  const issueMatch = cleaned.match(/\(([A-Z]{2,10}-\d+)\)/);
+  if (issueMatch?.[1]) {
+    return issueMatch[1];
+  }
+  const withoutConvPrefix = cleaned.replace(
+    /^(?:feat|fix|chore|refactor|perf|docs|test|ci|build)(?:\([^)]+\))?:\s*/i,
+    "",
+  );
+  if (withoutConvPrefix.length <= 36) return withoutConvPrefix;
+  return `${withoutConvPrefix.slice(0, 35).trimEnd()}…`;
+}
+
+function summarizePrFailureReason(
+  rawBlocker: string,
+  resolve: MessageResolver,
+): {
+  readonly statusLabel: string;
+  readonly spokenSummary: string;
+  readonly isWarning: boolean;
+} {
+  const withoutMergeState = rawBlocker
+    .replace(/\s*\/\s*GitHub\s+mergeState=[A-Z_]+/gi, "")
+    .replace(/\bGitHub\s+mergeState=[A-Z_]+/gi, "")
+    .trim();
+
+  const lower = withoutMergeState.toLowerCase();
+  const hasLint = lower.includes("lint");
+  const hasUnitTest =
+    lower.includes("unit test") ||
+    lower.includes("testdebug") ||
+    lower.includes("shard") ||
+    withoutMergeState.includes("单测");
+
+  if (withoutMergeState.includes("CI 失败") || withoutMergeState.includes("CI 检查失败")) {
+    if (hasLint && hasUnitTest) {
+      return {
+        statusLabel: resolve(msg("CI checks failed")),
+        spokenSummary: resolve(msg("Lint and unit tests failed, watching for recheck")),
+        isWarning: true,
+      };
+    }
+    if (hasUnitTest) {
+      return {
+        statusLabel: resolve(msg("CI unit tests failed")),
+        spokenSummary: resolve(msg("Unit tests failed, watching for recheck")),
+        isWarning: true,
+      };
+    }
+    if (hasLint) {
+      return {
+        statusLabel: resolve(msg("CI lint failed")),
+        spokenSummary: resolve(msg("Lint check failed, watching for recheck")),
+        isWarning: true,
+      };
+    }
+    return {
+      statusLabel: resolve(msg("CI checks failed")),
+      spokenSummary: resolve(msg("Checks failed, watching for recheck")),
+      isWarning: true,
+    };
+  }
+  if (withoutMergeState.includes("冲突") || lower.includes("conflict")) {
+    return {
+      statusLabel: resolve(msg("Merge conflict")),
+      spokenSummary: resolve(msg("Branch has conflicts, waiting for update")),
+      isWarning: true,
+    };
+  }
+  if (withoutMergeState.includes("读取失败")) {
+    return {
+      statusLabel: resolve(msg("Status check failed")),
+      spokenSummary: resolve(msg("Could not read PR status, retrying shortly")),
+      isWarning: true,
+    };
+  }
+  if (
+    withoutMergeState.includes("审批") ||
+    withoutMergeState.includes("未批") ||
+    lower.includes("review")
+  ) {
+    return {
+      statusLabel: resolve(msg("Awaiting approval")),
+      spokenSummary: resolve(msg("Waiting for review approval before merge")),
+      isWarning: false,
+    };
+  }
+  if (withoutMergeState.includes("运行中") || withoutMergeState.includes("等待 CI")) {
+    return {
+      statusLabel: resolve(msg("Waiting for CI")),
+      spokenSummary: resolve(msg("Checks running, will notify when ready")),
+      isWarning: false,
+    };
+  }
+  const fallback = withoutMergeState.replace(/[（(][^）)]*[）)]/g, "").trim();
+  return {
+    statusLabel: fallback ? fallback.slice(0, 16) : resolve(msg("Waiting to be ready")),
+    spokenSummary: fallback
+      ? resolve(msg`${{ reason: fallback.slice(0, 28) }}, watching for recheck`)
+      : resolve(msg("Watching for recheck")),
+    isWarning: false,
+  };
+}
+
+function formatPrWatchRunDisplay(
+  run: WorkflowRun,
+  resolve: MessageResolver,
+): {
+  readonly title: string;
+  readonly subtitle: string | null;
+  readonly shadowMode: boolean;
+  readonly statusTone: "warning" | "info" | "muted";
+} {
+  const rawTitle = run.title || "";
+  const shadowMode = SHADOW_MARKER_RE.test(rawTitle);
+  const cleaned = stripGuaguaTitleDecorators(rawTitle);
+
+  const prMatch = cleaned.match(/PR\s*#(\d+)/i);
+  const prNumber = prMatch?.[1] ?? null;
+  const parts = cleaned
+    .split(/\s*·\s*/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+
+  if (prNumber !== null) {
+    const blockerPart =
+      parts.find(
+        (part, index) =>
+          index > 0 &&
+          (part.includes("CI") ||
+            part.includes("冲突") ||
+            part.includes("等待") ||
+            part.includes("审批") ||
+            part.includes("读取失败") ||
+            part.includes("mergeState")),
+      ) ??
+      parts[1] ??
+      "";
+    const subjectPart = parts.length >= 3 ? parts.slice(2).join(" · ") : null;
+    const reason = summarizePrFailureReason(blockerPart, resolve);
+    const shortSubject = subjectPart ? simplifyPrSubjectTitle(subjectPart) : null;
+    return {
+      title: resolve(msg`PR #${{ number: prNumber }} · ${{ status: reason.statusLabel }}`),
+      subtitle: shortSubject ? `${reason.spokenSummary} · ${shortSubject}` : reason.spokenSummary,
+      shadowMode,
+      statusTone: reason.isWarning ? "warning" : "info",
+    };
+  }
+
+  return {
+    title: cleaned || resolve(msg("PR watch")),
+    subtitle: null,
+    shadowMode,
+    statusTone: "info",
+  };
+}
+
+function formatBriefCardDisplay(input: {
+  readonly rawTitle: string;
+  readonly data: Readonly<Record<string, unknown>> | null;
+  readonly rawBody: string | null;
+}): {
+  readonly title: string;
+  readonly summaryLines: ReadonlyArray<string>;
+  readonly shadowMode: boolean;
+} {
+  const shadowMode = hasShadowMarker(input.rawTitle, input.data);
+  const cleanedRaw = stripGuaguaTitleDecorators(input.rawTitle);
+  const dateLabel =
+    readString(input.data, "dateLabel") ?? cleanedRaw.match(/\b(\d{2}-\d{2})\b/)?.[1] ?? null;
+
+  const title = dateLabel
+    ? `今日开盘 · ${dateLabel}`
+    : cleanedRaw
+        .replace(/^呱呱/, "")
+        .split(/\s*·\s*/)[0]
+        ?.trim() || "今日开盘";
+
+  const explicitLines = readStringArray(input.data, "summaryLines");
+  if (explicitLines.length > 0) {
+    const compact: string[] = [];
+    for (const line of explicitLines) {
+      const normalized = line
+        .replace(/\s*[（(](?:valid|达标[^)）]*|影子期|实操期)[）)]/gi, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (normalized.length > 0) compact.push(normalized);
+      if (compact.length >= 2) break;
+    }
+    return { title, summaryLines: compact, shadowMode };
+  }
+
+  // Legacy brief cards put open PR / memory stats into the title or body without `summaryLines`.
+  const openPrCount =
+    readNumber(input.data, "openPrCount") ??
+    (() => {
+      const match = cleanedRaw.match(/开放\s*PR\s*(\d+)/);
+      return match?.[1] ? Number(match[1]) : null;
+    })();
+  const memoryText =
+    readString(input.data, "memoryText") ??
+    cleanedRaw.match(/内存余量\s*([\d.]+%)/)?.[1] ??
+    input.rawBody?.match(/内存余量[^0-9]*([\d.]+%)/)?.[1] ??
+    null;
+  const needsCount =
+    readNumber(input.data, "needsYouCount") ??
+    (() => {
+      const match = cleanedRaw.match(/待拍板\s*(\d+)/);
+      return match?.[1] ? Number(match[1]) : null;
+    })();
+
+  const derivedLines: string[] = [];
+  const line1Parts: string[] = [];
+  if (openPrCount !== null) {
+    line1Parts.push(openPrCount > 0 ? `${openPrCount} 个开放 PR 待盯` : "暂无开放 PR");
+  }
+  if (memoryText !== null) {
+    line1Parts.push(`内存余量 ${memoryText}`);
+  }
+  if (line1Parts.length > 0) {
+    derivedLines.push(line1Parts.join(" · "));
+  }
+  if (needsCount !== null && needsCount > 0) {
+    derivedLines.push(`另有 ${needsCount} 条待你拍板`);
+  }
+  return { title, summaryLines: derivedLines.slice(0, 2), shadowMode };
+}
+
 function isAgentCreatedChildThread(
   thread: GuaguaChildThreadCandidate,
   environmentId: EnvironmentId | null | undefined,
@@ -458,22 +758,198 @@ function isAgentCreatedChildThread(
   );
 }
 
+function isThreadActivelyRunning(thread: GuaguaChildThreadCandidate): boolean {
+  const status = thread.source.status;
+  const activity = thread.source.activityRunStatus;
+  return (
+    activity === "preparing" ||
+    activity === "starting" ||
+    activity === "running" ||
+    activity === "waiting" ||
+    status === "running" ||
+    status === "starting" ||
+    status === "preparing"
+  );
+}
+
+function isEligibleStuckChildThread(input: {
+  readonly thread: GuaguaChildThreadCandidate;
+  readonly environmentId: EnvironmentId | null | undefined;
+  readonly activeThreadId: ThreadId | null | undefined;
+  readonly coveredHandoffCutoffByThreadId: ReadonlyMap<ThreadId, number>;
+  readonly dismissedOrphans: Readonly<Record<string, string>>;
+  readonly nowMs: number;
+}): boolean {
+  const { thread } = input;
+  if (!isAgentCreatedChildThread(thread, input.environmentId, input.activeThreadId)) return false;
+  const hasPendingRequest = thread.hasPendingApprovals || thread.hasPendingUserInput;
+  if (isThreadActivelyRunning(thread) && !hasPendingRequest) return false;
+
+  const status = thread.source.status;
+  const isStuck = status === "failed" || status === "interrupted" || hasPendingRequest;
+  if (!isStuck) return false;
+
+  const updatedMs = Date.parse(thread.updatedAt);
+  const coveredCutoffMs = input.coveredHandoffCutoffByThreadId.get(thread.id);
+  if (coveredCutoffMs !== undefined && Number.isFinite(updatedMs) && updatedMs <= coveredCutoffMs) {
+    return false;
+  }
+  if (!Number.isFinite(updatedMs) || input.nowMs - updatedMs > ORPHAN_CHILD_MAX_AGE_MS) {
+    return false;
+  }
+  const dismissKey = `${thread.environmentId}:${thread.id}`;
+  if (input.dismissedOrphans[dismissKey] === thread.updatedAt) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Unified actionable needs count shared by the sidebar badge, ChatView topbar pill, rail header
+ * counter, and "Needs decision" tab: open workflow decision cards + stuck child threads only.
+ */
+export function countGuaguaActionableNeeds(input: {
+  readonly snapshot: WorkflowRunsSnapshot | null | undefined;
+  readonly snapshotSummary?: GuaguaRelaySnapshotSummary | null | undefined;
+  readonly environmentId?: EnvironmentId | null | undefined;
+  readonly threads?: ReadonlyArray<GuaguaChildThreadCandidate> | undefined;
+  readonly activeThreadId?: ThreadId | null | undefined;
+  readonly dismissedOrphans?: Readonly<Record<string, string>> | undefined;
+  readonly nowMs?: number | undefined;
+}): number {
+  const summary = input.snapshotSummary ?? summarizeGuaguaRelaySnapshot(input.snapshot);
+  const threads = input.threads ?? [];
+  if (threads.length === 0) return summary.pendingDecisionCount;
+  const dismissedOrphans = input.dismissedOrphans ?? {};
+  const nowMs = input.nowMs ?? Date.now();
+  let stuckCount = 0;
+  for (const thread of threads) {
+    if (
+      isEligibleStuckChildThread({
+        thread,
+        environmentId: input.environmentId,
+        activeThreadId: input.activeThreadId,
+        coveredHandoffCutoffByThreadId: summary.coveredHandoffCutoffByThreadId,
+        dismissedOrphans,
+        nowMs,
+      })
+    ) {
+      stuckCount += 1;
+    }
+  }
+  return summary.pendingDecisionCount + stuckCount;
+}
+
+export type GuaguaExecutionReceiptKind =
+  | "dismissed"
+  | "dismissed_no_send"
+  | "dismissed_no_merge"
+  | "feishu_shadow"
+  | "feishu_sent"
+  | "pr_shadow"
+  | "pr_merged"
+  | "handoff_rework"
+  | "blocked"
+  | "generic_done";
+
+export interface GuaguaResolvedExecution {
+  readonly outcome: GuaguaExecutionOutcome;
+  readonly receiptKind: GuaguaExecutionReceiptKind;
+  readonly hasAlertHint: boolean;
+}
+
+const NORMAL_STOP_DETAIL_RE =
+  /暂不|忽略|已知晓|已读|already decided|self already replied|deferred|dismiss|skipped|shadow/i;
+const BLOCKED_DETAIL_RE = /拦截|未通过|失败|中止|拒绝|blocked|rejected|invalid|error|ambiguous/i;
+
+/**
+ * Classifies a completed or vanished workflow answer into a clear human-readable execution result
+ * once `workflowsLive` observes the run finish or close the answered question.
+ */
+export function resolveGuaguaExecutionOutcome(input: {
+  readonly submission: GuaguaTrackedSubmission;
+  readonly run: WorkflowRun | undefined;
+  readonly hasActiveAlerts: boolean;
+}): GuaguaResolvedExecution {
+  const { submission, run, hasActiveAlerts } = input;
+  const detail = run?.detail ?? "";
+  const isBlockedRun =
+    run?.status === "cancelled" ||
+    (run?.status === "stopped" &&
+      BLOCKED_DETAIL_RE.test(detail) &&
+      !NORMAL_STOP_DETAIL_RE.test(detail));
+
+  if (isBlockedRun) {
+    return {
+      outcome: "blocked",
+      receiptKind: "blocked",
+      hasAlertHint: hasActiveAlerts,
+    };
+  }
+
+  const choice = submission.choice.trim();
+  const isAckChoice =
+    choice.startsWith("已知晓") || choice.startsWith("已读") || submission.instantDismiss;
+
+  if (
+    submission.cardKind === "brief" ||
+    submission.cardKind === "alert" ||
+    submission.cardKind === "linear"
+  ) {
+    return { outcome: "done", receiptKind: "dismissed", hasAlertHint: false };
+  }
+
+  if (submission.cardKind === "handoff") {
+    if (choice.includes("打回") || choice.includes("重做")) {
+      return { outcome: "rework", receiptKind: "handoff_rework", hasAlertHint: false };
+    }
+    return { outcome: "done", receiptKind: "dismissed", hasAlertHint: false };
+  }
+
+  if (submission.cardKind === "feishu") {
+    if (choice.startsWith("暂不") || choice.includes("忽略")) {
+      return { outcome: "done", receiptKind: "dismissed_no_send", hasAlertHint: false };
+    }
+    if (submission.shadowMode || choice.includes("影子")) {
+      return { outcome: "shadow", receiptKind: "feishu_shadow", hasAlertHint: false };
+    }
+    return { outcome: "done", receiptKind: "feishu_sent", hasAlertHint: false };
+  }
+
+  if (submission.cardKind === "pr") {
+    if (choice.includes("暂不")) {
+      return { outcome: "done", receiptKind: "dismissed_no_merge", hasAlertHint: false };
+    }
+    if (submission.shadowMode || choice.includes("影子")) {
+      return { outcome: "shadow", receiptKind: "pr_shadow", hasAlertHint: false };
+    }
+    return { outcome: "done", receiptKind: "pr_merged", hasAlertHint: false };
+  }
+
+  if (isAckChoice) {
+    return { outcome: "done", receiptKind: "dismissed", hasAlertHint: false };
+  }
+  return { outcome: "done", receiptKind: "generic_done", hasAlertHint: false };
+}
+
 function readThreadIdFromQuestionData(question: WorkflowQuestion): string | null {
   const data = asRecord(asRecord(question.request)?.data);
   return readString(data, "threadId");
 }
 
+const POLLER_WORKFLOWS: ReadonlySet<string> = new Set([
+  "guagua-feishu",
+  "guagua-pr",
+  "guagua-linear",
+  "guagua-brief",
+]);
+
 function isRunActiveForWorkingTab(run: WorkflowRun): boolean {
   if (!isActiveRunStatus(run.status) || run.endedAt !== null) {
     return false;
   }
-  if (
-    run.status !== "running" &&
-    (run.workflow === "guagua-feishu" ||
-      run.workflow === "guagua-pr" ||
-      run.workflow === "guagua-linear" ||
-      run.workflow === "guagua-brief")
-  ) {
+  // Never surface internal periodic heartbeat pollers in the user-facing "In progress" list.
+  if (POLLER_WORKFLOWS.has(run.workflow)) {
     return false;
   }
   return true;
@@ -492,7 +968,9 @@ export function adaptGuaguaRelayModel(input: {
   readonly activeThreadId?: ThreadId | null | undefined;
   readonly dismissedOrphans?: Readonly<Record<string, string>> | undefined;
   readonly nowMs?: number | undefined;
+  readonly resolve?: MessageResolver | undefined;
 }): GuaguaRelayViewModel {
+  const resolve = input.resolve ?? m;
   const snapshot = input.snapshot;
   const runs = snapshot?.runs ?? [];
   const nowMs = input.nowMs ?? Date.now();
@@ -544,14 +1022,14 @@ export function adaptGuaguaRelayModel(input: {
       questionName: question.name,
       workflow,
       askedAt: question.askedAt,
-      title: view.title,
+      title: stripGuaguaTitleDecorators(view.title),
       body: view.body,
       choices: view.choices,
       links: view.links,
     };
 
     if (kind === "feishu") {
-      const shadowMode = data?.shadowMode === true;
+      const shadowMode = hasShadowMarker(view.title, data);
       const steadyChoice = view.choices.find((c) => c.value.includes("稳妥"))?.value ?? null;
       const shortChoice = view.choices.find((c) => c.value.includes("简短"))?.value ?? null;
       const editSendChoice = view.choices.find((c) => c.value === "edit_send")?.value ?? null;
@@ -581,7 +1059,7 @@ export function adaptGuaguaRelayModel(input: {
 
     if (kind === "pr") {
       const prNumber = readNumber(data, "number");
-      const prTitle = readString(data, "prTitle") ?? view.title;
+      const prTitle = stripGuaguaTitleDecorators(readString(data, "prTitle") ?? view.title);
       needs.push({
         ...base,
         kind: "pr",
@@ -592,7 +1070,7 @@ export function adaptGuaguaRelayModel(input: {
         prUrl: readString(data, "prUrl") ?? view.links[0]?.url ?? null,
         headSha: readString(data, "headSha"),
         statusSummary: readString(data, "statusSummary"),
-        shadowMode: data?.shadowMode === true,
+        shadowMode: hasShadowMarker(view.title, data),
       });
       continue;
     }
@@ -606,14 +1084,16 @@ export function adaptGuaguaRelayModel(input: {
         kind: "handoff",
         code: nextCode("W"),
         threadId: rawThreadId ? (rawThreadId as ThreadId) : null,
-        taskTitle: readString(data, "title") ?? view.title,
+        taskTitle: stripGuaguaTitleDecorators(readString(data, "title") ?? view.title),
         summary: readString(data, "summary") ?? "",
         changes: readStringArray(data, "changes"),
         needsDecision: readString(data, "needsDecision") ?? "",
         prUrl: readString(data, "prUrl") ?? view.links[0]?.url ?? null,
         handoffStatus,
         ackChoiceValue:
-          view.choices.find((c) => c.value === "已知晓")?.value ?? view.choices[0]?.value ?? null,
+          view.choices.find((c) => c.value === "已知晓" || c.value === "已读收起")?.value ??
+          view.choices[0]?.value ??
+          null,
         rejectChoiceValue:
           view.choices.find((c) => c.value === "打回重做" || c.requireReason)?.value ?? null,
       });
@@ -625,22 +1105,45 @@ export function adaptGuaguaRelayModel(input: {
         ...base,
         kind,
         code: nextCode(kind === "shadow_exit" ? "S" : "Q"),
-        subtitle: workflow || question.kind || null,
+        subtitle: null,
       });
       continue;
     }
 
     const ackChoiceValue =
-      view.choices.find((c) => c.value.startsWith("已知晓"))?.value ??
+      view.choices.find((c) => c.value.startsWith("已知晓") || c.value.startsWith("已读"))?.value ??
       view.choices[0]?.value ??
       null;
 
-    if (kind === "brief" || kind === "linear") {
+    if (kind === "brief") {
+      const formattedBrief = formatBriefCardDisplay({
+        rawTitle: view.title,
+        data,
+        rawBody: view.body,
+      });
       briefs.push({
         ...base,
-        kind,
-        code: nextCode(kind === "brief" ? "B" : "L"),
-        summaryLines: readStringArray(data, "summaryLines"),
+        title: formattedBrief.title,
+        kind: "brief",
+        code: nextCode("B"),
+        summaryLines: formattedBrief.summaryLines,
+        shadowMode: formattedBrief.shadowMode,
+        severity: null,
+        component: null,
+        detail: null,
+        hint: null,
+        ackChoiceValue,
+      });
+      continue;
+    }
+
+    if (kind === "linear") {
+      briefs.push({
+        ...base,
+        kind: "linear",
+        code: nextCode("L"),
+        summaryLines: readStringArray(data, "summaryLines").slice(0, 2),
+        shadowMode: hasShadowMarker(view.title, data),
         severity: null,
         component: null,
         detail: null,
@@ -656,6 +1159,7 @@ export function adaptGuaguaRelayModel(input: {
       kind: "alert",
       code: nextCode("A"),
       summaryLines: [],
+      shadowMode: hasShadowMarker(view.title, data),
       severity:
         rawSeverity === "error" || rawSeverity === "warning" || rawSeverity === "info"
           ? rawSeverity
@@ -673,39 +1177,45 @@ export function adaptGuaguaRelayModel(input: {
   for (const run of runs) {
     if (openRunIds.has(run.runId)) continue;
     if (!isRunActiveForWorkingTab(run)) continue;
+    const workflowKind = classifyWorkflowKind(run.workflow);
+    const stepKind = classifyWorkingStepKind(run.detail, run.status);
+    const display =
+      workflowKind === "pr_watch"
+        ? formatPrWatchRunDisplay(run, resolve)
+        : {
+            title: stripGuaguaTitleDecorators(run.title || "") || run.workflow,
+            subtitle: null,
+            shadowMode: SHADOW_MARKER_RE.test(run.title || ""),
+            statusTone: "info" as const,
+          };
     working.push({
       kind: "workflow-run",
       key: `run:${run.runId}`,
       code: nextCode("R"),
       runId: run.runId,
       workflow: run.workflow,
-      title: run.title || run.workflow,
+      workflowKind,
+      title: display.title,
+      subtitle: display.subtitle,
       detail: run.detail,
+      stepKind,
+      statusTone: display.statusTone,
+      shadowMode: display.shadowMode,
       status: run.status,
       updatedAt: run.updatedAt,
       subjectUrl: run.subject?.url ?? null,
     });
   }
 
-  // Scoped pure-frontend fallback: same environment, active or updated within 24h, non-dismissed.
+  // Scoped pure-frontend fallback: same environment, active child threads in "working", and ONLY
+  // genuinely stuck/failed/awaiting-approval threads in "needs" (completed threads never clutter).
   const threads = input.threads ?? [];
   let orphanNeedsCount = 0;
   for (const thread of threads) {
     if (!isAgentCreatedChildThread(thread, input.environmentId, input.activeThreadId)) continue;
-    const status = thread.source.status;
-    const activity = thread.source.activityRunStatus;
     const hasPendingRequest = thread.hasPendingApprovals || thread.hasPendingUserInput;
 
-    const isActivelyRunning =
-      activity === "preparing" ||
-      activity === "starting" ||
-      activity === "running" ||
-      activity === "waiting" ||
-      status === "running" ||
-      status === "starting" ||
-      status === "preparing";
-
-    if (isActivelyRunning && !hasPendingRequest) {
+    if (isThreadActivelyRunning(thread) && !hasPendingRequest) {
       working.push({
         kind: "child-thread",
         key: `thread-working:${thread.id}`,
@@ -718,28 +1228,18 @@ export function adaptGuaguaRelayModel(input: {
       continue;
     }
 
-    const updatedMs = Date.parse(thread.updatedAt);
-    const coveredCutoffMs = coveredHandoffCutoffByThreadId.get(thread.id);
     if (
-      coveredCutoffMs !== undefined &&
-      Number.isFinite(updatedMs) &&
-      updatedMs <= coveredCutoffMs
+      !isEligibleStuckChildThread({
+        thread,
+        environmentId: input.environmentId,
+        activeThreadId: input.activeThreadId,
+        coveredHandoffCutoffByThreadId,
+        dismissedOrphans,
+        nowMs,
+      })
     ) {
       continue;
     }
-
-    if (!Number.isFinite(updatedMs) || nowMs - updatedMs > ORPHAN_CHILD_MAX_AGE_MS) {
-      continue;
-    }
-
-    const dismissKey = `${thread.environmentId}:${thread.id}`;
-    if (dismissedOrphans[dismissKey] === thread.updatedAt) {
-      continue;
-    }
-
-    const isStuck = status === "failed" || status === "interrupted" || hasPendingRequest;
-    const isCompleted = status === "completed";
-    if (!isStuck && !isCompleted) continue;
 
     orphanNeedsCount += 1;
     needs.push({
@@ -748,7 +1248,7 @@ export function adaptGuaguaRelayModel(input: {
       threadId: thread.id,
       environmentId: thread.environmentId,
       title: thread.title.trim() || null,
-      state: isStuck ? "stuck" : "completed",
+      state: "stuck",
       updatedAt: thread.updatedAt,
       errorDetail: thread.source.lastError?.trim() || null,
     });
