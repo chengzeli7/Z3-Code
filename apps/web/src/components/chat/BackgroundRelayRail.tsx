@@ -33,6 +33,7 @@ import {
   type GuaguaNeedsItem,
   type GuaguaOrphanChildItem,
   type GuaguaPrCard,
+  type GuaguaRelaySnapshotSummary,
   type GuaguaRelayTab,
   type GuaguaRelayViewModel,
   type GuaguaSummaryCard,
@@ -1229,8 +1230,8 @@ export function BackgroundRelayRail(props: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId?: ThreadId | null;
   readonly snapshot?: WorkflowRunsSnapshot | null;
-  /** Optional pre-derived pending decision count shared with ChatView to avoid duplicate scans. */
-  readonly pendingDecisionCount?: number | undefined;
+  /** Optional pre-derived snapshot summary shared with ChatView to avoid duplicate scans. */
+  readonly snapshotSummary?: GuaguaRelaySnapshotSummary | null | undefined;
   /** Optional pre-built model for isolated component tests. */
   readonly model?: GuaguaRelayViewModel;
   readonly timestampFormat: TimestampFormat;
@@ -1263,6 +1264,7 @@ export function BackgroundRelayRail(props: {
         ? EMPTY_VIEW_MODEL
         : adaptGuaguaRelayModel({
             snapshot: props.snapshot,
+            snapshotSummary: props.snapshotSummary,
             environmentId: props.environmentId,
             threads: threadShells,
             activeThreadId: props.activeThreadId ?? null,
@@ -1273,8 +1275,8 @@ export function BackgroundRelayRail(props: {
   const headerBadgeCount =
     props.model !== undefined
       ? props.model.counts.workflowNeeds
-      : props.pendingDecisionCount !== undefined
-        ? props.pendingDecisionCount
+      : props.snapshotSummary != null
+        ? props.snapshotSummary.pendingDecisionCount
         : countGuaguaPendingDecisions(props.snapshot);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending leave-animation timers on unmount

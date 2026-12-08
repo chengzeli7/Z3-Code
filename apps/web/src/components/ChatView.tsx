@@ -4766,7 +4766,7 @@ export default function ChatView(props: ChatViewProps) {
                         environmentId={activeThread.environmentId}
                         activeThreadId={activeThread.id}
                         snapshot={guaguaWorkflowsLive.data}
-                        pendingDecisionCount={backgroundRelayActiveCount}
+                        snapshotSummary={guaguaSnapshotSummary}
                         timestampFormat={timestampFormat}
                         mode="inline"
                         collapsed={backgroundRelayCollapsed}
@@ -4789,7 +4789,7 @@ export default function ChatView(props: ChatViewProps) {
                     environmentId={activeThread.environmentId}
                     activeThreadId={activeThread.id}
                     snapshot={guaguaWorkflowsLive.data}
-                    pendingDecisionCount={backgroundRelayActiveCount}
+                    snapshotSummary={guaguaSnapshotSummary}
                     timestampFormat={timestampFormat}
                     mode="popover"
                     collapsed={false}

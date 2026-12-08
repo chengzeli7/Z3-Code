@@ -383,10 +383,8 @@ export interface GuaguaRelaySnapshotSummary {
 }
 
 /**
- * Single-pass lightweight summary for `ChatView` and collapsed `BackgroundRelayRail`:
- * computes both the sidebar/header pending-decision count and per-thread `guagua-handoff`
- * coverage cutoff timestamps (`max(askedAt, run.updatedAt)`) so newer legacy receipts arriving
- * after an older handoff card are never swallowed.
+ * Single-pass summary computing pending decision count and per-thread `guagua-handoff`
+ * fixed initial-report cutoffs (never `updatedAt`/`endedAt`, so later acks never hide new receipts).
  */
 export function summarizeGuaguaRelaySnapshot(
   snapshot: WorkflowRunsSnapshot | null | undefined,
@@ -399,11 +397,8 @@ export function summarizeGuaguaRelaySnapshot(
   for (const run of snapshot.runs) {
     runsById.set(run.runId, run);
     if (run.workflow === "guagua-handoff") {
-      const runCutoffMs = Math.max(
-        parseIsoMs(run.updatedAt),
-        parseIsoMs(run.endedAt),
-        parseIsoMs(run.startedAt),
-      );
+      // Fixed initial report time only — never updatedAt/endedAt so later ack/close cannot swallow follow-ups.
+      const runCutoffMs = parseIsoMs(run.startedAt);
       for (const tag of run.tags ?? []) {
         if (tag.startsWith("thread:") && tag.length > "thread:".length) {
           recordCutoff(coveredHandoffCutoffByThreadId, tag.slice("thread:".length), runCutoffMs);
@@ -416,10 +411,15 @@ export function summarizeGuaguaRelaySnapshot(
   }
 
   for (const question of snapshot.questions) {
-    const tid = readThreadIdFromQuestionData(question);
-    if (!tid) continue;
     const run = runsById.get(question.runId);
-    const cutoffMs = Math.max(parseIsoMs(question.askedAt), parseIsoMs(run?.updatedAt));
+    const data = asRecord(asRecord(question.request)?.data);
+    const isHandoffQuestion =
+      run?.workflow === "guagua-handoff" || readString(data, "guaguaCardKind") === "handoff";
+    if (!isHandoffQuestion) continue;
+    const tid = readString(data, "threadId");
+    if (!tid) continue;
+    // Fixed initial report timestamp: prefer `data.reportedAtIso`, else `question.askedAt`.
+    const cutoffMs = parseIsoMs(readString(data, "reportedAtIso")) || parseIsoMs(question.askedAt);
     recordCutoff(coveredHandoffCutoffByThreadId, tid, cutoffMs);
   }
 
@@ -487,6 +487,7 @@ function isRunActiveForWorkingTab(run: WorkflowRun): boolean {
  */
 export function adaptGuaguaRelayModel(input: {
   readonly snapshot: WorkflowRunsSnapshot | null | undefined;
+  readonly snapshotSummary?: GuaguaRelaySnapshotSummary | null | undefined;
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly threads?: ReadonlyArray<GuaguaChildThreadCandidate> | undefined;
   readonly activeThreadId?: ThreadId | null | undefined;
@@ -516,7 +517,8 @@ export function adaptGuaguaRelayModel(input: {
   );
 
   const openRunIds = new Set<string>();
-  const { coveredHandoffCutoffByThreadId } = summarizeGuaguaRelaySnapshot(snapshot);
+  const { coveredHandoffCutoffByThreadId } =
+    input.snapshotSummary ?? summarizeGuaguaRelaySnapshot(snapshot);
 
   const counters = { F: 0, P: 0, W: 0, S: 0, Q: 0, R: 0, B: 0, L: 0, A: 0 };
   const nextCode = (prefix: keyof typeof counters) => {
