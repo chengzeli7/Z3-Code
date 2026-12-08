@@ -59,7 +59,7 @@ vi.mock(import("~/state/environments"), async (original) => ({
     environments: [
       {
         environmentId: "env-1",
-        label: "Local",
+        label: "Z3 Code",
         serverConfig: { environment: { capabilities: { issues: true } } },
       },
     ],
@@ -256,8 +256,9 @@ describe("IssuesPage (Linear)", () => {
     // Completed stays collapsed on initial load with zero closed query targets.
     expect(state.requestedTargets[1]).toEqual([]);
 
-    // GitHub issues are never shown, and Urgent sorts before Low within Active.
+    // GitHub issues and environment labels like "Z3 Code" are never shown; Urgent sorts before Low within Active.
     expect(screen.container.textContent).not.toContain("GitHub noise");
+    expect(screen.container.textContent).not.toContain("Z3 Code");
     const text = screen.container.textContent ?? "";
     expect(text.indexOf("Urgent active")).toBeLessThan(text.indexOf("Low priority active"));
     expect(text.indexOf("Low priority active")).toBeLessThan(text.indexOf("Backlog item"));

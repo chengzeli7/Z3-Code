@@ -161,8 +161,6 @@ function LinearIssueSection({
   rows,
   selectedEntry,
   showScope,
-  environmentLabels,
-  multipleEnvironments,
   onSelect,
   onIntent,
   moreError,
@@ -180,8 +178,6 @@ function LinearIssueSection({
   rows: ReadonlyArray<EnvironmentIssueEntry>;
   selectedEntry: EnvironmentIssueEntry | null;
   showScope: boolean;
-  environmentLabels: ReadonlyMap<EnvironmentId, string>;
-  multipleEnvironments: boolean;
   onSelect: (entry: IssueRowTarget) => void;
   onIntent: (entry: IssueRowTarget | null) => void;
   moreError?: string | null;
@@ -227,9 +223,6 @@ function LinearIssueSection({
               entry={row}
               selected={row === selectedEntry}
               showScope={showScope}
-              {...(multipleEnvironments && environmentLabels.has(row.environmentId)
-                ? { environmentLabel: environmentLabels.get(row.environmentId) }
-                : {})}
               onSelect={onSelect}
               onIntent={onIntent}
             />
@@ -262,9 +255,6 @@ export function IssuesPage() {
     (environment) => environment.serverConfig?.environment.capabilities.issues === true,
   );
   const capableEnvironmentIds = capableEnvironments.map((environment) => environment.environmentId);
-  const environmentLabels = new Map(
-    environments.map((environment) => [environment.environmentId, environment.label] as const),
-  );
 
   const debouncedQuery = useDebouncedValue(search.q ?? "", 250);
   const [activeExpanded, setActiveExpanded] = useState(true);
@@ -602,7 +592,6 @@ export function IssuesPage() {
   };
 
   const noneAnswered = openList.answers.length === 0;
-  const multipleEnvironments = capableEnvironments.length > 1;
   const completedCount = closedList.answers.length > 0 ? completedRows.length : null;
 
   const listBody: ReactNode = !issuesSupported ? (
@@ -690,8 +679,6 @@ export function IssuesPage() {
         emptyText={debouncedQuery ? gt`Nothing matches that.` : gt`No active issues in this view.`}
         selectedEntry={panelListEntry}
         showScope={showScope}
-        environmentLabels={environmentLabels}
-        multipleEnvironments={multipleEnvironments}
         onSelect={selectEntry}
         onIntent={prefetchEntry}
         moreError={backlogRows.length === 0 ? (activeOpenExtra?.error ?? null) : null}
@@ -709,8 +696,6 @@ export function IssuesPage() {
           rows={backlogRows}
           selectedEntry={panelListEntry}
           showScope={showScope}
-          environmentLabels={environmentLabels}
-          multipleEnvironments={multipleEnvironments}
           onSelect={selectEntry}
           onIntent={prefetchEntry}
           moreError={activeOpenExtra?.error ?? null}
@@ -741,8 +726,6 @@ export function IssuesPage() {
         rows={completedRows}
         selectedEntry={panelListEntry}
         showScope={showScope}
-        environmentLabels={environmentLabels}
-        multipleEnvironments={multipleEnvironments}
         onSelect={selectEntry}
         onIntent={prefetchEntry}
         moreError={activeClosedExtra?.error ?? null}

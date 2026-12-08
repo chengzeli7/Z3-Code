@@ -19,7 +19,6 @@ function IssueRowImpl({
   entry,
   selected,
   showScope,
-  environmentLabel,
   onSelect,
   onIntent,
 }: {
@@ -27,8 +26,6 @@ function IssueRowImpl({
   selected: boolean;
   /** Only when the list spans more than one Linear team scope. */
   showScope: boolean;
-  /** Names the server this row was read from, where the list spans more than one. */
-  environmentLabel?: string | undefined;
   onSelect: (entry: IssueRowTarget) => void;
   onIntent?: (entry: IssueRowTarget | null) => void;
 }) {
@@ -79,11 +76,6 @@ function IssueRowImpl({
           ) : null}
           {showScope ? (
             <span className="hidden max-w-20 truncate @lg/issue-row:inline">{entry.scope}</span>
-          ) : null}
-          {environmentLabel ? (
-            <span className="hidden max-w-24 truncate @lg/issue-row:inline">
-              {environmentLabel}
-            </span>
           ) : null}
           {entry.commentCount > 0 ? (
             <span className="inline-flex items-center gap-0.5 tabular-nums">
