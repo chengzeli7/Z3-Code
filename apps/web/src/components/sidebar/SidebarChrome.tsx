@@ -3,7 +3,6 @@ import {
   ArrowRightIcon,
   CalendarClockIcon,
   ChartNoAxesColumnIcon,
-  InboxIcon,
   SettingsIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
@@ -40,7 +39,9 @@ import {
   SidebarTrigger,
   useSidebarMobile,
 } from "../ui/sidebar";
+import { readIssueListPreferences } from "../issue/issueListPreferences";
 import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
+import { LinearIcon } from "../Icons";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
@@ -266,7 +267,8 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     isSidebarUtilityPage(pathname) &&
     pathname !== "/scheduled-tasks" &&
     pathname !== "/attention" &&
-    pathname !== "/pull-requests";
+    pathname !== "/pull-requests" &&
+    pathname !== "/issues";
   const pullRequestsSupported = usePullRequestsSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
@@ -279,6 +281,13 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
     void navigate({
       to: "/pull-requests",
       search: readPullRequestListPreferences(),
+    });
+  };
+  const handleLinearClick = () => {
+    closeMobileSidebar();
+    void navigate({
+      to: "/issues",
+      search: readIssueListPreferences(),
     });
   };
   const handleSettingsClick = () => {
@@ -343,13 +352,11 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
             }}
           />
           <SidebarUtilityItem
-            icon={<InboxIcon />}
-            isActive={matchesUtilityRoute(pathname, "/attention")}
-            label={resolve(msg("Needs your attention"))}
-            onClick={() => {
-              closeMobileSidebar();
-              void navigate({ to: "/attention" });
-            }}
+            icon={<LinearIcon />}
+            isActive={matchesUtilityRoute(pathname, "/issues")}
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- product brand name
+            label="Linear"
+            onClick={handleLinearClick}
           />
         </>
       )}

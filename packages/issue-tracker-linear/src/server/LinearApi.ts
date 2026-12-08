@@ -3,10 +3,13 @@
  * `LinearApi.graphql` and their client is generated (`vp run generate`). A rate-limit refusal
  * arrives as HTTP 429 or as a `RATELIMITED` GraphQL error on a 400; both map to `rate-limited`.
  */
+import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -294,7 +297,7 @@ export const make = Effect.gen(function* () {
       ? Effect.void
       : Effect.fail(fail(operation, "failed", "Linear did not apply the change."));
 
-  const viewer: LinearApi["Service"]["viewer"] = (token) =>
+  const fetchViewer = (token: string) =>
     call("viewer", (linear) => linear.T3Viewer(), token).pipe(
       Effect.map((data) => ({
         viewer: data.viewer,
@@ -302,6 +305,17 @@ export const make = Effect.gen(function* () {
         teams: data.teams.nodes,
       })),
     );
+
+  // Cache stored-token viewer lookups so involvement-filtered list reads do not pay a serial T3Viewer round trip every time.
+  const viewerCache = yield* Cache.makeWith((key: string) => fetchViewer(key), {
+    capacity: 16,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(5) : Duration.zero),
+  });
+
+  const viewer: LinearApi["Service"]["viewer"] = (token) =>
+    token !== undefined
+      ? fetchViewer(token)
+      : storedToken("viewer").pipe(Effect.flatMap((key) => Cache.get(viewerCache, key)));
 
   const listIssues: LinearApi["Service"]["listIssues"] = (input) =>
     call("listIssues", (linear) =>

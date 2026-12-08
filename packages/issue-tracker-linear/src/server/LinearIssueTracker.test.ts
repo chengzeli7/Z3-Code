@@ -35,6 +35,7 @@ const issue = (
   identifier,
   number: Number(identifier.split("-")[1]),
   title: `Issue ${identifier}`,
+  priority: 0,
   url: `https://linear.app/acme/issue/${identifier}`,
   description: "body",
   createdAt: "2026-07-01T00:00:00.000Z",
@@ -197,10 +198,11 @@ describe("LinearIssueTracker", () => {
             issues: {
               nodes: [
                 issue("ENG-2", {
+                  priority: 1,
                   state: state("Done", "completed"),
                   completedAt: "2026-07-03T00:00:00.000Z",
                 }),
-                issue("ENG-1"),
+                issue("ENG-1", { priority: 2 }),
               ],
               pageInfo: { hasNextPage: true, endCursor: "cur_2" },
             },
@@ -222,9 +224,16 @@ describe("LinearIssueTracker", () => {
         limit: 50,
       });
       expect(page.nextCursor).toBe("cur_2");
-      expect(page.items.map((item) => [item.key, item.displayKey, item.state])).toEqual([
-        ["ENG-2", "ENG-2", { category: "closed", name: "Done", closeReason: "completed" }],
-        ["ENG-1", "ENG-1", { category: "open", name: "In Progress" }],
+      expect(
+        page.items.map((item) => [item.key, item.displayKey, item.state, item.priority]),
+      ).toEqual([
+        [
+          "ENG-2",
+          "ENG-2",
+          { category: "closed", name: "Done", closeReason: "completed", workflowType: "completed" },
+          1,
+        ],
+        ["ENG-1", "ENG-1", { category: "open", name: "In Progress", workflowType: "started" }, 2],
       ]);
       // A listing carries no comment totals, whatever the row's position.
       expect(page.items.map((item) => item.commentCount)).toEqual([0, 0]);
@@ -238,6 +247,10 @@ describe("LinearIssueTracker", () => {
       expect(requests.map((request) => request.authorization)).toEqual(["lin_api_stored"]);
       // Rows never show a body, so the listing leaves descriptions to the detail query.
       expect(requests[0]?.query).not.toMatch(/\bdescription\b/);
+      // Repeated viewer lookups reuse the cached stored-token identity.
+      expect(yield* api.getViewer({ cwd: target.cwd, host: target.host })).toBe("julius");
+      expect(yield* api.getViewer({ cwd: target.cwd, host: target.host })).toBe("julius");
+      expect(requests.filter((request) => request.operation === "T3Viewer")).toHaveLength(1);
 
       // Linear's reset header is an absolute time in epoch milliseconds.
       const resetAt = 4_102_444_800_000;

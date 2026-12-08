@@ -77,6 +77,7 @@ describe("SidebarChrome", () => {
   it("highlights active footer utility icons without a focus ring after pointer click", async () => {
     chromeState.pathname = "/scheduled-tasks";
     chromeState.navigate.mockReset();
+    window.localStorage.removeItem("t3.linearIssues.preferences");
 
     await using screen = await render(
       <SidebarProvider>
@@ -87,23 +88,24 @@ describe("SidebarChrome", () => {
     const scheduledBtn = screen
       .getByRole("button", { name: "Scheduled tasks" })
       .element() as HTMLButtonElement;
-    const attentionBtn = screen
-      .getByRole("button", { name: "Needs your attention" })
-      .element() as HTMLButtonElement;
+    const linearBtn = screen.getByRole("button", { name: "Linear" }).element() as HTMLButtonElement;
 
     expect(scheduledBtn.dataset.active).toBe("true");
     expect(scheduledBtn.getAttribute("aria-current")).toBe("page");
     expect(scheduledBtn.className).toContain("focus-visible:ring-0");
     expect(scheduledBtn.className).not.toMatch(/focus-visible:ring-[12]/);
-    expect(attentionBtn.dataset.active).toBe("false");
+    expect(linearBtn.dataset.active).toBe("false");
 
-    await userEvent.click(attentionBtn);
-    expect(chromeState.navigate).toHaveBeenCalledWith({ to: "/attention" });
-    expect(document.activeElement).not.toBe(attentionBtn);
+    await userEvent.click(linearBtn);
+    expect(chromeState.navigate).toHaveBeenCalledWith({
+      to: "/issues",
+      search: { who: "assigned", status: "open" },
+    });
+    expect(document.activeElement).not.toBe(linearBtn);
   });
 
-  it("never renders the Issues icon in the sidebar footer even when issues are supported", async () => {
-    chromeState.pathname = "/";
+  it("renders Linear in the sidebar footer, marks it active on /issues, and hides inbox, old Issues, and update controls", async () => {
+    chromeState.pathname = "/issues";
     window.localStorage.removeItem("t3code:hidden-navigation-entries:v1");
 
     await using screen = await render(
@@ -112,8 +114,12 @@ describe("SidebarChrome", () => {
       </SidebarProvider>,
     );
 
+    const linearBtn = screen.getByRole("button", { name: "Linear" }).element() as HTMLButtonElement;
+    expect(linearBtn.dataset.active).toBe("true");
+    expect(linearBtn.getAttribute("aria-current")).toBe("page");
     expect(screen.getByRole("button", { name: "Pull requests" }).element()).toBeTruthy();
     expect(screen.container.querySelector('button[aria-label="Issues"]')).toBeNull();
+    expect(screen.container.querySelector('button[aria-label="Needs your attention"]')).toBeNull();
     expect(screen.container.querySelector('[data-testid="sidebar-update-pill"]')).toBeNull();
     expect(
       screen.container.querySelector('[data-testid="sidebar-provider-update-pill"]'),

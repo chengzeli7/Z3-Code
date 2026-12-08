@@ -55,11 +55,28 @@ export type IssueLabel = typeof IssueLabel.Type;
 export const IssueStateCategory = Schema.Literals(["open", "closed"]);
 export type IssueStateCategory = typeof IssueStateCategory.Type;
 
+export const IssueWorkflowStateType = Schema.Literals([
+  "triage",
+  "backlog",
+  "unstarted",
+  "started",
+  "completed",
+  "canceled",
+  "duplicate",
+]);
+export type IssueWorkflowStateType = typeof IssueWorkflowStateType.Type;
+
+/** Tracker priority level: 0 = none, 1 = urgent, 2 = high, 3 = medium, 4 = low. */
+export const IssuePriority = Schema.Literals([0, 1, 2, 3, 4]);
+export type IssuePriority = typeof IssuePriority.Type;
+
 export const IssueState = Schema.Struct({
   category: IssueStateCategory,
   name: TrimmedNonEmptyString,
   /** How a closed state ended, where the tracker says: `completed`, or its word for not done. */
   closeReason: Schema.optional(TrimmedNonEmptyString),
+  /** Fine-grained workflow stage when the tracker reports one (e.g. Linear's `backlog`, `started`). */
+  workflowType: Schema.optional(IssueWorkflowStateType),
 });
 export type IssueState = typeof IssueState.Type;
 
@@ -103,7 +120,7 @@ export const IssueScopeRef = Schema.Struct({
 });
 export type IssueScopeRef = typeof IssueScopeRef.Type;
 
-export const ISSUE_CANDIDATES_QUERY_MAX_LENGTH = 320;
+const ISSUE_CANDIDATES_QUERY_MAX_LENGTH = 320;
 
 export const IssueCandidatesInput = Schema.Struct({
   ...IssueScopeRef.fields,
@@ -132,6 +149,7 @@ export const IssueSummary = Schema.Struct({
   assignees: Schema.Array(IssueActor),
   labels: Schema.Array(IssueLabel),
   commentCount: NonNegativeInt,
+  priority: Schema.optional(IssuePriority),
 });
 export type IssueSummary = typeof IssueSummary.Type;
 
@@ -306,7 +324,7 @@ export const IssueListCursors = Schema.Record(
 );
 export type IssueListCursors = typeof IssueListCursors.Type;
 
-export const ISSUE_LIST_MAX_EXCLUDED_PROJECTS = 1_000;
+const ISSUE_LIST_MAX_EXCLUDED_PROJECTS = 1_000;
 
 export const IssueListInput = Schema.Struct({
   state: IssueListState,

@@ -325,7 +325,7 @@ import { useSidebarEnvironmentSelection } from "./sidebar/SidebarEnvironmentTabs
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
-import { IssueGlyph } from "~/components/issue/issuePresentation";
+import { LinearIcon } from "~/components/Icons";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
@@ -2110,9 +2110,9 @@ function OpenCommandPaletteDialog(props: {
     projectAndSettingsItems.push({
       kind: "action",
       value: "action:issues",
-      searchTerms: ["issues", "issue", "bugs", "tracker", "github", "triage"],
-      title: gt`Open issues`,
-      icon: <IssueGlyph.issue className={ITEM_ICON_CLASS} />,
+      searchTerms: ["linear", "issues", "issue", "bugs", "tracker", "triage"],
+      title: gt`Open Linear`,
+      icon: <LinearIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         await navigate({ to: "/issues", search: readIssueListPreferences() });
       },

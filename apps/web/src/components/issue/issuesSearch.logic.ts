@@ -1,15 +1,52 @@
-import { pullRequestFilterProjects } from "@t3tools/client-runtime/pull-request-project-filter";
-import type { EnvironmentProject } from "@t3tools/client-runtime/state/models";
-import {
-  ISSUE_LIST_MAX_EXCLUDED_PROJECTS,
-  type EnvironmentId,
-  type IssueListInput,
-  type ProjectId,
+import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
+import { issueEntryKey, type IssueListTarget } from "@t3tools/client-runtime/state/issues";
+import type {
+  EnvironmentId,
+  IssueInvolvement,
+  IssueListCursors,
+  IssueListInput,
+  IssueListResult,
+  IssueListState,
+  IssuePriority,
+  IssueTrackerSummary,
+  ProjectId,
 } from "@t3tools/contracts";
-import type { IssueListTarget } from "@t3tools/client-runtime/state/issues";
 
-import { boundIssueFilterText } from "./issueListPreferences";
+import {
+  boundIssueFilterText,
+  normalizeIssueListState,
+  normalizeIssueListWho,
+  type LinearMyIssuesScope,
+} from "./issueListPreferences";
 import type { IssuesSearch } from "./IssuesPage";
+
+const LINEAR_TRACKER_KIND = "linear";
+const LINEAR_TRACKER_HOST = "linear.app";
+
+const BACKLOG_STATE_PATTERN = /\bbacklog\b|待排期/i;
+const CLOSED_WORKFLOW_TYPES = new Set(["completed", "canceled", "duplicate"]);
+
+export type LinearIssueSectionKind = "active" | "backlog" | "completed";
+
+export interface LinearContinuationTarget {
+  readonly key: string;
+  readonly environmentId: EnvironmentId;
+  readonly input: IssueListInput;
+  readonly cursors: IssueListCursors;
+}
+
+export interface MergedLinearIssues {
+  readonly tracker: IssueTrackerSummary | null;
+  readonly active: ReadonlyArray<EnvironmentIssueEntry>;
+  readonly backlog: ReadonlyArray<EnvironmentIssueEntry>;
+  readonly completed: ReadonlyArray<EnvironmentIssueEntry>;
+  readonly errors: ReadonlyArray<{
+    readonly environmentId: EnvironmentId;
+    readonly projectTitle: string;
+    readonly message: string;
+  }>;
+  readonly continuations: ReadonlyArray<LinearContinuationTarget>;
+}
 
 // The router reads a bare `key=42` as a number.
 const bounded = (value: unknown): string | undefined => {
@@ -18,34 +55,12 @@ const bounded = (value: unknown): string | undefined => {
   return trimmed ? boundIssueFilterText(trimmed) || undefined : undefined;
 };
 
-const labels = (raw: unknown): ReadonlyArray<string> | undefined => {
-  const names = (Array.isArray(raw) ? raw : [raw]).flatMap((name) => bounded(name) ?? []);
-  return names.length === 0 ? undefined : names.slice(0, 20);
-};
-
-const projectPairs = (raw: unknown): IssuesSearch["hideProjects"] => {
-  const pairs = (Array.isArray(raw) ? raw : []).flatMap((pair) => {
-    const environmentId = Array.isArray(pair) ? bounded(pair[0]) : undefined;
-    const projectId = Array.isArray(pair) ? bounded(pair[1]) : undefined;
-    return environmentId && projectId
-      ? [[environmentId as EnvironmentId, projectId as ProjectId] as const]
-      : [];
-  });
-  return pairs.length === 0 ? undefined : pairs.slice(0, ISSUE_LIST_MAX_EXCLUDED_PROJECTS);
-};
-
 // Every optional key is an own key, even when undefined: the router lays these over the parent
 // route's unvalidated search, where a key left out would keep its raw value.
 export const issuesSearchFromUrl = (raw: Record<string, unknown>): IssuesSearch => ({
-  who:
-    raw.who === "assigned" || raw.who === "authored" || raw.who === "mentioned" ? raw.who : "all",
-  status: raw.status === "closed" || raw.status === "all" ? raw.status : "open",
-  hideProjects: projectPairs(raw.hideProjects),
-  host: bounded(raw.host),
+  who: normalizeIssueListWho(raw.who),
+  status: normalizeIssueListState(raw.status),
   q: bounded(raw.q),
-  label: labels(raw.label),
-  assignee: bounded(raw.assignee),
-  order: raw.order === "created" ? "created" : undefined,
   selectedEnvironmentId: bounded(raw.selectedEnvironmentId) as EnvironmentId | undefined,
   selectedProjectId: bounded(raw.selectedProjectId) as ProjectId | undefined,
   selectedHost: bounded(raw.selectedHost),
@@ -54,53 +69,211 @@ export const issuesSearchFromUrl = (raw: Record<string, unknown>): IssuesSearch 
   key: bounded(raw.key),
 });
 
-/**
- * One choice per project: projects on one repository can read different Linear teams. Scratch
- * projects stay, since Settings can bind one to a Linear team.
- */
-export const issueFilterProjects = (
-  projects: ReadonlyArray<EnvironmentProject>,
-  environmentLabels: ReadonlyMap<EnvironmentId, string>,
-) =>
-  pullRequestFilterProjects(
-    projects.map((project) => ({ ...project, repositoryIdentity: null })),
-    environmentLabels,
-  );
-
-/** The same key as `pullRequestProjectKey`. */
-const projectKey = (project: { readonly id: ProjectId; readonly environmentId: EnvironmentId }) =>
-  JSON.stringify([project.environmentId, project.id]);
-
-export const issueProjectKeys = (pairs: IssuesSearch["hideProjects"]): ReadonlySet<string> =>
-  new Set((pairs ?? []).map((pair) => JSON.stringify(pair)));
+function involvementsForScope(who: LinearMyIssuesScope): ReadonlyArray<IssueInvolvement> {
+  switch (who) {
+    case "assigned":
+      return ["assigned"];
+    case "authored":
+      return ["authored"];
+    case "all":
+      // Union of the viewer's own slices — never `involvement: "all"`, which pulls unrelated team issues.
+      return ["assigned", "authored", "mentioned"];
+  }
+}
 
 /**
- * Each environment leaves out its hidden projects, named from the saved pairs so a listing sent
- * before the project list loads still leaves them out. One with every project hidden is not read.
- * Rows past the request limit are hidden on the client.
+ * Builds Linear-only list targets locked to `linear.app` so the server skips every GitHub/GitLab
+ * repository and never fetches unrelated team-wide issues.
  */
-export function issueListTargets(
+export function linearIssueListTargets(
   environmentIds: ReadonlyArray<EnvironmentId>,
-  projects: ReadonlyArray<{ readonly id: ProjectId; readonly environmentId: EnvironmentId }>,
-  hidden: IssuesSearch["hideProjects"],
-  input: IssueListInput,
+  options: {
+    readonly who: LinearMyIssuesScope;
+    readonly state: IssueListState;
+    readonly query?: string | undefined;
+    readonly limit: number;
+  },
 ): ReadonlyArray<IssueListTarget> {
-  const keys = issueProjectKeys(hidden);
-  return environmentIds.flatMap((environmentId) => {
-    const own = projects.filter((project) => project.environmentId === environmentId);
-    if (own.length > 0 && own.every((project) => keys.has(projectKey(project)))) return [];
-    const excludeProjectIds = (
-      own.length > 0
-        ? own.filter((project) => keys.has(projectKey(project))).map((project) => project.id)
-        : (hidden ?? [])
-            .filter(([environment]) => environment === environmentId)
-            .map(([, projectId]) => projectId)
-    ).slice(0, ISSUE_LIST_MAX_EXCLUDED_PROJECTS);
-    return [
-      {
-        environmentId,
-        input: excludeProjectIds.length ? { ...input, excludeProjectIds } : input,
-      },
-    ];
-  });
+  const query = options.query?.trim();
+  const involvements = involvementsForScope(options.who);
+  return environmentIds.flatMap((environmentId) =>
+    involvements.map((involvement) => ({
+      environmentId,
+      input: {
+        host: LINEAR_TRACKER_HOST,
+        state: options.state,
+        involvement,
+        limit: options.limit,
+        ...(query ? { query } : {}),
+      } satisfies IssueListInput,
+    })),
+  );
+}
+
+/** Linear priority rank: Urgent (1) -> High (2) -> Medium (3) -> Low (4) -> None (0 / unknown). */
+function linearPriorityRank(priority: IssuePriority | undefined): number {
+  switch (priority) {
+    case 1:
+      return 0;
+    case 2:
+      return 1;
+    case 3:
+      return 2;
+    case 4:
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+export function classifyLinearIssueSection(
+  entry: Pick<EnvironmentIssueEntry, "state">,
+): LinearIssueSectionKind {
+  const workflowType = entry.state.workflowType;
+  if (
+    entry.state.category === "closed" ||
+    (workflowType !== undefined && CLOSED_WORKFLOW_TYPES.has(workflowType))
+  ) {
+    return "completed";
+  }
+  if (
+    workflowType === "backlog" ||
+    (workflowType === undefined && BACKLOG_STATE_PATTERN.test(entry.state.name))
+  ) {
+    return "backlog";
+  }
+  return "active";
+}
+
+export function compareLinearIssues(
+  left: Pick<EnvironmentIssueEntry, "priority" | "updatedAt" | "displayKey">,
+  right: Pick<EnvironmentIssueEntry, "priority" | "updatedAt" | "displayKey">,
+): number {
+  const priorityDiff = linearPriorityRank(left.priority) - linearPriorityRank(right.priority);
+  if (priorityDiff !== 0) return priorityDiff;
+  const leftTime = Date.parse(left.updatedAt);
+  const rightTime = Date.parse(right.updatedAt);
+  const safeLeft = Number.isNaN(leftTime) ? Number.NEGATIVE_INFINITY : leftTime;
+  const safeRight = Number.isNaN(rightTime) ? Number.NEGATIVE_INFINITY : rightTime;
+  if (safeLeft !== safeRight) return safeRight - safeLeft;
+  return left.displayKey.localeCompare(right.displayKey);
+}
+
+function linearCursorsOnly(cursors: IssueListCursors): IssueListCursors {
+  return Object.fromEntries(
+    Object.entries(cursors).filter(([key]) =>
+      key.toLowerCase().startsWith(`${LINEAR_TRACKER_HOST} `),
+    ),
+  );
+}
+
+function linearTargetKey(target: IssueListTarget): string {
+  return JSON.stringify([target.environmentId, target.input]);
+}
+
+/**
+ * Merges one or more Linear-locked answers (plus any loaded continuation pages) into Linear's
+ * three My Issues sections: Active, Backlog, and Completed, each sorted by Priority then Updated.
+ */
+export function mergeLinearIssueAnswers(
+  targets: ReadonlyArray<IssueListTarget>,
+  answers: ReadonlyArray<readonly [EnvironmentId, IssueListResult]>,
+  extraPages: ReadonlyMap<
+    string,
+    {
+      readonly entries: ReadonlyArray<EnvironmentIssueEntry>;
+      readonly nextCursors: IssueListCursors;
+    }
+  >,
+  query: string,
+): MergedLinearIssues {
+  const needle = query.trim().toLowerCase();
+  let tracker: IssueTrackerSummary | null = null;
+  const byKey = new Map<string, EnvironmentIssueEntry>();
+  const errors: Array<{
+    readonly environmentId: EnvironmentId;
+    readonly projectTitle: string;
+    readonly message: string;
+  }> = [];
+  const seenErrors = new Set<string>();
+  const continuations: LinearContinuationTarget[] = [];
+
+  for (let index = 0; index < answers.length; index += 1) {
+    const answerPair = answers[index];
+    if (!answerPair) continue;
+    const [environmentId, answer] = answerPair;
+    const target = targets[index];
+
+    const linearTracker = answer.trackers.find(
+      (candidate) => candidate.tracker === LINEAR_TRACKER_KIND,
+    );
+    if (linearTracker !== undefined) {
+      if (tracker === null || (!tracker.configured && linearTracker.configured)) {
+        tracker = linearTracker;
+      }
+    }
+
+    const canSearchRemotely = linearTracker?.capabilities?.search === true;
+    const addEntry = (entry: EnvironmentIssueEntry) => {
+      if (entry.tracker !== LINEAR_TRACKER_KIND) return;
+      if (
+        needle.length > 0 &&
+        !canSearchRemotely &&
+        !entry.title.toLowerCase().includes(needle) &&
+        !entry.displayKey.toLowerCase().includes(needle)
+      ) {
+        return;
+      }
+      const dedupeKey = `${entry.environmentId}\u0000${issueEntryKey(entry)}`;
+      if (!byKey.has(dedupeKey)) {
+        byKey.set(dedupeKey, entry);
+      }
+    };
+
+    for (const entry of answer.entries) {
+      addEntry({ ...entry, environmentId });
+    }
+
+    if (target) {
+      const targetKey = linearTargetKey(target);
+      const extra = extraPages.get(targetKey);
+      if (extra) {
+        for (const entry of extra.entries) {
+          addEntry(entry);
+        }
+      }
+      const cursors = linearCursorsOnly(extra ? extra.nextCursors : answer.nextCursors);
+      if (Object.keys(cursors).length > 0) {
+        continuations.push({
+          key: targetKey,
+          environmentId,
+          input: target.input,
+          cursors,
+        });
+      }
+    }
+
+    for (const error of answer.errors) {
+      const errorKey = `${environmentId}\u0000${error.projectTitle}\u0000${error.message}`;
+      if (seenErrors.has(errorKey)) continue;
+      seenErrors.add(errorKey);
+      errors.push({ environmentId, projectTitle: error.projectTitle, message: error.message });
+    }
+  }
+
+  const active: EnvironmentIssueEntry[] = [];
+  const backlog: EnvironmentIssueEntry[] = [];
+  const completed: EnvironmentIssueEntry[] = [];
+  for (const entry of byKey.values()) {
+    const section = classifyLinearIssueSection(entry);
+    if (section === "completed") completed.push(entry);
+    else if (section === "backlog") backlog.push(entry);
+    else active.push(entry);
+  }
+
+  active.sort(compareLinearIssues);
+  backlog.sort(compareLinearIssues);
+  completed.sort(compareLinearIssues);
+
+  return { tracker, active, backlog, completed, errors, continuations };
 }
