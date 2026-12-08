@@ -59,12 +59,30 @@ function startOfLocalDay(ms: number) {
 
 export function CustomSnoozeDialogHost() {
   const request = useRequest((state) => state.request);
+  const [mounted, setMounted] = useState(false);
+  if (request !== null && !mounted) {
+    setMounted(true);
+  }
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resolves any pending snooze request promise with null when the dialog host unmounts
   useEffect(() => () => finish(null), []);
-  return request ? <CustomSnoozeDialog /> : null;
+  if (!mounted) return null;
+  return (
+    <CustomSnoozeDialog
+      open={request !== null}
+      onOpenChangeComplete={(open) => {
+        if (!open) setMounted(false);
+      }}
+    />
+  );
 }
 
-function CustomSnoozeDialog() {
+function CustomSnoozeDialog({
+  open,
+  onOpenChangeComplete,
+}: {
+  open: boolean;
+  onOpenChangeComplete: (open: boolean) => void;
+}) {
   const gt = useGT();
   const locale = useFormattingLocale();
   const id = useId();
@@ -84,10 +102,11 @@ function CustomSnoozeDialog() {
     mode === "date" ? { mode, date: localSnoozeDate(date), time } : { mode, amount, unit };
   return (
     <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) finish(null);
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) finish(null);
       }}
+      onOpenChangeComplete={onOpenChangeComplete}
     >
       <DialogPopup className="sm:max-w-md">
         <form

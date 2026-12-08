@@ -452,9 +452,9 @@ export function showContextMenuFallback<T extends string>(
 
       const menu = document.createElement("div");
       menu.className =
-        "dropdown-glass fixed z-[10000] min-w-32 max-w-sm overflow-hidden rounded-lg bg-clip-padding text-popover-foreground outline-none";
+        "dropdown-glass fixed z-[10000] min-w-32 max-w-sm overflow-hidden rounded-lg bg-clip-padding text-popover-foreground outline-none [-webkit-app-region:no-drag]";
       menu.style.cssText =
-        "position:fixed;z-index:10000;min-width:8rem;max-width:24rem;overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;";
+        "position:fixed;z-index:10000;min-width:8rem;max-width:24rem;overflow:hidden;border-radius:var(--radius-lg);background-clip:padding-box;color:var(--contrast-popover-foreground);outline:none;pointer-events:auto;-webkit-app-region:no-drag;";
       menu.style.left = `${preferredLeft}px`;
       menu.style.top = `${preferredTop}px`;
       menu.dataset.level = String(level);
@@ -748,11 +748,10 @@ export function showContextMenuFallback<T extends string>(
       menuStack[level] = menu;
       submenuTriggerStack[level] = parentTrigger;
 
-      requestAnimationFrame(() => {
-        if (!parentTrigger) {
-          clampMenuPosition(menu, preferredLeft, preferredTop);
-          return;
-        }
+      // Measure and clamp synchronously before paint so edge menus never flash off-screen for a frame.
+      if (!parentTrigger) {
+        clampMenuPosition(menu, preferredLeft, preferredTop);
+      } else {
         // A fixed menu near the right edge shrinks to the space left; measure its real width.
         menu.style.width = "max-content";
         menu.style.maxWidth = "min(24rem, calc(100vw - 0.5rem))";
@@ -761,7 +760,7 @@ export function showContextMenuFallback<T extends string>(
         const roomRight = window.innerWidth - preferredLeft;
         const flipLeft = width > roomRight && roomLeft > roomRight;
         clampMenuPosition(menu, flipLeft ? roomLeft - width : preferredLeft, preferredTop);
-      });
+      }
     };
 
     document.addEventListener("keydown", onKeyDown, true);

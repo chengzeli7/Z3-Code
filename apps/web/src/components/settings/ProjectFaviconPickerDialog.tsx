@@ -97,79 +97,77 @@ export function ProjectFaviconPickerDialog(props: {
 
   return (
     <CommandDialog open={props.open} onOpenChange={props.onOpenChange}>
-      {props.open ? (
-        <CommandDialogPopup
+      <CommandDialogPopup
+        aria-label={gt`Choose project icon`}
+        className="overflow-hidden"
+        onBackdropPointerDown={() => props.onOpenChange(false)}
+      >
+        <CommandPaletteContent
           aria-label={gt`Choose project icon`}
-          className="overflow-hidden"
-          onBackdropPointerDown={() => props.onOpenChange(false)}
+          autoHighlight="always"
+          escapeLabel={gt`Close`}
+          footerActionLabel={gt`Select icon`}
+          footerTrailing={
+            pickExternal ? (
+              <CommandFooterAction
+                disabled={isPickingExternal}
+                onClick={() => {
+                  setIsPickingExternal(true);
+                  void pickExternal()
+                    .then((path) => {
+                      if (!path) return;
+                      props.onOpenChange(false);
+                      onSelect(path);
+                    })
+                    .catch((error: unknown) => {
+                      toastManager.add({
+                        type: "error",
+                        title: gt`Could not open image picker`,
+                        description:
+                          error instanceof Error
+                            ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+                            : gt`An error occurred.`,
+                      });
+                    })
+                    .finally(() => setIsPickingExternal(false));
+                }}
+              >
+                {gt`Open in ${{ fileManager: fileManagerName }}`}
+              </CommandFooterAction>
+            ) : null
+          }
+          inputProps={{ placeholder: gt`Search image files…` }}
+          mode="none"
+          items={items.map((item) => item.value)}
+          onItemHighlighted={(value) => {
+            setHighlightedItemValue(typeof value === "string" ? value : null);
+          }}
+          onValueChange={(value) => {
+            setHighlightedItemValue(null);
+            setQuery(value);
+          }}
+          panelSize="tall-list"
+          testId="project-favicon-picker"
+          value={query}
         >
-          <CommandPaletteContent
-            aria-label={gt`Choose project icon`}
-            autoHighlight="always"
-            escapeLabel={gt`Close`}
-            footerActionLabel={gt`Select icon`}
-            footerTrailing={
-              pickExternal ? (
-                <CommandFooterAction
-                  disabled={isPickingExternal}
-                  onClick={() => {
-                    setIsPickingExternal(true);
-                    void pickExternal()
-                      .then((path) => {
-                        if (!path) return;
-                        props.onOpenChange(false);
-                        onSelect(path);
-                      })
-                      .catch((error: unknown) => {
-                        toastManager.add({
-                          type: "error",
-                          title: gt`Could not open image picker`,
-                          description:
-                            error instanceof Error
-                              ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-                              : gt`An error occurred.`,
-                        });
-                      })
-                      .finally(() => setIsPickingExternal(false));
-                  }}
-                >
-                  {gt`Open in ${{ fileManager: fileManagerName }}`}
-                </CommandFooterAction>
-              ) : null
+          <CommandPaletteResults
+            groups={
+              items.length > 0
+                ? [{ value: "project-favicon-files", label: props.projectName, items }]
+                : []
             }
-            inputProps={{ placeholder: gt`Search image files…` }}
-            mode="none"
-            items={items.map((item) => item.value)}
-            onItemHighlighted={(value) => {
-              setHighlightedItemValue(typeof value === "string" ? value : null);
+            highlightedItemValue={activeItemValue}
+            isActionsOnly={false}
+            keybindings={keybindings}
+            onExecuteItem={(item) => {
+              if (item.kind !== "action" || result.isPending) return;
+              props.onOpenChange(false);
+              void item.run();
             }}
-            onValueChange={(value) => {
-              setHighlightedItemValue(null);
-              setQuery(value);
-            }}
-            panelSize="tall-list"
-            testId="project-favicon-picker"
-            value={query}
-          >
-            <CommandPaletteResults
-              groups={
-                items.length > 0
-                  ? [{ value: "project-favicon-files", label: props.projectName, items }]
-                  : []
-              }
-              highlightedItemValue={activeItemValue}
-              isActionsOnly={false}
-              keybindings={keybindings}
-              onExecuteItem={(item) => {
-                if (item.kind !== "action" || result.isPending) return;
-                props.onOpenChange(false);
-                void item.run();
-              }}
-              emptyStateMessage={emptyMessage(query, result.error, result.isPending, m)}
-            />
-          </CommandPaletteContent>
-        </CommandDialogPopup>
-      ) : null}
+            emptyStateMessage={emptyMessage(query, result.error, result.isPending, m)}
+          />
+        </CommandPaletteContent>
+      </CommandDialogPopup>
     </CommandDialog>
   );
 }

@@ -8,6 +8,7 @@ import { rewindFileRestore } from "@t3tools/client-runtime/state/thread-reposito
 import { useAtomValue } from "@effect/atom-react";
 import { T, Var } from "gt-react";
 import { Atom } from "effect/reactivity";
+import { useState } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { PullRequestThreadDialog } from "../PullRequestThreadDialog";
@@ -79,19 +80,27 @@ export function PullRequestThreadDialogHost(props: {
   }) => Promise<void> | void;
 }) {
   const state = useThreadOverlay(pullRequestThreadDialogAtom, props.threadKey);
-  if (state === null) return null;
+  const [retained, setRetained] = useState(state);
+  if (state !== null && retained !== state) {
+    setRetained(state);
+  }
+  const shown = state ?? retained;
+  if (shown === null) return null;
   // A checkout can finish after its dialog was replaced or its route left; ignore it then.
-  const isCurrent = () => appAtomRegistry.get(pullRequestThreadDialogAtom)?.value === state;
+  const isCurrent = () => appAtomRegistry.get(pullRequestThreadDialogAtom)?.value === shown;
   return (
     <PullRequestThreadDialog
-      key={state.key}
-      open
+      key={shown.key}
+      open={state !== null}
       environmentId={props.environmentId}
       threadId={props.threadId}
       cwd={props.cwd}
-      initialReference={state.initialReference}
+      initialReference={shown.initialReference}
       onOpenChange={(open) => {
         if (!open && isCurrent()) closeThreadOverlay(pullRequestThreadDialogAtom);
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) setRetained(null);
       }}
       onPrepared={(input) => (isCurrent() ? props.onPrepared(input) : undefined)}
     />
