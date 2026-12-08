@@ -2,7 +2,6 @@ import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwarene
 import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
-import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { makeThreadFind } from "./ThreadFind.ts";
@@ -2476,13 +2475,12 @@ const isInlineWorkOutput = (payloadJson: string) => {
   );
 };
 
-type ProjectionStoreServices = SqlClient.SqlClient | Digest.Digest;
+type ProjectionStoreServices = SqlClient.SqlClient;
 
 export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreServices> = Layer.effect(
   ProjectionStoreV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const digests = yield* Digest.Digest;
 
     // SQLite uses the partial conversation index of migration 082 only for this exact predicate.
     const CONVERSATION_INDEX_EXCLUDED_TYPES = sql.literal(
@@ -9896,11 +9894,25 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     );
 
     // The minute sweeps reread mostly unchanged rows; reuse a thread's decode while its payload digest matches.
-    const textEncoder = new TextEncoder();
     const decodedPullRequestThreads = new Map<
       string,
-      { readonly digest: string; readonly thread: ProjectionThreadPullRequests }
+      {
+        readonly updatedAt: string;
+        readonly length: number;
+        readonly checksum: string;
+        readonly thread: ProjectionThreadPullRequests;
+      }
     >();
+    const fastPayloadChecksum = (value: string): string => {
+      let h1 = 0x811c9dc5;
+      let h2 = 0x9e3779b1;
+      for (let i = 0; i < value.length; i++) {
+        const c = value.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 0x01000193);
+        h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b);
+      }
+      return `${h1 >>> 0}:${h2 >>> 0}`;
+    };
     const pullRequestSweepIds = {
       active: new Set<string>(),
       includeArchived: new Set<string>(),
@@ -9909,8 +9921,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       Effect.fn("ProjectionStore.getThreadsWithPullRequests")(
         function* (threadId, options) {
           // Keep the pull request filter identical to migration 123's WHERE so sweeps walk that index.
-          const rows = yield* sql<PayloadRow & { readonly thread_id: string }>`
-          SELECT thread_id, payload_json
+          const rows = yield* sql<
+            PayloadRow & { readonly thread_id: string; readonly updated_at: string }
+          >`
+          SELECT thread_id, updated_at, payload_json
           FROM orchestration_v2_projection_threads
           WHERE deleted_at IS NULL${threadId === undefined ? sql`` : sql` AND thread_id = ${threadId}`}
             ${options?.includeArchived === true ? sql`` : sql`AND archived_at IS NULL`}
@@ -9920,15 +9934,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           let cacheHits = 0;
           const threads = yield* Effect.forEach(rows, (row) =>
             Effect.gen(function* () {
-              const digest = yield* digests.digestHex(
-                Digest.sha256,
-                textEncoder.encode(row.payload_json),
-              );
               const cached = decodedPullRequestThreads.get(row.thread_id);
-              if (cached?.digest === digest) {
-                cacheHits++;
-                return cached.thread;
+              const length = row.payload_json.length;
+              if (
+                cached !== undefined &&
+                cached.updatedAt === row.updated_at &&
+                cached.length === length
+              ) {
+                const checksum = fastPayloadChecksum(row.payload_json);
+                if (cached.checksum === checksum) {
+                  cacheHits++;
+                  return cached.thread;
+                }
               }
+              const checksum = fastPayloadChecksum(row.payload_json);
               return yield* decodeThreadPayload(row.payload_json).pipe(
                 Effect.map((thread): ProjectionThreadPullRequests => ({
                   id: thread.id,
@@ -9941,7 +9960,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 })),
                 Effect.tap((thread) =>
                   Effect.sync(() =>
-                    decodedPullRequestThreads.set(row.thread_id, { digest, thread }),
+                    decodedPullRequestThreads.set(row.thread_id, {
+                      updatedAt: row.updated_at,
+                      length,
+                      checksum,
+                      thread,
+                    }),
                   ),
                 ),
               );

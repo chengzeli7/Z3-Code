@@ -3,9 +3,11 @@ import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schedule from "effect/Schedule";
 
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
@@ -148,6 +150,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const control = yield* ProcessControl;
+  const backgroundPolicy = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy);
 
   const psEnv: NodeJS.ProcessEnv = { ...hostEnvironment, LC_ALL: "C" };
 
@@ -245,7 +248,12 @@ export const make = Effect.gen(function* () {
   const start = Effect.fn("OrphanCompilerReaper.start")(function* () {
     if (platform === "win32") return;
     yield* forkParked(
-      sweep().pipe(
+      Effect.gen(function* () {
+        if (Option.isSome(backgroundPolicy) && !(yield* backgroundPolicy.value.shouldRunHostWork)) {
+          return;
+        }
+        yield* sweep();
+      }).pipe(
         Effect.catchCause((cause) => Effect.logWarning("orphan compiler sweep failed", { cause })),
         Effect.repeat(Schedule.spaced(SWEEP_INTERVAL)),
       ),
