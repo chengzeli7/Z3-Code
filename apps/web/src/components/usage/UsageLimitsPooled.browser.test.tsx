@@ -345,4 +345,123 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
       .map((element) => element.textContent?.trim());
     expect(headings).toEqual(["Codex", "Kaon Router", "Antigravity"]);
   });
+
+  it("assigns distinct vibrant energy-bar palettes by provider, Antigravity model family, and HTTP quota window", async () => {
+    const codex: ServerProvider = {
+      ...managedChatGpt("codex", "Codex"),
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 6,
+            resetsAt: "2026-10-30T16:00:00.000Z",
+          },
+        ],
+      },
+    };
+    const antigravity: ServerProvider = {
+      ...managedChatGpt("antigravity", "Antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "gemini-5h",
+            kind: "session",
+            label: "Gemini Models · 5-hour",
+            usedPercent: 2,
+            resetsAt: "2026-10-25T20:27:00.000Z",
+          },
+          {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude and GPT models · 5-hour",
+            usedPercent: 47,
+            resetsAt: "2026-10-25T17:40:00.000Z",
+          },
+        ],
+      },
+    };
+    const presentations = new Map([
+      [
+        EnvironmentId.make("desk"),
+        {
+          entry: { target: { label: "Desk" } },
+          serverConfig: {
+            providers: [codex, antigravity],
+            usageLimitSources: [
+              {
+                id: UsageLimitSourceId.make("http-kaon-router"),
+                kind: "http" as const,
+                label: "Kaon Router",
+                checkedAt,
+                accounts: [],
+                quotaAccounts: [
+                  {
+                    id: "kaon-router",
+                    label: "Kaon Router",
+                    windows: [
+                      {
+                        id: "daily",
+                        kind: "other" as const,
+                        label: "今日 $0.16 / $200",
+                        usedPercent: 0,
+                        resetsAt: "2026-10-26T00:00:00.000Z",
+                      },
+                      {
+                        id: "weekly",
+                        kind: "weekly" as const,
+                        label: "本周 $0.57 / $1000",
+                        usedPercent: 1,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    ]);
+
+    await using screen = await render(
+      <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+    );
+
+    const groupPalettes = Array.from(
+      screen.container.querySelectorAll<HTMLElement>("h2[data-limit-palette]"),
+    ).map((element) => element.dataset.limitPalette);
+    expect(groupPalettes).toEqual(["codex", "http-daily", "antigravity-gemini"]);
+
+    const cardPalettes = Array.from(
+      screen.container.querySelectorAll<HTMLElement>("div[data-limit-palette]"),
+    ).map((element) => element.dataset.limitPalette);
+    expect(cardPalettes).toEqual([
+      "codex",
+      "http-daily",
+      "http-weekly",
+      "antigravity-gemini",
+      "antigravity-claude-gpt",
+    ]);
+
+    const barGradients = new Map(
+      Array.from(screen.container.querySelectorAll<HTMLElement>("[data-limit-bar]")).map(
+        (element) => [element.dataset.limitBar, getComputedStyle(element).backgroundImage],
+      ),
+    );
+    expect(barGradients.get("codex")).toContain("linear-gradient");
+    expect(barGradients.get("http-daily")).toContain("linear-gradient");
+    expect(barGradients.get("http-weekly")).toContain("linear-gradient");
+    expect(barGradients.get("antigravity-gemini")).toContain("linear-gradient");
+    expect(barGradients.get("antigravity-claude-gpt")).toContain("linear-gradient");
+    expect(barGradients.get("antigravity-gemini")).not.toBe(
+      barGradients.get("antigravity-claude-gpt"),
+    );
+    expect(barGradients.get("http-daily")).not.toBe(barGradients.get("http-weekly"));
+    expect(barGradients.get("codex")).not.toBe(barGradients.get("antigravity-gemini"));
+  });
 });

@@ -41,7 +41,7 @@ import { Button } from "../ui/button";
 import { OpenAI } from "../Icons";
 import { Alert, AlertTitle } from "../ui/alert";
 import { Popover, PopoverCreateHandle, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } from "./UsageLimits";
+import { PaceIcon, ResetCreditDialog, usePaceMark, useResetCredit } from "./UsageLimits";
 import {
   collectExternalUsageLinks,
   collectLimitNotices,
@@ -51,6 +51,91 @@ import {
   resetCreditChoices,
   usageWindowLabel,
 } from "@t3tools/shared/usageLimitsCopy";
+
+type LimitPaletteId =
+  | "codex"
+  | "http-daily"
+  | "http-weekly"
+  | "antigravity-gemini"
+  | "antigravity-claude-gpt"
+  | "claude"
+  | "opencode"
+  | "pi"
+  | "muse"
+  | "cursor"
+  | "grok"
+  | "default";
+
+const LIMIT_STRIPE_COLORS: Record<LimitPaletteId, string> = {
+  codex: "#00c48c",
+  "http-daily": "#f97316",
+  "http-weekly": "#ea580c",
+  "antigravity-gemini": "#60a5fa",
+  "antigravity-claude-gpt": "#f43f5e",
+  claude: "#ea580c",
+  opencode: "#0ea5e9",
+  pi: "#10b981",
+  muse: "#3b82f6",
+  cursor: "#8b5cf6",
+  grok: "#94a3b8",
+  default: "#0ea5e9",
+};
+
+function antigravityLimitPalette(
+  window?: Pick<ServerProviderUsageWindow, "id" | "label">,
+): LimitPaletteId {
+  if (!window) return "antigravity-gemini";
+  const id = window.id.trim().toLowerCase();
+  const label = window.label.trim().toLowerCase();
+  if (id === "3p" || id.startsWith("3p-") || label.includes("claude") || label.includes("gpt")) {
+    return "antigravity-claude-gpt";
+  }
+  return "antigravity-gemini";
+}
+
+function poolLimitPalette(
+  driver: LimitPool["driver"],
+  window?: Pick<ServerProviderUsageWindow, "id" | "label">,
+): LimitPaletteId {
+  switch (driver) {
+    case "codex":
+      return "codex";
+    case "antigravity":
+      return antigravityLimitPalette(window);
+    case "claudeAgent":
+      return "claude";
+    case "opencode":
+      return "opencode";
+    case "pi":
+      return "pi";
+    case "muse":
+      return "muse";
+    case "cursor":
+      return "cursor";
+    case "grok":
+      return "grok";
+    default:
+      return "default";
+  }
+}
+
+function httpQuotaPalette(
+  window: Pick<ServerProviderUsageWindow, "id" | "kind" | "label">,
+): LimitPaletteId {
+  if (
+    window.kind === "weekly" ||
+    /\bweek(?:ly)?\b|本周|每周|周度/i.test(`${window.id} ${window.label}`)
+  ) {
+    return "http-weekly";
+  }
+  return "http-daily";
+}
+
+const RESET_PILL_CLASS =
+  "flex min-w-0 items-center overflow-hidden rounded-full bg-background/85 px-2 py-0.5 text-2xs leading-none font-medium whitespace-nowrap text-foreground shadow-xs ring-1 ring-border/60 backdrop-blur-xs tabular-nums dark:bg-background/75 dark:ring-foreground/15";
+
+const ENERGY_TRACK_CLASS =
+  "bg-muted/75 ring-1 ring-inset ring-border/50 dark:bg-foreground/5 dark:ring-foreground/8";
 
 function accountInitials(email: string): string {
   const [local = "", domain = ""] = email.split("@");
@@ -312,7 +397,8 @@ function PoolSegment({
   readonly window: LimitPoolMember["window"];
   readonly reset: LimitPoolWindow["resets"][number] | undefined;
   readonly refillPercent: number;
-  readonly color: string;
+  readonly palette: LimitPaletteId;
+  readonly customColor: string | null;
   readonly now: number;
   readonly index: number;
   readonly showAccountName: boolean;
@@ -359,13 +445,15 @@ function SegmentTriggers({
   reset,
   redeem,
   refillPercent,
-  color,
+  palette,
+  customColor,
   now,
   index,
   showAccountName,
 }: SegmentPayload & {
   readonly refillPercent: number;
-  readonly color: string;
+  readonly palette: LimitPaletteId;
+  readonly customColor: string | null;
   readonly now: number;
   readonly index: number;
   readonly showAccountName: boolean;
@@ -379,6 +467,7 @@ function SegmentTriggers({
   const resetsIn = formatResetsIn(window, now, m);
   const refillIn = formatResetsIn(window, now, m, "refill");
   const credits = account.limits.resetCredits?.availableCount ?? 0;
+  const stripeColor = customColor ?? LIMIT_STRIPE_COLORS[palette];
   const gt = useGT();
   const segmentLabel = [
     gt`${{ name: account.displayName ?? (account.email ? accountInitials(account.email) : account.driver) }}: ${{ remaining }}% left`,
@@ -408,26 +497,40 @@ function SegmentTriggers({
             type="button"
             style={{ gridColumn: index, gridRow: 1, ...paceMark?.gappedTrack }}
             aria-label={segmentLabel}
-            className="relative h-4 min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @xl/pool:h-6"
+            className={cn(
+              "relative h-4 min-w-0 cursor-pointer rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @xl/pool:h-6",
+              ENERGY_TRACK_CLASS,
+            )}
           />
         }
       >
         <div aria-hidden className="absolute inset-0 overflow-hidden rounded-md">
           {/* Clipped inside the rounded clip so the bar's own corners keep their antialiasing. */}
-          <div className="absolute inset-0" style={paceMark?.gap}>
-            <div
-              aria-hidden
-              className="absolute inset-y-0 left-0 rounded-md opacity-35"
-              style={{ width: `${remaining}%`, backgroundColor: color }}
-            />
+          <div className="usage-limit-track-hatch absolute inset-0" style={paceMark?.gap}>
+            {remaining > 0 ? (
+              <div
+                aria-hidden
+                data-limit-bar={palette}
+                className="usage-limit-bar-fill absolute inset-y-0 left-0 rounded-md"
+                style={
+                  customColor
+                    ? {
+                        width: `${remaining}%`,
+                        backgroundImage: `linear-gradient(90deg, color-mix(in oklab, ${customColor} 82%, black), ${customColor})`,
+                        boxShadow: "none",
+                      }
+                    : { width: `${remaining}%` }
+                }
+              />
+            ) : null}
             {remaining < 100 && reset && refillPercent > 0 ? (
               <div
                 aria-hidden
-                className="absolute inset-y-0 right-0 opacity-20"
+                className="absolute inset-y-0 right-0 opacity-30"
                 style={{
                   width: `${Math.min(100 - remaining, refillPercent)}%`,
                   // A bare 45° gradient repeats every 5√2px, so some stripes rasterize thinner; a whole-pixel tile doesn't.
-                  backgroundImage: `repeating-linear-gradient(135deg, transparent 0 1px, ${color} 1px 2px, transparent 2px 50%)`,
+                  backgroundImage: `repeating-linear-gradient(135deg, transparent 0 1px, ${stripeColor} 1px 2px, transparent 2px 50%)`,
                   backgroundSize: "7px 7px",
                 }}
               />
@@ -443,43 +546,36 @@ function SegmentTriggers({
         ) : null}
         <span
           aria-hidden
-          className="absolute inset-0 flex items-center justify-center overflow-hidden rounded-md text-3xs leading-none font-semibold text-foreground/80 tabular-nums @xl/pool:hidden"
+          className="absolute inset-0 flex items-center justify-center overflow-hidden rounded-md @xl/pool:hidden"
         >
-          {index}
+          <span className="inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-background/80 px-1 text-3xs leading-none font-semibold text-foreground tabular-nums dark:bg-background/75">
+            {index}
+          </span>
         </span>
         <div className="relative hidden h-full min-w-0 items-center gap-1.5 overflow-hidden rounded-md px-1.5 text-2xs @xl/pool:flex">
-          {showAccountName ? (
-            <AccountName
-              account={account}
-              className="min-w-0 truncate font-medium text-foreground"
-            />
-          ) : null}
           {/* A single-account bar repeats the headline percentage. */}
           {showAccountName ? (
-            <span className="shrink-0 font-semibold text-foreground tabular-nums">
-              {remaining}%
+            <span className={cn(RESET_PILL_CLASS, "gap-1.5")}>
+              <AccountName account={account} className="min-w-0 truncate font-medium" />
+              <span className="shrink-0 font-semibold tabular-nums">{remaining}%</span>
             </span>
           ) : null}
-          {refillIn ? (
-            <span className="ms-auto flex min-w-0 items-center overflow-hidden rounded-sm bg-background/85 px-1.5 py-0.5 text-2xs leading-none whitespace-nowrap text-foreground tabular-nums">
-              {refillIn}
-            </span>
-          ) : null}
+          {refillIn ? <span className={cn(RESET_PILL_CLASS, "ms-auto")}>{refillIn}</span> : null}
         </div>
       </PopoverTrigger>
-      <LegendRow payload={payload} color={color} now={now} index={index} />
+      <LegendRow payload={payload} customColor={customColor} now={now} index={index} />
     </>
   );
 }
 
 function LegendRow({
   payload,
-  color,
+  customColor,
   now,
   index,
 }: {
   readonly payload: SegmentPayload;
-  readonly color: string;
+  readonly customColor: string | null;
   readonly now: number;
   readonly index: number;
 }) {
@@ -498,11 +594,14 @@ function LegendRow({
       render={<Button variant="ghost" size="compact" />}
       className="min-w-0 @xl/pool:hidden"
     >
-      <span className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-3xs leading-none font-semibold text-foreground/80 tabular-nums">
+      <span className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-sm text-3xs leading-none font-semibold text-foreground tabular-nums">
         <span
           aria-hidden
-          className="absolute inset-0 rounded-sm opacity-35"
-          style={{ backgroundColor: color }}
+          className={cn(
+            "absolute inset-0 rounded-sm opacity-25 dark:opacity-35",
+            customColor ? undefined : "usage-limit-accent",
+          )}
+          style={customColor ? { backgroundColor: customColor } : undefined}
         />
         <span className="sr-only">{`${gt`Segment`} `}</span>
         <span className="relative">{index}</span>
@@ -539,11 +638,11 @@ function LegendRow({
 
 function PoolBar({
   pool,
-  color,
+  palette,
   now,
 }: {
   readonly pool: LimitPoolWindow;
-  readonly color: string;
+  readonly palette: LimitPaletteId;
   readonly now: number;
 }) {
   const restores = new Map(pool.resets.map((reset) => [reset.member.account.key, reset]));
@@ -562,7 +661,8 @@ function PoolBar({
               window={member.window}
               reset={restores.get(member.account.key)}
               refillPercent={member.refillPercent}
-              color={normalizeProviderAccentColor(member.account.accentColor) ?? color}
+              palette={palette}
+              customColor={normalizeProviderAccentColor(member.account.accentColor) ?? null}
               now={now}
               index={position + 1}
               showAccountName={pool.columns.length > 1}
@@ -588,13 +688,13 @@ function PoolBar({
 
 function PoolWindowCard({
   pool,
-  color,
+  palette,
   now,
   label,
   description,
 }: {
   readonly pool: LimitPoolWindow;
-  readonly color: string;
+  readonly palette: LimitPaletteId;
   readonly now: number;
   readonly label?: string | null | undefined;
   readonly description?: string | undefined;
@@ -602,7 +702,14 @@ function PoolWindowCard({
   const m = useMessages();
   const nextRefill = pool.resets.find((reset) => reset.at > now && reset.restoresPercent > 0);
   return (
-    <div className="grid items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/60 px-3 py-2 md:grid-cols-[12.5rem_minmax(0,1fr)]">
+    <div
+      data-limit-palette={palette}
+      className="usage-limit-palette relative grid items-center gap-x-4 gap-y-1.5 overflow-hidden rounded-xl border border-border/70 bg-card/60 py-2.5 ps-4 pe-3.5 md:grid-cols-[12.5rem_minmax(0,1fr)] dark:border-border/60 dark:bg-card/40"
+    >
+      <span
+        aria-hidden
+        className="usage-limit-accent pointer-events-none absolute inset-y-2 start-0 w-0.75 rounded-e-full opacity-95"
+      />
       <div className="flex min-w-0 flex-col gap-0.5">
         {label !== null ? (
           <span className="text-xs leading-snug font-medium text-foreground">
@@ -610,7 +717,7 @@ function PoolWindowCard({
           </span>
         ) : null}
         <span className="flex items-baseline gap-1.5">
-          <span className="text-xl leading-tight font-semibold tracking-tight text-foreground tabular-nums">
+          <span className="usage-limit-pct text-xl leading-tight font-bold tracking-tight tabular-nums">
             {pool.remainingPercent}%
           </span>
           <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -631,7 +738,7 @@ function PoolWindowCard({
           </span>
         ) : null}
       </div>
-      <PoolBar pool={pool} color={color} now={now} />
+      <PoolBar pool={pool} palette={palette} now={now} />
       {description ? (
         <p className="text-2xs text-muted-foreground md:col-span-2">{description}</p>
       ) : null}
@@ -640,19 +747,23 @@ function PoolWindowCard({
 }
 
 function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: number }) {
-  const color = barColor(pool.driver);
+  const sectionPalette = poolLimitPalette(pool.driver);
   const label = providerClients.get(pool.driver)?.label ?? String(pool.driver);
   const windows = displayLimitWindows(pool);
   const m = useMessages();
   return (
-    <section className="flex flex-col gap-1.5">
-      <h2 className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+    <section className="flex flex-col gap-2">
+      <h2
+        data-limit-palette={sectionPalette}
+        className="usage-limit-palette flex items-center gap-2 text-xs font-semibold text-foreground"
+      >
+        <span aria-hidden className="usage-limit-dot size-2 shrink-0 rounded-full" />
         <ProviderInstanceIcon
           driverKind={pool.driver}
           displayName={label}
           indicatorBackground="var(--background)"
           className="size-4"
-          iconClassName="size-3.5 text-foreground/80"
+          iconClassName="size-3.5 text-foreground/85"
         />
         {label}
       </h2>
@@ -663,7 +774,7 @@ function PoolSection({ pool, now }: { readonly pool: LimitPool; readonly now: nu
           <PoolWindowCard
             key={`${window.kind}:${window.id}`}
             pool={window}
-            color={color}
+            palette={poolLimitPalette(pool.driver, window)}
             now={now}
             label={details?.label}
             description={details?.description}
@@ -837,6 +948,7 @@ function HttpQuotaWindowCard({
   const m = useMessages();
   const remaining = remainingPercent(window);
   const tone = quotaTone(remaining);
+  const palette = httpQuotaPalette(window);
   const pace = paceOf(window, now);
   const timeLeft = paceRemainingPercent(window, now);
   const [barRef, paceMark] = usePaceMark(timeLeft);
@@ -854,18 +966,26 @@ function HttpQuotaWindowCard({
     .join(", ");
 
   return (
-    <div className="grid items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/60 px-3 py-2 md:grid-cols-[12.5rem_minmax(0,1fr)]">
+    <div
+      data-limit-palette={palette}
+      data-limit-tone={tone ?? undefined}
+      className="usage-limit-palette relative grid items-center gap-x-4 gap-y-1.5 overflow-hidden rounded-xl border border-border/70 bg-card/60 py-2.5 ps-4 pe-3.5 md:grid-cols-[12.5rem_minmax(0,1fr)] dark:border-border/60 dark:bg-card/40"
+    >
+      <span
+        aria-hidden
+        className="usage-limit-accent pointer-events-none absolute inset-y-2 start-0 w-0.75 rounded-e-full opacity-95"
+      />
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="text-xs leading-snug font-medium text-foreground">{windowLabel}</span>
         <span className="flex items-baseline gap-1.5">
           <span
             className={cn(
-              "text-xl leading-tight font-semibold tracking-tight tabular-nums",
+              "text-xl leading-tight font-bold tracking-tight tabular-nums",
               tone === "error"
                 ? "text-error-foreground"
                 : tone === "warning"
                   ? "text-warning-foreground"
-                  : "text-foreground",
+                  : "usage-limit-pct",
             )}
           >
             {remaining}%
@@ -877,11 +997,6 @@ function HttpQuotaWindowCard({
             {pace ? <PaceIcon pace={pace} iconClassName="size-3" /> : null}
           </span>
         </span>
-        {resetsIn ? (
-          <span className="text-2xs leading-tight text-muted-foreground tabular-nums">
-            {resetsIn}
-          </span>
-        ) : null}
       </div>
       <div className="@container/pool min-w-0">
         <Popover>
@@ -893,23 +1008,20 @@ function HttpQuotaWindowCard({
                 type="button"
                 style={paceMark?.gappedTrack}
                 aria-label={barLabel}
-                className="relative block h-4 w-full min-w-0 cursor-pointer rounded-md bg-muted text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border @xl/pool:h-6"
+                className={cn(
+                  "relative block h-6 w-full min-w-0 cursor-pointer rounded-md text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background data-[popup-open]:ring-1 data-[popup-open]:ring-inset data-[popup-open]:ring-border",
+                  ENERGY_TRACK_CLASS,
+                )}
               />
             }
           >
             <div aria-hidden className="absolute inset-0 overflow-hidden rounded-md">
-              <div className="absolute inset-0" style={paceMark?.gap}>
+              <div className="usage-limit-track-hatch absolute inset-0" style={paceMark?.gap}>
                 {remaining > 0 ? (
                   <div
                     aria-hidden
-                    className={cn(
-                      "absolute inset-y-0 left-0 rounded-md",
-                      tone === "error"
-                        ? "bg-error/45"
-                        : tone === "warning"
-                          ? "bg-warning/45"
-                          : "bg-foreground/35",
-                    )}
+                    data-limit-bar={palette}
+                    className="usage-limit-bar-fill absolute inset-y-0 left-0 rounded-md"
                     style={{ width: `${remaining}%` }}
                   />
                 ) : null}
@@ -921,6 +1033,11 @@ function HttpQuotaWindowCard({
                 className="absolute inset-y-0.5 w-0.5 -translate-x-1/2 rounded-full bg-foreground"
                 style={paceMark.tick}
               />
+            ) : null}
+            {resetsIn ? (
+              <div className="relative flex h-full min-w-0 items-center justify-end overflow-hidden rounded-md px-1.5">
+                <span className={RESET_PILL_CLASS}>{resetsIn}</span>
+              </div>
             ) : null}
           </PopoverTrigger>
           <PopoverPopup side="top" sideOffset={6}>
@@ -973,10 +1090,14 @@ function HttpQuotaSourceSection({
     accounts.some((account) => !isRedundantAccountLabel(source.label, account.label));
 
   return (
-    <section className="flex flex-col gap-1.5">
-      <h2 className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+    <section className="flex flex-col gap-2">
+      <h2
+        data-limit-palette="http-daily"
+        className="usage-limit-palette flex items-center gap-2 text-xs font-semibold text-foreground"
+      >
+        <span aria-hidden className="usage-limit-dot size-2 shrink-0 rounded-full" />
         <span className="inline-flex size-4 shrink-0 items-center justify-center">
-          <GaugeIcon className="size-3.5 text-foreground/80" aria-hidden />
+          <GaugeIcon className="usage-limit-icon size-3.5" aria-hidden />
         </span>
         {source.label}
       </h2>
