@@ -148,16 +148,6 @@ export const useBackgroundRelayStore = create<BackgroundRelayStoreState>()(
   ),
 );
 
-export function useBackgroundRelayHandledEntries(
-  threadKey: string | null,
-): ReadonlyArray<BackgroundRelayHandledEntry> {
-  return useBackgroundRelayStore((state) =>
-    threadKey === null
-      ? EMPTY_HANDLED_ENTRIES
-      : (state.handledByThreadKey[threadKey] ?? EMPTY_HANDLED_ENTRIES),
-  );
-}
-
 export function markBackgroundRelayHandled(
   threadKey: string,
   ids: ReadonlyArray<MessageId>,

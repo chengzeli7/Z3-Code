@@ -26,13 +26,20 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { toServerClock } from "@t3tools/client-runtime/clock";
+import { AsyncResult } from "effect/reactivity";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ScopedThreadRef,
+  type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
+import { useEnvironmentQuerySelector } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { isBackgroundRelayEnabledForThread } from "../chat/backgroundRelay.logic";
+import { countGuaguaPendingDecisions } from "../chat/guaguaRelayAdapter";
+import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
@@ -783,6 +790,31 @@ function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
         index < tokens.length - 1 &&
         tokens[index - 1]?.id !== "spacer" &&
         tokens.slice(index + 1).some((next) => next.id !== "spacer")),
+  );
+}
+
+const selectGuaguaPendingDecisionCount = (
+  result: AsyncResult.AsyncResult<WorkflowRunsSnapshot, unknown>,
+): number => countGuaguaPendingDecisions(AsyncResult.getOrElse(result, () => null));
+
+function GuaguaPendingBadge(props: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const enabled = useWorkflowEnvironmentIds().includes(props.environmentId);
+  const count = useEnvironmentQuerySelector(
+    enabled
+      ? serverEnvironment.workflowsLive({ environmentId: props.environmentId, input: {} })
+      : null,
+    selectGuaguaPendingDecisionCount,
+  );
+  if (count <= 0) return null;
+  return (
+    <span
+      data-guagua-sidebar-badge="true"
+      aria-label={gt`${{ count }} pending decisions`}
+      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-3xs font-semibold text-warning tabular-nums"
+    >
+      {count}
+    </span>
   );
 }
 
@@ -1730,6 +1762,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
 
+  const showGuaguaBadge =
+    !props.preview &&
+    isBackgroundRelayEnabledForThread({
+      embedded: false,
+      isServerThread: true,
+      isSubagentConversation: false,
+      project: props.project,
+      thread: {
+        title: thread.title,
+        pinnedAt: props.isPinned ? "pinned" : null,
+      },
+    });
+  const guaguaPendingBadge = showGuaguaBadge ? (
+    <GuaguaPendingBadge environmentId={thread.environmentId} />
+  ) : null;
+
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
     const inFolder = variant === "folder" || multiline;
@@ -1799,6 +1847,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {title}
             {multiline ? titleLineItems : null}
             {pinIndicator}
+            {guaguaPendingBadge}
             {muteIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
@@ -2047,6 +2096,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
               {pinIndicator}
+              {guaguaPendingBadge}
               {titleLine === "top" ||
               (titleLine === "middle" && middleFolds) ||
               (titleLine === "bottom" && bottomFolds)

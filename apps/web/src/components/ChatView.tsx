@@ -88,7 +88,6 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { canMoveThreadWorkspaceAtom } from "../state/threadWorkspace";
 import { MissingWorkspaceWarning } from "./chat/ThreadWorkspaceDialog";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
-import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import {
   AuthOrchestrationOperateScope,
@@ -351,25 +350,9 @@ import {
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
-import {
-  isBackgroundInboundMessage,
-  resolveUserMessagePresentation,
-} from "@t3tools/client-runtime/user-message";
-import {
-  markBackgroundRelayHandled,
-  restoreBackgroundRelayHandled,
-  useBackgroundRelayHandledEntries,
-  type BackgroundRelayHandledReason,
-} from "../backgroundRelayStore";
-import { BackgroundRelayRail } from "./chat/BackgroundRelayRail";
-import {
-  clearBackgroundRelayNewArrivals,
-  createInitialBackgroundRelayVisitState,
-  deriveBackgroundRelayFeed,
-  isBackgroundRelayEnabledForThread,
-  reconcileBackgroundRelayVisitState,
-  type QueuedBackgroundRelaySource,
-} from "./chat/backgroundRelay.logic";
+import { BackgroundRelayRail, type GuaguaAnswerInput } from "./chat/BackgroundRelayRail";
+import { isBackgroundRelayEnabledForThread } from "./chat/backgroundRelay.logic";
+import { adaptGuaguaRelayModel } from "./chat/guaguaRelayAdapter";
 import {
   BranchRestoreConfirmHost,
   openBranchRestoreConfirm,
@@ -2476,15 +2459,6 @@ export default function ChatView(props: ChatViewProps) {
       pinnedAt: activeThreadShell?.pinnedAt ?? null,
     },
   });
-  const backgroundRelayHydrated =
-    !isServerThread || (serverProjection !== null && threadStatus === "live");
-  const [backgroundRelayVisitState, setBackgroundRelayVisitState] = useState(() =>
-    createInitialBackgroundRelayVisitState(
-      activeThreadKey,
-      backgroundRelayHydrated,
-      timelineEntries,
-    ),
-  );
   const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
   const [backgroundRelayPopoverOpen, setBackgroundRelayPopoverOpen] = useState(false);
   const [backgroundRelayLastThreadKey, setBackgroundRelayLastThreadKey] = useState<string | null>(
@@ -2494,136 +2468,82 @@ export default function ChatView(props: ChatViewProps) {
     setBackgroundRelayLastThreadKey(activeThreadKey);
     setBackgroundRelayPopoverOpen(false);
   }
-  const backgroundRelayHandledEntries = useBackgroundRelayHandledEntries(
-    hideBackgroundRelayTurns ? activeThreadKey : null,
+  const guaguaWorkflowsLive = useEnvironmentQuery(
+    hideBackgroundRelayTurns && activeThread != null
+      ? serverEnvironment.workflowsLive({ environmentId: activeThread.environmentId, input: {} })
+      : null,
   );
-  const nextBackgroundRelayVisitState = reconcileBackgroundRelayVisitState(
-    backgroundRelayVisitState,
-    {
-      threadKey: activeThreadKey,
-      hydrated: backgroundRelayHydrated,
-      timelineEntries,
-    },
+  const canAnswerGuaguaWorkflow = useAtomValue(
+    serverEnvironment.answerWorkflowQuestion.permissionAtom(
+      activeThread?.environmentId ?? environmentId,
+    ),
   );
-  if (nextBackgroundRelayVisitState !== backgroundRelayVisitState) {
-    setBackgroundRelayVisitState(nextBackgroundRelayVisitState);
-  }
-  const queuedBackgroundSources: QueuedBackgroundRelaySource[] =
-    hideBackgroundRelayTurns && serverProjection
-      ? getUserQueuedThreadRuns(serverProjection).flatMap((run) => {
-          const message = serverProjection.messages.find((item) => item.id === run.userMessageId);
-          if (!message || !isBackgroundInboundMessage(message)) return [];
-          const presentation = resolveUserMessagePresentation(message);
-          return [
-            {
-              messageId: message.id,
-              runId: run.id,
-              createdAt: DateTime.formatIso(message.createdAt),
-              text: presentation.text,
-              attribution: presentation.attribution === "t3code" ? "t3code" : "agent",
-              ...(message.senderThreadId !== undefined
-                ? { senderThreadId: message.senderThreadId }
-                : {}),
-              ...(message.linkedSender !== undefined ? { linkedSender: message.linkedSender } : {}),
-            } satisfies QueuedBackgroundRelaySource,
-          ];
-        })
-      : [];
-  const hasBackgroundSenderRef =
-    hideBackgroundRelayTurns &&
-    (queuedBackgroundSources.some(
-      (item) => item.senderThreadId !== undefined || item.linkedSender !== undefined,
-    ) ||
-      timelineEntries.some(
-        (entry) =>
-          entry.kind === "message" &&
-          entry.message.role === "user" &&
-          isBackgroundInboundMessage(entry.message) &&
-          (entry.message.senderThreadId !== undefined || entry.message.linkedSender !== undefined),
-      ));
-  const quietThreadShellsForRelay = useQuietThreadShells(hasBackgroundSenderRef);
-  const settledSenderKeys = new Set<string>();
-  for (const shell of quietThreadShellsForRelay) {
-    if (shell.archivedAt !== null || shell.settledOverride === "settled") {
-      settledSenderKeys.add(scopedThreadKey(scopeThreadRef(shell.environmentId, shell.id)));
-    }
-  }
-  const backgroundRelayFeed = hideBackgroundRelayTurns
-    ? deriveBackgroundRelayFeed({
-        ...(activeThread ? { environmentId: activeThread.environmentId } : {}),
-        timelineEntries,
-        queuedBackground: queuedBackgroundSources,
-        newArrivalIds: nextBackgroundRelayVisitState.newArrivalIds,
-        handledEntries: backgroundRelayHandledEntries,
-        settledSenderKeys,
+  const answerGuaguaWorkflowCommand = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
+    label: "guagua workflow answer",
+    reportFailure: false,
+  });
+  const quietThreadShellsForRelay = useQuietThreadShells(hideBackgroundRelayTurns);
+  const guaguaRelayModel = hideBackgroundRelayTurns
+    ? adaptGuaguaRelayModel({
+        snapshot: guaguaWorkflowsLive.data,
+        threads: quietThreadShellsForRelay,
+        activeThreadId: activeThread?.id ?? null,
       })
     : {
-        activeItems: [],
-        archivedItems: [],
-        counts: { all: 0, action: 0, feishu: 0, subthread: 0 },
+        needs: [],
+        working: [],
+        briefs: [],
+        alerts: [],
+        counts: { needs: 0, workflowNeeds: 0, working: 0, brief: 0, alerts: 0, total: 0 },
       };
-  const backgroundRelayHasAny =
-    backgroundRelayFeed.activeItems.length > 0 || backgroundRelayFeed.archivedItems.length > 0;
-  const backgroundRelayActiveCount = backgroundRelayFeed.counts.all;
-  const backgroundRelayHasUnread =
-    nextBackgroundRelayVisitState.newArrivalIds.size > 0 || backgroundRelayFeed.counts.action > 0;
+  const backgroundRelayActiveCount = guaguaRelayModel.counts.needs;
+  const backgroundRelayHasUnread = guaguaRelayModel.counts.needs > 0;
   const backgroundRelayShortcutLabel =
     typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌥⌘R" : "Ctrl+Alt+R";
-  const clearBackgroundRelayNewArrivalsStable = useStableCallback(() => {
-    setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
-  });
   const toggleBackgroundRelayInlineCollapsedStable = useStableCallback(() => {
     setBackgroundRelayCollapsed((value) => !value);
-    setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
   });
   const closeBackgroundRelayPopoverStable = useStableCallback(() => {
     setBackgroundRelayPopoverOpen(false);
   });
   const toggleBackgroundRelayControlStable = useStableCallback(() => {
-    setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
     if (threadPanelPresentation === "inline") {
       setBackgroundRelayCollapsed((value) => !value);
     } else {
       setBackgroundRelayPopoverOpen((value) => !value);
     }
   });
-  const dismissBackgroundRelayItemStable = useStableCallback((id: MessageId) => {
-    if (!activeThreadKey) return;
-    markBackgroundRelayHandled(activeThreadKey, [id], "dismissed");
-    setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
-  });
-  const clearReadBackgroundRelaySubthreadsStable = useStableCallback(
-    (ids: ReadonlyArray<MessageId>) => {
-      if (!activeThreadKey || ids.length === 0) return;
-      markBackgroundRelayHandled(activeThreadKey, ids, "cleared-read");
-      setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
-    },
-  );
-  const restoreBackgroundRelayArchivedStable = useStableCallback((id: MessageId) => {
-    if (!activeThreadKey) return;
-    restoreBackgroundRelayHandled(activeThreadKey, id);
-  });
-  const executeBackgroundRelayActionStable = useStableCallback(
-    async (
-      id: MessageId,
-      instruction: string,
-      reason: Extract<BackgroundRelayHandledReason, "feishu-sent" | "action-sent">,
-    ): Promise<boolean> => {
-      return sendAppMessageStable(instruction).then(
-        () => {
-          if (activeThreadKey) {
-            markBackgroundRelayHandled(activeThreadKey, [id], reason);
-          }
-          setBackgroundRelayVisitState(clearBackgroundRelayNewArrivals);
-          return true;
+  const answerGuaguaQuestionStable = useStableCallback(
+    async (input: GuaguaAnswerInput): Promise<boolean> => {
+      if (!activeThread) return false;
+      const result = await answerGuaguaWorkflowCommand({
+        environmentId: activeThread.environmentId,
+        input: {
+          runId: input.runId,
+          name: input.name,
+          choice: input.choice,
+          ...(input.reason !== undefined && input.reason !== "" ? { reason: input.reason } : {}),
         },
-        () => false,
-      );
+      });
+      return result._tag === "Success";
     },
   );
+  const bringGuaguaCardToChatStable = useStableCallback((code: string, cardTitle: string) => {
+    const prefix = `[卡片 ${code} · ${cardTitle}] `;
+    const current =
+      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
+    const next =
+      current.trim().length === 0
+        ? prefix
+        : current.startsWith(prefix)
+          ? current
+          : `${prefix}${current}`;
+    setComposerDraftPrompt(composerDraftTarget, next);
+    scheduleComposerFocusStable();
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard shortcut (Opt+Cmd+R / Ctrl+Alt+R) for toggling the background activity rail
   useEffect(() => {
-    if (!hideBackgroundRelayTurns || !backgroundRelayHasAny) return;
+    if (!hideBackgroundRelayTurns) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat) return;
       const isMac = /mac/i.test(navigator.platform);
@@ -2638,7 +2558,7 @@ export default function ChatView(props: ChatViewProps) {
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [hideBackgroundRelayTurns, backgroundRelayHasAny, toggleBackgroundRelayControlStable]);
+  }, [hideBackgroundRelayTurns, toggleBackgroundRelayControlStable]);
 
   const {
     showScrollToBottom,
@@ -4107,7 +4027,7 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
-    showBackgroundRelayControl: hideBackgroundRelayTurns && backgroundRelayHasAny,
+    showBackgroundRelayControl: hideBackgroundRelayTurns,
     backgroundRelayOpen:
       threadPanelPresentation === "inline" ? !backgroundRelayCollapsed : backgroundRelayPopoverOpen,
     backgroundRelayBadgeCount: backgroundRelayActiveCount,
@@ -4845,26 +4765,19 @@ export default function ChatView(props: ChatViewProps) {
                   }}
                   taskList={detailsTaskList}
                   belowCard={
-                    hideBackgroundRelayTurns &&
-                    backgroundRelayHasAny &&
-                    threadPanelPresentation === "inline" ? (
+                    hideBackgroundRelayTurns && threadPanelPresentation === "inline" ? (
                       <BackgroundRelayRail
                         key={activeThreadKey}
                         environmentId={activeThread.environmentId}
-                        activeItems={backgroundRelayFeed.activeItems}
-                        archivedItems={backgroundRelayFeed.archivedItems}
-                        counts={backgroundRelayFeed.counts}
+                        model={guaguaRelayModel}
                         timestampFormat={timestampFormat}
                         mode="inline"
                         collapsed={backgroundRelayCollapsed}
-                        canExecuteAction={canOperateThread && isServerThread}
+                        canAnswer={canAnswerGuaguaWorkflow && isServerThread}
                         onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
-                        onClearNewArrivals={clearBackgroundRelayNewArrivalsStable}
-                        onDismissItem={dismissBackgroundRelayItemStable}
-                        onClearReadSubthreads={clearReadBackgroundRelaySubthreadsStable}
-                        onRestoreArchived={restoreBackgroundRelayArchivedStable}
+                        onAnswerQuestion={answerGuaguaQuestionStable}
+                        onBringToChat={bringGuaguaCardToChatStable}
                         onOpenThread={onOpenRelatedThreadStable}
-                        onExecuteAction={executeBackgroundRelayActionStable}
                       />
                     ) : null
                   }
@@ -4872,27 +4785,21 @@ export default function ChatView(props: ChatViewProps) {
                 />
 
                 {hideBackgroundRelayTurns &&
-                backgroundRelayHasAny &&
                 threadPanelPresentation === "popover" &&
                 backgroundRelayPopoverOpen ? (
                   <BackgroundRelayRail
                     key={`${activeThreadKey}:popover`}
                     environmentId={activeThread.environmentId}
-                    activeItems={backgroundRelayFeed.activeItems}
-                    archivedItems={backgroundRelayFeed.archivedItems}
-                    counts={backgroundRelayFeed.counts}
+                    model={guaguaRelayModel}
                     timestampFormat={timestampFormat}
                     mode="popover"
                     collapsed={false}
-                    canExecuteAction={canOperateThread && isServerThread}
+                    canAnswer={canAnswerGuaguaWorkflow && isServerThread}
                     onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
                     onClosePopover={closeBackgroundRelayPopoverStable}
-                    onClearNewArrivals={clearBackgroundRelayNewArrivalsStable}
-                    onDismissItem={dismissBackgroundRelayItemStable}
-                    onClearReadSubthreads={clearReadBackgroundRelaySubthreadsStable}
-                    onRestoreArchived={restoreBackgroundRelayArchivedStable}
+                    onAnswerQuestion={answerGuaguaQuestionStable}
+                    onBringToChat={bringGuaguaCardToChatStable}
                     onOpenThread={onOpenRelatedThreadStable}
-                    onExecuteAction={executeBackgroundRelayActionStable}
                   />
                 ) : null}
 

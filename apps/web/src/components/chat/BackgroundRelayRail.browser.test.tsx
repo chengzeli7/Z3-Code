@@ -1,476 +1,280 @@
-import { EnvironmentId, MessageId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
-import appCss from "../../index.css?inline";
 import { render } from "../../../test/render";
-import type { BackgroundRelayHandledReason } from "../../backgroundRelayStore";
-import {
-  ACTIVE_RELAY_RENDER_LIMIT,
-  ARCHIVE_RELAY_RENDER_LIMIT,
-  BackgroundRelayRail,
-} from "./BackgroundRelayRail";
-import type {
-  BackgroundRelayArchivedItem,
-  BackgroundRelayFeedCounts,
-  BackgroundRelayFeedItem,
-} from "./backgroundRelay.logic";
+import { BackgroundRelayRail, type GuaguaAnswerInput } from "./BackgroundRelayRail";
+import type { GuaguaRelayViewModel } from "./guaguaRelayAdapter";
 
 const ENV_ID = EnvironmentId.make("env-rail-test");
-const CHILD_THREAD_ID = ThreadId.make("thread-pr-1976");
+const CHILD_THREAD_ID = ThreadId.make("thread-child-handoff");
+const ORPHAN_THREAD_ID = ThreadId.make("thread-child-orphan");
+const WORKING_THREAD_ID = ThreadId.make("thread-child-working");
 
-function makeActiveItems(): ReadonlyArray<BackgroundRelayFeedItem> {
-  return [
-    {
-      id: MessageId.make("bg-feishu-1"),
-      runId: RunId.make("run-feishu"),
-      createdAt: "2026-12-07T08:55:00.000Z",
-      queued: false,
-      attribution: "t3code",
-      inferredTitle: "李欣然私聊 · 提测进度",
-      tagKind: "feishu",
-      tab: "feishu",
-      summary: "追问生图档位 V2 提测情况。",
-      fullText: "追问生图档位 V2 提测情况。\n稳妥版：还没正式提测。\n简短版：还没哈～",
-      replySummary: null,
-      replyFullText: null,
-      replyStreaming: false,
-      feishuDraft: {
-        targetLabel: "李欣然",
-        steady: "还没正式提测，跑完真机就同步你。",
-        short: "还没哈，跑完真机就提测～",
-      },
-      pendingAction: null,
-      stackedHistory: [],
-      isNew: true,
-    },
-    {
-      id: MessageId.make("bg-conflict-1"),
-      runId: RunId.make("run-conflict"),
-      createdAt: "2026-12-07T08:50:00.000Z",
-      queued: false,
-      attribution: "agent",
-      senderThreadId: CHILD_THREAD_ID,
-      inferredTitle: "PR #1969 · 冲突预检",
-      tagKind: "action",
-      tab: "action",
-      summary: "撞了 4 个文件，预检完毕，待拍板授权解冲突。",
-      fullText: "撞了 4 个文件，预检完毕，待拍板授权解冲突。\n重叠文件：A.kt, B.kt",
-      replySummary: null,
-      replyFullText: null,
-      replyStreaming: false,
-      feishuDraft: null,
-      pendingAction: { kind: "resolve-conflict" },
-      stackedHistory: [],
-      isNew: false,
-    },
-    {
-      id: MessageId.make("bg-sub-1"),
-      runId: RunId.make("run-sub"),
-      createdAt: "2026-12-07T08:42:00.000Z",
-      queued: false,
-      attribution: "agent",
-      senderThreadId: CHILD_THREAD_ID,
-      inferredTitle: "PR #1976 · APP-17827",
-      tagKind: "subthread",
-      tab: "subthread",
-      summary: "shard 4 mock 已修并推 c6d836513b，远端 CI 重跑中。",
-      fullText: "shard 4 mock 已修并推 c6d836513b，远端 CI 重跑中。\n详情：spotless + 单测全过。",
-      replySummary: "总管已更新台账，出终态再提醒你。",
-      replyFullText: "总管已更新台账，出终态再提醒你。",
-      replyStreaming: false,
-      feishuDraft: null,
-      pendingAction: null,
-      stackedHistory: [
-        {
-          id: MessageId.make("bg-sub-old-2"),
-          createdAt: "2026-12-07T08:30:00.000Z",
-          summary: "已复现 shard 4 mock 失败，正在修复。",
-        },
-        {
-          id: MessageId.make("bg-sub-old-1"),
-          createdAt: "2026-12-07T08:20:00.000Z",
-          summary: "开始排查 PR #1976 CI 红灯。",
-        },
-      ],
-      isNew: false,
-    },
-  ];
-}
-
-function makeArchivedItems(): ReadonlyArray<BackgroundRelayArchivedItem> {
-  return [
-    {
-      id: MessageId.make("arch-dismissed"),
-      createdAt: "2026-12-07T08:15:00.000Z",
-      attribution: "agent",
-      inferredTitle: "PR #1955",
-      tagKind: "subthread",
-      tab: "subthread",
-      summary: "PR #1955 CI 已全绿。",
-      reason: "dismissed",
-      restorable: true,
-    },
-    {
-      id: MessageId.make("arch-handoff"),
-      createdAt: "2026-12-07T08:00:00.000Z",
-      attribution: "t3code",
-      inferredTitle: "系统内部 · 换脑交接",
-      tagKind: "radar",
-      tab: "subthread",
-      summary: "上一班主线换脑交接摘要。",
-      reason: "system-handoff",
-      restorable: false,
-    },
-  ];
-}
-
-function countItems(items: ReadonlyArray<BackgroundRelayFeedItem>): BackgroundRelayFeedCounts {
+function makeViewModel(): GuaguaRelayViewModel {
   return {
-    all: items.length,
-    action: items.filter((item) => item.tab === "action").length,
-    feishu: items.filter((item) => item.tab === "feishu").length,
-    subthread: items.filter((item) => item.tab === "subthread").length,
+    needs: [
+      {
+        kind: "feishu",
+        key: "run-f1:decide-0",
+        code: "F1",
+        runId: "run-f1",
+        questionName: "decide-0",
+        workflow: "guagua-feishu-topic",
+        askedAt: "2026-12-08T01:05:00.000Z",
+        title: "[飞书] Android 原生 · 黎星",
+        body: "full body",
+        choices: [
+          { value: "发稳妥版", description: "发稳妥版", requireReason: false },
+          { value: "发简短版", description: "发简短版", requireReason: false },
+          { value: "edit_send", description: "改后再发", requireReason: true },
+          { value: "暂不回复", description: "忽略", requireReason: false },
+        ],
+        links: [{ label: "打开飞书原文", url: "https://kaonai.feishu.cn/x" }],
+        targetLabel: "飞书 · Android 原生",
+        senderName: "黎星",
+        quote: "1985 已经全绿，麻烦看下合入权限？",
+        summary: "黎星询问 PR #1985 合入权限",
+        steadyDraft: "我看过了，我先帮你点合入。",
+        shortDraft: "收到，我先帮你合。",
+        shadowMode: false,
+        urgency: "P1",
+        steadyChoiceValue: "发稳妥版",
+        shortChoiceValue: "发简短版",
+        editSendChoiceValue: "edit_send",
+        dismissChoiceValue: "暂不回复",
+      },
+      {
+        kind: "pr",
+        key: "run-p1:merge-confirm-0",
+        code: "P1",
+        runId: "run-p1",
+        questionName: "merge-confirm-0",
+        workflow: "guagua-pr-watch",
+        askedAt: "2026-12-08T01:06:00.000Z",
+        title: "[PR] PR #1988 全绿可合",
+        body: "pr body",
+        choices: [
+          { value: "Squash 合并", description: "squash", requireReason: false },
+          { value: "暂不合并", description: "defer", requireReason: false },
+        ],
+        links: [
+          { label: "打开 PR #1988", url: "https://github.com/FlowGPT/emochi-android/pull/1988" },
+        ],
+        repository: "FlowGPT/emochi-android",
+        prNumber: 1988,
+        prTitle: "fix(startup): forward-port",
+        prUrl: "https://github.com/FlowGPT/emochi-android/pull/1988",
+        headSha: "abcdef123456",
+        statusSummary: "CI 16/16 全绿 · AM 已批 · 可安全合入",
+        shadowMode: false,
+      },
+      {
+        kind: "handoff",
+        key: "run-w1:review-handoff",
+        code: "W1",
+        runId: "run-w1",
+        questionName: "review-handoff",
+        workflow: "guagua-handoff",
+        askedAt: "2026-12-08T01:07:00.000Z",
+        title: "[完工] 生图优化真机验通",
+        body: "handoff body",
+        choices: [
+          { value: "已知晓", description: "确认", requireReason: false },
+          { value: "打回重做", description: "打回", requireReason: true },
+        ],
+        links: [],
+        threadId: CHILD_THREAD_ID,
+        taskTitle: "生图优化真机验通",
+        summary: "Pixel 6 双权益路径已验通，待确认是否推送。",
+        changes: ["apps/image/Tier.kt"],
+        needsDecision: "确认是否推送分支",
+        prUrl: null,
+        handoffStatus: "completed",
+        ackChoiceValue: "已知晓",
+        rejectChoiceValue: "打回重做",
+      },
+      {
+        kind: "orphan-child",
+        key: `orphan:${ORPHAN_THREAD_ID}`,
+        threadId: ORPHAN_THREAD_ID,
+        environmentId: ENV_ID,
+        title: "无回执完工子线程",
+        state: "completed",
+        updatedAt: "2026-12-08T01:08:00.000Z",
+        errorDetail: null,
+      },
+    ],
+    working: [
+      {
+        kind: "child-thread",
+        key: `thread-working:${WORKING_THREAD_ID}`,
+        code: "R1",
+        threadId: WORKING_THREAD_ID,
+        environmentId: ENV_ID,
+        title: "排查繁体文案回归",
+        updatedAt: "2026-12-08T01:09:00.000Z",
+      },
+    ],
+    briefs: [
+      {
+        kind: "brief",
+        key: "run-b1:open-brief",
+        code: "B1",
+        runId: "run-b1",
+        questionName: "open-brief",
+        workflow: "guagua-brief-card",
+        askedAt: "2026-12-08T01:40:00.000Z",
+        title: "呱呱今日开盘 · 12-08",
+        body: "full brief",
+        choices: [{ value: "已知晓，进入收件箱处理", description: null, requireReason: false }],
+        links: [],
+        summaryLines: ["开放 PR：1 个", "内存余量：58%"],
+        severity: null,
+        component: null,
+        detail: null,
+        hint: null,
+        ackChoiceValue: "已知晓，进入收件箱处理",
+      },
+    ],
+    alerts: [
+      {
+        kind: "alert",
+        key: "run-a1:ack-alert",
+        code: "A1",
+        runId: "run-a1",
+        questionName: "ack-alert",
+        workflow: "guagua-feishu-alert",
+        askedAt: "2026-12-08T01:41:00.000Z",
+        title: "飞书凭证预警",
+        body: "alert body",
+        choices: [{ value: "已知晓", description: null, requireReason: false }],
+        links: [],
+        summaryLines: [],
+        severity: "warning",
+        component: "feishu-token",
+        detail: "剩余 18 小时",
+        hint: "请重新登录续期",
+        ackChoiceValue: "已知晓",
+      },
+    ],
+    counts: {
+      needs: 4,
+      workflowNeeds: 3,
+      working: 1,
+      brief: 2,
+      alerts: 1,
+      total: 7,
+    },
   };
 }
 
 describe("BackgroundRelayRail", () => {
-  it("supports 4 mutually exclusive tabs, Feishu confirm, dismiss, clear read, stacked history, and archive undo", async () => {
-    const onExecuteAction = vi.fn<
-      (
-        _messageId: MessageId,
-        _instruction: string,
-        _reason: Extract<BackgroundRelayHandledReason, "feishu-sent" | "action-sent">,
-      ) => Promise<boolean>
-    >(async () => true);
+  it("renders 3 tabs, switches Feishu draft to edit_send on edit, supports bring-to-chat, PR two-step merge, handoff rework, and collapsed alerts", async () => {
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+    const onBringToChat = vi.fn();
     const onOpenThread = vi.fn();
-    const onDismissItem = vi.fn();
-    const onClearReadSubthreads = vi.fn();
-    const onRestoreArchived = vi.fn();
-    const activeItems = makeActiveItems();
-    const archivedItems = makeArchivedItems();
 
     await using screen = await render(
       <BackgroundRelayRail
         environmentId={ENV_ID}
-        activeItems={activeItems}
-        archivedItems={archivedItems}
-        counts={countItems(activeItems)}
+        model={makeViewModel()}
         timestampFormat="24-hour"
         mode="inline"
         collapsed={false}
-        canExecuteAction
+        canAnswer
         onToggleCollapsed={vi.fn()}
-        onClearNewArrivals={vi.fn()}
-        onDismissItem={onDismissItem}
-        onClearReadSubthreads={onClearReadSubthreads}
-        onRestoreArchived={onRestoreArchived}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={onBringToChat}
         onOpenThread={onOpenThread}
-        onExecuteAction={onExecuteAction}
       />,
     );
 
-    // Header count pill reflects active count and warning state when action > 0.
+    // Header badge reflects pending needs count.
     const countPill = screen.container.querySelector<HTMLElement>(
       "[data-background-relay-count-pill]",
     );
-    expect(countPill?.textContent).toBe("3");
+    expect(countPill?.textContent).toBe("4");
     expect(countPill?.dataset.hasAction).toBe("true");
 
-    // 4 mutually exclusive tabs: All (3), Needs decision (1), Feishu (1), Subthreads (1).
-    expect(screen.container.querySelectorAll("[data-background-relay-item]")).toHaveLength(3);
-    await userEvent.click(screen.getByRole("tab", { name: /^Needs decision/ }));
-    expect(screen.container.querySelectorAll("[data-background-relay-item]")).toHaveLength(1);
-    await userEvent.click(screen.getByRole("tab", { name: /^Feishu/ }));
-    expect(screen.container.querySelectorAll("[data-background-relay-item]")).toHaveLength(1);
-    await userEvent.click(screen.getByRole("tab", { name: /^Subthreads/ }));
-    expect(screen.container.querySelectorAll("[data-background-relay-item]")).toHaveLength(1);
-    await userEvent.click(screen.getByRole("tab", { name: /^All/ }));
-    expect(screen.container.querySelectorAll("[data-background-relay-item]")).toHaveLength(3);
+    // Feishu card: editing draft switches primary button to "Send edited" -> edit_send + reason.
+    const primaryBtn = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-primary-action="F1"]',
+    );
+    expect(primaryBtn?.textContent).toBe("Send steady");
 
-    // Clear read dispatches ONLY active subthread IDs (never touches action or feishu).
-    const clearReadButton = screen.container.querySelector<HTMLButtonElement>(
-      "[data-background-relay-clear-read]",
+    const draftArea = screen.container.querySelector<HTMLTextAreaElement>(
+      '[data-guagua-draft-input="F1"]',
     );
-    expect(clearReadButton?.disabled).toBe(false);
-    await userEvent.click(clearReadButton!);
-    expect(onClearReadSubthreads).toHaveBeenCalledWith([MessageId.make("bg-sub-1")]);
+    await userEvent.clear(draftArea!);
+    await userEvent.type(draftArea!, "我先帮你合，顺便找 Zekun 加权限");
+    expect(primaryBtn?.textContent).toBe("Send edited");
+    await userEvent.click(primaryBtn!);
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-f1",
+      name: "decide-0",
+      choice: "edit_send",
+      reason: "我先帮你合，顺便找 Zekun 加权限",
+    });
 
-    // Single-item ✓ dismiss triggers onDismissItem.
-    const dismissButton = screen.container.querySelector<HTMLButtonElement>(
-      '[data-background-relay-dismiss="bg-conflict-1"]',
+    // Bring to chat inserts card code + summary without answering workflow.
+    const bringBtn = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-bring-to-chat="F1"]',
     );
-    expect(dismissButton).not.toBeNull();
-    await userEvent.click(dismissButton!);
-    expect(onDismissItem).toHaveBeenCalledWith(MessageId.make("bg-conflict-1"));
+    await userEvent.click(bringBtn!);
+    expect(onBringToChat).toHaveBeenCalledWith("F1", "黎星询问 PR #1985 合入权限");
 
-    // Collapsible same-source stacked history expands on click.
-    const stackToggle = screen.container.querySelector<HTMLButtonElement>(
-      '[data-background-relay-stack-toggle="bg-sub-1"]',
-    );
-    expect(stackToggle?.textContent).toContain("2");
-    await userEvent.click(stackToggle!);
-    expect(screen.container.textContent).toContain("已复现 shard 4 mock 失败");
+    // PR card live merge requires 2-step arming before calling workflows.answer.
+    const prCard = screen.container.querySelector<HTMLElement>('[data-guagua-card="P1"]')!;
+    const mergeBtn = prCard.querySelector<HTMLButtonElement>("[data-guagua-action-armed]")!;
+    expect(mergeBtn.dataset.guaguaActionArmed).toBe("false");
+    await userEvent.click(mergeBtn);
+    expect(mergeBtn.dataset.guaguaActionArmed).toBe("true");
+    expect(onAnswerQuestion).toHaveBeenCalledTimes(1);
+    await userEvent.click(mergeBtn);
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-p1",
+      name: "merge-confirm-0",
+      choice: "Squash 合并",
+    });
 
-    // Switch Feishu draft tone from Steady to Short and confirm two-step send.
-    const textarea = screen.getByRole("textbox", { name: "Feishu reply draft" });
-    await expect.element(textarea).toHaveValue("还没正式提测，跑完真机就同步你。");
-    await userEvent.click(screen.getByRole("button", { name: "Short" }));
-    await expect.element(textarea).toHaveValue("还没哈，跑完真机就提测～");
-
-    await userEvent.click(screen.getByRole("button", { name: "Send to Feishu" }));
-    expect(onExecuteAction).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Send to 李欣然?" }));
-    expect(onExecuteAction).toHaveBeenCalledTimes(1);
-    expect(onExecuteAction.mock.calls[0]?.[0]).toBe(MessageId.make("bg-feishu-1"));
-    expect(onExecuteAction.mock.calls[0]?.[1]).toContain("还没哈，跑完真机就提测～");
-    expect(onExecuteAction.mock.calls[0]?.[2]).toBe("feishu-sent");
-
-    // Bottom archive starts collapsed, expands on click, and Undo restores restorable items only.
-    expect(screen.container.querySelector("[data-background-relay-archive-list]")).toBeNull();
-    const archiveToggle = screen.container.querySelector<HTMLButtonElement>(
-      "[data-background-relay-archive-toggle]",
-    );
-    await userEvent.click(archiveToggle!);
-    expect(screen.container.querySelectorAll("[data-background-relay-archive-item]")).toHaveLength(
-      2,
-    );
-    const undoButtons = screen.container.querySelectorAll<HTMLButtonElement>(
-      "[data-background-relay-restore]",
-    );
-    expect(undoButtons).toHaveLength(1);
-    await userEvent.click(undoButtons[0]!);
-    expect(onRestoreArchived).toHaveBeenCalledWith(MessageId.make("arch-dismissed"));
-
-    // Open thread jumps to sender thread.
-    const openThreadBtn = Array.from(
-      screen.container.querySelectorAll<HTMLButtonElement>("button"),
-    ).find((btn) => btn.textContent?.includes("Open thread"));
-    expect(openThreadBtn).toBeDefined();
-    await userEvent.click(openThreadBtn!);
-    expect(onOpenThread).toHaveBeenCalledWith(CHILD_THREAD_ID, ENV_ID);
-  });
-
-  it("caps initial active and archived renders and loads more on demand", async () => {
-    const manyActive: BackgroundRelayFeedItem[] = Array.from(
-      { length: ACTIVE_RELAY_RENDER_LIMIT + 4 },
-      (_, index) => ({
-        id: MessageId.make(`active-${index}`),
-        runId: null,
-        createdAt: "2026-12-07T08:42:00.000Z",
-        queued: false,
-        attribution: "agent",
-        inferredTitle: `PR #${2000 + index}`,
-        tagKind: "subthread",
-        tab: "subthread",
-        summary: `子线程更新 ${index}`,
-        fullText: `子线程更新 ${index}`,
-        replySummary: null,
-        replyFullText: null,
-        replyStreaming: false,
-        feishuDraft: null,
-        pendingAction: null,
-        stackedHistory: [],
-        isNew: false,
-      }),
-    );
-    const manyArchived: BackgroundRelayArchivedItem[] = Array.from(
-      { length: ARCHIVE_RELAY_RENDER_LIMIT + 3 },
-      (_, index) => ({
-        id: MessageId.make(`arch-${index}`),
-        createdAt: "2026-12-07T08:00:00.000Z",
-        attribution: "agent",
-        inferredTitle: `PR #${1800 + index}`,
-        tagKind: "subthread",
-        tab: "subthread",
-        summary: `归档项 ${index}`,
-        reason: "cleared-read",
-        restorable: true,
-      }),
-    );
-
-    await using screen = await render(
-      <BackgroundRelayRail
-        environmentId={ENV_ID}
-        activeItems={manyActive}
-        archivedItems={manyArchived}
-        counts={countItems(manyActive)}
-        timestampFormat="24-hour"
-        mode="inline"
-        collapsed={false}
-        canExecuteAction
-        onToggleCollapsed={vi.fn()}
-        onClearNewArrivals={vi.fn()}
-        onDismissItem={vi.fn()}
-        onClearReadSubthreads={vi.fn()}
-        onRestoreArchived={vi.fn()}
-        onOpenThread={vi.fn()}
-        onExecuteAction={vi.fn(async () => true)}
-      />,
-    );
-
-    expect(screen.container.querySelectorAll("[data-background-relay-item]")).toHaveLength(
-      ACTIVE_RELAY_RENDER_LIMIT,
-    );
-    const loadMoreActive = screen.container.querySelector<HTMLButtonElement>(
-      '[data-background-relay-load-more="active"]',
-    );
-    expect(loadMoreActive?.textContent).toContain("4");
-    await userEvent.click(loadMoreActive!);
-    expect(screen.container.querySelectorAll("[data-background-relay-item]")).toHaveLength(
-      ACTIVE_RELAY_RENDER_LIMIT + 4,
-    );
-
+    // Handoff card: open inline rework box and submit reason directly to workflows.answer.
     await userEvent.click(
-      screen.container.querySelector<HTMLButtonElement>("[data-background-relay-archive-toggle]")!,
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-reject-toggle="W1"]')!,
     );
-    expect(screen.container.querySelectorAll("[data-background-relay-archive-item]")).toHaveLength(
-      ARCHIVE_RELAY_RENDER_LIMIT,
-    );
-    const loadMoreArchive = screen.container.querySelector<HTMLButtonElement>(
-      '[data-background-relay-load-more="archive"]',
-    );
-    expect(loadMoreArchive?.textContent).toContain("3");
-    await userEvent.click(loadMoreArchive!);
-    expect(screen.container.querySelectorAll("[data-background-relay-archive-item]")).toHaveLength(
-      ARCHIVE_RELAY_RENDER_LIMIT + 3,
-    );
-  });
-
-  it("sizes naturally to content in inline and popover modes with min/max height bounds", async () => {
-    using stack = new DisposableStack();
-    const style = document.createElement("style");
-    style.textContent = appCss;
-    document.head.append(style);
-    stack.defer(() => style.remove());
-
-    const singleItem = [makeActiveItems()[2]!];
-    const archivedItems = makeArchivedItems();
-
-    // 1) Inline mode with 1 item inside an 800px maxHeight right-gutter stack wraps tightly (no dark empty void).
-    await using shortInline = await render(
-      <div className="flex w-84 flex-col gap-2.5" style={{ maxHeight: 800 }}>
-        <BackgroundRelayRail
-          environmentId={ENV_ID}
-          activeItems={singleItem}
-          archivedItems={[]}
-          counts={countItems(singleItem)}
-          timestampFormat="24-hour"
-          mode="inline"
-          collapsed={false}
-          canExecuteAction
-          onToggleCollapsed={vi.fn()}
-          onClearNewArrivals={vi.fn()}
-          onDismissItem={vi.fn()}
-          onClearReadSubthreads={vi.fn()}
-          onRestoreArchived={vi.fn()}
-          onOpenThread={vi.fn()}
-          onExecuteAction={vi.fn(async () => true)}
-        />
-      </div>,
-    );
-    const shortCard = shortInline.container.querySelector<HTMLElement>(
-      "[data-background-relay-rail]",
+    const rejectInput = screen.container.querySelector<HTMLInputElement>(
+      '[data-guagua-reject-input="W1"]',
     )!;
-    const shortHeight = shortCard.getBoundingClientRect().height;
-    expect(shortHeight).toBeGreaterThan(140);
-    expect(shortHeight).toBeLessThan(360);
+    await userEvent.type(rejectInput, "补测暗黑模式");
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-reject-submit="W1"]')!,
+    );
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-w1",
+      name: "review-handoff",
+      choice: "打回重做",
+      reason: "补测暗黑模式",
+    });
 
-    // 2) Inline mode with many items respects a constrained 420px maxHeight parent and scrolls internally without clipping archive bar.
-    const manyItems: BackgroundRelayFeedItem[] = Array.from({ length: 18 }, (_, index) => ({
-      ...singleItem[0]!,
-      id: MessageId.make(`tall-${index}`),
-      stackedHistory: [],
-      summary: `第 ${index + 1} 条后台子线程播报摘要内容`,
-    }));
-    await using tallInline = await render(
-      <div className="flex w-84 flex-col gap-2.5" style={{ maxHeight: 420 }}>
-        <BackgroundRelayRail
-          environmentId={ENV_ID}
-          activeItems={manyItems}
-          archivedItems={archivedItems}
-          counts={countItems(manyItems)}
-          timestampFormat="24-hour"
-          mode="inline"
-          collapsed={false}
-          canExecuteAction
-          onToggleCollapsed={vi.fn()}
-          onClearNewArrivals={vi.fn()}
-          onDismissItem={vi.fn()}
-          onClearReadSubthreads={vi.fn()}
-          onRestoreArchived={vi.fn()}
-          onOpenThread={vi.fn()}
-          onExecuteAction={vi.fn(async () => true)}
-        />
-      </div>,
-    );
-    const tallCard = tallInline.container.querySelector<HTMLElement>(
-      "[data-background-relay-rail]",
+    // Orphan child-thread fallback row opens thread.
+    const orphanRow = screen.container.querySelector<HTMLElement>(
+      `[data-guagua-orphan-child="${ORPHAN_THREAD_ID}"]`,
     )!;
-    const scrollArea = tallInline.container.querySelector<HTMLElement>(
-      "[data-background-relay-scroll]",
-    )!;
-    const archiveBar = tallInline.container.querySelector<HTMLElement>(
-      "[data-background-relay-archive]",
-    )!;
-    expect(tallCard.getBoundingClientRect().height).toBeLessThanOrEqual(421);
-    expect(scrollArea.scrollHeight).toBeGreaterThan(scrollArea.clientHeight);
-    expect(archiveBar.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-      tallCard.getBoundingClientRect().bottom + 1,
-    );
+    await userEvent.click(orphanRow.querySelector("button")!);
+    expect(onOpenThread).toHaveBeenCalledWith(ORPHAN_THREAD_ID, ENV_ID);
 
-    // 3) Inline mode inside a tall 900px parent still obeys its 38rem (~608px) cap.
-    await using cappedInline = await render(
-      <div className="flex w-84 flex-col gap-2.5" style={{ maxHeight: 900 }}>
-        <BackgroundRelayRail
-          environmentId={ENV_ID}
-          activeItems={manyItems}
-          archivedItems={archivedItems}
-          counts={countItems(manyItems)}
-          timestampFormat="24-hour"
-          mode="inline"
-          collapsed={false}
-          canExecuteAction
-          onToggleCollapsed={vi.fn()}
-          onClearNewArrivals={vi.fn()}
-          onDismissItem={vi.fn()}
-          onClearReadSubthreads={vi.fn()}
-          onRestoreArchived={vi.fn()}
-          onOpenThread={vi.fn()}
-          onExecuteAction={vi.fn(async () => true)}
-        />
-      </div>,
-    );
-    const cappedCard = cappedInline.container.querySelector<HTMLElement>(
-      "[data-background-relay-rail]",
-    )!;
-    expect(cappedCard.getBoundingClientRect().height).toBeLessThanOrEqual(610);
+    // Working tab displays R1 running child thread.
+    await userEvent.click(screen.getByRole("tab", { name: /^In progress/ }));
+    expect(screen.container.querySelector('[data-guagua-working="R1"]')).not.toBeNull();
 
-    // 4) Popover mode enforces sensible min-height on empty state and wraps without over-expanding.
-    await using emptyPopover = await render(
-      <BackgroundRelayRail
-        environmentId={ENV_ID}
-        activeItems={[]}
-        archivedItems={[]}
-        counts={{ all: 0, action: 0, feishu: 0, subthread: 0 }}
-        timestampFormat="24-hour"
-        mode="popover"
-        collapsed={false}
-        canExecuteAction
-        onToggleCollapsed={vi.fn()}
-        onClosePopover={vi.fn()}
-        onClearNewArrivals={vi.fn()}
-        onDismissItem={vi.fn()}
-        onClearReadSubthreads={vi.fn()}
-        onRestoreArchived={vi.fn()}
-        onOpenThread={vi.fn()}
-        onExecuteAction={vi.fn(async () => true)}
-      />,
+    // Summary tab displays B1 and collapses health alerts A1 by default until expanded.
+    await userEvent.click(screen.getByRole("tab", { name: /^Summary/ }));
+    expect(screen.container.querySelector('[data-guagua-summary="B1"]')).not.toBeNull();
+    expect(screen.container.querySelector('[data-guagua-summary="A1"]')).toBeNull();
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-alerts-toggle="true"]')!,
     );
-    const popoverCard = emptyPopover.container.querySelector<HTMLElement>(
-      "[data-background-relay-rail]",
-    )!;
-    const popoverHeight = popoverCard.getBoundingClientRect().height;
-    expect(popoverHeight).toBeGreaterThanOrEqual(160);
-    expect(popoverHeight).toBeLessThan(300);
+    expect(screen.container.querySelector('[data-guagua-summary="A1"]')).not.toBeNull();
   });
 });
