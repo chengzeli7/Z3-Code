@@ -265,7 +265,7 @@ describe("guaguaRelayAdapter", () => {
     expect(summary.pendingDecisionCount).toBe(4);
     expect([...summary.coveredHandoffCutoffByThreadId.keys()]).toEqual(["thread-child-1"]);
     expect(summary.coveredHandoffCutoffByThreadId.get(ThreadId.make("thread-child-1"))).toBe(
-      Date.parse("2026-12-08T01:03:00.000Z"),
+      Date.parse("2026-12-08T01:00:00.000Z"),
     );
 
     expect(
@@ -366,9 +366,9 @@ describe("guaguaRelayAdapter", () => {
     expect(model.counts.orphanNeeds).toBe(2);
   });
 
-  it("pins handoff cutoff to fixed initial report time (never updatedAt/endedAt) and ignores non-handoff questions carrying threadId", () => {
+  it("keeps identical run.startedAt cutoff across open and closed states and ignores non-handoff workflows even if self-labeled handoff", () => {
     const handoffChild = ThreadId.make("thread-child-ack-race");
-    const nonHandoffThread = ThreadId.make("thread-feishu-metadata");
+    const spoofedThread = ThreadId.make("thread-spoofed-handoff");
 
     // 10:00 handoff card opened, 10:05 new legacy receipt arrives, 10:10 user clicks Ack (updatedAt/endedAt = 10:10).
     const closedSnapshot: WorkflowRunsSnapshot = {
@@ -384,7 +384,7 @@ describe("guaguaRelayAdapter", () => {
           endedAt: "2026-12-08T10:10:00.000Z",
         }),
         makeRun({
-          runId: "run-feishu-with-threadid",
+          runId: "run-feishu-spoof-handoff",
           workflow: "guagua-feishu-topic",
           status: "waiting",
           startedAt: "2026-12-08T10:00:00.000Z",
@@ -392,19 +392,19 @@ describe("guaguaRelayAdapter", () => {
         }),
       ],
       questions: [
-        // Non-handoff question carrying a threadId in data MUST NOT contribute a cutoff!
+        // Non-handoff workflow self-reporting guaguaCardKind: "handoff" MUST NOT contribute a cutoff!
         makeQuestion({
-          runId: "run-feishu-with-threadid",
+          runId: "run-feishu-spoof-handoff",
           name: "decide-0",
           kind: "danger",
           askedAt: "2026-12-08T10:09:00.000Z",
           request: {
-            title: "Feishu topic with metadata threadId",
+            title: "Spoofed handoff kind from non-handoff workflow",
             choices: ["发稳妥版"],
             data: {
-              guaguaCardKind: "feishu",
-              threadId: nonHandoffThread,
-              summary: "飞书话题",
+              guaguaCardKind: "handoff",
+              threadId: spoofedThread,
+              summary: "非回执工作流",
               steadyDraft: "收到",
             },
           },
@@ -413,13 +413,12 @@ describe("guaguaRelayAdapter", () => {
     };
 
     const closedSummary = summarizeGuaguaRelaySnapshot(closedSnapshot);
-    // Cutoff remains pinned at 10:00:00 (NOT 10:10:00), so a 10:05 follow-up receipt is strictly > cutoff!
     const cutoffAfterClose = closedSummary.coveredHandoffCutoffByThreadId.get(handoffChild);
     expect(cutoffAfterClose).toBe(Date.parse("2026-12-08T10:00:00.000Z"));
     expect(Date.parse("2026-12-08T10:05:00.000Z") > cutoffAfterClose!).toBe(true);
-    expect(closedSummary.coveredHandoffCutoffByThreadId.has(nonHandoffThread)).toBe(false);
+    expect(closedSummary.coveredHandoffCutoffByThreadId.has(spoofedThread)).toBe(false);
 
-    // While open, prefers fixed `data.reportedAtIso` over `run.updatedAt`.
+    // While open, cutoff is the EXACT same `run.startedAt` (never moves forward or backward on close).
     const openSnapshot: WorkflowRunsSnapshot = {
       workflows: [],
       runs: [
@@ -454,8 +453,6 @@ describe("guaguaRelayAdapter", () => {
       ],
     };
     const openSummary = summarizeGuaguaRelaySnapshot(openSnapshot);
-    expect(openSummary.coveredHandoffCutoffByThreadId.get(handoffChild)).toBe(
-      Date.parse("2026-12-08T10:00:05.000Z"),
-    );
+    expect(openSummary.coveredHandoffCutoffByThreadId.get(handoffChild)).toBe(cutoffAfterClose);
   });
 });

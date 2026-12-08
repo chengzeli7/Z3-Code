@@ -412,14 +412,13 @@ export function summarizeGuaguaRelaySnapshot(
 
   for (const question of snapshot.questions) {
     const run = runsById.get(question.runId);
+    if (run?.workflow !== "guagua-handoff") continue;
     const data = asRecord(asRecord(question.request)?.data);
-    const isHandoffQuestion =
-      run?.workflow === "guagua-handoff" || readString(data, "guaguaCardKind") === "handoff";
-    if (!isHandoffQuestion) continue;
     const tid = readString(data, "threadId");
     if (!tid) continue;
-    // Fixed initial report timestamp: prefer `data.reportedAtIso`, else `question.askedAt`.
-    const cutoffMs = parseIsoMs(readString(data, "reportedAtIso")) || parseIsoMs(question.askedAt);
+    // Always pin to `run.startedAt` (fallback `question.askedAt` only if run timestamp missing)
+    // so open and acknowledged/closed states share the exact same cutoff without moving.
+    const cutoffMs = parseIsoMs(run.startedAt) || parseIsoMs(question.askedAt);
     recordCutoff(coveredHandoffCutoffByThreadId, tid, cutoffMs);
   }
 
