@@ -8,8 +8,9 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import {
   adaptGuaguaRelayModel,
-  collectCoveredHandoffThreadIds,
   countGuaguaPendingDecisions,
+  summarizeGuaguaRelaySnapshot,
+  validateFeishuEditDraft,
   type GuaguaChildThreadCandidate,
 } from "./guaguaRelayAdapter";
 
@@ -260,7 +261,12 @@ describe("guaguaRelayAdapter", () => {
       total: 8,
     });
     expect(countGuaguaPendingDecisions(snapshot)).toBe(4);
-    expect([...collectCoveredHandoffThreadIds(snapshot)]).toEqual(["thread-child-1"]);
+    const summary = summarizeGuaguaRelaySnapshot(snapshot);
+    expect(summary.pendingDecisionCount).toBe(4);
+    expect([...summary.coveredHandoffCutoffByThreadId.keys()]).toEqual(["thread-child-1"]);
+    expect(summary.coveredHandoffCutoffByThreadId.get(ThreadId.make("thread-child-1"))).toBe(
+      Date.parse("2026-12-08T01:05:00.000Z"),
+    );
 
     expect(
       model.needs.map((item) => ("code" in item ? `${item.code}:${item.runId}` : item.kind)),
@@ -268,6 +274,23 @@ describe("guaguaRelayAdapter", () => {
     expect(model.working[0]?.code).toBe("R1");
     expect(model.briefs.map((item) => item.code)).toEqual(["B1", "L1"]);
     expect(model.alerts.map((item) => item.code)).toEqual(["A1"]);
+  });
+
+  it("aligns Feishu edit draft validation with backend sanitization rules", () => {
+    // Strips control chars, <at> tags, and @all/@所有人 before counting against 800.
+    const clean = validateFeishuEditDraft('  @所有人 <at user_id="u1">张三</at> 收到，稍后看。  ');
+    expect(clean).toEqual({
+      normalizedText: "收到，稍后看。",
+      charCount: 7,
+      issue: null,
+    });
+    expect(validateFeishuEditDraft("@all   ").issue).toBe("empty");
+    expect(validateFeishuEditDraft("x".repeat(801)).issue).toBe("too_long");
+    expect(validateFeishuEditDraft("发个代码 ```ts\n1\n```").issue).toBe("forbidden_content");
+    expect(validateFeishuEditDraft("看下 https://evil.example.com/a").issue).toBe("disallowed_url");
+    expect(
+      validateFeishuEditDraft("已合入 https://github.com/FlowGPT/emochi-android/pull/1988").issue,
+    ).toBeNull();
   });
 
   it("scopes orphan-child fallback to same environment, last 24h, non-settled, and non-dismissed (auto-resurfaces on new activity)", () => {
@@ -287,7 +310,8 @@ describe("guaguaRelayAdapter", () => {
           workflow: "guagua-handoff",
           tags: ["bot:guagua", "source:handoff", `thread:${childCovered}`],
           status: "completed",
-          endedAt: "2026-12-08T10:00:00.000Z",
+          updatedAt: "2026-12-08T11:30:00.000Z",
+          endedAt: "2026-12-08T11:30:00.000Z",
         }),
       ],
       questions: [],

@@ -355,10 +355,7 @@ import {
   type GuaguaBringToChatInput,
 } from "./chat/BackgroundRelayRail";
 import { isBackgroundRelayEnabledForThread } from "./chat/backgroundRelay.logic";
-import {
-  collectCoveredHandoffThreadIds,
-  countGuaguaPendingDecisions,
-} from "./chat/guaguaRelayAdapter";
+import { summarizeGuaguaRelaySnapshot } from "./chat/guaguaRelayAdapter";
 import {
   BranchRestoreConfirmHost,
   openBranchRestoreConfirm,
@@ -2488,12 +2485,11 @@ export default function ChatView(props: ChatViewProps) {
     label: "guagua workflow answer",
     reportFailure: false,
   });
-  const backgroundRelayActiveCount = hideBackgroundRelayTurns
-    ? countGuaguaPendingDecisions(guaguaWorkflowsLive.data)
-    : 0;
-  const coveredBackgroundSenderThreadIds = hideBackgroundRelayTurns
-    ? collectCoveredHandoffThreadIds(guaguaWorkflowsLive.data)
-    : undefined;
+  const guaguaSnapshotSummary = hideBackgroundRelayTurns
+    ? summarizeGuaguaRelaySnapshot(guaguaWorkflowsLive.data)
+    : null;
+  const backgroundRelayActiveCount = guaguaSnapshotSummary?.pendingDecisionCount ?? 0;
+  const coveredBackgroundSenderCutoffs = guaguaSnapshotSummary?.coveredHandoffCutoffByThreadId;
   const backgroundRelayHasUnread = backgroundRelayActiveCount > 0;
   const backgroundRelayShortcutLabel =
     typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌥⌘R" : "Ctrl+Alt+R";
@@ -3802,7 +3798,7 @@ export default function ChatView(props: ChatViewProps) {
           onOpenThread={onOpenRelatedThreadStable}
           onImageExpand={onExpandDraftImage}
           hideBackgroundRelayTurns={hideBackgroundRelayTurns}
-          coveredBackgroundSenderThreadIds={coveredBackgroundSenderThreadIds}
+          coveredBackgroundSenderCutoffs={coveredBackgroundSenderCutoffs}
         />
       </>
     ) : null;
@@ -4305,7 +4301,7 @@ export default function ChatView(props: ChatViewProps) {
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
                   hideBackgroundRelayTurns={hideBackgroundRelayTurns}
-                  coveredBackgroundSenderThreadIds={coveredBackgroundSenderThreadIds}
+                  coveredBackgroundSenderCutoffs={coveredBackgroundSenderCutoffs}
                   hideMinimap={hideBackgroundRelayTurns}
                   {...(threadHistoryControls === undefined
                     ? {}
@@ -4770,6 +4766,7 @@ export default function ChatView(props: ChatViewProps) {
                         environmentId={activeThread.environmentId}
                         activeThreadId={activeThread.id}
                         snapshot={guaguaWorkflowsLive.data}
+                        pendingDecisionCount={backgroundRelayActiveCount}
                         timestampFormat={timestampFormat}
                         mode="inline"
                         collapsed={backgroundRelayCollapsed}
@@ -4792,6 +4789,7 @@ export default function ChatView(props: ChatViewProps) {
                     environmentId={activeThread.environmentId}
                     activeThreadId={activeThread.id}
                     snapshot={guaguaWorkflowsLive.data}
+                    pendingDecisionCount={backgroundRelayActiveCount}
                     timestampFormat={timestampFormat}
                     mode="popover"
                     collapsed={false}

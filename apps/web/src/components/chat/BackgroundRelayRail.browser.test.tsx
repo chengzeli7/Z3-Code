@@ -293,6 +293,18 @@ describe("BackgroundRelayRail", () => {
       screen.container.querySelector<HTMLElement>('[data-guagua-draft-count="F1"]')?.textContent,
     ).toBe("805/800");
 
+    // Non-whitelisted URL disables primary submit and shows inline validation error.
+    await act(() => {
+      useGuaguaRailStore
+        .getState()
+        .setDraft(`${ENV_ID}:run-f1:decide-0:steady`, "看下 https://evil.example.com/phish");
+    });
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')
+        ?.disabled,
+    ).toBe(true);
+    expect(screen.container.querySelector('[data-guagua-draft-error="F1"]')).not.toBeNull();
+
     // Restore valid edited draft and submit.
     await act(() => {
       useGuaguaRailStore

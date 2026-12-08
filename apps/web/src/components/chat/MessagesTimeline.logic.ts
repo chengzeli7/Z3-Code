@@ -1772,18 +1772,25 @@ function isCoveredBackgroundRelayMessage(
   message: {
     readonly senderThreadId?: ThreadId | undefined;
     readonly linkedSender?: { readonly threadId: ThreadId } | undefined;
+    readonly createdAt: string;
   },
-  coveredSenderThreadIds?: ReadonlySet<ThreadId>,
+  coveredSenderCutoffs?: ReadonlyMap<ThreadId, number>,
 ): boolean {
-  if (coveredSenderThreadIds === undefined) return true;
-  if (coveredSenderThreadIds.size === 0) return false;
+  if (coveredSenderCutoffs === undefined) return true;
+  if (coveredSenderCutoffs.size === 0) return false;
   const senderId = message.senderThreadId ?? message.linkedSender?.threadId;
-  return senderId !== undefined && coveredSenderThreadIds.has(senderId);
+  if (senderId === undefined) return false;
+  const cutoffMs = coveredSenderCutoffs.get(senderId);
+  if (cutoffMs === undefined) return false;
+  const createdMs = Date.parse(message.createdAt);
+  // Fail-open on unparseable message timestamps so receipts are never silently swallowed.
+  if (!Number.isFinite(createdMs)) return false;
+  return createdMs <= cutoffMs;
 }
 
 function stripBackgroundRelayTimelineEntries(
   timelineEntries: ReadonlyArray<TimelineEntry>,
-  coveredSenderThreadIds?: ReadonlySet<ThreadId>,
+  coveredSenderCutoffs?: ReadonlyMap<ThreadId, number>,
 ): {
   readonly entries: ReadonlyArray<TimelineEntry>;
   readonly activeBackgroundRunIds: ReadonlySet<RunId>;
@@ -1794,7 +1801,7 @@ function stripBackgroundRelayTimelineEntries(
     if (entry.kind !== "message" || entry.message.role !== "user") continue;
     if (
       isBackgroundInboundMessage(entry.message) &&
-      isCoveredBackgroundRelayMessage(entry.message, coveredSenderThreadIds)
+      isCoveredBackgroundRelayMessage(entry.message, coveredSenderCutoffs)
     ) {
       hasBackgroundEntries = true;
     } else if (resolveUserMessagePresentation(entry.message).attribution === null) {
@@ -1812,7 +1819,7 @@ function stripBackgroundRelayTimelineEntries(
     if (entry.kind === "message" && entry.message.role === "user") {
       if (
         isBackgroundInboundMessage(entry.message) &&
-        isCoveredBackgroundRelayMessage(entry.message, coveredSenderThreadIds)
+        isCoveredBackgroundRelayMessage(entry.message, coveredSenderCutoffs)
       ) {
         const runId = entry.message.runId;
         if (runId !== null) {
@@ -1888,15 +1895,15 @@ export function deriveMessagesTimelineRows(
     revealedMessageId?: MessageId | null;
     /** Route background/subthread inbound turns to the right rail instead of the main chat. */
     hideBackgroundRelayTurns?: boolean;
-    /** When provided, only hide background inbound messages from sender threads covered by workflow cards. */
-    coveredBackgroundSenderThreadIds?: ReadonlySet<ThreadId> | undefined;
+    /** When provided, only hide background inbound messages from sender threads with createdAt <= cutoffMs. */
+    coveredBackgroundSenderCutoffs?: ReadonlyMap<ThreadId, number> | undefined;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
   const stripped = rawInput.hideBackgroundRelayTurns
     ? stripBackgroundRelayTimelineEntries(
         rawInput.timelineEntries,
-        rawInput.coveredBackgroundSenderThreadIds,
+        rawInput.coveredBackgroundSenderCutoffs,
       )
     : null;
   const activeBackgroundRunIds = stripped?.activeBackgroundRunIds;

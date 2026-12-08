@@ -9300,6 +9300,8 @@
   "c3c892ae00af1c15": "Short",
   "a94f4f487f873c7c": "Draft",
   "46eab6642f51eb47": "Exceeds the 800-character limit. Shorten before sending.",
+  "9e731e2925325697": "Remove code fences, HTML tags, secrets, or local paths before sending.",
+  "43b7d8ea78b5e9c9": "Contains a link outside the allowed domains. Remove or replace it before sending.",
   "b26657b0d13ecdfa": "Review in Workflows",
   "10aaf98c47d05437": "Bring to chat",
   "6beff136b7cba0ac": "Ignore",

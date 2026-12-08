@@ -26,6 +26,7 @@ import { toastManager } from "../ui/toast";
 import {
   adaptGuaguaRelayModel,
   countGuaguaPendingDecisions,
+  validateFeishuEditDraft,
   type GuaguaFeishuCard,
   type GuaguaGenericDecisionCard,
   type GuaguaHandoffCard,
@@ -190,15 +191,17 @@ function FeishuDecisionCard(props: {
 
   const baseDraft = variant === "short" && hasShort ? card.shortDraft : card.steadyDraft;
   const currentText = persistedDraft !== undefined ? persistedDraft : baseDraft;
-  const trimmedText = currentText.trim();
-  const charCount = trimmedText.length;
-  const exceedsLimit = charCount > FEISHU_DRAFT_MAX_CHARS;
+  const draftValidation = validateFeishuEditDraft(currentText, FEISHU_DRAFT_MAX_CHARS);
+  const baseNormalized = validateFeishuEditDraft(baseDraft, FEISHU_DRAFT_MAX_CHARS).normalizedText;
+  const charCount = draftValidation.charCount;
+  const exceedsLimit = draftValidation.issue === "too_long";
 
   const isEdited =
     persistedDraft !== undefined &&
     baseDraft.length > 0 &&
-    trimmedText !== baseDraft.trim() &&
+    draftValidation.normalizedText !== baseNormalized &&
     card.editSendChoiceValue !== null;
+  const editBlockedIssue = isEdited ? draftValidation.issue : null;
 
   // Guard against blind sending on legacy live cards that lack structured draft text.
   const requiresNativeVerification = !card.shadowMode && !hasStructuredDraft;
@@ -225,14 +228,14 @@ function FeishuDecisionCard(props: {
 
   const submitPrimary = async () => {
     if (!primaryChoice || busy || !props.canAnswer) return;
-    if (isEdited && (trimmedText.length === 0 || exceedsLimit)) return;
+    if (isEdited && editBlockedIssue !== null) return;
     setBusy(true);
     const ok = await props.onSubmit(
       {
         runId: card.runId,
         name: card.questionName,
         choice: primaryChoice,
-        ...(isEdited ? { reason: trimmedText } : {}),
+        ...(isEdited ? { reason: draftValidation.normalizedText } : {}),
       },
       gt`Submitted ${{ code: card.code }}, awaiting background execution`,
     );
@@ -365,7 +368,9 @@ function FeishuDecisionCard(props: {
             onChange={(event) => setStoredDraft(draftKey, event.target.value)}
             className={cn(
               "min-h-14 w-full resize-y rounded-lg border bg-card px-2 py-1.5 text-xs leading-relaxed text-foreground focus-visible:outline-none",
-              exceedsLimit
+              exceedsLimit ||
+                editBlockedIssue === "forbidden_content" ||
+                editBlockedIssue === "disallowed_url"
                 ? "border-destructive focus-visible:border-destructive"
                 : "border-border/80 focus-visible:border-ring",
             )}
@@ -375,7 +380,17 @@ function FeishuDecisionCard(props: {
             <p className="text-3xs text-destructive">
               <T>Exceeds the 800-character limit. Shorten before sending.</T>
             </p>
-          ) : isEdited ? (
+          ) : editBlockedIssue === "forbidden_content" ? (
+            <p data-guagua-draft-error={card.code} className="text-3xs text-destructive">
+              <T>Remove code fences, HTML tags, secrets, or local paths before sending.</T>
+            </p>
+          ) : editBlockedIssue === "disallowed_url" ? (
+            <p data-guagua-draft-error={card.code} className="text-3xs text-destructive">
+              <T>
+                Contains a link outside the allowed domains. Remove or replace it before sending.
+              </T>
+            </p>
+          ) : isEdited && editBlockedIssue === null ? (
             <p
               data-guagua-final-preview={card.code}
               className="rounded-md bg-muted/60 px-2 py-1 text-3xs leading-snug text-muted-foreground"
@@ -412,9 +427,7 @@ function FeishuDecisionCard(props: {
             size="micro"
             variant="default"
             data-guagua-primary-action={card.code}
-            disabled={
-              busy || !props.canAnswer || (isEdited && (trimmedText.length === 0 || exceedsLimit))
-            }
+            disabled={busy || !props.canAnswer || (isEdited && editBlockedIssue !== null)}
             onClick={() => void submitPrimary()}
           >
             {busy ? gt`Submitting…` : primaryLabel}
@@ -1216,6 +1229,8 @@ export function BackgroundRelayRail(props: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId?: ThreadId | null;
   readonly snapshot?: WorkflowRunsSnapshot | null;
+  /** Optional pre-derived pending decision count shared with ChatView to avoid duplicate scans. */
+  readonly pendingDecisionCount?: number | undefined;
   /** Optional pre-built model for isolated component tests. */
   readonly model?: GuaguaRelayViewModel;
   readonly timestampFormat: TimestampFormat;
@@ -1258,7 +1273,9 @@ export function BackgroundRelayRail(props: {
   const headerBadgeCount =
     props.model !== undefined
       ? props.model.counts.workflowNeeds
-      : countGuaguaPendingDecisions(props.snapshot);
+      : props.pendingDecisionCount !== undefined
+        ? props.pendingDecisionCount
+        : countGuaguaPendingDecisions(props.snapshot);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending leave-animation timers on unmount
   useEffect(() => {

@@ -3744,9 +3744,10 @@ describe("live subagents after their parent turn settles", () => {
     expect(completedRows.map((row) => row.id)).toEqual(["u-human-steer", "a-human-reply"]);
   });
 
-  it("only hides background inbound turns whose senderThreadId is covered by a handoff card when coveredBackgroundSenderThreadIds is supplied", () => {
+  it("hides only background inbound turns with createdAt <= cutoffMs and keeps post-cutoff legacy receipts and unparseable timestamps visible", () => {
     const humanRunId = RunId.make("run-human-main");
-    const coveredRunId = RunId.make("run-bg-covered");
+    const coveredBeforeRunId = RunId.make("run-bg-covered-before");
+    const coveredAfterRunId = RunId.make("run-bg-covered-after");
     const legacyRunId = RunId.make("run-bg-legacy");
     const coveredSender = ThreadId.make("thread-child-covered");
     const legacySender = ThreadId.make("thread-child-legacy");
@@ -3776,29 +3777,51 @@ describe("live subagents after their parent turn settles", () => {
             streaming: false,
           },
           {
-            ...base("u-covered", 2),
-            runId: coveredRunId,
+            ...base("u-covered-old", 2),
+            runId: coveredBeforeRunId,
             status: "completed",
             type: "user_message",
-            messageId: MessageId.make("u-covered"),
+            messageId: MessageId.make("u-covered-old"),
             createdBy: "agent",
             creationSource: "mcp",
             senderThreadId: coveredSender,
             inputIntent: "queued_turn",
-            text: "Duplicate handoff ping.",
+            text: "Duplicate handoff ping before cutoff.",
             attachments: [],
           },
           {
-            ...base("a-covered", 3),
-            runId: coveredRunId,
+            ...base("a-covered-old", 3),
+            runId: coveredBeforeRunId,
             status: "completed",
             type: "assistant_message",
-            messageId: MessageId.make("a-covered"),
+            messageId: MessageId.make("a-covered-old"),
             text: "Acknowledged duplicate.",
             streaming: false,
           },
           {
-            ...base("u-legacy", 4),
+            ...base("u-covered-new", 4),
+            runId: coveredAfterRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-covered-new"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: coveredSender,
+            inputIntent: "queued_turn",
+            text: "Follow-up legacy receipt arriving AFTER the handoff card.",
+            attachments: [],
+          },
+          {
+            ...base("a-covered-new", 5),
+            runId: coveredAfterRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-covered-new"),
+            text: "Processed follow-up receipt.",
+            streaming: false,
+          },
+          {
+            ...base("u-legacy", 6),
             runId: legacyRunId,
             status: "completed",
             type: "user_message",
@@ -3811,7 +3834,7 @@ describe("live subagents after their parent turn settles", () => {
             attachments: [],
           },
           {
-            ...base("a-legacy", 5),
+            ...base("a-legacy", 7),
             runId: legacyRunId,
             status: "completed",
             type: "assistant_message",
@@ -3824,21 +3847,48 @@ describe("live subagents after their parent turn settles", () => {
       optimisticMessages: [],
     });
 
+    // Cutoff sits at second 3: u-covered-old (second 2 <= 3) is stripped, while
+    // u-covered-new (second 4 > 3) from the SAME child thread stays visible!
+    const cutoffMs = Date.parse(DateTime.formatIso(at(3)));
     const rows = deriveMessagesTimelineRows({
       timelineEntries: entries,
       latestRun: {
         runId: legacyRunId,
         status: "completed",
-        startedAt: DateTime.formatIso(at(4)),
-        completedAt: DateTime.formatIso(at(5)),
+        startedAt: DateTime.formatIso(at(6)),
+        completedAt: DateTime.formatIso(at(7)),
       },
       isWorking: false,
       turnDiffSummaries: [],
       supportsConversationRollback: false,
       hideBackgroundRelayTurns: true,
-      coveredBackgroundSenderThreadIds: new Set([coveredSender]),
+      coveredBackgroundSenderCutoffs: new Map([[coveredSender, cutoffMs]]),
     });
 
-    expect(rows.map((row) => row.id)).toEqual(["u-human", "a-human", "u-legacy", "a-legacy"]);
+    expect(rows.map((row) => row.id)).toEqual([
+      "u-human",
+      "a-human",
+      "u-covered-new",
+      "a-covered-new",
+      "u-legacy",
+      "a-legacy",
+    ]);
+
+    // Fail-open when a message timestamp is unparseable (never silently swallowed).
+    const unparseableEntries = entries.map((entry) =>
+      entry.kind === "message" && entry.id === "u-covered-old"
+        ? { ...entry, message: { ...entry.message, createdAt: "not-a-timestamp" } }
+        : entry,
+    );
+    const failOpenRows = deriveMessagesTimelineRows({
+      timelineEntries: unparseableEntries,
+      latestRun: null,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+      coveredBackgroundSenderCutoffs: new Map([[coveredSender, cutoffMs]]),
+    });
+    expect(failOpenRows.some((row) => row.id === "u-covered-old")).toBe(true);
   });
 });

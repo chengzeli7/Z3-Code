@@ -288,50 +288,155 @@ function filterActiveSnapshotQuestions(
   return { questions: active, unlistedCount };
 }
 
+const FORBIDDEN_FEISHU_DRAFT_PATTERNS: ReadonlyArray<RegExp> = [
+  /`{3,}|~{3,}/,
+  /<!--|-->|<\/?[a-z!][^>]*>/i,
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|lin_api_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|AKIA[0-9A-Z]{16})\b/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._-]{20,}/i,
+  /(?:\/Users\/|\/etc\/|\/var\/|~\/\.|\.ssh\/|statev2\.sqlite|\.ze-code)/i,
+  /\b(?:file|javascript|data|vbscript):/i,
+];
+
+const FEISHU_DRAFT_URL_RE = /https?:\/\/[^\s<>()[\]"'`,;]+/gi;
+
+function isAllowedFeishuDraftUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "feishu.cn" || host.endsWith(".feishu.cn")) return true;
+    if (host === "larksuite.com" || host.endsWith(".larksuite.com")) return true;
+    if (host === "linear.app" || host.endsWith(".linear.app")) return true;
+    if (host === "github.com") {
+      const firstSeg = parsed.pathname.split("/").filter(Boolean)[0]?.toLowerCase();
+      return firstSeg === "flowgpt";
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export type FeishuDraftValidationIssue =
+  | "empty"
+  | "too_long"
+  | "forbidden_content"
+  | "disallowed_url";
+
+export interface FeishuDraftValidationResult {
+  readonly normalizedText: string;
+  readonly charCount: number;
+  readonly issue: FeishuDraftValidationIssue | null;
+}
+
+/**
+ * Mirrors workflow-side `sanitizeDraftText` normalization and checks so the rail's live counter
+ * and pre-submit guard match the backend 1:1 (stripping control chars & @all/@所有人/`<at>` tags
+ * before counting against the 800-char cap and rejecting suspicious patterns or unallowlisted URLs).
+ */
+export function validateFeishuEditDraft(raw: string, maxChars = 800): FeishuDraftValidationResult {
+  const normalizedText = raw
+    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+    .replace(/<at\b[^>]*>.*?<\/at>/gi, "")
+    .replace(/@所有人|@all\b/gi, "")
+    .trim();
+  const charCount = normalizedText.length;
+  if (charCount === 0) {
+    return { normalizedText, charCount, issue: "empty" };
+  }
+  if (charCount > maxChars) {
+    return { normalizedText, charCount, issue: "too_long" };
+  }
+  for (const pattern of FORBIDDEN_FEISHU_DRAFT_PATTERNS) {
+    if (pattern.test(normalizedText)) {
+      return { normalizedText, charCount, issue: "forbidden_content" };
+    }
+  }
+  const urls = normalizedText.match(FEISHU_DRAFT_URL_RE) ?? [];
+  for (const url of urls) {
+    const cleaned = url.replace(/[.,!?;:）)】」》]+$/, "");
+    if (!isAllowedFeishuDraftUrl(cleaned)) {
+      return { normalizedText, charCount, issue: "disallowed_url" };
+    }
+  }
+  return { normalizedText, charCount, issue: null };
+}
+
+function parseIsoMs(raw: string | null | undefined): number {
+  if (!raw) return 0;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function recordCutoff(map: Map<ThreadId, number>, threadId: string, cutoffMs: number): void {
+  if (cutoffMs <= 0) return;
+  const key = threadId as ThreadId;
+  const prev = map.get(key) ?? 0;
+  if (cutoffMs > prev) {
+    map.set(key, cutoffMs);
+  }
+}
+
+export interface GuaguaRelaySnapshotSummary {
+  readonly pendingDecisionCount: number;
+  readonly coveredHandoffCutoffByThreadId: ReadonlyMap<ThreadId, number>;
+}
+
+/**
+ * Single-pass lightweight summary for `ChatView` and collapsed `BackgroundRelayRail`:
+ * computes both the sidebar/header pending-decision count and per-thread `guagua-handoff`
+ * coverage cutoff timestamps (`max(askedAt, run.updatedAt)`) so newer legacy receipts arriving
+ * after an older handoff card are never swallowed.
+ */
+export function summarizeGuaguaRelaySnapshot(
+  snapshot: WorkflowRunsSnapshot | null | undefined,
+): GuaguaRelaySnapshotSummary {
+  const coveredHandoffCutoffByThreadId = new Map<ThreadId, number>();
+  if (!snapshot) {
+    return { pendingDecisionCount: 0, coveredHandoffCutoffByThreadId };
+  }
+  const runsById = new Map<string, WorkflowRun>();
+  for (const run of snapshot.runs) {
+    runsById.set(run.runId, run);
+    if (run.workflow === "guagua-handoff") {
+      const runCutoffMs = Math.max(
+        parseIsoMs(run.updatedAt),
+        parseIsoMs(run.endedAt),
+        parseIsoMs(run.startedAt),
+      );
+      for (const tag of run.tags ?? []) {
+        if (tag.startsWith("thread:") && tag.length > "thread:".length) {
+          recordCutoff(coveredHandoffCutoffByThreadId, tag.slice("thread:".length), runCutoffMs);
+        }
+      }
+      if (run.subject?.kind === "thread" && run.subject.key) {
+        recordCutoff(coveredHandoffCutoffByThreadId, run.subject.key, runCutoffMs);
+      }
+    }
+  }
+
+  for (const question of snapshot.questions) {
+    const tid = readThreadIdFromQuestionData(question);
+    if (!tid) continue;
+    const run = runsById.get(question.runId);
+    const cutoffMs = Math.max(parseIsoMs(question.askedAt), parseIsoMs(run?.updatedAt));
+    recordCutoff(coveredHandoffCutoffByThreadId, tid, cutoffMs);
+  }
+
+  const { questions } = filterActiveSnapshotQuestions(snapshot, runsById);
+  let pendingDecisionCount = 0;
+  for (const question of questions) {
+    const kind = classifyGuaguaQuestionKind(question, runsById.get(question.runId));
+    if (isNeedsDecisionKind(kind)) pendingDecisionCount += 1;
+  }
+  return { pendingDecisionCount, coveredHandoffCutoffByThreadId };
+}
+
 /** Fast count selector for sidebar & header badges — counts open workflow decision questions. */
 export function countGuaguaPendingDecisions(
   snapshot: WorkflowRunsSnapshot | null | undefined,
 ): number {
-  if (!snapshot || snapshot.questions.length === 0) return 0;
-  const runsById = new Map<string, WorkflowRun>();
-  for (const run of snapshot.runs) {
-    runsById.set(run.runId, run);
-  }
-  const { questions } = filterActiveSnapshotQuestions(snapshot, runsById);
-  let count = 0;
-  for (const question of questions) {
-    const kind = classifyGuaguaQuestionKind(question, runsById.get(question.runId));
-    if (isNeedsDecisionKind(kind)) count += 1;
-  }
-  return count;
-}
-
-/**
- * Collects child thread IDs explicitly covered by a `guagua-handoff` card/run so the main
- * front-desk timeline hides ONLY those covered receipts (never creating a black hole for
- * legacy `t3_thread_send` replies!).
- */
-export function collectCoveredHandoffThreadIds(
-  snapshot: WorkflowRunsSnapshot | null | undefined,
-): ReadonlySet<ThreadId> {
-  const covered = new Set<ThreadId>();
-  if (!snapshot) return covered;
-  for (const question of snapshot.questions) {
-    const tid = readThreadIdFromQuestionData(question);
-    if (tid) covered.add(tid as ThreadId);
-  }
-  for (const run of snapshot.runs) {
-    if (run.workflow !== "guagua-handoff") continue;
-    for (const tag of run.tags ?? []) {
-      if (tag.startsWith("thread:") && tag.length > "thread:".length) {
-        covered.add(tag.slice("thread:".length) as ThreadId);
-      }
-    }
-    if (run.subject?.kind === "thread" && run.subject.key) {
-      covered.add(run.subject.key as ThreadId);
-    }
-  }
-  return covered;
+  return summarizeGuaguaRelaySnapshot(snapshot).pendingDecisionCount;
 }
 
 function isAgentCreatedChildThread(
@@ -411,7 +516,7 @@ export function adaptGuaguaRelayModel(input: {
   );
 
   const openRunIds = new Set<string>();
-  const coveredHandoffThreadIds = collectCoveredHandoffThreadIds(snapshot);
+  const { coveredHandoffCutoffByThreadId } = summarizeGuaguaRelaySnapshot(snapshot);
 
   const counters = { F: 0, P: 0, W: 0, S: 0, Q: 0, R: 0, B: 0, L: 0, A: 0 };
   const nextCode = (prefix: keyof typeof counters) => {
@@ -612,9 +717,16 @@ export function adaptGuaguaRelayModel(input: {
       continue;
     }
 
-    if (coveredHandoffThreadIds.has(thread.id)) continue;
-
     const updatedMs = Date.parse(thread.updatedAt);
+    const coveredCutoffMs = coveredHandoffCutoffByThreadId.get(thread.id);
+    if (
+      coveredCutoffMs !== undefined &&
+      Number.isFinite(updatedMs) &&
+      updatedMs <= coveredCutoffMs
+    ) {
+      continue;
+    }
+
     if (!Number.isFinite(updatedMs) || nowMs - updatedMs > ORPHAN_CHILD_MAX_AGE_MS) {
       continue;
     }

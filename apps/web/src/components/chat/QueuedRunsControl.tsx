@@ -110,7 +110,7 @@ export function QueuedRunsControl({
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
   readonly hideBackgroundRelayTurns?: boolean;
-  readonly coveredBackgroundSenderThreadIds?: ReadonlySet<ThreadId> | undefined;
+  readonly coveredBackgroundSenderCutoffs?: ReadonlyMap<ThreadId, number> | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -135,9 +135,19 @@ export function QueuedRunsControl({
   const queued = (workflow?.queuedRuns ?? []).filter((entry) => {
     if (!props.hideBackgroundRelayTurns || entry.message === undefined) return true;
     if (!isBackgroundInboundMessage(entry.message)) return true;
-    if (props.coveredBackgroundSenderThreadIds === undefined) return false;
+    if (props.coveredBackgroundSenderCutoffs === undefined) return false;
     const senderId = entry.message.senderThreadId ?? entry.message.linkedSender?.threadId;
-    return senderId === undefined || !props.coveredBackgroundSenderThreadIds.has(senderId);
+    if (senderId === undefined) return true;
+    const cutoffMs = props.coveredBackgroundSenderCutoffs.get(senderId);
+    if (cutoffMs === undefined) return true;
+    const rawCreatedAt: unknown = entry.message.createdAt;
+    const createdMs = DateTime.isDateTime(rawCreatedAt)
+      ? DateTime.toEpochMillis(rawCreatedAt)
+      : typeof rawCreatedAt === "string"
+        ? Date.parse(rawCreatedAt)
+        : Number.NaN;
+    if (!Number.isFinite(createdMs)) return true;
+    return createdMs > cutoffMs;
   });
   const activeRun = workflow?.activeRun ?? null;
   // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
@@ -660,11 +670,13 @@ function QueuedMessage(props: {
                 <T>Open automation</T>
               </InlineButton>
             ) : null}
-            <TimelineRowTimestamp
-              createdAt={DateTime.formatIso(props.message.createdAt)}
-              timestampFormat={props.timestampFormat}
-              alwaysVisible
-            />
+            {DateTime.isDateTime(props.message.createdAt) ? (
+              <TimelineRowTimestamp
+                createdAt={DateTime.formatIso(props.message.createdAt)}
+                timestampFormat={props.timestampFormat}
+                alwaysVisible
+              />
+            ) : null}
           </span>
         ) : null}
         {props.children}
