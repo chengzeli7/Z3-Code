@@ -974,7 +974,7 @@ export default function ChatView(props: ChatViewProps) {
       });
     }
   }
-  const nowMinute = useNowMinute();
+  const nowMinute = useNowMinute(draftThread !== null);
   const draftDefaultModelSelection = draftThread
     ? resolveProjectSettings(
         settings,

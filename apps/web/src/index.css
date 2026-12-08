@@ -124,9 +124,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
      previewMiniPlayerLayout.ts), then dialogs and popovers (50 and up), including the
      thread details card when it opens as a popover and the composer suggestion menu. */
   --z-sheet: 46;
-  --glass-blur: 12px;
-  --glass-opacity: 80%;
-  --glass-saturation: 1.14;
+  --glass-blur: 8px;
+  --glass-opacity: 84%;
+  --glass-saturation: 1.1;
   --desktop-window-right-resize-inset: 0px;
   --workspace-topbar-height: 52px;
   --workspace-controls-top: 0px;
@@ -156,8 +156,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     /* Keeps the idle thumb above 3:1 (WCAG 1.4.11) on #000; 35% renders as gray 89, just under. */
     --app-scrollbar-thumb: rgb(255 255 255 / 36%);
     --app-scrollbar-thumb-hover: rgb(255 255 255 / 45%);
-    --glass-blur: 16px;
-    --glass-saturation: 1.08;
+    --glass-blur: 10px;
+    --glass-saturation: 1.06;
   }
 }
 
@@ -233,7 +233,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-skeleton: skeleton 2.4s infinite;
   /* Duty-cycled indicator animations: long holds with stepped ramps, so the
      compositor updates discrete frames instead of every vsync. */
-  --animate-task-progress-breathe: task-progress-breathe 1.8s ease-in-out infinite;
+  --animate-task-progress-breathe: task-progress-breathe 2s infinite;
   --animate-status-pulse: status-pulse 2s infinite;
   --animate-status-ping: status-ping 2s infinite;
   /* Stash pulses hold a highlight for 1.2s; the row then eases back over 200ms, the count snaps.
@@ -345,8 +345,18 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     }
   }
   @keyframes task-progress-breathe {
-    50% {
-      opacity: 0.22;
+    0%,
+    40% {
+      opacity: 1;
+      animation-timing-function: steps(6);
+    }
+    50%,
+    90% {
+      opacity: 0.25;
+      animation-timing-function: steps(6);
+    }
+    100% {
+      opacity: 1;
     }
   }
   @keyframes status-pulse {
@@ -491,12 +501,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 @utility dialog-backdrop {
-  background: color-mix(in srgb, var(--background) 60%, transparent);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  background: color-mix(in srgb, var(--background) 62%, transparent);
 
   @variant dark {
-    background: color-mix(in srgb, var(--background) 64%, transparent);
+    background: color-mix(in srgb, var(--background) 68%, transparent);
   }
 }
 

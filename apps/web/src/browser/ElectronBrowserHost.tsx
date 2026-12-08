@@ -28,15 +28,27 @@ import { useEnvironmentScope } from "~/state/session";
 import { readPreviewAnnotationTheme } from "./annotationTheme";
 import { useBrowserDefaults } from "./browserDefaults";
 import { useBrowserPointerStore } from "./browserPointerStore";
+import { useActiveBrowserRecordingTabIds } from "./browserRecording";
+import { useBrowserSurfaceStore } from "./browserSurfaceStore";
 import { HostedBrowserWebview } from "./HostedBrowserWebview";
 import { openUrlInPreview } from "./openFileInPreview";
 import { rendersServerTabNatively } from "./previewRuntime";
 import { previewRuntimeTabId } from "./previewRuntimeTabId";
 
+const MAX_IDLE_HOSTED_WEBVIEWS = 2;
+
 /** Every session this window renders as a hosted webview, in a fixed (non-display) order. */
 function hostedBrowserSessions(
   previewByThreadKey: Record<string, ThreadPreviewState>,
   primaryEnvironmentId: EnvironmentId | null,
+  activeFilter?: {
+    readonly surfaceByTabId: Record<
+      string,
+      { readonly visible: boolean; readonly updatedAt: number } | undefined
+    >;
+    readonly activityByTabId: Record<string, number | undefined>;
+    readonly recordingTabIds: ReadonlySet<string>;
+  },
 ) {
   const activeSessions = Object.entries(previewByThreadKey).flatMap(([threadKey, previewState]) => {
     const threadRef = parseScopedThreadKey(threadKey);
@@ -47,26 +59,75 @@ function hostedBrowserSessions(
               snapshot.runtime !== "server" ||
               rendersServerTabNatively(threadRef.environmentId, primaryEnvironmentId, snapshot),
           )
-          .map((snapshot) => ({
-            threadRef,
-            snapshot,
-            runtimeTabId: previewRuntimeTabId(threadRef, previewState.serverEpoch, snapshot.tabId),
-            pictureInPicture:
-              previewState.desktopByTabId[snapshot.tabId]?.pictureInPicture ?? false,
-            zoomFactor: previewState.desktopByTabId[snapshot.tabId]?.zoomFactor ?? 1,
-          }))
+          .map((snapshot) => {
+            const overlay = previewState.desktopByTabId[snapshot.tabId];
+            return {
+              threadRef,
+              snapshot,
+              runtimeTabId: previewRuntimeTabId(
+                threadRef,
+                previewState.serverEpoch,
+                snapshot.tabId,
+              ),
+              pictureInPicture: overlay?.pictureInPicture ?? false,
+              zoomFactor: overlay?.zoomFactor ?? 1,
+              keepAlive:
+                snapshot.runtime === "server" ||
+                overlay?.pictureInPicture === true ||
+                overlay?.controller === "agent" ||
+                overlay?.audible === true,
+            };
+          })
       : [];
   });
+  let retained = activeSessions;
+  if (activeFilter !== undefined && activeSessions.length > MAX_IDLE_HOSTED_WEBVIEWS) {
+    const pinned: typeof activeSessions = [];
+    const idle: Array<{
+      readonly session: (typeof activeSessions)[number];
+      readonly lastActive: number;
+    }> = [];
+    for (const session of activeSessions) {
+      const surface = activeFilter.surfaceByTabId[session.runtimeTabId];
+      const hasActivity = (activeFilter.activityByTabId[session.runtimeTabId] ?? 0) > 0;
+      if (
+        session.keepAlive ||
+        surface?.visible === true ||
+        hasActivity ||
+        activeFilter.recordingTabIds.has(session.runtimeTabId)
+      ) {
+        pinned.push(session);
+      } else {
+        const snapshotUpdatedAt = Date.parse(session.snapshot.updatedAt);
+        const lastActive = Math.max(
+          surface?.updatedAt ?? 0,
+          Number.isNaN(snapshotUpdatedAt) ? 0 : snapshotUpdatedAt,
+        );
+        idle.push({ session, lastActive });
+      }
+    }
+    idle.sort(
+      (left, right) =>
+        right.lastActive - left.lastActive ||
+        (left.session.runtimeTabId < right.session.runtimeTabId ? -1 : 1),
+    );
+    retained = [
+      ...pinned,
+      ...idle.slice(0, MAX_IDLE_HOSTED_WEBVIEWS).map((entry) => entry.session),
+    ];
+  }
   // Electron destroys a moved webview's guest, so the render order must not follow the server's
   // updatedAt order. Any fixed order works; this one is not a display order.
-  return activeSessions.toSorted((left, right) =>
+  return retained.toSorted((left, right) =>
     left.runtimeTabId < right.runtimeTabId ? -1 : left.runtimeTabId > right.runtimeTabId ? 1 : 0,
   );
 }
 
 function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
   let lastSerializedTheme = "";
+  let scheduledFrameId: number | null = null;
   const syncTheme = () => {
+    scheduledFrameId = null;
     const theme = readPreviewAnnotationTheme();
     const serializedTheme = JSON.stringify(theme);
     if (serializedTheme === lastSerializedTheme) return;
@@ -75,21 +136,36 @@ function startAnnotationThemeSync(preview: DesktopPreviewBridge): () => void {
       lastSerializedTheme = "";
     });
   };
+  const scheduleSyncTheme = () => {
+    if (scheduledFrameId !== null) return;
+    scheduledFrameId = window.requestAnimationFrame(syncTheme);
+  };
+  const isStylesheetNode = (node: Node) =>
+    node instanceof HTMLStyleElement ||
+    (node instanceof HTMLLinkElement && node.rel.toLowerCase() === "stylesheet");
   // App services start before the first paint, when the theme styles may not be applied yet.
-  const frameId = window.requestAnimationFrame(syncTheme);
-  const observer = new MutationObserver(syncTheme);
+  scheduleSyncTheme();
+  const observer = new MutationObserver(scheduleSyncTheme);
   observer.observe(document.documentElement, {
     attributes: true,
     attributeFilter: ["class", "style"],
   });
-  const headObserver = new MutationObserver(syncTheme);
+  const headObserver = new MutationObserver((records) => {
+    for (const record of records) {
+      if (
+        Array.from(record.addedNodes).some(isStylesheetNode) ||
+        Array.from(record.removedNodes).some(isStylesheetNode)
+      ) {
+        scheduleSyncTheme();
+        return;
+      }
+    }
+  });
   headObserver.observe(document.head, {
     childList: true,
-    subtree: true,
-    characterData: true,
   });
   return () => {
-    window.cancelAnimationFrame(frameId);
+    if (scheduledFrameId !== null) window.cancelAnimationFrame(scheduledFrameId);
     observer.disconnect();
     headObserver.disconnect();
   };
@@ -134,8 +210,15 @@ export function startElectronBrowserHost(): () => void {
 export function ElectronBrowserHost() {
   const previewByThreadKey = useActivePreviewSessions();
   const primaryEnvironmentId = useAtomValue(primaryEnvironmentIdAtom);
+  const surfaceByTabId = useBrowserSurfaceStore((state) => state.byTabId);
+  const activityByTabId = useBrowserSurfaceStore((state) => state.activityByTabId);
+  const recordingTabIds = useActiveBrowserRecordingTabIds();
   useDesktopHostedPreviewSessions(primaryEnvironmentId);
-  const sessions = hostedBrowserSessions(previewByThreadKey, primaryEnvironmentId);
+  const sessions = hostedBrowserSessions(previewByThreadKey, primaryEnvironmentId, {
+    surfaceByTabId,
+    activityByTabId,
+    recordingTabIds,
+  });
 
   if (!isElectron) return null;
   return (
