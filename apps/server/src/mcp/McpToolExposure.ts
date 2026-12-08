@@ -51,6 +51,37 @@ export class McpToolExposure extends Context.Service<
   }
 >()("t3/mcp/McpToolExposure") {}
 
+const SEARCH_SYNONYMS: ReadonlyArray<readonly [RegExp, ReadonlyArray<string>]> = [
+  [/^(?:remind|reminder|reminders|cron|timer)$|提醒|定时|计划任务/u, ["schedule_task"]],
+  [/^(?:pr|prs|mr|pullrequest)$|合并请求|拉取请求/u, ["pull_request"]],
+  [
+    /^(?:review|approve|approval|approvals)$|审查|审批|待确认/u,
+    ["pending_request", "pull_request"],
+  ],
+  [/^(?:question|questions|ask|answer|respond)$|提问|回答|待回复/u, ["pending_request"]],
+  [/^(?:worktree|branch|checkout|git)$|工作树|分支/u, ["worktree", "thread"]],
+  [
+    /^(?:thread|threads|session|handoff|partner|buddy)$|会话|线程|移交|搭档|子代理/u,
+    ["thread", "delegate_task"],
+  ],
+  [/^(?:preview|browser|page|web|screenshot)$|预览|浏览器|网页/u, ["preview", "html_preview"]],
+  [/^(?:device|mobile|ios|android|phone|simulator)$|手机|真机|模拟器|设备/u, ["device"]],
+  [/^(?:secret|password|token|pin|sudo|credential)$|密钥|密码|令牌/u, ["request_secret"]],
+  [/^(?:ci|checks|logs|rerun)$|构建|日志|重跑/u, ["ci_logs", "ci_rerun"]],
+];
+
+function expandSearchTerms(query: string): ReadonlyArray<string> {
+  const lowered = query.toLowerCase();
+  const rawTerms = lowered.split(/[^a-z0-9_\u4e00-\u9fff]+/u).filter(Boolean);
+  const terms = new Set(rawTerms);
+  for (const [pattern, expansions] of SEARCH_SYNONYMS) {
+    if (pattern.test(lowered) || rawTerms.some((term) => pattern.test(term))) {
+      for (const expansion of expansions) terms.add(expansion);
+    }
+  }
+  return [...terms];
+}
+
 const score = (
   tool: Pick<SearchableTool, "name" | "description">,
   terms: ReadonlyArray<string>,
@@ -91,16 +122,7 @@ export const make = (
   };
   return McpToolExposure.of({
     search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
-      const terms = query
-        .toLowerCase()
-        .split(/[^a-z0-9_]+/u)
-        .filter(Boolean);
-      if (
-        options?.mode === "deferred-proxy" &&
-        terms.some((term) => term === "remind" || term === "reminder" || term === "reminders")
-      ) {
-        terms.push("schedule_task");
-      }
+      const terms = expandSearchTerms(query);
       const found = tools()
         .filter(
           (tool) =>
