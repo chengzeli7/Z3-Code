@@ -13,7 +13,6 @@ import type {
   PullRequestActor,
   PullRequestDiffStat,
   PullRequestInvolvement,
-  PullRequestLabel,
   PullRequestListCursors,
   PullRequestListFilters,
   PullRequestListState,
@@ -53,10 +52,6 @@ export interface PullRequestAuthorFacet {
   readonly mergedCount: number;
 }
 
-export interface PullRequestLabelFacet extends PullRequestLabel {
-  readonly count: number;
-}
-
 export type PullRequestViewers = PullRequestListResult["viewers"];
 
 type ScopedEntry = PullRequestListEntry & { readonly environmentId?: string };
@@ -88,54 +83,6 @@ export function pullRequestLabelColor(color: string | null): string | null {
   return /^[0-9a-fA-F]{6}$/.test(hex) ? `#${hex}` : null;
 }
 
-export function collectPullRequestListFacets(
-  entries: ReadonlyArray<PullRequestListEntry>,
-  state: PullRequestListState,
-) {
-  const authors = new Map<string, PullRequestAuthorFacet>();
-  const labels = new Map<string, PullRequestLabelFacet>();
-  const uniqueEntries = new Map(entries.map((entry) => [pullRequestEntryKey(entry), entry]));
-  for (const entry of uniqueEntries.values()) {
-    const inState = state === "all" || entry.state === state;
-    if (entry.author !== null) {
-      const key = normalize(entry.author.login);
-      if (key !== null) {
-        const held = authors.get(key);
-        authors.set(key, {
-          actor: held?.actor ?? entry.author,
-          count: (held?.count ?? 0) + Number(inState),
-          mergedCount: (held?.mergedCount ?? 0) + Number(entry.state === "merged"),
-        });
-      }
-    }
-    if (!inState) continue;
-    for (const label of entry.labels) {
-      const key = normalize(label.name);
-      if (key === null) continue;
-      const held = labels.get(key);
-      labels.set(key, {
-        ...label,
-        name: held?.name ?? label.name,
-        color: held?.color ?? label.color,
-        count: (held?.count ?? 0) + 1,
-      });
-    }
-  }
-  return {
-    authors: [...authors.values()]
-      .filter((author) => author.count > 0)
-      .toSorted(
-        (left, right) =>
-          right.mergedCount - left.mergedCount ||
-          right.count - left.count ||
-          left.actor.login.localeCompare(right.actor.login),
-      ),
-    labels: [...labels.values()].toSorted(
-      (left, right) => right.count - left.count || left.name.localeCompare(right.name),
-    ),
-  };
-}
-
 /**
  * What a filter picker offers for `query`: the loaded rows that match keep their counts and lead,
  * then whatever the host found that no loaded row carries, so a name nobody has loaded yet is
@@ -164,121 +111,6 @@ export function pullRequestAuthorChoices(
   }
   // The picker shows a short list, and loaded matches alone could fill it.
   return [...loaded.slice(0, HOSTED_CHOICE_ROOM), ...added, ...loaded.slice(HOSTED_CHOICE_ROOM)];
-}
-
-/**
- * The author a filter names, as a choice: an author picked from the host's answer is on no
- * loaded row, so it stays shown after the search that found it clears.
- */
-export function selectedPullRequestAuthor(
-  facets: ReadonlyArray<PullRequestAuthorFacet>,
-  hosted: ReadonlyArray<PullRequestActor>,
-  value: string | undefined,
-): PullRequestAuthorFacet | undefined {
-  if (value === undefined) return undefined;
-  const key = normalize(value);
-  return (
-    facets.find((facet) => normalize(facet.actor.login) === key) ?? {
-      actor: hosted.find((actor) => normalize(actor.login) === key) ?? {
-        login: value,
-        name: null,
-        avatarUrl: null,
-      },
-      count: 0,
-      mergedCount: 0,
-    }
-  );
-}
-
-/** The labels a filter names, as choices: a search that hides one keeps its color and count. */
-export function selectedPullRequestLabels(
-  facets: ReadonlyArray<PullRequestLabelFacet>,
-  hosted: ReadonlyArray<PullRequestLabel>,
-  values: ReadonlyArray<string>,
-): ReadonlyArray<PullRequestLabelFacet> {
-  return values.map((name) => {
-    const key = normalize(name);
-    return (
-      facets.find((facet) => normalize(facet.name) === key) ?? {
-        ...(hosted.find((label) => normalize(label.name) === key) ?? { name, color: null }),
-        count: 0,
-      }
-    );
-  });
-}
-
-/**
- * The host's answers across a picker's searches, one per key with the newest answer first, so a
- * choice found by an earlier search keeps its color or avatar. Returns `seen` itself when nothing
- * changed.
- */
-function rememberHostAnswers<Item>(
-  seen: ReadonlyArray<Item>,
-  hosted: ReadonlyArray<Item>,
-  key: (item: Item) => string | null,
-  same: (left: Item, right: Item) => boolean,
-): ReadonlyArray<Item> {
-  if (hosted.length === 0) return seen;
-  const answered = new Map<string | null, Item>();
-  for (const item of hosted) {
-    const itemKey = key(item);
-    if (!answered.has(itemKey)) answered.set(itemKey, item);
-  }
-  const next = [...answered.values(), ...seen.filter((held) => !answered.has(key(held)))];
-  const unchanged =
-    next.length === seen.length &&
-    next.every((item, index) => {
-      const held = seen[index];
-      return held !== undefined && same(item, held);
-    });
-  return unchanged ? seen : next;
-}
-
-export function rememberPullRequestLabels(
-  seen: ReadonlyArray<PullRequestLabel>,
-  hosted: ReadonlyArray<PullRequestLabel>,
-): ReadonlyArray<PullRequestLabel> {
-  return rememberHostAnswers(
-    seen,
-    hosted,
-    (label) => normalize(label.name),
-    (left, right) => left.name === right.name && left.color === right.color,
-  );
-}
-
-export function rememberPullRequestAuthors(
-  seen: ReadonlyArray<PullRequestActor>,
-  hosted: ReadonlyArray<PullRequestActor>,
-): ReadonlyArray<PullRequestActor> {
-  return rememberHostAnswers(
-    seen,
-    hosted,
-    (actor) => normalize(actor.login),
-    (left, right) =>
-      left.login === right.login &&
-      left.name === right.name &&
-      left.avatarUrl === right.avatarUrl &&
-      left.isBot === right.isBot,
-  );
-}
-
-export function pullRequestLabelChoices(
-  facets: ReadonlyArray<PullRequestLabelFacet>,
-  hosted: ReadonlyArray<PullRequestLabel>,
-  query: string,
-): ReadonlyArray<PullRequestLabelFacet> {
-  const matches = filterQueryMatcher(query);
-  const loaded = facets.filter((facet) => matches(facet.name));
-  const known = new Map(facets.map((facet) => [normalize(facet.name), facet]));
-  const seen = new Set(loaded.map((facet) => normalize(facet.name)));
-  const added: PullRequestLabelFacet[] = [];
-  for (const label of hosted) {
-    const key = normalize(label.name);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    added.push(known.get(key) ?? { ...label, count: 0 });
-  }
-  return [...loaded, ...added];
 }
 
 export function pullRequestEntryViewer(

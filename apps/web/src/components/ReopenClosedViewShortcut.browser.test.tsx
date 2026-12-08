@@ -275,7 +275,7 @@ describe("root reopen shortcut", () => {
 
     expect(router.state.location.pathname).toBe("/pull-requests");
     expect(router.state.location.search).toEqual({
-      involvement: "reviewing",
+      involvement: "all",
       state: "merged",
       repository: "pingdotgg/t3code",
       number: 42,

@@ -18,12 +18,20 @@ export interface AssignableProject {
     | undefined;
 }
 
-export function isZeCodePullRequestRepository(canonicalKey: string | undefined): boolean {
-  const key = canonicalKey?.toLowerCase();
-  return (
-    key === "github.com/flowgpt/emochi-android" ||
-    /^github\.com\/chengzeli7\/[^/]+$/.test(key ?? "")
-  );
+const ALLOWED_PULL_REQUEST_OWNERS = new Set(["chengzeli7", "flowgpt"]);
+
+export function isZeCodePullRequestRepository(
+  repositoryOrCanonicalKey: string | undefined,
+): boolean {
+  if (!repositoryOrCanonicalKey) return false;
+  const segments = repositoryOrCanonicalKey
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .split("/")
+    .filter((segment) => segment.length > 0);
+  if (segments.length !== 2 && segments.length !== 3) return false;
+  const owner = (segments.length === 3 ? segments[1] : segments[0])?.toLowerCase();
+  return owner !== undefined && ALLOWED_PULL_REQUEST_OWNERS.has(owner);
 }
 
 export type PullRequestHostAvailability = ReadonlyMap<

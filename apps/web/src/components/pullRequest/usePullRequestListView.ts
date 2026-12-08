@@ -353,7 +353,7 @@ export function usePullRequestDisplayGroups({
     const enriched = groups.map((group) => {
       const overridden = applyPullRequestOverrides(
         group.entries
-          .filter((entry) => isZeCodePullRequestRepository(`${entry.host}/${entry.repository}`))
+          .filter((entry) => isZeCodePullRequestRepository(entry.repository))
           .map((entry) => withDiffStat(entry, statsByRow)),
         overrides,
         pullRequestEntryKey,

@@ -1,14 +1,11 @@
-import type { PullRequestInvolvement, PullRequestListState } from "@t3tools/contracts";
+import type { PullRequestListState } from "@t3tools/contracts";
 import {
   CalendarArrowDownIcon,
   CalendarArrowUpIcon,
   ClockIcon,
-  EyeIcon,
-  LayersIcon,
   ListChecksIcon,
   Maximize2Icon,
   Minimize2Icon,
-  PenLineIcon,
   UserLockIcon,
 } from "lucide-react";
 import { msg, type Msg } from "gt-react";
@@ -17,40 +14,24 @@ import type { MessageResolver, Unresolved } from "~/i18n/messages";
 
 import type { PullRequestFilterOption } from "./PullRequestListFilters";
 import type { PullRequestListSort } from "./pullRequestListPreferences";
-import { PullRequestGlyph } from "./pullRequestIcons";
-
-export const INVOLVEMENT_TABS = [
-  { value: "all", label: msg({ context: "pull request filter" })`All`, Icon: LayersIcon },
-  {
-    value: "reviewing",
-    label: msg({ context: "pull request filter" })`Reviewing`,
-    Icon: EyeIcon,
-  },
-  {
-    value: "authored",
-    label: msg({ context: "pull request filter" })`Authored`,
-    Icon: PenLineIcon,
-  },
-] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<PullRequestInvolvement>>>;
 
 export const STATE_TABS = [
-  { value: "all", label: msg({ context: "pull request filter" })`All`, Icon: LayersIcon },
   {
     value: "open",
-    label: msg({ context: "pull request state" })`Open`,
-    Icon: PullRequestGlyph.pullRequest,
-  },
-  {
-    value: "closed",
-    label: msg({ context: "pull request state" })`Closed`,
-    Icon: PullRequestGlyph.closed,
+    label: msg({ context: "pull request list state tab" })`Open`,
   },
   {
     value: "merged",
-    label: msg({ context: "pull request state" })`Merged`,
-    Icon: PullRequestGlyph.merged,
+    label: msg({ context: "pull request list state tab" })`Merged`,
   },
-] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<PullRequestListState>>>;
+  {
+    value: "all",
+    label: msg({ context: "pull request list state tab" })`All`,
+  },
+] as const satisfies ReadonlyArray<{
+  readonly value: PullRequestListState;
+  readonly label: string | Msg;
+}>;
 
 export const SORT_OPTIONS = [
   { value: "ready", label: msg("Merge readiness"), Icon: ListChecksIcon },

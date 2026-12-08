@@ -36,6 +36,12 @@ vi.mock("../../hooks/useSettings", async (importOriginal) => ({
   useEnvironmentIdentificationMode: () => chromeState.identificationMode,
 }));
 
+vi.mock("../../state/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/environments")>()),
+  useIssuesSupported: () => true,
+  usePullRequestsSupported: () => true,
+}));
+
 vi.mock("./SidebarThreadUndoNotice", () => ({ SidebarThreadUndoNotice: () => null }));
 vi.mock("./SidebarHostPressureWarning", () => ({ SidebarHostPressureWarning: () => null }));
 vi.mock("./SidebarProviderUpdatePill", () => ({ SidebarProviderUpdatePill: () => null }));
@@ -92,5 +98,19 @@ describe("SidebarChrome", () => {
     await userEvent.click(attentionBtn);
     expect(chromeState.navigate).toHaveBeenCalledWith({ to: "/attention" });
     expect(document.activeElement).not.toBe(attentionBtn);
+  });
+
+  it("never renders the Issues icon in the sidebar footer even when issues are supported", async () => {
+    chromeState.pathname = "/";
+    window.localStorage.removeItem("t3code:hidden-navigation-entries:v1");
+
+    await using screen = await render(
+      <SidebarProvider>
+        <SidebarChromeFooter />
+      </SidebarProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Pull requests" }).element()).toBeTruthy();
+    expect(screen.container.querySelector('button[aria-label="Issues"]')).toBeNull();
   });
 });

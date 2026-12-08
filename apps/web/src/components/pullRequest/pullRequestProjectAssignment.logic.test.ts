@@ -27,18 +27,34 @@ const project = (
 
 const envs = (...ids: ReadonlyArray<string>) => ids as ReadonlyArray<EnvironmentId>;
 
-it("queries only Emochi Android and personal GitHub projects even when they share a host", () => {
+it("allows only chengzeli7 and FlowGPT repositories with or without host prefix", () => {
+  expect(isZeCodePullRequestRepository("FlowGPT/emochi-android")).toBe(true);
+  expect(isZeCodePullRequestRepository("flowgpt/flow")).toBe(true);
+  expect(isZeCodePullRequestRepository("ChengZeLi7/ze-code")).toBe(true);
+  expect(isZeCodePullRequestRepository("github.com/FlowGPT/emochi-android")).toBe(true);
+  expect(isZeCodePullRequestRepository("github.com/FlowGPT/flow")).toBe(true);
+  expect(isZeCodePullRequestRepository("GITHUB.COM/chengzeli7/ze-code")).toBe(true);
+
+  expect(isZeCodePullRequestRepository("pingdotgg/t3code")).toBe(false);
+  expect(isZeCodePullRequestRepository("github.com/pingdotgg/t3code")).toBe(false);
+  expect(isZeCodePullRequestRepository("t3tools/t3code")).toBe(false);
+  expect(isZeCodePullRequestRepository("github.com/yihong0618/running_page")).toBe(false);
+  expect(isZeCodePullRequestRepository("github.com/FlowGPT")).toBe(false);
+  expect(isZeCodePullRequestRepository("FlowGPT")).toBe(false);
+  expect(isZeCodePullRequestRepository(undefined)).toBe(false);
+
   const projects = [
     project("emochi", "desktop", "github.com/FlowGPT/emochi-android"),
+    project("company", "desktop", "github.com/FlowGPT/flow"),
     project("personal", "desktop", "github.com/ChengZeLi7/ze-code"),
     project("upstream", "desktop", "github.com/pingdotgg/t3code"),
-    project("company", "desktop", "github.com/FlowGPT/flow"),
+    project("oss", "desktop", "github.com/yihong0618/running_page"),
     project("unknown", "desktop"),
   ].filter(({ repositoryIdentity }) =>
     isZeCodePullRequestRepository(repositoryIdentity?.canonicalKey),
   );
   expect(pullRequestProjectQueries(projects, envs("desktop"), undefined, undefined, true)).toEqual([
-    { environmentId: "desktop", projectIds: ["emochi", "personal"] },
+    { environmentId: "desktop", projectIds: ["emochi", "company", "personal"] },
   ]);
 });
 
