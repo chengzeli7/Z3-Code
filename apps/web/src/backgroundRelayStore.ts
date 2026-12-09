@@ -44,6 +44,15 @@ export interface GuaguaExecutionReceipt {
   readonly hasAlertHint?: boolean;
 }
 
+export interface GuaguaCardExitCommand {
+  readonly id: number;
+  readonly environmentId: string;
+  readonly key: string;
+  readonly action: "exit" | "cancel";
+}
+
+let nextCardExitCommandId = 1;
+
 interface GuaguaRailPersistedState {
   readonly draftsByKey: Readonly<Record<string, string>>;
   /** Maps `${environmentId}:${threadId}` -> dismissed `updatedAt` ISO string. */
@@ -55,6 +64,7 @@ interface GuaguaRailStoreState extends GuaguaRailPersistedState {
   readonly recentReceiptsByEnv: Readonly<Record<string, ReadonlyArray<GuaguaExecutionReceipt>>>;
   readonly activeBannerByEnv: Readonly<Record<string, GuaguaExecutionReceipt | null>>;
   readonly quotedCardByThreadKey: Readonly<Record<string, GuaguaBringToChatInput | null>>;
+  readonly cardExitCommand: GuaguaCardExitCommand | null;
   readonly setDraft: (key: string, value: string) => void;
   readonly clearDraftsForQuestion: (prefix: string) => void;
   readonly dismissOrphan: (key: string, updatedAt: string) => void;
@@ -70,6 +80,8 @@ interface GuaguaRailStoreState extends GuaguaRailPersistedState {
   readonly clearBannerReceipt: (environmentId: string, receiptId?: string) => void;
   readonly setQuotedCard: (threadKey: string, card: GuaguaBringToChatInput | null) => void;
   readonly clearQuotedCard: (threadKey: string) => void;
+  readonly requestCardExit: (environmentId: string, key: string) => void;
+  readonly cancelCardExit: (environmentId: string, key: string) => void;
 }
 
 function normalizeStringRecord(raw: unknown, maxEntries: number): Readonly<Record<string, string>> {
@@ -112,6 +124,7 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
       recentReceiptsByEnv: {},
       activeBannerByEnv: {},
       quotedCardByThreadKey: {},
+      cardExitCommand: null,
       setDraft: (key, value) => {
         if (key.trim().length === 0) return;
         set((state) => {
@@ -249,6 +262,28 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
           const next = { ...state.quotedCardByThreadKey };
           delete next[threadKey];
           return { quotedCardByThreadKey: next };
+        });
+      },
+      requestCardExit: (environmentId, key) => {
+        if (environmentId.trim().length === 0 || key.trim().length === 0) return;
+        set({
+          cardExitCommand: {
+            id: nextCardExitCommandId++,
+            environmentId,
+            key,
+            action: "exit",
+          },
+        });
+      },
+      cancelCardExit: (environmentId, key) => {
+        if (environmentId.trim().length === 0 || key.trim().length === 0) return;
+        set({
+          cardExitCommand: {
+            id: nextCardExitCommandId++,
+            environmentId,
+            key,
+            action: "cancel",
+          },
         });
       },
     }),

@@ -1,15 +1,17 @@
 import { Schema } from "effect";
 import { UnknownContextRecord } from "@t3tools/contracts";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { useGuaguaRailStore } from "../../backgroundRelayStore";
 import { snapshotComposerSend } from "../ChatView.logic";
 import {
   buildGuaguaCardContextId,
   buildGuaguaCardContextRecord,
+  dismissQuotedGuaguaCardAfterSend,
   formatGuaguaCardBannerSummary,
   GUAGUA_CARD_CONTEXT_KIND,
   parseGuaguaCardContextRecord,
+  resolveGuaguaAutoDismissChoice,
   withGuaguaCardReference,
   type GuaguaBringToChatInput,
 } from "./guaguaCardQuote";
@@ -101,5 +103,102 @@ describe("guaguaCardQuote", () => {
 
     store.clearQuotedCard("thread-a");
     expect(useGuaguaRailStore.getState().quotedCardByThreadKey["thread-a"]).toBeUndefined();
+  });
+
+  it("auto-dismisses a quoted card after front-desk send succeeds, triggering exit before answering", async () => {
+    const events: string[] = [];
+    const requestCardExit = vi.fn((envId: string, key: string) => {
+      events.push(`exit:${envId}:${key}`);
+    });
+    const cancelCardExit = vi.fn();
+    const clearDraftsForQuestion = vi.fn();
+    const completeSubmissions = vi.fn();
+    const answerQuestion = vi.fn(async () => {
+      events.push("answer");
+      return true;
+    });
+
+    const outcome = await dismissQuotedGuaguaCardAfterSend({
+      environmentId: "env-1",
+      card: { ...SAMPLE_CARD, dismissChoiceValue: "暂不回复" },
+      answerQuestion,
+      requestCardExit,
+      cancelCardExit,
+      clearDraftsForQuestion,
+      completeSubmissions,
+      formatReceiptSummary: (kind, title) => `${kind}:${title}`,
+      draftQuestionPrefix: "env-1:run:feishu/2026-12-09:decide-0:",
+      now: () => "2026-12-09T09:00:00.000Z",
+    });
+
+    expect(outcome).toBe("dismissed");
+    expect(events).toEqual(["exit:env-1:run:feishu/2026-12-09:decide-0", "answer"]);
+    expect(answerQuestion).toHaveBeenCalledWith({
+      runId: "run:feishu/2026-12-09",
+      name: "decide-0",
+      choice: "暂不回复",
+    });
+    expect(cancelCardExit).not.toHaveBeenCalled();
+    expect(clearDraftsForQuestion).toHaveBeenCalledWith("env-1:run:feishu/2026-12-09:decide-0:");
+    expect(completeSubmissions).toHaveBeenCalledWith("env-1", [
+      {
+        key: "run:feishu/2026-12-09:decide-0",
+        receipt: {
+          id: "run:feishu/2026-12-09:decide-0:2026-12-09T09:00:00.000Z",
+          runId: "run:feishu/2026-12-09",
+          code: "F1",
+          title: "@Rian 发来新消息：请确认 Android 发布窗口",
+          outcome: "done",
+          summary: "dismissed_no_send:@Rian 发来新消息：请确认 Android 发布窗口",
+          completedAt: "2026-12-09T09:00:00.000Z",
+        },
+      },
+    ]);
+  });
+
+  it("skips auto-dismiss gracefully when a card has no dismissChoiceValue", async () => {
+    expect(resolveGuaguaAutoDismissChoice({ dismissChoiceValue: null })).toBeNull();
+    expect(resolveGuaguaAutoDismissChoice({ dismissChoiceValue: "   " })).toBeNull();
+
+    const answerQuestion = vi.fn(async () => true);
+    const requestCardExit = vi.fn();
+    const outcome = await dismissQuotedGuaguaCardAfterSend({
+      environmentId: "env-1",
+      card: { ...SAMPLE_CARD, dismissChoiceValue: null },
+      answerQuestion,
+      requestCardExit,
+      cancelCardExit: vi.fn(),
+      clearDraftsForQuestion: vi.fn(),
+      completeSubmissions: vi.fn(),
+      formatReceiptSummary: (kind, title) => `${kind}:${title}`,
+      draftQuestionPrefix: "env-1:run:feishu/2026-12-09:decide-0:",
+    });
+
+    expect(outcome).toBe("skipped");
+    expect(requestCardExit).not.toHaveBeenCalled();
+    expect(answerQuestion).not.toHaveBeenCalled();
+  });
+
+  it("rolls back card exit if workflow dismissal fails", async () => {
+    const cancelCardExit = vi.fn();
+    const clearDraftsForQuestion = vi.fn();
+    const completeSubmissions = vi.fn();
+
+    const outcome = await dismissQuotedGuaguaCardAfterSend({
+      environmentId: "env-1",
+      card: { ...SAMPLE_CARD, dismissChoiceValue: "暂不回复" },
+      answerQuestion: vi.fn(async () => false),
+      requestCardExit: vi.fn(),
+      cancelCardExit,
+      clearDraftsForQuestion,
+      completeSubmissions,
+      formatReceiptSummary: (kind, title) => `${kind}:${title}`,
+      draftQuestionPrefix: "env-1:run:feishu/2026-12-09:decide-0:",
+    });
+
+    expect(outcome).toBe("failed");
+    expect(cancelCardExit).toHaveBeenCalledWith("env-1", "run:feishu/2026-12-09:decide-0");
+    expect(clearDraftsForQuestion).not.toHaveBeenCalled();
+    expect(completeSubmissions).not.toHaveBeenCalled();
   });
 });

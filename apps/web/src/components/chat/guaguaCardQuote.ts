@@ -8,7 +8,12 @@ import {
   sanitizeComposerContextLabel,
 } from "@t3tools/shared/composerContextReferences";
 import { collectInlineContextIds } from "~/lib/composerContextReferences";
-import type { GuaguaCardKind } from "./guaguaRelayAdapter";
+import type { GuaguaExecutionReceipt, GuaguaTrackedSubmission } from "../../backgroundRelayStore";
+import {
+  resolveGuaguaExecutionOutcome,
+  type GuaguaCardKind,
+  type GuaguaExecutionReceiptKind,
+} from "./guaguaRelayAdapter";
 
 export const GUAGUA_CARD_CONTEXT_KIND = "guagua-card";
 
@@ -30,6 +35,8 @@ export interface GuaguaBringToChatInput {
   readonly needsDecision?: string | null | undefined;
   readonly choices?: ReadonlyArray<string> | undefined;
   readonly shadowMode?: boolean | undefined;
+  /** Non-destructive dismiss/defer/ack choice used to close the card after front-desk send succeeds. */
+  readonly dismissChoiceValue?: string | null | undefined;
 }
 
 function fnv1aHex(value: string): string {
@@ -174,4 +181,93 @@ export function parseGuaguaCardContextRecord(
     ...(rawChoices && rawChoices.length > 0 ? { choices: rawChoices } : {}),
     ...(typeof data.shadowMode === "boolean" ? { shadowMode: data.shadowMode } : {}),
   };
+}
+
+export function resolveGuaguaAutoDismissChoice(
+  card: Pick<GuaguaBringToChatInput, "dismissChoiceValue">,
+): string | null {
+  const choice = card.dismissChoiceValue?.trim();
+  return choice && choice.length > 0 ? choice : null;
+}
+
+export type GuaguaAutoDismissOutcome = "dismissed" | "skipped" | "failed";
+
+/**
+ * Automatically closes the corresponding pending Guagua card after a front-desk message
+ * carrying its quote has been sent successfully. Triggers the rail exit animation before
+ * awaiting `workflows.answer` so a fast `workflowsLive` snapshot cannot cut off the transition,
+ * and rolls back cleanly if answering fails.
+ */
+export async function dismissQuotedGuaguaCardAfterSend(input: {
+  readonly environmentId: string;
+  readonly card: GuaguaBringToChatInput;
+  readonly answerQuestion: (answer: {
+    readonly runId: string;
+    readonly name: string;
+    readonly choice: string;
+  }) => Promise<boolean>;
+  readonly requestCardExit: (environmentId: string, key: string) => void;
+  readonly cancelCardExit: (environmentId: string, key: string) => void;
+  readonly clearDraftsForQuestion: (prefix: string) => void;
+  readonly completeSubmissions: (
+    environmentId: string,
+    completed: ReadonlyArray<{ readonly key: string; readonly receipt: GuaguaExecutionReceipt }>,
+  ) => void;
+  readonly formatReceiptSummary: (receiptKind: GuaguaExecutionReceiptKind, title: string) => string;
+  readonly draftQuestionPrefix: string;
+  readonly now?: () => string;
+}): Promise<GuaguaAutoDismissOutcome> {
+  const choice = resolveGuaguaAutoDismissChoice(input.card);
+  if (choice === null) return "skipped";
+
+  const key = `${input.card.runId}:${input.card.questionName}`;
+  input.requestCardExit(input.environmentId, key);
+
+  let ok = false;
+  try {
+    ok = await input.answerQuestion({
+      runId: input.card.runId,
+      name: input.card.questionName,
+      choice,
+    });
+  } catch {
+    ok = false;
+  }
+
+  if (!ok) {
+    input.cancelCardExit(input.environmentId, key);
+    return "failed";
+  }
+
+  input.clearDraftsForQuestion(input.draftQuestionPrefix);
+  const submittedAt = (input.now ?? (() => new Date().toISOString()))();
+  const title = formatGuaguaCardBannerSummary(input.card) || input.card.title;
+  const submission: GuaguaTrackedSubmission = {
+    key,
+    runId: input.card.runId,
+    questionName: input.card.questionName,
+    code: input.card.code,
+    cardKind: input.card.cardKind ?? "other",
+    title,
+    choice,
+    shadowMode: input.card.shadowMode === true,
+    instantDismiss: true,
+    submittedAt,
+  };
+  const resolved = resolveGuaguaExecutionOutcome({
+    submission,
+    run: undefined,
+    hasActiveAlerts: false,
+  });
+  const receipt: GuaguaExecutionReceipt = {
+    id: `${key}:${submittedAt}`,
+    runId: input.card.runId,
+    code: input.card.code,
+    title,
+    outcome: resolved.outcome,
+    summary: input.formatReceiptSummary(resolved.receiptKind, title),
+    completedAt: submittedAt,
+  };
+  input.completeSubmissions(input.environmentId, [{ key, receipt }]);
+  return "dismissed";
 }

@@ -111,7 +111,11 @@ import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
-import { buildGuaguaCardContextRecord, withGuaguaCardReference } from "./guaguaCardQuote";
+import {
+  buildGuaguaCardContextRecord,
+  withGuaguaCardReference,
+  type GuaguaBringToChatInput,
+} from "./guaguaCardQuote";
 import { useGuaguaRailStore } from "../../backgroundRelayStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { environmentPresentations } from "../../state/presentation";
@@ -315,6 +319,8 @@ interface ComposerSendInput {
   }) => Promise<AtomCommandResult<void, unknown>>;
   /** Links a checked-out pull request to its thread; best effort, failures only logged. */
   readonly linkCheckoutPullRequest: (threadRef: ScopedThreadRef, url: string) => void;
+  /** Called only after a message carrying a quoted Guagua card succeeds. */
+  readonly onQuotedGuaguaCardSent?: ((card: GuaguaBringToChatInput) => void) | undefined;
 }
 
 /**
@@ -399,6 +405,7 @@ export function useComposerSend(input: ComposerSendInput) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    onQuotedGuaguaCardSent,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
@@ -759,6 +766,9 @@ export function useComposerSend(input: ComposerSendInput) {
       if (sendsDraft) {
         if (startedOk && capabilities.supportsAttachmentUploads) {
           releaseDraftAttachments(snapshot.attachments);
+        }
+        if (startedOk && quotedGuaguaCard !== null) {
+          onQuotedGuaguaCardSent?.(quotedGuaguaCard);
         }
         // A restore clones the images first, so the sent previews can go either way.
         if (!startedOk) {
@@ -1754,6 +1764,9 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (quotedGuaguaCard !== null) {
+          onQuotedGuaguaCardSent?.(quotedGuaguaCard);
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

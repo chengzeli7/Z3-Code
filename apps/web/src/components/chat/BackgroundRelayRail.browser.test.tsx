@@ -2,13 +2,15 @@ import { EnvironmentId, ThreadId, type WorkflowRunsSnapshot } from "@t3tools/con
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, render } from "../../../test/render";
-import { useGuaguaRailStore } from "../../backgroundRelayStore";
+import { guaguaDraftQuestionPrefix, useGuaguaRailStore } from "../../backgroundRelayStore";
 import {
   BackgroundRelayRail,
+  formatGuaguaExecutionReceiptMessage,
   type GuaguaAnswerInput,
   type GuaguaBringToChatInput,
 } from "./BackgroundRelayRail";
 import { ComposerBannerStack } from "./ComposerBannerStack";
+import { dismissQuotedGuaguaCardAfterSend } from "./guaguaCardQuote";
 import { guaguaCardQuoteBannerItem } from "./GuaguaCardQuotePreview";
 import { m } from "../../i18n/messages";
 import type { GuaguaRelayViewModel } from "./guaguaRelayAdapter";
@@ -187,6 +189,8 @@ function resetGuaguaStore(): Disposable {
     pendingByEnv: {},
     recentReceiptsByEnv: {},
     activeBannerByEnv: {},
+    quotedCardByThreadKey: {},
+    cardExitCommand: null,
   });
   return {
     [Symbol.dispose]() {
@@ -196,6 +200,8 @@ function resetGuaguaStore(): Disposable {
         pendingByEnv: {},
         recentReceiptsByEnv: {},
         activeBannerByEnv: {},
+        quotedCardByThreadKey: {},
+        cardExitCommand: null,
       });
     },
   };
@@ -332,6 +338,7 @@ describe("BackgroundRelayRail", () => {
       body: "full body for F1",
       choices: ["发稳妥版", "发简短版", "edit_send", "暂不回复"],
       shadowMode: false,
+      dismissChoiceValue: "暂不回复",
     });
 
     // Restore valid edited draft and submit.
@@ -976,5 +983,96 @@ describe("BackgroundRelayRail", () => {
     )!;
     await userEvent.click(dismissBtn);
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-dismisses a quoted card with two-stage exit when front-desk send succeeds and rolls back on answer failure", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async (input) => input.runId === "run-f1",
+    );
+    const onBringToChat = vi.fn<(input: GuaguaBringToChatInput) => void>();
+    const model = makeViewModel();
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={onBringToChat}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-bring-to-chat="F1"]')!,
+    );
+    const quotedF1 = onBringToChat.mock.calls[0]?.[0];
+    expect(quotedF1?.dismissChoiceValue).toBe("暂不回复");
+
+    // Simulate front-desk message send succeeding with quoted F1 -> triggers exit + workflow dismiss.
+    const store = useGuaguaRailStore.getState();
+    const outcome = await dismissQuotedGuaguaCardAfterSend({
+      environmentId: ENV_ID,
+      card: quotedF1!,
+      answerQuestion: onAnswerQuestion,
+      requestCardExit: store.requestCardExit,
+      cancelCardExit: store.cancelCardExit,
+      clearDraftsForQuestion: store.clearDraftsForQuestion,
+      completeSubmissions: store.completeSubmissions,
+      formatReceiptSummary: (kind, title) => formatGuaguaExecutionReceiptMessage(m, kind, title),
+      draftQuestionPrefix: guaguaDraftQuestionPrefix({
+        environmentId: ENV_ID,
+        runId: quotedF1!.runId,
+        questionName: quotedF1!.questionName,
+      }),
+    });
+    expect(outcome).toBe("dismissed");
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-f1",
+      name: "decide-0",
+      choice: "暂不回复",
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(screen.container.querySelector('[data-guagua-card="F1"]')).toBeNull();
+      },
+      { timeout: 800 },
+    );
+    expect(
+      screen.container.querySelector<HTMLElement>("[data-guagua-execution-banner]")?.textContent,
+    ).toContain("Dismissed without sending to Feishu");
+
+    // Bring P1 to chat, where onAnswerQuestion fails -> rollback keeps P1 visible and idle.
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-bring-to-chat="P1"]')!,
+    );
+    const quotedP1 = onBringToChat.mock.calls[1]?.[0];
+    expect(quotedP1?.dismissChoiceValue).toBe("暂不合并");
+    const failedOutcome = await dismissQuotedGuaguaCardAfterSend({
+      environmentId: ENV_ID,
+      card: quotedP1!,
+      answerQuestion: onAnswerQuestion,
+      requestCardExit: store.requestCardExit,
+      cancelCardExit: store.cancelCardExit,
+      clearDraftsForQuestion: store.clearDraftsForQuestion,
+      completeSubmissions: store.completeSubmissions,
+      formatReceiptSummary: (kind, title) => formatGuaguaExecutionReceiptMessage(m, kind, title),
+      draftQuestionPrefix: guaguaDraftQuestionPrefix({
+        environmentId: ENV_ID,
+        runId: quotedP1!.runId,
+        questionName: quotedP1!.questionName,
+      }),
+    });
+    expect(failedOutcome).toBe("failed");
+    const p1Wrapper = screen.container
+      .querySelector<HTMLElement>('[data-guagua-card="P1"]')
+      ?.closest<HTMLElement>("[data-guagua-exit-wrapper]");
+    expect(p1Wrapper?.dataset.guaguaExitPhase).toBe("idle");
   });
 });

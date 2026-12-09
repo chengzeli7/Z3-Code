@@ -343,7 +343,7 @@ import {
   useQuietThreadShells,
   useThreadCheckpointSummaries,
 } from "../state/entities";
-import { useGuaguaRailStore } from "../backgroundRelayStore";
+import { guaguaDraftQuestionPrefix, useGuaguaRailStore } from "../backgroundRelayStore";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
 import { ComposerTaskProgress } from "./chat/ComposerTaskProgress";
@@ -357,9 +357,11 @@ import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/Expand
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
   BackgroundRelayRail,
+  formatGuaguaExecutionReceiptMessage,
   type GuaguaAnswerInput,
   type GuaguaBringToChatInput,
 } from "./chat/BackgroundRelayRail";
+import { dismissQuotedGuaguaCardAfterSend } from "./chat/guaguaCardQuote";
 import { guaguaCardQuoteBannerItem } from "./chat/GuaguaCardQuotePreview";
 import { isBackgroundRelayEnabledForThread } from "./chat/backgroundRelay.logic";
 import {
@@ -2565,6 +2567,27 @@ export default function ChatView(props: ChatViewProps) {
     useGuaguaRailStore.getState().setQuotedCard(routeThreadKey, input);
     scheduleComposerFocusStable();
   });
+  const handleQuotedGuaguaCardSentStable = useStableCallback((card: GuaguaBringToChatInput) => {
+    if (!activeThread) return;
+    const envId = activeThread.environmentId;
+    const store = useGuaguaRailStore.getState();
+    void dismissQuotedGuaguaCardAfterSend({
+      environmentId: envId,
+      card,
+      answerQuestion: answerGuaguaQuestionStable,
+      requestCardExit: store.requestCardExit,
+      cancelCardExit: store.cancelCardExit,
+      clearDraftsForQuestion: store.clearDraftsForQuestion,
+      completeSubmissions: store.completeSubmissions,
+      formatReceiptSummary: (receiptKind, title) =>
+        formatGuaguaExecutionReceiptMessage(messages, receiptKind, title),
+      draftQuestionPrefix: guaguaDraftQuestionPrefix({
+        environmentId: envId,
+        runId: card.runId,
+        questionName: card.questionName,
+      }),
+    });
+  });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard shortcut (Opt+Cmd+R / Ctrl+Alt+R) for toggling the background activity rail
   useEffect(() => {
     if (!hideBackgroundRelayTurns) return;
@@ -3734,6 +3757,7 @@ export default function ChatView(props: ChatViewProps) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    onQuotedGuaguaCardSent: handleQuotedGuaguaCardSentStable,
   });
 
   const onWorktreeSetupWorkLocally = () => {

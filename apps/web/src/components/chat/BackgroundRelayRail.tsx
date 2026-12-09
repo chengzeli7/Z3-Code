@@ -1,7 +1,9 @@
 import type { EnvironmentId, ThreadId, WorkflowRunsSnapshot } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { Link } from "@tanstack/react-router";
-import { T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   AlertTriangleIcon,
   ArrowUpRightIcon,
@@ -29,6 +31,7 @@ import {
   guaguaDraftQuestionPrefix,
   guaguaOrphanKey,
   useGuaguaRailStore,
+  type GuaguaCardExitCommand,
   type GuaguaExecutionReceipt,
   type GuaguaTrackedSubmission,
 } from "../../backgroundRelayStore";
@@ -121,32 +124,32 @@ function formatWorkingStepLabel(gt: ReturnType<typeof useGT>, kind: GuaguaWorkin
   }
 }
 
-function formatExecutionReceiptMessage(
-  gt: ReturnType<typeof useGT>,
+export function formatGuaguaExecutionReceiptMessage(
+  resolve: MessageResolver,
   receiptKind: GuaguaExecutionReceiptKind,
   title: string,
 ): string {
   switch (receiptKind) {
     case "dismissed":
-      return gt`Dismissed: ${{ title }}`;
+      return resolve(msg`Dismissed: ${{ title }}`);
     case "dismissed_no_send":
-      return gt`Dismissed without sending to Feishu: ${{ title }}`;
+      return resolve(msg`Dismissed without sending to Feishu: ${{ title }}`);
     case "dismissed_no_merge":
-      return gt`Deferred PR merge: ${{ title }}`;
+      return resolve(msg`Deferred PR merge: ${{ title }}`);
     case "feishu_shadow":
-      return gt`Trial run complete (not sent to Feishu): ${{ title }}`;
+      return resolve(msg`Trial run complete (not sent to Feishu): ${{ title }}`);
     case "feishu_sent":
-      return gt`Sent Feishu reply: ${{ title }}`;
+      return resolve(msg`Sent Feishu reply: ${{ title }}`);
     case "pr_shadow":
-      return gt`Trial merge complete (PR not merged): ${{ title }}`;
+      return resolve(msg`Trial merge complete (PR not merged): ${{ title }}`);
     case "pr_merged":
-      return gt`Merged PR: ${{ title }}`;
+      return resolve(msg`Merged PR: ${{ title }}`);
     case "handoff_rework":
-      return gt`Sent back to child thread for rework: ${{ title }}`;
+      return resolve(msg`Sent back to child thread for rework: ${{ title }}`);
     case "blocked":
-      return gt`Not executed (blocked or stopped): ${{ title }}`;
+      return resolve(msg`Not executed (blocked or stopped): ${{ title }}`);
     default:
-      return gt`Completed: ${{ title }}`;
+      return resolve(msg`Completed: ${{ title }}`);
   }
 }
 
@@ -601,6 +604,7 @@ function FeishuDecisionCard(props: {
               body: card.body,
               choices: card.choices.map((choice) => choice.value),
               shadowMode: card.shadowMode,
+              dismissChoiceValue: card.dismissChoiceValue,
             })
           }
         >
@@ -767,6 +771,10 @@ function PrDecisionCard(props: {
               body: card.body,
               choices: card.choices.map((choice) => choice.value),
               shadowMode: card.shadowMode,
+              dismissChoiceValue:
+                card.choices.find(
+                  (choice) => !choice.requireReason && choice.value.includes("暂不"),
+                )?.value ?? null,
             })
           }
         >
@@ -942,6 +950,7 @@ function HandoffDecisionCard(props: {
               needsDecision: card.needsDecision,
               body: card.body,
               choices: card.choices.map((choice) => choice.value),
+              dismissChoiceValue: card.ackChoiceValue,
             })
           }
         >
@@ -1107,6 +1116,15 @@ function GenericDecisionCard(props: {
               targetLabel: card.kind === "shadow_exit" ? gt`Mode switch` : gt`Pending decision`,
               body: card.body,
               choices: card.choices.map((choice) => choice.value),
+              dismissChoiceValue:
+                card.choices.find(
+                  (choice) =>
+                    !choice.requireReason &&
+                    (choice.value.startsWith("已知晓") ||
+                      choice.value.startsWith("已读") ||
+                      choice.value.includes("忽略") ||
+                      choice.value.includes("暂不")),
+                )?.value ?? null,
             })
           }
         >
@@ -1740,7 +1758,7 @@ export function BackgroundRelayRail(props: {
           code: submission.code,
           title: submission.title,
           outcome: resolved.outcome,
-          summary: formatExecutionReceiptMessage(gt, resolved.receiptKind, submission.title),
+          summary: formatGuaguaExecutionReceiptMessage(m, resolved.receiptKind, submission.title),
           completedAt,
           hasAlertHint: resolved.hasAlertHint,
         },
@@ -1749,7 +1767,7 @@ export function BackgroundRelayRail(props: {
 
     if (completed.length === 0) return;
     completeSubmissions(environmentId, completed);
-  }, [completeSubmissions, environmentId, gt, model.counts.alerts, pendingSubmissions, snapshot]);
+  }, [completeSubmissions, environmentId, m, model.counts.alerts, pendingSubmissions, snapshot]);
 
   const scheduleCardExit = <T extends { readonly key: string }>(
     item: T,
@@ -1809,9 +1827,77 @@ export function BackgroundRelayRail(props: {
     exitTimersRef.current.set(key, { collapseTimer, finishTimer });
   };
 
+  const cancelScheduledCardExit = (key: string) => {
+    const existing = exitTimersRef.current.get(key);
+    if (existing !== undefined) {
+      window.clearTimeout(existing.collapseTimer);
+      window.clearTimeout(existing.finishTimer);
+      exitTimersRef.current.delete(key);
+    }
+    setExitingNeeds((current) => {
+      if (!current.has(key)) return current;
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
+    setExitingBriefs((current) => {
+      if (!current.has(key)) return current;
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
+    setExitingAlerts((current) => {
+      if (!current.has(key)) return current;
+      const next = new Map(current);
+      next.delete(key);
+      return next;
+    });
+    setSettledKeys((current) => {
+      if (!current.has(key)) return current;
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
+  };
+
   const visibleNeeds = mergeLiveAndExitingItems(model.needs, exitingNeeds, settledKeys);
   const visibleBriefs = mergeLiveAndExitingItems(model.briefs, exitingBriefs, settledKeys);
   const visibleAlerts = mergeLiveAndExitingItems(model.alerts, exitingAlerts, settledKeys);
+
+  const handleExternalCardExitCommand = useStableCallback((command: GuaguaCardExitCommand) => {
+    if (command.environmentId !== environmentId) return;
+    if (command.action === "cancel") {
+      cancelScheduledCardExit(command.key);
+      return;
+    }
+    const needsIndex = visibleNeeds.findIndex((entry) => entry.item.key === command.key);
+    const needsItem = needsIndex >= 0 ? visibleNeeds[needsIndex]?.item : undefined;
+    if (needsItem !== undefined) {
+      scheduleCardExit(needsItem, needsIndex, setExitingNeeds, true);
+      return;
+    }
+    const briefIndex = visibleBriefs.findIndex((entry) => entry.item.key === command.key);
+    const briefItem = briefIndex >= 0 ? visibleBriefs[briefIndex]?.item : undefined;
+    if (briefItem !== undefined) {
+      scheduleCardExit(briefItem, briefIndex, setExitingBriefs, true);
+      return;
+    }
+    const alertIndex = visibleAlerts.findIndex((entry) => entry.item.key === command.key);
+    const alertItem = alertIndex >= 0 ? visibleAlerts[alertIndex]?.item : undefined;
+    if (alertItem !== undefined) {
+      scheduleCardExit(alertItem, alertIndex, setExitingAlerts, true);
+    }
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to external auto-dismiss exit signals triggered when a front-desk message quoting a card succeeds
+  useEffect(() => {
+    return useGuaguaRailStore.subscribe((state, prevState) => {
+      const command = state.cardExitCommand;
+      if (command !== null && command !== prevState.cardExitCommand) {
+        handleExternalCardExitCommand(command);
+      }
+    });
+  }, [handleExternalCardExitCommand]);
 
   const submitAnswer = async (
     input: GuaguaAnswerInput,
@@ -1868,7 +1954,7 @@ export function BackgroundRelayRail(props: {
         code: context.code,
         title: context.title,
         outcome: resolved.outcome,
-        summary: formatExecutionReceiptMessage(gt, resolved.receiptKind, context.title),
+        summary: formatGuaguaExecutionReceiptMessage(m, resolved.receiptKind, context.title),
         completedAt: submittedAt,
       };
       completeSubmissions(environmentId, [{ key, receipt }]);
