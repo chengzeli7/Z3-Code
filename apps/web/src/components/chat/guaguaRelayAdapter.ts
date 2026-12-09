@@ -318,7 +318,7 @@ const FORBIDDEN_FEISHU_DRAFT_PATTERNS: ReadonlyArray<RegExp> = [
   /<!--|-->|<\/?[a-z!][^>]*>/i,
   /\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|lin_api_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|AKIA[0-9A-Z]{16})\b/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----|Bearer\s+[A-Za-z0-9._-]{20,}/i,
-  /(?:\/Users\/|\/etc\/|\/var\/|~\/\.|\.ssh\/|statev2\.sqlite|\.ze-code)/i,
+  /(?:\/Users\/|\/etc\/|\/var\/|~\/\.|\.ssh\/|statev2\.sqlite|\.z[e3]-code)/i,
   /\b(?:file|javascript|data|vbscript):/i,
 ];
 

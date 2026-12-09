@@ -31,8 +31,8 @@ export function isThreadHandoffRequest(text: string): boolean {
   return text.trim().startsWith(THREAD_HANDOFF_REQUEST_PREFIX);
 }
 
-const SUPPRESSED_AUTO_OFFER_PROJECT_DIR_NAME = ".ze-code-dot";
-const SUPPRESSED_AUTO_OFFER_PROJECT_TITLE = "Ze Dot";
+const SUPPRESSED_AUTO_OFFER_PROJECT_DIR_NAMES = new Set([".z3-code-dot", ".ze-code-dot"]);
+const SUPPRESSED_AUTO_OFFER_PROJECT_TITLES = new Set(["Z3 Dot", "Ze Dot"]);
 
 export type LongThreadHandoffProject = {
   readonly title?: string | null | undefined;
@@ -52,10 +52,12 @@ export function isLongThreadHandoffAutoOfferSuppressedForProject(
   project: LongThreadHandoffProject | null | undefined,
 ): boolean {
   if (project == null) return false;
-  if (workspaceRootBasename(project.workspaceRoot) === SUPPRESSED_AUTO_OFFER_PROJECT_DIR_NAME) {
+  const basename = workspaceRootBasename(project.workspaceRoot);
+  if (basename !== null && SUPPRESSED_AUTO_OFFER_PROJECT_DIR_NAMES.has(basename)) {
     return true;
   }
-  return project.title?.trim() === SUPPRESSED_AUTO_OFFER_PROJECT_TITLE;
+  const title = project.title?.trim();
+  return title !== undefined && SUPPRESSED_AUTO_OFFER_PROJECT_TITLES.has(title);
 }
 
 type HandoffEligibleThread = Pick<

@@ -4,9 +4,9 @@ import {
 } from "@t3tools/client-runtime/state/long-thread-handoff";
 
 /**
- * Enables the right-hand Guagua activity rail strictly on the front-desk Guagua / legacy manager
- * thread inside the Ze Dot project (requiring explicit "呱呱" or "总管" title match so ordinary
- * pinned threads inside Ze Dot never activate the rail by mistake).
+ * Enables the right-hand Guagua activity rail strictly on the pinned front-desk Guagua / manager
+ * thread inside the Z3 Dot (or legacy Ze Dot) project so unpinned troubleshooting or scheduled
+ * handoff threads whose titles happen to contain "呱呱" or "总管" never activate the rail.
  */
 export function isBackgroundRelayEnabledForThread(input: {
   readonly embedded: boolean;
@@ -24,6 +24,9 @@ export function isBackgroundRelayEnabledForThread(input: {
   if (input.embedded || !input.isServerThread || input.isSubagentConversation) return false;
   if (!isLongThreadHandoffAutoOfferSuppressedForProject(input.project)) return false;
   if (input.thread == null) return false;
+  if (typeof input.thread.pinnedAt !== "string" || input.thread.pinnedAt.trim().length === 0) {
+    return false;
+  }
   const title = input.thread.title ?? "";
   return title.includes("呱呱") || title.includes("总管");
 }
