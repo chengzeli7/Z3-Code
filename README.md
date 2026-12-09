@@ -4,10 +4,10 @@
 
 <h1>Z3 Code</h1>
 
-<p><strong>基于开源 T3 Code 深度打磨的本地优先 AI 编程工作台——原生中英文、直达 Linear / PR / 多源额度、免云账号多机与手机直连</strong></p>
+<p><strong>安静、省内存、本地优先的多模型 AI 编程工作台——一屏串起 Codex / Claude / Gemini、Linear、PR 检查、三家额度与免账号多机直连</strong></p>
 
 <p>
-  <a href="https://github.com/pingdotgg/t3code/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/基于-T3%20Code%20v0.1.15-18181b?style=flat-square" alt="基于 T3 Code v0.1.15" /></a>
+  <img src="https://img.shields.io/badge/本地优先-Local--First-18181b?style=flat-square" alt="Local-First" />
   <img src="https://img.shields.io/badge/语言-简体中文%20%2F%20English-2563eb?style=flat-square" alt="简体中文 / English" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/协议-MIT-52525b?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -15,10 +15,10 @@
 <p>
   <strong>简体中文</strong> ·
   <a href="./README.en.md">English</a> ·
-  <a href="#与原版-t3-code-的差异">核心差异</a> ·
+  <a href="#为什么做-z3-code">设计初衷</a> ·
   <a href="#核心特性">核心特性</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="#登录方式与手机--多机交互">登录与手机直连</a> ·
+  <a href="#登录方式与手机--多机交互">免账号与多机直连</a> ·
   <a href="#进阶配置与维护">进阶与维护</a>
 </p>
 
@@ -26,9 +26,11 @@
 
 ---
 
-## 与原版 T3 Code 的差异
+## 为什么做 Z3 Code
 
-**Z3 Code** 是基于开源 [T3 Code](https://github.com/pingdotgg/t3code) 源码定制的非官方分支（与 T3 Tools, Inc. 无隶属、背书或官方维护关系），保留其轻快架构与本地优先原则，重点面向中文与双语高频开发者做了系统化增强：**更快的首次上手与双语适配、左下角直达 Linear「我的任务」、带行内 CI 状态的极简 PR 工作台、统一多源额度视图、持久化免打扰与轻量低占用，以及无需云账号即可开箱使用的多机/手机直连与 Git 安全配置迁移**。
+日常同时开着几个 AI 编程助手写代码时，最耗神的从来不是写不出代码，而是切来切去：看任务要开 Linear，盯构建要翻 GitHub，查还剩多少额度要开三四个后台，16 GB 的 Mac 稍微多开几个窗口就开始发烫掉帧。
+
+**Z3 Code** 想做的是一个**打开就能用、安静、顺手、不打扰人**的本地工作台：不强迫注册云账号，不绑定任何厂商；把 Codex、Claude、Gemini 的会话、Linear「我的任务」、带行内 CI 胶囊的 PR 列表、多源额度水表、持久化免打扰，以及跨多台 Mac / 手机的局域网或 Tailscale 直连，全部收进一套克制的双语界面里。
 
 ---
 

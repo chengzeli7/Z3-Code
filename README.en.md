@@ -4,10 +4,10 @@
 
 <h1>Z3 Code</h1>
 
-<p><strong>A local-first AI coding workbench refined from open-source T3 Code — automatic bilingual UI, instant Linear &amp; PR hubs, unified quota tracking, and cloud-free mobile &amp; multi-machine control</strong></p>
+<p><strong>A quiet, lightweight, local-first multi-model AI coding workbench — Codex, Claude &amp; Gemini, Linear, inline PR CI, unified quota meters, and cloud-free multi-device control in one workspace</strong></p>
 
 <p>
-  <a href="https://github.com/pingdotgg/t3code/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Based%20on-T3%20Code%20v0.1.15-18181b?style=flat-square" alt="Based on T3 Code v0.1.15" /></a>
+  <img src="https://img.shields.io/badge/Architecture-Local--First-18181b?style=flat-square" alt="Local-First" />
   <img src="https://img.shields.io/badge/Languages-English%20%2F%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-2563eb?style=flat-square" alt="English / Simplified Chinese" />
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-52525b?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -15,7 +15,7 @@
 <p>
   <a href="./README.md">简体中文</a> ·
   <strong>English</strong> ·
-  <a href="#what-sets-z3-code-apart">What Sets It Apart</a> ·
+  <a href="#why-z3-code">Why Z3 Code</a> ·
   <a href="#highlights">Highlights</a> ·
   <a href="#quick-start">Quick Start</a> ·
   <a href="#sign-in-mobile--multi-machine">Sign-In &amp; Mobile</a> ·
@@ -26,9 +26,11 @@
 
 ---
 
-## What Sets Z3 Code Apart
+## Why Z3 Code
 
-An unofficial fork built on the open-source [T3 Code](https://github.com/pingdotgg/t3code) source code (not affiliated with, endorsed by, or maintained by T3 Tools, Inc.), **Z3 Code** keeps the fast, local-first architecture intact while refining the end-to-end daily workflow: **automatic English/Simplified Chinese detection, clearer first-run CLI & auth readiness checks, one-click Linear "My Issues", a focused PR workspace with inline CI pills, unified multi-source quota monitoring, persistent Do-Not-Disturb muting with a light footprint, and cloud-free LAN/Tailscale mobile control plus safe Git config import**.
+Juggling multiple AI coding agents all day creates more friction from context-switching than from writing code: Linear in one tab, GitHub PR checks in another, three dashboards to check remaining quotas, and a 16 GB laptop heating up under idle tabs.
+
+**Z3 Code** is built to stay **calm, fast, and out of your way**: no mandatory cloud account and no vendor lock-in. It brings Codex, Claude, and Gemini sessions, one-click Linear "My Issues", a focused PR list with inline CI pills, unified multi-source quota meters, persistent Do-Not-Disturb muting, and cloud-free LAN/Tailscale mobile &amp; multi-machine control into one bilingual workspace.
 
 ---
 
