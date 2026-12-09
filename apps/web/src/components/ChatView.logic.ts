@@ -55,6 +55,7 @@ import {
   type ScopedThreadRef,
   type ThreadContextRecord,
   type EnvironmentContextRecord,
+  type ComposerContextId,
   type ResponseContextRecord,
   type ThreadId,
   type ThreadLinkedPullRequest,
@@ -1376,6 +1377,8 @@ export interface ComposerSendContents {
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
   /** The response the message replies to. `prompt` already leads with its reference. */
   readonly replyTo: ResponseContextRecord | null;
+  /** Optional quoted Guagua background card whose inline reference leads `prompt`. */
+  readonly guaguaCardContextId?: ComposerContextId | null;
 }
 
 /**
@@ -1407,10 +1410,17 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
     environmentContexts: [...contents.environmentContexts],
     replyTo: contents.replyTo,
     messageText,
-    /** What a failed send puts back in the composer: the reply returns above it, not in the text. */
-    draftText: contents.replyTo
-      ? removeInlineContextReference(messageText, contents.replyTo.contextId).prompt.trimStart()
-      : messageText,
+    /** What a failed send puts back in the composer: replies and quoted cards return above it, not in the text. */
+    draftText: (() => {
+      let restored = messageText;
+      if (contents.replyTo) {
+        restored = removeInlineContextReference(restored, contents.replyTo.contextId).prompt;
+      }
+      if (contents.guaguaCardContextId) {
+        restored = removeInlineContextReference(restored, contents.guaguaCardContextId).prompt;
+      }
+      return restored.trimStart();
+    })(),
   };
 }
 

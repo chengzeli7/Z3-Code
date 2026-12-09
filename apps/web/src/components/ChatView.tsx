@@ -360,6 +360,7 @@ import {
   type GuaguaAnswerInput,
   type GuaguaBringToChatInput,
 } from "./chat/BackgroundRelayRail";
+import { guaguaCardQuoteBannerItem } from "./chat/GuaguaCardQuotePreview";
 import { isBackgroundRelayEnabledForThread } from "./chat/backgroundRelay.logic";
 import {
   countGuaguaActionableNeeds,
@@ -2512,6 +2513,9 @@ export default function ChatView(props: ChatViewProps) {
   });
   const guaguaThreadShells = useQuietThreadShells({ enabled: hideBackgroundRelayTurns });
   const guaguaDismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
+  const quotedGuaguaCard = useGuaguaRailStore(
+    (state) => state.quotedCardByThreadKey[routeThreadKey] ?? null,
+  );
   const guaguaSnapshotSummary = hideBackgroundRelayTurns
     ? summarizeGuaguaRelaySnapshot(guaguaWorkflowsLive.data)
     : null;
@@ -2558,16 +2562,7 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   const bringGuaguaCardToChatStable = useStableCallback((input: GuaguaBringToChatInput) => {
-    const prefix = `[卡片 ${input.code} · ${input.title} | ref:${input.runId}:${input.questionName}] `;
-    const current =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
-    const next =
-      current.trim().length === 0
-        ? prefix
-        : current.startsWith(prefix)
-          ? current
-          : `${prefix}${current}`;
-    setComposerDraftPrompt(composerDraftTarget, next);
+    useGuaguaRailStore.getState().setQuotedCard(routeThreadKey, input);
     scheduleComposerFocusStable();
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard shortcut (Opt+Cmd+R / Ctrl+Alt+R) for toggling the background activity rail
@@ -3298,6 +3293,15 @@ export default function ChatView(props: ChatViewProps) {
           ),
         ]
       : [];
+    const guaguaCardQuoteItems = quotedGuaguaCard
+      ? [
+          guaguaCardQuoteBannerItem(
+            quotedGuaguaCard,
+            () => useGuaguaRailStore.getState().clearQuotedCard(routeThreadKey),
+            messages,
+          ),
+        ]
+      : [];
     if (!localCheckoutBranchMismatch || !showBranchMismatchBanner || !activeBranchMismatchKey) {
       return [
         ...feedbackBannerItems,
@@ -3311,6 +3315,7 @@ export default function ChatView(props: ChatViewProps) {
         ...heldSendItems,
         ...systemComposerBannerItems,
         ...handoffItems,
+        ...guaguaCardQuoteItems,
       ];
     }
     return [
@@ -3325,6 +3330,7 @@ export default function ChatView(props: ChatViewProps) {
       ...heldSendItems,
       ...systemComposerBannerItems,
       ...handoffItems,
+      ...guaguaCardQuoteItems,
       branchMismatchBannerItem(
         {
           mismatchKey: activeBranchMismatchKey,
@@ -4557,6 +4563,7 @@ export default function ChatView(props: ChatViewProps) {
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
                                 }
+                                hasGuaguaCardQuote={quotedGuaguaCard !== null}
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}

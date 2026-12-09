@@ -15,7 +15,14 @@ import {
   RotateCcwIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 import { cn } from "~/lib/utils";
 import {
   guaguaDraftKey,
@@ -29,6 +36,16 @@ import { useQuietThreadShells } from "../../state/entities";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import {
+  GUAGUA_BANNER_COLLAPSE_MS,
+  GUAGUA_EXIT_COLLAPSE_MS,
+  GUAGUA_EXIT_FADE_MS,
+  mergeLiveAndExitingItems,
+  prefersReducedMotion,
+  type GuaguaCardExitPhase,
+  type GuaguaExitingCardEntry,
+} from "./guaguaCardExit.logic";
+import type { GuaguaBringToChatInput } from "./guaguaCardQuote";
 import {
   adaptGuaguaRelayModel,
   countGuaguaActionableNeeds,
@@ -52,7 +69,6 @@ import {
 } from "./guaguaRelayAdapter";
 
 const TWO_STEP_ARM_MS = 3500;
-const LEAVE_FEEDBACK_MS = 900;
 const FEEDBACK_BANNER_MS = 5000;
 const FEISHU_DRAFT_MAX_CHARS = 800;
 
@@ -150,11 +166,43 @@ export interface GuaguaAnswerInput {
   readonly reason?: string;
 }
 
-export interface GuaguaBringToChatInput {
-  readonly code: string;
-  readonly title: string;
-  readonly runId: string;
-  readonly questionName: string;
+export type { GuaguaBringToChatInput };
+
+interface GuaguaExitTimerPair {
+  readonly collapseTimer: number;
+  readonly finishTimer: number;
+}
+
+function ExitAnimatedCard(props: {
+  readonly exitPhase: GuaguaCardExitPhase | null;
+  readonly spacing?: "sm" | "md";
+  readonly children: ReactNode;
+}) {
+  const isExiting = props.exitPhase !== null;
+  const isCollapsing = props.exitPhase === "collapsing";
+  return (
+    <div
+      data-guagua-exit-wrapper="true"
+      data-guagua-exit-phase={props.exitPhase ?? "idle"}
+      className={cn(
+        "grid transition-[grid-template-rows,margin-bottom] duration-200 ease-out motion-reduce:transition-none",
+        isCollapsing
+          ? "mb-0 grid-rows-[0fr]"
+          : cn("grid-rows-[1fr] last:mb-0", props.spacing === "sm" ? "mb-1.5" : "mb-2"),
+      )}
+    >
+      <div className={cn("min-h-0", isExiting ? "overflow-hidden" : "overflow-visible")}>
+        <div
+          className={cn(
+            "transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none motion-reduce:transform-none",
+            isExiting && "pointer-events-none -translate-y-1 scale-[0.985] opacity-0",
+          )}
+        >
+          {props.children}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 function isLiveMergeChoice(choice: string, shadowMode: boolean): boolean {
@@ -383,10 +431,7 @@ function FeishuDecisionCard(props: {
       data-guagua-card={card.code}
       data-guagua-kind="feishu"
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className={cn(
-        "flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5 transition-opacity duration-200",
-        props.leaving && "pointer-events-none opacity-40",
-      )}
+      className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
@@ -546,9 +591,16 @@ function FeishuDecisionCard(props: {
           onClick={() =>
             props.onBringToChat({
               code: card.code,
-              title: card.summary || card.title,
+              cardKind: "feishu",
+              title: displayTitle,
               runId: card.runId,
               questionName: card.questionName,
+              targetLabel: card.targetLabel,
+              summary: card.summary,
+              quote: card.quote,
+              body: card.body,
+              choices: card.choices.map((choice) => choice.value),
+              shadowMode: card.shadowMode,
             })
           }
         >
@@ -644,10 +696,7 @@ function PrDecisionCard(props: {
       data-guagua-card={card.code}
       data-guagua-kind="pr"
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className={cn(
-        "flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5 transition-opacity duration-200",
-        props.leaving && "pointer-events-none opacity-40",
-      )}
+      className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
@@ -709,9 +758,15 @@ function PrDecisionCard(props: {
           onClick={() =>
             props.onBringToChat({
               code: card.code,
+              cardKind: "pr",
               title: displayTitle,
               runId: card.runId,
               questionName: card.questionName,
+              targetLabel: card.repository ?? gt`PR watch`,
+              statusSummary: card.statusSummary,
+              body: card.body,
+              choices: card.choices.map((choice) => choice.value),
+              shadowMode: card.shadowMode,
             })
           }
         >
@@ -793,10 +848,7 @@ function HandoffDecisionCard(props: {
       data-guagua-card={card.code}
       data-guagua-kind="handoff"
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className={cn(
-        "flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5 transition-opacity duration-200",
-        props.leaving && "pointer-events-none opacity-40",
-      )}
+      className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
@@ -881,9 +933,15 @@ function HandoffDecisionCard(props: {
           onClick={() =>
             props.onBringToChat({
               code: card.code,
+              cardKind: "handoff",
               title: card.taskTitle,
               runId: card.runId,
               questionName: card.questionName,
+              targetLabel: gt`Task receipt`,
+              summary: card.summary,
+              needsDecision: card.needsDecision,
+              body: card.body,
+              choices: card.choices.map((choice) => choice.value),
             })
           }
         >
@@ -1002,10 +1060,7 @@ function GenericDecisionCard(props: {
       data-guagua-card={card.code}
       data-guagua-kind={card.kind}
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className={cn(
-        "flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5 transition-opacity duration-200",
-        props.leaving && "pointer-events-none opacity-40",
-      )}
+      className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
@@ -1045,9 +1100,13 @@ function GenericDecisionCard(props: {
           onClick={() =>
             props.onBringToChat({
               code: card.code,
+              cardKind: card.kind,
               title: card.title,
               runId: card.runId,
               questionName: card.questionName,
+              targetLabel: card.kind === "shadow_exit" ? gt`Mode switch` : gt`Pending decision`,
+              body: card.body,
+              choices: card.choices.map((choice) => choice.value),
             })
           }
         >
@@ -1117,6 +1176,7 @@ function GenericDecisionCard(props: {
 
 function OrphanChildRow(props: {
   readonly item: GuaguaOrphanChildItem;
+  readonly leaving: boolean;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
   readonly onDismiss: (item: GuaguaOrphanChildItem) => void;
 }) {
@@ -1125,6 +1185,7 @@ function OrphanChildRow(props: {
   return (
     <article
       data-guagua-orphan-child={item.threadId}
+      data-guagua-leaving={props.leaving ? "true" : "false"}
       className="flex flex-col gap-1.5 rounded-xl border border-dashed border-warning/35 bg-background/80 p-2.5"
     >
       <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">
@@ -1280,10 +1341,7 @@ function SummaryCard(props: {
     <article
       data-guagua-summary={card.code}
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className={cn(
-        "flex flex-col gap-1.5 rounded-xl border border-border/75 bg-background/85 p-2.5 transition-opacity duration-200",
-        props.leaving && "pointer-events-none opacity-40",
-      )}
+      className="flex flex-col gap-1.5 rounded-xl border border-border/75 bg-background/85 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
@@ -1381,6 +1439,98 @@ function ExecutionOutcomeIcon(props: { readonly outcome: GuaguaExecutionReceipt[
   return <CheckCircle2Icon aria-hidden="true" className="size-3 shrink-0 text-success" />;
 }
 
+type DisplayedExecutionBanner =
+  | { readonly kind: "pending"; readonly title: string }
+  | { readonly kind: "receipt"; readonly receipt: GuaguaExecutionReceipt };
+
+function ExecutionStatusBanner(props: {
+  readonly latestPending: GuaguaTrackedSubmission | null;
+  readonly bannerReceipt: GuaguaExecutionReceipt | null;
+  readonly onViewAlert: () => void;
+  readonly onDismiss: () => void;
+}) {
+  const gt = useGT();
+  const activeBanner: DisplayedExecutionBanner | null = props.latestPending
+    ? { kind: "pending", title: props.latestPending.title }
+    : props.bannerReceipt
+      ? { kind: "receipt", receipt: props.bannerReceipt }
+      : null;
+  const [retainedBanner, setRetainedBanner] = useState<DisplayedExecutionBanner | null>(
+    activeBanner,
+  );
+  if (activeBanner !== null && retainedBanner !== activeBanner) {
+    setRetainedBanner(activeBanner);
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears the exiting receipt banner after its collapse transition finishes
+  useEffect(() => {
+    if (activeBanner !== null || retainedBanner === null) return;
+    const delay = prefersReducedMotion() ? 0 : GUAGUA_BANNER_COLLAPSE_MS;
+    const timer = window.setTimeout(() => {
+      setRetainedBanner(null);
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [activeBanner, retainedBanner]);
+
+  const shown = activeBanner ?? retainedBanner;
+  if (shown === null) return null;
+  const isOpen = activeBanner !== null;
+
+  return (
+    <div
+      aria-hidden={!isOpen || undefined}
+      data-guagua-execution-banner-state={isOpen ? "open" : "collapsing"}
+      className={cn(
+        "grid shrink-0 transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none",
+        isOpen ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0",
+      )}
+    >
+      <div className="min-h-0 overflow-hidden">
+        {shown.kind === "pending" ? (
+          <div
+            data-guagua-execution-banner={isOpen ? "pending" : undefined}
+            role={isOpen ? "status" : undefined}
+            className="flex items-center gap-1.5 border-b border-border/50 bg-info/8 px-2.5 py-1.5 text-3xs text-foreground"
+          >
+            <ClockIcon aria-hidden="true" className="size-3 shrink-0 text-info" />
+            <span className="min-w-0 flex-1 truncate">
+              {gt`Running in background: ${{ title: shown.title }}`}
+            </span>
+          </div>
+        ) : (
+          <div
+            data-guagua-execution-banner={isOpen ? shown.receipt.outcome : undefined}
+            role={isOpen ? "status" : undefined}
+            className={cn(
+              "flex items-start gap-1.5 border-b border-border/50 px-2.5 py-1.5 text-3xs text-foreground",
+              shown.receipt.outcome === "blocked" ? "bg-warning/12" : "bg-muted/55",
+            )}
+          >
+            <span className="mt-0.5">
+              <ExecutionOutcomeIcon outcome={shown.receipt.outcome} />
+            </span>
+            <span className="min-w-0 flex-1 leading-snug">{shown.receipt.summary}</span>
+            {shown.receipt.hasAlertHint ? (
+              <Button type="button" size="micro" variant="ghost-muted" onClick={props.onViewAlert}>
+                <T>View alert</T>
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="icon-micro"
+              variant="ghost-muted"
+              aria-label={gt`Dismiss status`}
+              onClick={props.onDismiss}
+            >
+              <XIcon />
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 const EMPTY_VIEW_MODEL: GuaguaRelayViewModel = {
   needs: [],
   working: [],
@@ -1427,8 +1577,17 @@ export function BackgroundRelayRail(props: {
   const [manualTab, setManualTab] = useState<GuaguaRelayTab | null>(null);
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [recentExpanded, setRecentExpanded] = useState(false);
-  const [leavingKeys, setLeavingKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const leaveTimersRef = useRef<Map<string, number>>(new Map());
+  const [exitingNeeds, setExitingNeeds] = useState<
+    ReadonlyMap<string, GuaguaExitingCardEntry<GuaguaNeedsItem>>
+  >(() => new Map());
+  const [exitingBriefs, setExitingBriefs] = useState<
+    ReadonlyMap<string, GuaguaExitingCardEntry<GuaguaSummaryCard>>
+  >(() => new Map());
+  const [exitingAlerts, setExitingAlerts] = useState<
+    ReadonlyMap<string, GuaguaExitingCardEntry<GuaguaSummaryCard>>
+  >(() => new Map());
+  const [settledKeys, setSettledKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const exitTimersRef = useRef<Map<string, GuaguaExitTimerPair>>(new Map());
 
   const isCollapsed = props.mode === "inline" && props.collapsed;
   const threadShells = useQuietThreadShells({ enabled: props.model === undefined });
@@ -1480,12 +1639,16 @@ export function BackgroundRelayRail(props: {
 
   // Smart default tab: when the user hasn't picked a tab and "Needs decision" is empty,
   // land directly on the first non-empty tab ("In progress" first, then "Summary").
+  // Keep the active list's tab visible while any exiting cards finish collapsing.
   const defaultTab: GuaguaRelayTab =
-    model.counts.needs > 0
+    model.counts.needs > 0 || exitingNeeds.size > 0
       ? "needs"
       : model.counts.working > 0
         ? "working"
-        : model.counts.brief > 0 || recentReceipts.length > 0
+        : model.counts.brief > 0 ||
+            exitingBriefs.size > 0 ||
+            exitingAlerts.size > 0 ||
+            recentReceipts.length > 0
           ? "brief"
           : "needs";
   const tab = manualTab ?? defaultTab;
@@ -1500,16 +1663,33 @@ export function BackgroundRelayRail(props: {
     return () => window.clearTimeout(timer);
   }, [bannerReceipt, clearBannerReceipt, environmentId]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending leave-animation timers on unmount
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending two-stage exit animation timers on unmount
   useEffect(() => {
-    const timers = leaveTimersRef.current;
+    const timers = exitTimersRef.current;
     return () => {
-      for (const timer of timers.values()) {
-        window.clearTimeout(timer);
+      for (const pair of timers.values()) {
+        window.clearTimeout(pair.collapseTimer);
+        window.clearTimeout(pair.finishTimer);
       }
       timers.clear();
     };
   }, []);
+
+  // Prune settled keys once the live snapshot no longer contains them.
+  if (settledKeys.size > 0) {
+    const liveKeys = new Set<string>([
+      ...model.needs.map((item) => item.key),
+      ...model.briefs.map((item) => item.key),
+      ...model.alerts.map((item) => item.key),
+    ]);
+    const retained = new Set<string>();
+    for (const key of settledKeys) {
+      if (liveKeys.has(key)) retained.add(key);
+    }
+    if (retained.size !== settledKeys.size) {
+      setSettledKeys(retained);
+    }
+  }
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes popover fallback on Escape
   useEffect(() => {
@@ -1571,11 +1751,80 @@ export function BackgroundRelayRail(props: {
     completeSubmissions(environmentId, completed);
   }, [completeSubmissions, environmentId, gt, model.counts.alerts, pendingSubmissions, snapshot]);
 
+  const scheduleCardExit = <T extends { readonly key: string }>(
+    item: T,
+    index: number,
+    setMap: Dispatch<SetStateAction<ReadonlyMap<string, GuaguaExitingCardEntry<T>>>>,
+    markSettledOnFinish: boolean,
+  ) => {
+    const { key } = item;
+    const existing = exitTimersRef.current.get(key);
+    if (existing !== undefined) {
+      window.clearTimeout(existing.collapseTimer);
+      window.clearTimeout(existing.finishTimer);
+      exitTimersRef.current.delete(key);
+    }
+    if (prefersReducedMotion()) {
+      if (markSettledOnFinish) {
+        setSettledKeys((current) => {
+          if (current.has(key)) return current;
+          const next = new Set(current);
+          next.add(key);
+          return next;
+        });
+      }
+      return;
+    }
+    setMap((current) => {
+      const next = new Map(current);
+      next.set(key, { item, index, phase: "fading" });
+      return next;
+    });
+    const collapseTimer = window.setTimeout(() => {
+      setMap((current) => {
+        const entry = current.get(key);
+        if (!entry || entry.phase === "collapsing") return current;
+        const next = new Map(current);
+        next.set(key, { ...entry, phase: "collapsing" });
+        return next;
+      });
+    }, GUAGUA_EXIT_FADE_MS);
+    const finishTimer = window.setTimeout(() => {
+      exitTimersRef.current.delete(key);
+      if (markSettledOnFinish) {
+        setSettledKeys((current) => {
+          if (current.has(key)) return current;
+          const next = new Set(current);
+          next.add(key);
+          return next;
+        });
+      }
+      setMap((current) => {
+        if (!current.has(key)) return current;
+        const next = new Map(current);
+        next.delete(key);
+        return next;
+      });
+    }, GUAGUA_EXIT_FADE_MS + GUAGUA_EXIT_COLLAPSE_MS);
+    exitTimersRef.current.set(key, { collapseTimer, finishTimer });
+  };
+
+  const visibleNeeds = mergeLiveAndExitingItems(model.needs, exitingNeeds, settledKeys);
+  const visibleBriefs = mergeLiveAndExitingItems(model.briefs, exitingBriefs, settledKeys);
+  const visibleAlerts = mergeLiveAndExitingItems(model.alerts, exitingAlerts, settledKeys);
+
   const submitAnswer = async (
     input: GuaguaAnswerInput,
     context: GuaguaSubmitContext,
   ): Promise<boolean> => {
     const key = `${input.runId}:${input.name}`;
+    const needsIndex = visibleNeeds.findIndex((entry) => entry.item.key === key);
+    const needsItem = needsIndex >= 0 ? visibleNeeds[needsIndex]?.item : undefined;
+    const briefIndex = visibleBriefs.findIndex((entry) => entry.item.key === key);
+    const briefItem = briefIndex >= 0 ? visibleBriefs[briefIndex]?.item : undefined;
+    const alertIndex = visibleAlerts.findIndex((entry) => entry.item.key === key);
+    const alertItem = alertIndex >= 0 ? visibleAlerts[alertIndex]?.item : undefined;
+
     const ok = await props.onAnswerQuestion(input);
     if (!ok) {
       toastManager.add({
@@ -1584,25 +1833,14 @@ export function BackgroundRelayRail(props: {
       });
       return false;
     }
-    setLeavingKeys((current) => {
-      const next = new Set(current);
-      next.add(key);
-      return next;
-    });
-    const existingTimer = leaveTimersRef.current.get(key);
-    if (existingTimer !== undefined) {
-      window.clearTimeout(existingTimer);
+
+    if (needsItem !== undefined) {
+      scheduleCardExit(needsItem, needsIndex, setExitingNeeds, true);
+    } else if (briefItem !== undefined) {
+      scheduleCardExit(briefItem, briefIndex, setExitingBriefs, true);
+    } else if (alertItem !== undefined) {
+      scheduleCardExit(alertItem, alertIndex, setExitingAlerts, true);
     }
-    const timer = window.setTimeout(() => {
-      leaveTimersRef.current.delete(key);
-      setLeavingKeys((current) => {
-        if (!current.has(key)) return current;
-        const next = new Set(current);
-        next.delete(key);
-        return next;
-      });
-    }, LEAVE_FEEDBACK_MS);
-    leaveTimersRef.current.set(key, timer);
 
     const submittedAt = new Date().toISOString();
     const submission: GuaguaTrackedSubmission = {
@@ -1641,14 +1879,21 @@ export function BackgroundRelayRail(props: {
   };
 
   const handleDismissOrphan = (item: GuaguaOrphanChildItem) => {
+    const index = visibleNeeds.findIndex((entry) => entry.item.key === item.key);
+    scheduleCardExit<GuaguaNeedsItem>(item, index >= 0 ? index : 0, setExitingNeeds, false);
     dismissOrphan(guaguaOrphanKey(item.environmentId, item.threadId), item.updatedAt);
   };
 
   const stuckOrphans = model.needs.filter(
-    (item): item is GuaguaOrphanChildItem => item.kind === "orphan-child",
+    (item): item is GuaguaOrphanChildItem =>
+      item.kind === "orphan-child" && !exitingNeeds.has(item.key) && !settledKeys.has(item.key),
   );
   const handleDismissAllOrphans = () => {
     if (stuckOrphans.length === 0) return;
+    for (const item of stuckOrphans) {
+      const index = visibleNeeds.findIndex((entry) => entry.item.key === item.key);
+      scheduleCardExit<GuaguaNeedsItem>(item, index >= 0 ? index : 0, setExitingNeeds, false);
+    }
     dismissOrphans(
       stuckOrphans.map((item) => ({
         key: guaguaOrphanKey(item.environmentId, item.threadId),
@@ -1659,70 +1904,80 @@ export function BackgroundRelayRail(props: {
 
   const latestPending = pendingSubmissions.at(-1) ?? null;
 
-  const renderNeedsItem = (item: GuaguaNeedsItem) => {
+  const renderNeedsItem = (entry: {
+    readonly item: GuaguaNeedsItem;
+    readonly exitPhase: GuaguaCardExitPhase | null;
+  }) => {
+    const { item, exitPhase } = entry;
+    const leaving = exitPhase !== null;
     if (item.kind === "orphan-child") {
       return (
-        <OrphanChildRow
-          key={item.key}
-          item={item}
-          onOpenThread={props.onOpenThread}
-          onDismiss={handleDismissOrphan}
-        />
+        <ExitAnimatedCard key={item.key} exitPhase={exitPhase}>
+          <OrphanChildRow
+            item={item}
+            leaving={leaving}
+            onOpenThread={props.onOpenThread}
+            onDismiss={handleDismissOrphan}
+          />
+        </ExitAnimatedCard>
       );
     }
-    const leaving = leavingKeys.has(item.key);
     if (item.kind === "feishu") {
       return (
-        <FeishuDecisionCard
-          key={item.key}
-          environmentId={environmentId}
-          card={item}
-          timestampFormat={props.timestampFormat}
-          canAnswer={props.canAnswer}
-          leaving={leaving}
-          onSubmit={submitAnswer}
-          onBringToChat={props.onBringToChat}
-        />
+        <ExitAnimatedCard key={item.key} exitPhase={exitPhase}>
+          <FeishuDecisionCard
+            environmentId={environmentId}
+            card={item}
+            timestampFormat={props.timestampFormat}
+            canAnswer={props.canAnswer}
+            leaving={leaving}
+            onSubmit={submitAnswer}
+            onBringToChat={props.onBringToChat}
+          />
+        </ExitAnimatedCard>
       );
     }
     if (item.kind === "pr") {
       return (
-        <PrDecisionCard
-          key={item.key}
-          card={item}
-          timestampFormat={props.timestampFormat}
-          canAnswer={props.canAnswer}
-          leaving={leaving}
-          onSubmit={submitAnswer}
-          onBringToChat={props.onBringToChat}
-        />
+        <ExitAnimatedCard key={item.key} exitPhase={exitPhase}>
+          <PrDecisionCard
+            card={item}
+            timestampFormat={props.timestampFormat}
+            canAnswer={props.canAnswer}
+            leaving={leaving}
+            onSubmit={submitAnswer}
+            onBringToChat={props.onBringToChat}
+          />
+        </ExitAnimatedCard>
       );
     }
     if (item.kind === "handoff") {
       return (
-        <HandoffDecisionCard
-          key={item.key}
+        <ExitAnimatedCard key={item.key} exitPhase={exitPhase}>
+          <HandoffDecisionCard
+            card={item}
+            environmentId={environmentId}
+            timestampFormat={props.timestampFormat}
+            canAnswer={props.canAnswer}
+            leaving={leaving}
+            onSubmit={submitAnswer}
+            onBringToChat={props.onBringToChat}
+            onOpenThread={props.onOpenThread}
+          />
+        </ExitAnimatedCard>
+      );
+    }
+    return (
+      <ExitAnimatedCard key={item.key} exitPhase={exitPhase}>
+        <GenericDecisionCard
           card={item}
-          environmentId={environmentId}
           timestampFormat={props.timestampFormat}
           canAnswer={props.canAnswer}
           leaving={leaving}
           onSubmit={submitAnswer}
           onBringToChat={props.onBringToChat}
-          onOpenThread={props.onOpenThread}
         />
-      );
-    }
-    return (
-      <GenericDecisionCard
-        key={item.key}
-        card={item}
-        timestampFormat={props.timestampFormat}
-        canAnswer={props.canAnswer}
-        leaving={leaving}
-        onSubmit={submitAnswer}
-        onBringToChat={props.onBringToChat}
-      />
+      </ExitAnimatedCard>
     );
   };
 
@@ -1846,54 +2101,15 @@ export function BackgroundRelayRail(props: {
             </div>
           </div>
 
-          {latestPending ? (
-            <div
-              data-guagua-execution-banner="pending"
-              role="status"
-              className="flex shrink-0 items-center gap-1.5 border-b border-border/50 bg-info/8 px-2.5 py-1.5 text-3xs text-foreground"
-            >
-              <ClockIcon aria-hidden="true" className="size-3 shrink-0 text-info" />
-              <span className="min-w-0 flex-1 truncate">
-                {gt`Running in background: ${{ title: latestPending.title }}`}
-              </span>
-            </div>
-          ) : bannerReceipt ? (
-            <div
-              data-guagua-execution-banner={bannerReceipt.outcome}
-              role="status"
-              className={cn(
-                "flex shrink-0 items-start gap-1.5 border-b border-border/50 px-2.5 py-1.5 text-3xs text-foreground",
-                bannerReceipt.outcome === "blocked" ? "bg-warning/12" : "bg-muted/55",
-              )}
-            >
-              <span className="mt-0.5">
-                <ExecutionOutcomeIcon outcome={bannerReceipt.outcome} />
-              </span>
-              <span className="min-w-0 flex-1 leading-snug">{bannerReceipt.summary}</span>
-              {bannerReceipt.hasAlertHint ? (
-                <Button
-                  type="button"
-                  size="micro"
-                  variant="ghost-muted"
-                  onClick={() => {
-                    setManualTab("brief");
-                    setAlertsExpanded(true);
-                  }}
-                >
-                  <T>View alert</T>
-                </Button>
-              ) : null}
-              <Button
-                type="button"
-                size="icon-micro"
-                variant="ghost-muted"
-                aria-label={gt`Dismiss status`}
-                onClick={() => clearBannerReceipt(environmentId)}
-              >
-                <XIcon />
-              </Button>
-            </div>
-          ) : null}
+          <ExecutionStatusBanner
+            latestPending={latestPending}
+            bannerReceipt={bannerReceipt}
+            onViewAlert={() => {
+              setManualTab("brief");
+              setAlertsExpanded(true);
+            }}
+            onDismiss={() => clearBannerReceipt(environmentId)}
+          />
 
           <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-2">
             {model.counts.unlistedOpenQuestions > 0 ? (
@@ -1915,7 +2131,7 @@ export function BackgroundRelayRail(props: {
             ) : null}
 
             {tab === "needs" ? (
-              model.needs.length === 0 ? (
+              visibleNeeds.length === 0 ? (
                 <div className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground">
                   <T>
                     All pending decisions are clear. New items appear here quietly without
@@ -1938,7 +2154,7 @@ export function BackgroundRelayRail(props: {
                       </Button>
                     </div>
                   ) : null}
-                  {model.needs.map(renderNeedsItem)}
+                  <div className="flex flex-col">{visibleNeeds.map(renderNeedsItem)}</div>
                 </>
               )
             ) : tab === "working" ? (
@@ -1958,24 +2174,29 @@ export function BackgroundRelayRail(props: {
               )
             ) : (
               <>
-                {model.briefs.length === 0 && model.alerts.length === 0 ? (
+                {visibleBriefs.length === 0 && visibleAlerts.length === 0 ? (
                   <div className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground">
                     <T>No morning briefs or alerts right now.</T>
                   </div>
                 ) : (
                   <>
-                    {model.briefs.map((item) => (
-                      <SummaryCard
-                        key={item.key}
-                        card={item}
-                        timestampFormat={props.timestampFormat}
-                        canAnswer={props.canAnswer}
-                        leaving={leavingKeys.has(item.key)}
-                        onSubmit={submitAnswer}
-                      />
-                    ))}
+                    {visibleBriefs.length > 0 ? (
+                      <div className="flex flex-col">
+                        {visibleBriefs.map((entry) => (
+                          <ExitAnimatedCard key={entry.item.key} exitPhase={entry.exitPhase}>
+                            <SummaryCard
+                              card={entry.item}
+                              timestampFormat={props.timestampFormat}
+                              canAnswer={props.canAnswer}
+                              leaving={entry.exitPhase !== null}
+                              onSubmit={submitAnswer}
+                            />
+                          </ExitAnimatedCard>
+                        ))}
+                      </div>
+                    ) : null}
 
-                    {model.alerts.length > 0 ? (
+                    {visibleAlerts.length > 0 ? (
                       <div className="flex flex-col gap-1.5">
                         <button
                           type="button"
@@ -1996,18 +2217,25 @@ export function BackgroundRelayRail(props: {
                             )}
                           />
                         </button>
-                        {alertsExpanded
-                          ? model.alerts.map((alert) => (
-                              <SummaryCard
-                                key={alert.key}
-                                card={alert}
-                                timestampFormat={props.timestampFormat}
-                                canAnswer={props.canAnswer}
-                                leaving={leavingKeys.has(alert.key)}
-                                onSubmit={submitAnswer}
-                              />
-                            ))
-                          : null}
+                        {alertsExpanded ? (
+                          <div className="flex flex-col">
+                            {visibleAlerts.map((entry) => (
+                              <ExitAnimatedCard
+                                key={entry.item.key}
+                                exitPhase={entry.exitPhase}
+                                spacing="sm"
+                              >
+                                <SummaryCard
+                                  card={entry.item}
+                                  timestampFormat={props.timestampFormat}
+                                  canAnswer={props.canAnswer}
+                                  leaving={entry.exitPhase !== null}
+                                  onSubmit={submitAnswer}
+                                />
+                              </ExitAnimatedCard>
+                            ))}
+                          </div>
+                        ) : null}
                       </div>
                     ) : null}
                   </>

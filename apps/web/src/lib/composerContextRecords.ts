@@ -629,6 +629,7 @@ export function buildMessageContext(input: {
   threadContexts?: ReadonlyArray<ThreadContextRecord>;
   environmentContexts?: ReadonlyArray<EnvironmentContextRecord>;
   replyTo?: ResponseContextRecord | null;
+  extraRecords?: ReadonlyArray<ComposerContextRecord>;
   attachments?: ReadonlyArray<BoundComposerAttachment>;
   squadId?: OrchestrationSquadId | null | undefined;
 }): OrchestrationMessageContext | undefined {
@@ -643,6 +644,7 @@ export function buildMessageContext(input: {
     ...(input.threadContexts ?? []),
     ...(input.environmentContexts ?? []),
     ...(input.replyTo ? [input.replyTo] : []),
+    ...(input.extraRecords ?? []),
     ...input.previewAnnotations.map((annotation) =>
       previewAnnotationContextRecord(annotation, {
         screenshotContextId: screenshotAttachmentIds.has(annotation.id) ? annotation.id : undefined,

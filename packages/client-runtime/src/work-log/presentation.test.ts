@@ -235,4 +235,45 @@ describe("summarizeToolGroup read counts", () => {
       ]).summary,
     ).toBe("Read 2 files");
   });
+
+  it("displays built-in t3-code integration sources as Z3 Code without mutating source keys", () => {
+    const t3Entry: WorkLogPresentationEntry = {
+      id: "mcp-1",
+      createdAt: "2026-12-09T00:00:00.000Z",
+      label: "custom tool",
+      tone: "tool",
+      itemType: "dynamic_tool",
+      toolLifecycleStatus: "completed",
+      toolSource: {
+        key: "mcp:t3-code",
+        name: "t3 code",
+        kind: "integration",
+      },
+    };
+    const t3DirectEntry: WorkLogPresentationEntry = {
+      ...t3Entry,
+      id: "mcp-2",
+      toolSource: {
+        key: "mcp:t3-code-direct",
+        name: "t3 code direct",
+        kind: "integration",
+      },
+    };
+    const linearEntry: WorkLogPresentationEntry = {
+      ...t3Entry,
+      id: "mcp-3",
+      toolSource: {
+        key: "mcp:linear",
+        name: "Linear",
+        kind: "integration",
+      },
+    };
+
+    expect(summarizeToolGroup([t3Entry]).summary).toBe("Used Z3 Code integration");
+    expect(summarizeToolGroup([t3Entry, t3DirectEntry]).summary).toBe("Used Z3 Code integration");
+    expect(summarizeToolGroup([t3Entry, linearEntry]).summary).toBe(
+      "Used Z3 Code and Linear integrations",
+    );
+    expect(t3Entry.toolSource?.key).toBe("mcp:t3-code");
+  });
 });

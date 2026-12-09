@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
+import type { GuaguaBringToChatInput } from "./components/chat/guaguaCardQuote";
 import { resolveStorage } from "./lib/storage";
 
 export const GUAGUA_RAIL_STORAGE_KEY = "t3code:guagua-rail-ui:v1";
@@ -53,6 +54,7 @@ interface GuaguaRailStoreState extends GuaguaRailPersistedState {
   readonly pendingByEnv: Readonly<Record<string, ReadonlyArray<GuaguaTrackedSubmission>>>;
   readonly recentReceiptsByEnv: Readonly<Record<string, ReadonlyArray<GuaguaExecutionReceipt>>>;
   readonly activeBannerByEnv: Readonly<Record<string, GuaguaExecutionReceipt | null>>;
+  readonly quotedCardByThreadKey: Readonly<Record<string, GuaguaBringToChatInput | null>>;
   readonly setDraft: (key: string, value: string) => void;
   readonly clearDraftsForQuestion: (prefix: string) => void;
   readonly dismissOrphan: (key: string, updatedAt: string) => void;
@@ -66,6 +68,8 @@ interface GuaguaRailStoreState extends GuaguaRailPersistedState {
     completed: ReadonlyArray<{ readonly key: string; readonly receipt: GuaguaExecutionReceipt }>,
   ) => void;
   readonly clearBannerReceipt: (environmentId: string, receiptId?: string) => void;
+  readonly setQuotedCard: (threadKey: string, card: GuaguaBringToChatInput | null) => void;
+  readonly clearQuotedCard: (threadKey: string) => void;
 }
 
 function normalizeStringRecord(raw: unknown, maxEntries: number): Readonly<Record<string, string>> {
@@ -107,6 +111,7 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
       pendingByEnv: {},
       recentReceiptsByEnv: {},
       activeBannerByEnv: {},
+      quotedCardByThreadKey: {},
       setDraft: (key, value) => {
         if (key.trim().length === 0) return;
         set((state) => {
@@ -220,6 +225,32 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
           };
         });
       },
+      setQuotedCard: (threadKey, card) => {
+        if (threadKey.trim().length === 0) return;
+        set((state) => {
+          if (card === null) {
+            if (!(threadKey in state.quotedCardByThreadKey)) return state;
+            const next = { ...state.quotedCardByThreadKey };
+            delete next[threadKey];
+            return { quotedCardByThreadKey: next };
+          }
+          return {
+            quotedCardByThreadKey: {
+              ...state.quotedCardByThreadKey,
+              [threadKey]: card,
+            },
+          };
+        });
+      },
+      clearQuotedCard: (threadKey) => {
+        if (threadKey.trim().length === 0) return;
+        set((state) => {
+          if (!(threadKey in state.quotedCardByThreadKey)) return state;
+          const next = { ...state.quotedCardByThreadKey };
+          delete next[threadKey];
+          return { quotedCardByThreadKey: next };
+        });
+      },
     }),
     {
       name: GUAGUA_RAIL_STORAGE_KEY,
@@ -247,5 +278,7 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
 );
 
 export function removeBackgroundRelayThreadState(threadKey: string): void {
-  useGuaguaRailStore.getState().removeOrphanKey(threadKey);
+  const store = useGuaguaRailStore.getState();
+  store.removeOrphanKey(threadKey);
+  store.clearQuotedCard(threadKey);
 }

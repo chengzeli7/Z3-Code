@@ -8,6 +8,9 @@ import {
   type GuaguaAnswerInput,
   type GuaguaBringToChatInput,
 } from "./BackgroundRelayRail";
+import { ComposerBannerStack } from "./ComposerBannerStack";
+import { guaguaCardQuoteBannerItem } from "./GuaguaCardQuotePreview";
+import { m } from "../../i18n/messages";
 import type { GuaguaRelayViewModel } from "./guaguaRelayAdapter";
 
 const ENV_ID = EnvironmentId.make("env-rail-test");
@@ -313,6 +316,24 @@ describe("BackgroundRelayRail", () => {
     ).toBe(true);
     expect(screen.container.querySelector('[data-guagua-draft-error="F1"]')).not.toBeNull();
 
+    // Bring to chat passes rich structured card context without requiring prompt text injection.
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-bring-to-chat="F1"]')!,
+    );
+    expect(onBringToChat).toHaveBeenCalledWith({
+      code: "F1",
+      cardKind: "feishu",
+      title: "黎星询问 PR #1985 合入权限",
+      runId: "run-f1",
+      questionName: "decide-0",
+      targetLabel: "飞书 · Android 原生",
+      summary: "黎星询问 PR #1985 合入权限",
+      quote: "1985 已经全绿，麻烦看下合入权限？",
+      body: "full body for F1",
+      choices: ["发稳妥版", "发简短版", "edit_send", "暂不回复"],
+      shadowMode: false,
+    });
+
     // Restore valid edited draft and submit.
     await act(() => {
       useGuaguaRailStore
@@ -328,17 +349,15 @@ describe("BackgroundRelayRail", () => {
       choice: "edit_send",
       reason: "我先帮你合，顺便找 Zekun 加权限",
     });
-
-    // Bring to chat passes stable runId + questionName payload.
-    await userEvent.click(
-      screen.container.querySelector<HTMLButtonElement>('[data-guagua-bring-to-chat="F1"]')!,
-    );
-    expect(onBringToChat).toHaveBeenCalledWith({
-      code: "F1",
-      title: "黎星询问 PR #1985 合入权限",
-      runId: "run-f1",
-      questionName: "decide-0",
-    });
+    // Submitting F1 immediately enters stage-1 fade without blocking P1 below it.
+    expect(
+      screen.container.querySelector<HTMLElement>('[data-guagua-card="F1"]')?.dataset.guaguaLeaving,
+    ).toBe("true");
+    expect(
+      screen.container
+        .querySelector<HTMLElement>('[data-guagua-card="F1"]')
+        ?.closest<HTMLElement>("[data-guagua-exit-wrapper]")?.dataset.guaguaExitPhase,
+    ).toBe("fading");
 
     // PR card: "暂不合并" submits in 1 click without arming, while "Squash 合并" requires 2-step arming.
     const prCard = screen.container.querySelector<HTMLElement>('[data-guagua-card="P1"]')!;
@@ -844,5 +863,118 @@ describe("BackgroundRelayRail", () => {
     expect(useGuaguaRailStore.getState().dismissedOrphansByKey[`${ENV_ID}:${stuckB}`]).toBe(
       "2026-12-08T02:03:00.000Z",
     );
+  });
+
+  it("runs a two-stage fade then height-collapse exit without blocking clicks on sibling cards", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+    const model = makeViewModel();
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const f1Dismiss = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-dismiss="F1"]',
+    )!;
+    await userEvent.click(f1Dismiss);
+
+    const f1Wrapper = screen.container
+      .querySelector<HTMLElement>('[data-guagua-card="F1"]')
+      ?.closest<HTMLElement>("[data-guagua-exit-wrapper]");
+    expect(f1Wrapper?.dataset.guaguaExitPhase).toBe("fading");
+
+    // Clicking a sibling card immediately while F1 is fading is never blocked.
+    const prCard = screen.container.querySelector<HTMLElement>('[data-guagua-card="P1"]')!;
+    const deferBtn = Array.from(prCard.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "暂不合并",
+    )!;
+    await userEvent.click(deferBtn);
+    expect(onAnswerQuestion).toHaveBeenCalledTimes(2);
+
+    // After stage 1 (180ms), F1 transitions to stage 2 (collapsing) and unmounts after stage 2 (220ms).
+    await vi.waitFor(
+      () => {
+        const wrapper = screen.container
+          .querySelector<HTMLElement>('[data-guagua-card="F1"]')
+          ?.closest<HTMLElement>("[data-guagua-exit-wrapper]");
+        expect(wrapper?.dataset.guaguaExitPhase).toBe("collapsing");
+      },
+      { timeout: 600 },
+    );
+    await vi.waitFor(
+      () => {
+        expect(screen.container.querySelector('[data-guagua-card="F1"]')).toBeNull();
+      },
+      { timeout: 800 },
+    );
+
+    // Dismissing the execution receipt banner transitions it into a collapsing state before unmount.
+    const dismissBannerBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Dismiss status"]',
+    )!;
+    await userEvent.click(dismissBannerBtn);
+    expect(screen.container.querySelector("[data-guagua-execution-banner]")).toBeNull();
+    await vi.waitFor(
+      () => {
+        expect(screen.container.querySelector("[data-guagua-execution-banner-state]")).toBeNull();
+      },
+      { timeout: 600 },
+    );
+  });
+
+  it("renders the composer quote banner with info preview popover and one-click dismiss", async () => {
+    const onDismiss = vi.fn();
+    const card: GuaguaBringToChatInput = {
+      code: "F1",
+      cardKind: "feishu",
+      title: "@Rian 发来新消息：请确认 PR 合入",
+      runId: "run-f1",
+      questionName: "decide-0",
+      targetLabel: "飞书 · Android 群",
+      quote: "@Chengze 能帮忙看下吗？",
+      body: "完整上下文：CI 已全绿，等待合入。",
+      choices: ["发稳妥版", "暂不回复"],
+    };
+
+    await using screen = await render(
+      <ComposerBannerStack items={[guaguaCardQuoteBannerItem(card, onDismiss, m)]} />,
+    );
+
+    const banner = screen.container.querySelector<HTMLElement>(
+      '[data-composer-banner-id="guagua-card-quote"]',
+    );
+    expect(banner?.textContent).toContain("Quoted card F1");
+    expect(banner?.textContent).toContain("@Rian 发来新消息：请确认 PR 合入");
+
+    const infoTrigger = screen.container.querySelector<HTMLButtonElement>(
+      '[data-composer-banner-details-trigger="guagua-card-quote"]',
+    )!;
+    await userEvent.click(infoTrigger);
+    await vi.waitFor(() => {
+      const preview = document.querySelector<HTMLElement>('[data-guagua-quote-preview="F1"]');
+      expect(preview).not.toBeNull();
+      expect(preview?.textContent).toContain("完整上下文：CI 已全绿，等待合入。");
+      expect(preview?.textContent).toContain("run-f1:decide-0");
+    });
+
+    const dismissBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove quoted card"]',
+    )!;
+    await userEvent.click(dismissBtn);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });

@@ -96,6 +96,8 @@ import {
   TimelineRowTimestamp,
 } from "./TimelineRowParts";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips";
+import { GUAGUA_CARD_CONTEXT_KIND } from "./guaguaCardQuote";
+import { UserMessageGuaguaCardBlock } from "./GuaguaCardQuotePreview";
 import {
   resolvePreviewAnnotationImage,
   userMessageFileLabel,
@@ -749,7 +751,15 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     event.clipboardData.setData(COMPOSER_CONTEXT_CLIPBOARD_MIME, fragment);
   };
   const renderContextReference = (reference: ChatMarkdownContextReference) => {
-    const record = asKnownContextRecord(resolvedContext.recordsById.get(reference.contextId));
+    const rawRecord = resolvedContext.recordsById.get(reference.contextId);
+    if (reference.kind === GUAGUA_CARD_CONTEXT_KIND) {
+      return (
+        <span data-thread-find-ignore>
+          <UserMessageGuaguaCardBlock reference={reference} record={rawRecord} />
+        </span>
+      );
+    }
+    const record = asKnownContextRecord(rawRecord);
     if (record?.kind === "file" && userAudio.some((file) => file.id === record.attachmentId))
       return null;
     const annotationImage =

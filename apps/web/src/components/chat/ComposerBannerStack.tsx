@@ -19,7 +19,10 @@ export interface ComposerBannerStackItem {
   readonly group?: ComposerBannerGroup;
   readonly icon: ReactNode;
   readonly title: ReactNode;
+  readonly separator?: boolean;
   readonly description?: ReactNode;
+  readonly details?: ReactNode;
+  readonly detailsLabel?: string;
   readonly children?: ReactNode;
   readonly actions?: ReactNode;
   readonly dismissLabel?: string;
@@ -180,34 +183,76 @@ function NoticeCard({
       detached={detached}
       density="comfortable"
       data-chat-composer-collapsed-controls="true"
+      data-composer-banner-id={item.id}
     >
       <ComposerBanner.Row layout="wrap-actions">
         <ComposerBanner.Icon className="h-(--composer-banner-icon-column) self-start">
           {item.icon}
         </ComposerBanner.Icon>
         <ComposerBanner.Content className="items-baseline whitespace-nowrap">
-          <NoticeText
-            detailsLabel={
-              typeof item.title === "string"
-                ? gt`Show full title: ${{ title: item.title }}`
-                : gt`Show title details`
-            }
-            className="min-w-0 truncate font-medium leading-7 sm:leading-6"
-          >
-            {item.title}
-          </NoticeText>
-          {item.description ? (
-            <NoticeText
-              detailsLabel={
-                typeof item.title === "string"
-                  ? gt`Show details: ${{ title: item.title }}`
-                  : gt`Show notice details`
-              }
-              className="w-0 min-w-0 grow truncate text-muted-foreground @max-[400px]:sr-only"
-            >
-              {item.description}
-            </NoticeText>
-          ) : null}
+          {item.details ? (
+            <>
+              <span className="min-w-0 shrink-0 truncate font-medium leading-7 sm:leading-6">
+                {item.title}
+              </span>
+              {item.separator && item.description ? <ComposerBanner.Separator /> : null}
+              {item.description ? (
+                <span className="w-0 min-w-0 grow truncate text-muted-foreground @max-[400px]:sr-only">
+                  {item.description}
+                </span>
+              ) : null}
+              <Popover>
+                <PopoverTrigger
+                  openOnHover
+                  render={
+                    <Button
+                      size="icon-xs"
+                      variant="ghost-muted"
+                      aria-label={item.detailsLabel ?? gt`Show notice details`}
+                      data-composer-banner-details-trigger={item.id}
+                      className="flex-none self-center"
+                    />
+                  }
+                >
+                  <InfoIcon />
+                </PopoverTrigger>
+                <PopoverPopup
+                  aria-label={item.detailsLabel ?? gt`Notice details`}
+                  tooltipStyle
+                  side="top"
+                  className="max-w-[min(30rem,calc(100vw-2rem))] whitespace-normal wrap-anywhere [--inline-button-text-align:start] [--inline-button-white-space:normal] [&_[data-slot=inline-button]]:max-w-full"
+                >
+                  <ComposerBanner.Scroll>{item.details}</ComposerBanner.Scroll>
+                </PopoverPopup>
+              </Popover>
+            </>
+          ) : (
+            <>
+              <NoticeText
+                detailsLabel={
+                  typeof item.title === "string"
+                    ? gt`Show full title: ${{ title: item.title }}`
+                    : gt`Show title details`
+                }
+                className="min-w-0 truncate font-medium leading-7 sm:leading-6"
+              >
+                {item.title}
+              </NoticeText>
+              {item.separator && item.description ? <ComposerBanner.Separator /> : null}
+              {item.description ? (
+                <NoticeText
+                  detailsLabel={
+                    typeof item.title === "string"
+                      ? gt`Show details: ${{ title: item.title }}`
+                      : gt`Show notice details`
+                  }
+                  className="w-0 min-w-0 grow truncate text-muted-foreground @max-[400px]:sr-only"
+                >
+                  {item.description}
+                </NoticeText>
+              ) : null}
+            </>
+          )}
         </ComposerBanner.Content>
         {item.actions || item.onDismiss ? (
           <ComposerBanner.Actions className="min-w-14 sm:min-w-12">
