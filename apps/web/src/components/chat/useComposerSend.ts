@@ -741,9 +741,6 @@ export function useComposerSend(input: ComposerSendInput) {
             context: buildMessageContext({
               ...snapshot,
               ...(guaguaCardContextRecord ? { extraRecords: [guaguaCardContextRecord] } : {}),
-              squadId:
-                useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
-                  ?.orchestrationSquadId ?? undefined,
               attachments: snapshot.attachments.map((attachment, index) => ({
                 attachment,
                 attachmentId: attachmentIds[index]!,
@@ -1182,9 +1179,6 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
     }
-    const orchestrationSquadIdForSend =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
-        ?.orchestrationSquadId ?? undefined;
     // Records bind attachments by the id each side knows: the local id for the optimistic
     // row, the upload id (or local id on the data-URL path) on the wire; the server
     // rebinds them to the persisted id.
@@ -1197,7 +1191,6 @@ export function useComposerSend(input: ComposerSendInput) {
         environmentContexts: composerEnvironmentContextsSnapshot,
         replyTo,
         ...(guaguaCardContextRecord ? { extraRecords: [guaguaCardContextRecord] } : {}),
-        squadId: orchestrationSquadIdForSend,
         attachments: composerAttachmentsSnapshot.map((attachment, index) => ({
           attachment,
           attachmentId: attachmentIds[index] ?? attachment.id,

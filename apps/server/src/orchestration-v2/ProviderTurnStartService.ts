@@ -1,7 +1,6 @@
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
-import { formatOrchestrationSquadInstructions } from "@t3tools/shared/orchestrationSquads";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
@@ -1459,11 +1458,7 @@ export const layer: Layer.Layer<
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? null
           : outputInstructions(run.outputSchema);
-      const squadSuffix =
-        slashCommand || isProviderCommand(providerMessage)
-          ? null
-          : formatOrchestrationSquadInstructions(providerMessage.context?.squadId);
-      const userText = [messageText, outputSuffix, squadSuffix]
+      const userText = [messageText, outputSuffix]
         .filter((part): part is string => part !== null && part.length > 0)
         .join("\n\n");
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.

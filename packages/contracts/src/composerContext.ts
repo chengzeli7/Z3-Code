@@ -327,28 +327,10 @@ export const GuestMessageAttribution = Schema.Struct({
 });
 export type GuestMessageAttribution = typeof GuestMessageAttribution.Type;
 
-/** Multi-model orchestration mode selected for a thread turn ("off" = single model). */
-export const OrchestrationSquadId = Schema.Literals([
-  "off",
-  "sancai",
-  "plan_exec",
-  "xuanjia",
-  "arch_design",
-  "liangyi",
-  "xingchi",
-  "tiangong",
-  "zhaodan",
-  "chunqiu",
-]);
-export type OrchestrationSquadId = typeof OrchestrationSquadId.Type;
-
-export const DEFAULT_ORCHESTRATION_SQUAD_ID: OrchestrationSquadId = "off";
-
 /** Structured context riding on a user message. Undecodable records are dropped, not fatal. */
 export const OrchestrationMessageContext = Schema.Struct({
   version: Schema.Literal(1),
   guest: Schema.optional(GuestMessageAttribution),
-  squadId: Schema.optional(OrchestrationSquadId),
   records: Schema.Array(Schema.Unknown)
     .check(
       Schema.isMaxLength(COMPOSER_CONTEXT_MAX_RECORDS),

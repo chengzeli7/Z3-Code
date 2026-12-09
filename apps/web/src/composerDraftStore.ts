@@ -12,7 +12,6 @@ import {
   defaultInstanceIdForDriver,
   EnvironmentId,
   ModelSelection,
-  OrchestrationSquadId,
   ProjectId,
   ProviderInstanceId,
   ProviderInteractionMode,
@@ -105,7 +104,6 @@ import {
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
 import { UnifiedSettings } from "@t3tools/contracts/settings";
-import { isOrchestrationSquadId } from "@t3tools/shared/orchestrationSquads";
 
 const isElementContextDetails = Schema.is(ElementContextDetails);
 import { ReviewCommentContextSchema, type ReviewCommentContext } from "./reviewCommentContext";
@@ -353,7 +351,6 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
-  orchestrationSquadId: Schema.optionalKey(OrchestrationSquadId),
 });
 type PersistedComposerThreadDraftState = typeof PersistedComposerThreadDraftState.Type;
 
@@ -485,7 +482,6 @@ export interface ComposerThreadDraftState {
   modelSelectionExplicit?: boolean;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
-  orchestrationSquadId?: OrchestrationSquadId | null;
 }
 
 export function composerDraftHasUserContent(
@@ -682,10 +678,6 @@ interface ComposerDraftStoreState {
   setInteractionMode: (
     threadRef: ComposerThreadTarget,
     interactionMode: ProviderInteractionMode | null | undefined,
-  ) => void;
-  setOrchestrationSquadId: (
-    threadRef: ComposerThreadTarget,
-    squadId: OrchestrationSquadId | null | undefined,
   ) => void;
   addImage: (threadRef: ComposerThreadTarget, image: ComposerImageAttachment) => boolean;
   addImages: (
@@ -925,7 +917,6 @@ const EMPTY_THREAD_DRAFT = Object.freeze<ComposerThreadDraftState>({
   activeProvider: null,
   runtimeMode: null,
   interactionMode: null,
-  orchestrationSquadId: null,
 });
 
 function createEmptyThreadDraft(): ComposerThreadDraftState {
@@ -945,7 +936,6 @@ function createEmptyThreadDraft(): ComposerThreadDraftState {
     activeProvider: null,
     runtimeMode: null,
     interactionMode: null,
-    orchestrationSquadId: null,
   };
 }
 
@@ -956,7 +946,6 @@ function composerDraftContent({
   modelSelectionExplicit: _modelSelectionExplicit,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
-  orchestrationSquadId: _orchestrationSquadId,
   ...content
 }: ComposerThreadDraftState) {
   return content;
@@ -1060,8 +1049,7 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
     draft.runtimeMode === null &&
-    draft.interactionMode === null &&
-    (draft.orchestrationSquadId ?? null) === null
+    draft.interactionMode === null
   );
 }
 
@@ -2234,11 +2222,6 @@ function normalizePersistedDraftsByThreadId(
       draftCandidate.interactionMode === "plan" || draftCandidate.interactionMode === "default"
         ? draftCandidate.interactionMode
         : null;
-    const orchestrationSquadId =
-      isOrchestrationSquadId(draftCandidate.orchestrationSquadId) &&
-      draftCandidate.orchestrationSquadId !== "off"
-        ? draftCandidate.orchestrationSquadId
-        : null;
     const contextIds = new Map<string, string>();
     for (const [kind, entries] of [
       ["image", attachments],
@@ -2330,8 +2313,7 @@ function normalizePersistedDraftsByThreadId(
       replyTo === null &&
       !hasModelData &&
       !runtimeMode &&
-      !interactionMode &&
-      !orchestrationSquadId
+      !interactionMode
     ) {
       continue;
     }
@@ -2366,7 +2348,6 @@ function normalizePersistedDraftsByThreadId(
         : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
-      ...(orchestrationSquadId ? { orchestrationSquadId } : {}),
     };
   }
 
@@ -2407,9 +2388,7 @@ function stripLegacyModelSeedsFromEmptyDraftSessions(
         modelSelectionExplicit: _modelSelectionExplicit,
         ...retained
       } = draft;
-      return retained.runtimeMode || retained.interactionMode || retained.orchestrationSquadId
-        ? [[threadKey, retained]]
-        : [];
+      return retained.runtimeMode || retained.interactionMode ? [[threadKey, retained]] : [];
     }),
   );
 }
@@ -2440,7 +2419,6 @@ export function partializeComposerDraftStoreState(
           mappedDraftKeys.has(threadKey) ||
           isDraftThreadPromoting(draftThread) ||
           composerDraftHasUserContent(state.draftsByThreadKey[threadKey]) ||
-          Boolean(state.draftsByThreadKey[threadKey]?.orchestrationSquadId) ||
           draftThreadHasOpenPreview(draftThread),
       )
       .map(([threadKey]) => threadKey),
@@ -2469,8 +2447,7 @@ export function partializeComposerDraftStoreState(
       draft.replyTo === null &&
       !hasModelData &&
       draft.runtimeMode === null &&
-      draft.interactionMode === null &&
-      (draft.orchestrationSquadId ?? null) === null
+      draft.interactionMode === null
     ) {
       continue;
     }
@@ -2540,9 +2517,6 @@ export function partializeComposerDraftStoreState(
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
-      ...(draft.orchestrationSquadId && draft.orchestrationSquadId !== "off"
-        ? { orchestrationSquadId: draft.orchestrationSquadId }
-        : {}),
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
@@ -2821,10 +2795,6 @@ function toHydratedThreadDraft(
     ...(persistedDraft.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
     runtimeMode: persistedDraft.runtimeMode ?? null,
     interactionMode: persistedDraft.interactionMode ?? null,
-    orchestrationSquadId:
-      persistedDraft.orchestrationSquadId && persistedDraft.orchestrationSquadId !== "off"
-        ? persistedDraft.orchestrationSquadId
-        : null,
   };
 }
 
@@ -3649,34 +3619,6 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextDraft: ComposerThreadDraftState = {
               ...base,
               interactionMode: nextInteractionMode,
-            };
-            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
-            if (shouldRemoveDraft(nextDraft)) {
-              delete nextDraftsByThreadKey[threadKey];
-            } else {
-              nextDraftsByThreadKey[threadKey] = nextDraft;
-            }
-            return { draftsByThreadKey: nextDraftsByThreadKey };
-          });
-        },
-        setOrchestrationSquadId: (threadRef, squadId) => {
-          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
-          if (threadKey.length === 0) {
-            return;
-          }
-          const nextSquadId = isOrchestrationSquadId(squadId) && squadId !== "off" ? squadId : null;
-          set((state) => {
-            const existing = state.draftsByThreadKey[threadKey];
-            if (!existing && nextSquadId === null) {
-              return state;
-            }
-            const base = existing ?? createEmptyThreadDraft();
-            if (base.orchestrationSquadId === nextSquadId) {
-              return state;
-            }
-            const nextDraft: ComposerThreadDraftState = {
-              ...base,
-              orchestrationSquadId: nextSquadId,
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {

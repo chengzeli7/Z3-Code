@@ -35,7 +35,6 @@ import type {
   ChatFileAttachment,
   EnvironmentId,
   ModelSelection,
-  OrchestrationSquadId,
   ProjectId,
   PreviewAnnotationPayload,
   ThreadContextRecord,
@@ -51,7 +50,6 @@ import {
   EnvironmentRequestInvalidError,
   AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
-  DEFAULT_ORCHESTRATION_SQUAD_ID,
   ProviderDriverKind,
   ProviderInstanceId,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
@@ -75,7 +73,6 @@ import {
 } from "./folderDrop";
 import { splitTransferredFiles } from "./workspaceFileDrop";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
-import { getOrchestrationSquad } from "@t3tools/shared/orchestrationSquads";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import {
   memo,
@@ -2902,47 +2899,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
-  const orchestrationSquadId =
-    composerDraft?.orchestrationSquadId ?? DEFAULT_ORCHESTRATION_SQUAD_ID;
-  const handleOrchestrationSquadChange = (nextSquadId: OrchestrationSquadId) => {
-    const store = useComposerDraftStore.getState();
-    const lead = getOrchestrationSquad(nextSquadId).leadModel;
-    if (!lead) {
-      store.setOrchestrationSquadId(composerDraftTarget, nextSquadId);
-      return;
-    }
-    const targetInstanceId = ProviderInstanceId.make(lead.instanceId);
-    const matched = modelOptionsByInstance
-      .get(targetInstanceId)
-      ?.find((option) => option.slug === lead.model && !option.isUnavailable);
-    const targetEntry = providerInstanceEntries.find(
-      (entry) => entry.instanceId === targetInstanceId,
-    );
-    const modelDescriptor = targetEntry?.models.find((model) => model.slug === matched?.slug);
-    const canSwitchLead =
-      matched !== undefined &&
-      targetEntry !== undefined &&
-      getModelDisabledReason(targetInstanceId, matched.slug) === null;
-    if (nextSquadId === "tiangong" && !canSwitchLead) {
-      return;
-    }
-    store.setOrchestrationSquadId(composerDraftTarget, nextSquadId);
-    if (canSwitchLead && matched && targetEntry) {
-      onProviderModelSelect(targetInstanceId, matched.slug, { focusComposer: false });
-      const thoughtOption = modelDescriptor?.capabilities?.optionDescriptors?.find(
-        (option) => option.id === "thought_level" || option.id === "thinking_level",
-      );
-      if (thoughtOption) {
-        store.setProviderModelOptions(
-          composerDraftTarget,
-          targetEntry.driverKind,
-          [{ id: thoughtOption.id, value: lead.thoughtLevel }],
-          { instanceId: targetInstanceId, model: matched.slug },
-        );
-      }
-    }
-  };
-  const handleOrchestrationSquadChangeStable = useStableCallback(handleOrchestrationSquadChange);
   const composerControls = (
     <RuntimeModeLimitsTargetContext value={runtimeModeLimitsFor}>
       <ComposerControlsBar
@@ -2991,8 +2947,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
-        orchestrationSquadId={orchestrationSquadId}
-        onOrchestrationSquadChange={handleOrchestrationSquadChangeStable}
       />
     </RuntimeModeLimitsTargetContext>
   );

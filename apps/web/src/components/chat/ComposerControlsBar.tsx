@@ -6,8 +6,6 @@ import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
 import { ComposerControl } from "./ComposerControl";
-import { ComposerSquadPicker } from "./ComposerSquadPicker";
-import { shortcutLabelForCommand } from "../../keybindings";
 import {
   ComposerFooterModeControls,
   ComposerModelPicker,
@@ -16,7 +14,6 @@ import {
 import {
   type EnvironmentId,
   type ModelSelection,
-  type OrchestrationSquadId,
   type ProviderDriverKind,
   type ProviderInstanceId,
   type RuntimeMode,
@@ -90,8 +87,6 @@ export function ComposerControlsBar(props: {
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
-  orchestrationSquadId: OrchestrationSquadId;
-  onOrchestrationSquadChange: (squadId: OrchestrationSquadId) => void;
 }) {
   const {
     environmentId,
@@ -136,8 +131,6 @@ export function ComposerControlsBar(props: {
     onModelPickerOpenChange,
     modelPickerIconClassName,
     getModelDisabledReason,
-    orchestrationSquadId,
-    onOrchestrationSquadChange,
   } = props;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
   const accessWarning = compatibleRuntimeMode === "full-access";
@@ -274,14 +267,6 @@ export function ComposerControlsBar(props: {
     </ComposerControl>
   ) : (
     <>
-      <ComposerSquadPicker
-        squadId={orchestrationSquadId}
-        onSquadChange={onOrchestrationSquadChange}
-        size={controlSize}
-        shortcutLabel={shortcutLabelForCommand(keybindings, "composer.squad")}
-        disabled={providerCatalogPending || isSendBusy}
-        hidden={composerControlsHidden}
-      />
       {composerModelPicker}
 
       <>

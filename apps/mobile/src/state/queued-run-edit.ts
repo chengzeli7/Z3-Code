@@ -263,13 +263,8 @@ export function resolveQueuedEditPayload(input: {
     input.draftAttachments,
     input.uploaded,
   );
-  const squadId = input.draftContext?.squadId ?? input.edit.context?.squadId;
-  const activeSquadId = squadId && squadId !== "off" ? squadId : undefined;
   if (rebound === undefined) {
-    return {
-      attachments,
-      context: activeSquadId ? { version: 1, records: [], squadId: activeSquadId } : undefined,
-    };
+    return { attachments, context: undefined };
   }
   const liveIds = new Set(
     attachments.flatMap((attachment) =>
@@ -281,9 +276,6 @@ export function resolveQueuedEditPayload(input: {
   );
   return {
     attachments,
-    context:
-      records.length > 0 || activeSquadId
-        ? { version: 1, records, ...(activeSquadId ? { squadId: activeSquadId } : {}) }
-        : undefined,
+    context: records.length > 0 ? { version: 1, records } : undefined,
   };
 }

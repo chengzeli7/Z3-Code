@@ -24,7 +24,6 @@ import type {
   KnownComposerContextRecord,
   MessageId,
   OrchestrationMessageContext,
-  OrchestrationSquadId,
   PreviewAnnotationContextRecord,
   PreviewAnnotationPayload,
   ResponseContextRecord,
@@ -631,7 +630,6 @@ export function buildMessageContext(input: {
   replyTo?: ResponseContextRecord | null;
   extraRecords?: ReadonlyArray<ComposerContextRecord>;
   attachments?: ReadonlyArray<BoundComposerAttachment>;
-  squadId?: OrchestrationSquadId | null | undefined;
 }): OrchestrationMessageContext | undefined {
   const screenshotAttachmentIds = new Set(
     (input.attachments ?? []).flatMap(({ attachment }) =>
@@ -652,12 +650,10 @@ export function buildMessageContext(input: {
     ),
     ...(input.attachments ?? []).map(attachmentContextRecord),
   ];
-  const activeSquadId = input.squadId && input.squadId !== "off" ? input.squadId : undefined;
-  if (records.length === 0 && activeSquadId === undefined) return undefined;
+  if (records.length === 0) return undefined;
   return {
     version: 1,
     records,
-    ...(activeSquadId ? { squadId: activeSquadId } : {}),
   };
 }
 
