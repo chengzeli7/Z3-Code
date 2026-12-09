@@ -18,7 +18,7 @@
   <a href="#与原版-t3-code-的差异">核心差异</a> ·
   <a href="#核心特性">核心特性</a> ·
   <a href="#快速开始">快速开始</a> ·
-  <a href="#登录方式与手机多机交互">登录与手机直连</a> ·
+  <a href="#登录方式与手机--多机交互">登录与手机直连</a> ·
   <a href="#进阶配置与维护">进阶与维护</a>
 </p>
 
@@ -28,7 +28,7 @@
 
 ## 与原版 T3 Code 的差异
 
-**Z3 Code** 以开源的 [T3 Code](https://github.com/pingdotgg/t3code) 为基线，保留其轻快架构与本地优先原则，重点面向中文与双语高频开发者做了系统化增强：**更快的首次上手与双语适配、左下角直达 Linear「我的任务」、带行内 CI 状态的极简 PR 工作台、统一多源额度视图、持久化免打扰与轻量低占用，以及无需云账号即可开箱使用的多机/手机直连与 Git 安全配置迁移**。
+**Z3 Code** 是基于开源 [T3 Code](https://github.com/pingdotgg/t3code) 源码定制的非官方分支（与 T3 Tools, Inc. 无隶属、背书或官方维护关系），保留其轻快架构与本地优先原则，重点面向中文与双语高频开发者做了系统化增强：**更快的首次上手与双语适配、左下角直达 Linear「我的任务」、带行内 CI 状态的极简 PR 工作台、统一多源额度视图、持久化免打扰与轻量低占用，以及无需云账号即可开箱使用的多机/手机直连与 Git 安全配置迁移**。
 
 ---
 
@@ -172,5 +172,5 @@ node scripts/zecode/upstream-sync.mjs --tag v0.1.16
 ---
 
 <div align="center">
-  <sub>基于 <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.15（<a href="./LICENSE">MIT 协议</a>）定制</sub>
+  <sub>非官方定制分支，基于 <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.15（<a href="./LICENSE">MIT 协议</a>），与 T3 Tools, Inc. 无官方关联</sub>
 </div>

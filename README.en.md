@@ -28,7 +28,7 @@
 
 ## What Sets Z3 Code Apart
 
-Built on open-source [T3 Code](https://github.com/pingdotgg/t3code), **Z3 Code** keeps the fast, local-first architecture intact while refining the end-to-end daily workflow: **automatic English/Simplified Chinese detection, clearer first-run CLI & auth readiness checks, one-click Linear "My Issues", a focused PR workspace with inline CI pills, unified multi-source quota monitoring, persistent Do-Not-Disturb muting with a light footprint, and cloud-free LAN/Tailscale mobile control plus safe Git config import**.
+An unofficial fork built on the open-source [T3 Code](https://github.com/pingdotgg/t3code) source code (not affiliated with, endorsed by, or maintained by T3 Tools, Inc.), **Z3 Code** keeps the fast, local-first architecture intact while refining the end-to-end daily workflow: **automatic English/Simplified Chinese detection, clearer first-run CLI & auth readiness checks, one-click Linear "My Issues", a focused PR workspace with inline CI pills, unified multi-source quota monitoring, persistent Do-Not-Disturb muting with a light footprint, and cloud-free LAN/Tailscale mobile control plus safe Git config import**.
 
 ---
 
@@ -172,5 +172,5 @@ See [`.zecode/UPSTREAM.md`](./.zecode/UPSTREAM.md) for the full sync workflow.
 ---
 
 <div align="center">
-  <sub>Customized from <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.15 (<a href="./LICENSE">MIT License</a>)</sub>
+  <sub>Unofficial fork based on <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.15 (<a href="./LICENSE">MIT License</a>) · Not affiliated with T3 Tools, Inc.</sub>
 </div>
