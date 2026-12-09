@@ -288,7 +288,7 @@ describe("resolveThreadDetailsUsageSections", () => {
       accounts: [],
       quotaAccounts: [
         { id: "bound", label: "Work plan", providerInstanceId: claudeId, windows: [window] },
-        { id: "unbound", label: "Kaon Router", windows: [window] },
+        { id: "unbound", label: "Custom Router", windows: [window] },
         { id: "empty", label: "Empty", windows: [] },
         {
           id: "other",
@@ -315,7 +315,7 @@ describe("resolveThreadDetailsUsageSections", () => {
       })),
     ).toEqual([
       { kind: "provider", label: String(claudeId), quotas: ["Work plan"] },
-      { kind: "httpQuota", label: "Kaon Router", quotas: ["Kaon Router"] },
+      { kind: "httpQuota", label: "Custom Router", quotas: ["Custom Router"] },
     ]);
 
     const standaloneOnly = resolveThreadDetailsUsageSections({
@@ -327,7 +327,7 @@ describe("resolveThreadDetailsUsageSections", () => {
       now,
     });
     expect(standaloneOnly.map((section) => [section.kind, section.label])).toEqual([
-      ["httpQuota", "Kaon Router"],
+      ["httpQuota", "Custom Router"],
     ]);
 
     const withMultipleProviders = resolveThreadDetailsUsageSections({
@@ -344,7 +344,7 @@ describe("resolveThreadDetailsUsageSections", () => {
     });
     expect(withMultipleProviders.map((section) => [section.kind, section.label])).toEqual([
       ["provider", "Codex"],
-      ["httpQuota", "Kaon Router"],
+      ["httpQuota", "Custom Router"],
       ["provider", "Antigravity"],
       ["provider", "Claude"],
     ]);
@@ -363,7 +363,7 @@ describe("resolveThreadDetailsUsageSections", () => {
 
     expect(
       collectConfigurableStandaloneHttpQuotas([source]).map((entry) => [entry.key, entry.label]),
-    ).toEqual([[standaloneHttpQuotaKey(sourceId, "unbound"), "Kaon Router"]]);
+    ).toEqual([[standaloneHttpQuotaKey(sourceId, "unbound"), "Custom Router"]]);
   });
 });
 

@@ -38,10 +38,10 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { useOrchestrationCommand } from "~/state/use-orchestration-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 
-const ZE_CODE_REPOSITORY_KEYS = new Set([
-  "github.com/chengzeli7/z3-code",
-  "github.com/chengzeli7/ze-code",
-]);
+function isZeCodeRepositoryKey(canonicalKey: string): boolean {
+  const normalized = canonicalKey.toLowerCase();
+  return normalized.endsWith("/z3-code") || normalized.endsWith("/ze-code");
+}
 
 const stripTag = (tag: string) => tag.replace(/^v/, "");
 
@@ -67,9 +67,7 @@ function findZeCodeProject(environmentId: EnvironmentId, repositoryRoot: string 
       !project.archivedAt &&
       (project.workspaceRoot === repositoryRoot ||
         (project.repositoryIdentity != null &&
-          ZE_CODE_REPOSITORY_KEYS.has(
-            repositoryGroupingKeyOf(project.repositoryIdentity).toLowerCase(),
-          ))),
+          isZeCodeRepositoryKey(repositoryGroupingKeyOf(project.repositoryIdentity)))),
   );
   // Prefer the checkout this server runs from, then a project rooted at a repository's top.
   return (

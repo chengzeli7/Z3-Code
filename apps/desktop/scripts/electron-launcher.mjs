@@ -14,9 +14,10 @@ const devBundleIdSuffix = NodePath.basename(repoRoot)
   .toLowerCase()
   .replaceAll(/[^a-z0-9]+/g, "");
 const APP_DISPLAY_NAME = isDevelopment ? "Z3 Code" : "Z3 Code (Beta)";
+const APP_BUNDLE_ID_BASE = process.env.Z3_DESKTOP_APP_ID?.trim() || "com.chengzeli7.zecode";
 const APP_BUNDLE_ID = isDevelopment
-  ? `com.chengzeli7.zecode.dev.${devBundleIdSuffix || "local"}`
-  : "com.chengzeli7.zecode";
+  ? `${APP_BUNDLE_ID_BASE}.dev.${devBundleIdSuffix || "local"}`
+  : APP_BUNDLE_ID_BASE;
 const APP_PROTOCOL_SCHEMES = isDevelopment ? ["ze-code-dev"] : ["ze-code"];
 const LAUNCHER_VERSION = 20;
 const developmentMacIconPngPath = NodePath.join(

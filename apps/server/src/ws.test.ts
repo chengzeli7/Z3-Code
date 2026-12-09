@@ -2141,15 +2141,15 @@ it.effect(
     Effect.gen(function* () {
       const checkedAt = "2026-10-30T11:59:00.000Z";
       const initialSource: UsageLimitSourceSnapshot = {
-        id: UsageLimitSourceId.make("http-kaon-router"),
+        id: UsageLimitSourceId.make("http-custom-router"),
         kind: "http",
-        label: "Kaon Router",
+        label: "Custom Router",
         checkedAt,
         accounts: [],
         quotaAccounts: [
           {
-            id: "kaon-router",
-            label: "Kaon Router",
+            id: "custom-router",
+            label: "Custom Router",
             windows: [
               { id: "daily", kind: "other", label: "今日 $12/$200", usedPercent: 6 },
               { id: "weekly", kind: "weekly", label: "本周 $45/$1000", usedPercent: 5 },
@@ -2162,8 +2162,8 @@ it.effect(
         checkedAt: "2026-10-30T12:05:00.000Z",
         quotaAccounts: [
           {
-            id: "kaon-router",
-            label: "Kaon Router",
+            id: "custom-router",
+            label: "Custom Router",
             windows: [
               { id: "daily", kind: "other", label: "今日 $20/$200", usedPercent: 10 },
               { id: "weekly", kind: "weekly", label: "本周 $53/$1000", usedPercent: 5 },
@@ -2278,13 +2278,13 @@ it.effect(
       const [mobileInitial, mobileUpdated] = yield* collectUsageEvents("mobile");
       assert.deepEqual(mobileInitial, [
         {
-          id: UsageLimitSourceId.make("http-kaon-router"),
+          id: UsageLimitSourceId.make("http-custom-router"),
           kind: "cliproxy",
-          label: "Kaon Router",
+          label: "Custom Router",
           checkedAt,
           accounts: [
             {
-              id: "Kaon Router",
+              id: "Custom Router",
               driver: ProviderDriverKind.make("opencode"),
               usageLimits: {
                 checkedAt,

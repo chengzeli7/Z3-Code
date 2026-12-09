@@ -4,15 +4,15 @@ import { isBackgroundRelayEnabledForThread } from "./backgroundRelay.logic";
 describe("backgroundRelay.logic", () => {
   const z3DotProject = {
     title: "Z3 Dot",
-    workspaceRoot: "/Users/chengze/.z3-code-dot",
+    workspaceRoot: "/Users/dev/.z3-code-dot",
   };
   const zeDotProject = {
     title: "Ze Dot",
-    workspaceRoot: "/Users/chengze/.ze-code-dot",
+    workspaceRoot: "/Users/dev/.ze-code-dot",
   };
   const regularProject = {
     title: "z3-code",
-    workspaceRoot: "/Users/chengze/StudioProjects/z3-code",
+    workspaceRoot: "/Users/dev/StudioProjects/z3-code",
   };
 
   it("enables the rail strictly for pinned Guagua or manager threads inside Z3 Dot / Ze Dot", () => {

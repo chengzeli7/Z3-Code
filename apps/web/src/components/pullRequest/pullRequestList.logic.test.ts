@@ -136,7 +136,7 @@ describe("ranking what a search found", () => {
 
   it("keeps loaded partial-word matches the host's whole-word search missed, after its answer", () => {
     const bilal = { login: "bilal", name: null, avatarUrl: null };
-    const repo = "FlowGPT/emochi-android";
+    const repo = "acme/demo-app";
     const hosted = row({
       number: 1,
       repository: repo,
@@ -566,37 +566,32 @@ describe("filter picker choices", () => {
   });
 });
 
-describe("Z3 Code repository whitelist and simplified list preferences", () => {
-  it("excludes external repositories from pullRequestGroups across known, baseline, and partitions", () => {
+describe("Z3 Code repository filtering and simplified list preferences", () => {
+  it("allows valid repositories by default and supports optional owner allowlist narrowing across known, baseline, and partitions", () => {
     const own = entry({
       number: 10,
-      repository: "chengzeli7/ze-code",
-      url: "https://github.com/chengzeli7/ze-code/pull/10",
+      repository: "acme/z3-code",
+      url: "https://github.com/acme/z3-code/pull/10",
     });
-    const company = entry({
+    const team = entry({
       number: 11,
-      repository: "github.com/FlowGPT/emochi-android",
-      url: "https://github.com/FlowGPT/emochi-android/pull/11",
+      repository: "github.com/beta-org/demo-app",
+      url: "https://github.com/beta-org/demo-app/pull/11",
     });
     const externalPing = entry({
       number: 12,
       repository: "pingdotgg/t3code",
       url: "https://github.com/pingdotgg/t3code/pull/12",
     });
-    const externalT3 = entry({
+    const malformed = entry({
       number: 13,
-      repository: "t3tools/t3code",
-      url: "https://github.com/t3tools/t3code/pull/13",
-    });
-    const externalOss = entry({
-      number: 14,
-      repository: "yihong0618/running_page",
-      url: "https://github.com/yihong0618/running_page/pull/14",
+      repository: "github.com/broken-only",
+      url: "https://github.com/broken-only/pull/13",
     });
 
-    const result = pullRequestGroups({
-      known: [own, company, externalPing, externalT3, externalOss],
-      baseline: [own, company, externalPing],
+    const defaultResult = pullRequestGroups({
+      known: [own, team, externalPing, malformed],
+      baseline: [own, team, externalPing, malformed],
       providers: [],
       viewers: VIEWERS,
       involvement: "all",
@@ -607,15 +602,36 @@ describe("Z3 Code repository whitelist and simplified list preferences", () => {
       baselineEmpty: false,
       held: undefined,
       authored: [own, externalPing],
-      reviewing: [company, externalOss],
+      reviewing: [team, malformed],
       partitionsWanted: true,
     });
 
-    expect(result.entries.map((item) => item.number)).toEqual([10, 11]);
-    expect(result.groups.flatMap((group) => group.entries.map((item) => item.number))).toEqual([
-      10, 11,
-    ]);
-    expect(result.entriesByStatsKey.size).toBe(2);
+    expect(defaultResult.entries.map((item) => item.number)).toEqual([10, 11, 12]);
+    expect(defaultResult.entriesByStatsKey.size).toBe(3);
+
+    const narrowedResult = pullRequestGroups({
+      known: [own, team, externalPing, malformed],
+      baseline: [own, team, externalPing],
+      providers: [],
+      viewers: VIEWERS,
+      involvement: "all",
+      localFilters: {},
+      hasLocalFilters: false,
+      text: "",
+      answeredLocally: true,
+      baselineEmpty: false,
+      held: undefined,
+      authored: [own, externalPing],
+      reviewing: [team],
+      partitionsWanted: true,
+      allowedOwners: new Set(["acme", "beta-org"]),
+    });
+
+    expect(narrowedResult.entries.map((item) => item.number)).toEqual([10, 11]);
+    expect(
+      narrowedResult.groups.flatMap((group) => group.entries.map((item) => item.number)),
+    ).toEqual([10, 11]);
+    expect(narrowedResult.entriesByStatsKey.size).toBe(2);
   });
 
   it("ignores legacy localStorage filter fields and defaults to open + all involvement", () => {

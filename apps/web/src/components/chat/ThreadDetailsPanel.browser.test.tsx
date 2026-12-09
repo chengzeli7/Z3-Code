@@ -601,15 +601,15 @@ it("shows standalone HTTP quota sources as their own group in second place by de
     ],
     sources: [
       {
-        id: UsageLimitSourceId.make("http-kaon-router"),
+        id: UsageLimitSourceId.make("http-custom-router"),
         kind: "http",
-        label: "Kaon Router",
+        label: "Custom Router",
         checkedAt,
         accounts: [],
         quotaAccounts: [
           {
-            id: "kaon-router",
-            label: "Kaon Router",
+            id: "custom-router",
+            label: "Custom Router",
             windows: [
               { id: "daily", kind: "other", label: "今日 $12/$200", usedPercent: 6 },
               { id: "weekly", kind: "weekly", label: "本周 $45/$1000", usedPercent: 5 },
@@ -626,43 +626,43 @@ it("shows standalone HTTP quota sources as their own group in second place by de
 
   const usageRegion = page.getByRole("region", { name: "Usage limits" });
   const codexLabel = usageRegion.getByText("Codex");
-  const kaonLabel = usageRegion.getByText("Kaon Router");
+  const customLabel = usageRegion.getByText("Custom Router");
   const antigravityLabel = usageRegion.getByText("Antigravity");
   await expect.element(codexLabel).toBeVisible();
-  await expect.element(kaonLabel).toBeVisible();
+  await expect.element(customLabel).toBeVisible();
   await expect.element(antigravityLabel).toBeVisible();
   expect(
-    codexLabel.element().compareDocumentPosition(kaonLabel.element()) &
+    codexLabel.element().compareDocumentPosition(customLabel.element()) &
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(
-    kaonLabel.element().compareDocumentPosition(antigravityLabel.element()) &
+    customLabel.element().compareDocumentPosition(antigravityLabel.element()) &
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   await expect
     .element(
       usageRegion.getByRole("link", {
-        name: "Kaon Router · 今日 $12/$200: 94% left",
+        name: "Custom Router · 今日 $12/$200: 94% left",
       }),
     )
     .toBeVisible();
   await expect
     .element(
       usageRegion.getByRole("link", {
-        name: "Kaon Router · 本周 $45/$1000: 95% left",
+        name: "Custom Router · 本周 $45/$1000: 95% left",
       }),
     )
     .toBeVisible();
 
-  await userEvent.click(kaonLabel, { button: "right" });
+  await userEvent.click(customLabel, { button: "right" });
   const pinnedTrigger = page.getByRole("menuitem", { name: "Pinned usage limits" });
   await expect.element(pinnedTrigger).toBeVisible();
   await userEvent.hover(pinnedTrigger);
-  const kaonToggle = page.getByRole("menuitemcheckbox", { name: "Kaon Router" });
-  await expect.element(kaonToggle).toBeVisible();
-  await kaonToggle.click();
+  const customToggle = page.getByRole("menuitemcheckbox", { name: "Custom Router" });
+  await expect.element(customToggle).toBeVisible();
+  await customToggle.click();
 
-  await expect.element(usageRegion.getByText("Kaon Router")).not.toBeInTheDocument();
+  await expect.element(usageRegion.getByText("Custom Router")).not.toBeInTheDocument();
   await expect
     .element(usageRegion.getByRole("link", { name: "Codex · Weekly: 64% left" }))
     .toBeVisible();

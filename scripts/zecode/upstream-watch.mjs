@@ -142,16 +142,16 @@ const rawReport = [
   "",
 ].join("\n");
 
-const summaryPrompt = `你在帮承泽维护 Z3 Code。Z3 Code 是 T3 Code 的私人 fork，当前基于 ${baselineTag}。
+const summaryPrompt = `你在协助维护 Z3 Code。Z3 Code 是基于 T3 Code 的定制工作台，当前基于 ${baselineTag}。
 上游发布了稳定版 ${tag}。下面是从 git 生成的完整报告（上游 release notes、提交列表、与 Z3 Code 定制重叠的文件）。
 
 请用简体中文输出一份简洁的更新建议，Markdown 格式，总长度控制在 1500 字以内：
 1. 一句话结论：建议全量更新、挑选更新，还是暂缓。
 2. 建议更新：对日常开发有实际价值的修复和功能（合并同类，每条一行，说明好处）。
 3. 可选：有用但不急的改动。
-4. 建议跳过或暂缓：与承泽无关（如 Windows/Linux 专属、营销、上游 CI/发布流程）或风险高的改动。
+4. 建议跳过或暂缓：与当前维护环境无关（如 Windows/Linux 专属、营销、上游 CI/发布流程）或风险高的改动。
 5. 冲突风险：列出与 Z3 Code 定制重叠的文件，说明可能影响哪些 Z3 Code 改动。
-6. 下一步：告诉承泽在 Z3 Code 里怎么让 agent 执行（例如“按 .zecode/UPSTREAM.md 把上游 ${tag} 同步到新分支，跳过 xxx”）。
+6. 下一步：告诉维护者在 Z3 Code 里怎么让 agent 执行（例如“按 .zecode/UPSTREAM.md 把上游 ${tag} 同步到新分支，跳过 xxx”）。
 只根据报告内容判断，不要编造报告里没有的功能。
 
 ${rawReport.slice(0, 180_000)}`;

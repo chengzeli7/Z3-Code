@@ -139,7 +139,7 @@ it("suppresses the automatic long-thread offer banner in the Ze Dot project", as
       {
         id: zeDotProjectId,
         title: "Ze Dot",
-        workspaceRoot: "/Users/chengze/.ze-code-dot",
+        workspaceRoot: "/Users/dev/.ze-code-dot",
       },
     ],
   });
@@ -199,6 +199,7 @@ it("hides the left timeline minimap only in the Ze Dot primary manager thread", 
     ...threadWithHistory("thread-ze-dot-manager-minimap", 4),
     projectId: zeDotProjectId,
     title: "总管 · 工作与雷达中心",
+    pinned: true as const,
   };
   const normalThread = {
     ...threadWithHistory("thread-normal-project-minimap", 4),
@@ -211,7 +212,7 @@ it("hides the left timeline minimap only in the Ze Dot primary manager thread", 
       {
         id: zeDotProjectId,
         title: "Ze Dot",
-        workspaceRoot: "/Users/chengze/.ze-code-dot",
+        workspaceRoot: "/Users/dev/.ze-code-dot",
       },
     ],
   });

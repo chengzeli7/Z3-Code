@@ -12,7 +12,7 @@ import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import * as OrphanCompilerReaper from "./OrphanCompilerReaper.ts";
 
 const WORKTREE_OPTIONS =
-  "/Users/dev/.ze-code/worktrees/emochi-android/feat-chat/app/build/20261204_123.compiler.options";
+  "/Users/dev/.ze-code/worktrees/demo-android/feat-chat/app/build/20261204_123.compiler.options";
 const EXTERNAL_OPTIONS = "/Users/dev/other-repo/app/build/20261204_999.compiler.options";
 
 const psOutput = (lines: ReadonlyArray<string>) => lines.join("\n");

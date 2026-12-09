@@ -324,17 +324,34 @@ const FORBIDDEN_FEISHU_DRAFT_PATTERNS: ReadonlyArray<RegExp> = [
 
 const FEISHU_DRAFT_URL_RE = /https?:\/\/[^\s<>()[\]"'`,;]+/gi;
 
+const GITHUB_OWNER_RE = /^[a-z0-9](?:[a-z0-9-]{0,38})$/i;
+const GITHUB_REPO_RE = /^[a-z0-9._-]{1,100}$/i;
+
 function isAllowedFeishuDraftUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    if (parsed.username !== "" || parsed.password !== "") return false;
     const host = parsed.hostname.toLowerCase();
     if (host === "feishu.cn" || host.endsWith(".feishu.cn")) return true;
     if (host === "larksuite.com" || host.endsWith(".larksuite.com")) return true;
     if (host === "linear.app" || host.endsWith(".linear.app")) return true;
     if (host === "github.com") {
-      const firstSeg = parsed.pathname.split("/").filter(Boolean)[0]?.toLowerCase();
-      return firstSeg === "flowgpt";
+      if (parsed.protocol !== "https:" || parsed.port !== "") return false;
+      const segments = parsed.pathname.split("/").filter(Boolean);
+      if (segments.length < 2) return false;
+      const [owner, repo] = segments;
+      if (
+        owner === undefined ||
+        repo === undefined ||
+        owner === "." ||
+        owner === ".." ||
+        repo === "." ||
+        repo === ".."
+      ) {
+        return false;
+      }
+      return GITHUB_OWNER_RE.test(owner) && GITHUB_REPO_RE.test(repo);
     }
     return false;
   } catch {

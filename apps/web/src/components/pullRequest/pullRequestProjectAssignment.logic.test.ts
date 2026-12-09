@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   assignProjectsToEnvironments,
   isZeCodePullRequestRepository,
+  parsePullRequestOwnerAllowlist,
   pullRequestProjectQueries,
   rememberPullRequestHosts,
   resolvePickableEnvironments,
@@ -27,34 +28,50 @@ const project = (
 
 const envs = (...ids: ReadonlyArray<string>) => ids as ReadonlyArray<EnvironmentId>;
 
-it("allows only chengzeli7 and FlowGPT repositories with or without host prefix", () => {
-  expect(isZeCodePullRequestRepository("FlowGPT/emochi-android")).toBe(true);
-  expect(isZeCodePullRequestRepository("flowgpt/flow")).toBe(true);
-  expect(isZeCodePullRequestRepository("ChengZeLi7/ze-code")).toBe(true);
-  expect(isZeCodePullRequestRepository("github.com/FlowGPT/emochi-android")).toBe(true);
-  expect(isZeCodePullRequestRepository("github.com/FlowGPT/flow")).toBe(true);
-  expect(isZeCodePullRequestRepository("GITHUB.COM/chengzeli7/ze-code")).toBe(true);
+it("allows any valid repository by default and supports optional owner allowlist narrowing", () => {
+  expect(isZeCodePullRequestRepository("acme/demo-app")).toBe(true);
+  expect(isZeCodePullRequestRepository("acme/backend")).toBe(true);
+  expect(isZeCodePullRequestRepository("github.com/acme/demo-app")).toBe(true);
+  expect(isZeCodePullRequestRepository("GITHUB.COM/beta-org/z3-code")).toBe(true);
+  expect(isZeCodePullRequestRepository("gitlab.acme.dev/team/sub/web")).toBe(true);
+  expect(isZeCodePullRequestRepository("pingdotgg/t3code")).toBe(true);
 
-  expect(isZeCodePullRequestRepository("pingdotgg/t3code")).toBe(false);
-  expect(isZeCodePullRequestRepository("github.com/pingdotgg/t3code")).toBe(false);
-  expect(isZeCodePullRequestRepository("t3tools/t3code")).toBe(false);
-  expect(isZeCodePullRequestRepository("github.com/yihong0618/running_page")).toBe(false);
-  expect(isZeCodePullRequestRepository("github.com/FlowGPT")).toBe(false);
-  expect(isZeCodePullRequestRepository("FlowGPT")).toBe(false);
+  expect(isZeCodePullRequestRepository("github.com/acme")).toBe(false);
+  expect(isZeCodePullRequestRepository("acme")).toBe(false);
+  expect(isZeCodePullRequestRepository("acme/bad repo")).toBe(false);
+  expect(isZeCodePullRequestRepository("github.com/acme/..")).toBe(false);
+  expect(isZeCodePullRequestRepository("")).toBe(false);
   expect(isZeCodePullRequestRepository(undefined)).toBe(false);
 
-  const projects = [
-    project("emochi", "desktop", "github.com/FlowGPT/emochi-android"),
-    project("company", "desktop", "github.com/FlowGPT/flow"),
-    project("personal", "desktop", "github.com/ChengZeLi7/ze-code"),
-    project("upstream", "desktop", "github.com/pingdotgg/t3code"),
-    project("oss", "desktop", "github.com/yihong0618/running_page"),
+  const allowlist = parsePullRequestOwnerAllowlist("Acme, beta-org");
+  expect(allowlist).toEqual(new Set(["acme", "beta-org"]));
+  expect(parsePullRequestOwnerAllowlist("  ,  ")).toBeNull();
+  expect(parsePullRequestOwnerAllowlist(undefined)).toBeNull();
+
+  expect(isZeCodePullRequestRepository("acme/demo-app", allowlist)).toBe(true);
+  expect(isZeCodePullRequestRepository("GITHUB.COM/beta-org/z3-code", allowlist)).toBe(true);
+  expect(isZeCodePullRequestRepository("pingdotgg/t3code", allowlist)).toBe(false);
+  expect(isZeCodePullRequestRepository("github.com/other/repo", allowlist)).toBe(false);
+
+  const allWorkspaceProjects = [
+    project("app", "desktop", "github.com/acme/demo-app"),
+    project("backend", "desktop", "github.com/acme/backend"),
+    project("personal", "desktop", "github.com/beta-org/z3-code"),
+    project("oss", "desktop", "github.com/pingdotgg/t3code"),
     project("unknown", "desktop"),
-  ].filter(({ repositoryIdentity }) =>
+  ];
+  const defaultAllowed = allWorkspaceProjects.filter(({ repositoryIdentity }) =>
     isZeCodePullRequestRepository(repositoryIdentity?.canonicalKey),
   );
-  expect(pullRequestProjectQueries(projects, envs("desktop"), undefined, undefined, true)).toEqual([
-    { environmentId: "desktop", projectIds: ["emochi", "company", "personal"] },
+  expect(
+    pullRequestProjectQueries(defaultAllowed, envs("desktop"), undefined, undefined, true),
+  ).toEqual([{ environmentId: "desktop", projectIds: ["app", "backend", "personal", "oss"] }]);
+
+  const narrowed = allWorkspaceProjects.filter(({ repositoryIdentity }) =>
+    isZeCodePullRequestRepository(repositoryIdentity?.canonicalKey, allowlist),
+  );
+  expect(pullRequestProjectQueries(narrowed, envs("desktop"), undefined, undefined, true)).toEqual([
+    { environmentId: "desktop", projectIds: ["app", "backend", "personal"] },
   ]);
 });
 

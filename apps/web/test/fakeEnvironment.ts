@@ -245,6 +245,7 @@ export interface FakeThread {
   readonly id: ThreadId;
   readonly projectId?: ProjectId;
   readonly title: string;
+  readonly pinned?: true;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
@@ -340,6 +341,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.pinned ? { pinnedAt: AT } : {}),
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
 }

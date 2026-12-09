@@ -26,7 +26,9 @@ if (!tag || !/^v\d+\.\d+\.\d+$/.test(tag)) {
 }
 const pinnedPath = NodePath.join(repo, ".zecode/upstream.json");
 const pinned = JSON.parse(NodeFS.readFileSync(pinnedPath, "utf8"));
-const branch = `lichengze/sync-upstream-${tag.replaceAll(".", "-")}`;
+const rawBranchPrefix = (process.env.Z3_BRANCH_PREFIX ?? "sync").trim().replace(/^\/+|\/+$/g, "");
+const branchPrefix = rawBranchPrefix.length > 0 ? rawBranchPrefix : "sync";
+const branch = `${branchPrefix}/upstream-${tag.replaceAll(".", "-")}`;
 const worktree = NodePath.resolve(
   option("--worktree") ?? NodePath.join(repo, "..", `ze-code-upstream-${tag}`),
 );

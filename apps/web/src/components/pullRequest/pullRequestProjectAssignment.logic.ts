@@ -18,10 +18,28 @@ export interface AssignableProject {
     | undefined;
 }
 
-const ALLOWED_PULL_REQUEST_OWNERS = new Set(["chengzeli7", "flowgpt"]);
+export function parsePullRequestOwnerAllowlist(
+  raw: string | undefined,
+): ReadonlySet<string> | null {
+  if (!raw) return null;
+  const owners = raw
+    .split(/[,\s]+/)
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+  return owners.length > 0 ? new Set(owners) : null;
+}
+
+const CONFIGURED_PULL_REQUEST_OWNERS = parsePullRequestOwnerAllowlist(
+  import.meta.env?.VITE_Z3_PULL_REQUEST_OWNERS,
+);
+
+function looksLikeRepositoryHost(segment: string): boolean {
+  return segment.includes(".") || segment.includes(":") || segment.toLowerCase() === "localhost";
+}
 
 export function isZeCodePullRequestRepository(
   repositoryOrCanonicalKey: string | undefined,
+  allowedOwners: ReadonlySet<string> | null = CONFIGURED_PULL_REQUEST_OWNERS,
 ): boolean {
   if (!repositoryOrCanonicalKey) return false;
   const segments = repositoryOrCanonicalKey
@@ -29,9 +47,16 @@ export function isZeCodePullRequestRepository(
     .replace(/^\/+|\/+$/g, "")
     .split("/")
     .filter((segment) => segment.length > 0);
-  if (segments.length !== 2 && segments.length !== 3) return false;
-  const owner = (segments.length === 3 ? segments[1] : segments[0])?.toLowerCase();
-  return owner !== undefined && ALLOWED_PULL_REQUEST_OWNERS.has(owner);
+  if (segments.length < 2) return false;
+  if (segments.some((segment) => /\s/.test(segment) || segment === "." || segment === "..")) {
+    return false;
+  }
+  const hasHostPrefix = looksLikeRepositoryHost(segments[0]!);
+  if (hasHostPrefix && segments.length < 3) return false;
+  const owner = (hasHostPrefix ? segments[1] : segments[0])?.toLowerCase();
+  if (!owner) return false;
+  if (allowedOwners === null) return true;
+  return allowedOwners.has(owner);
 }
 
 export type PullRequestHostAvailability = ReadonlyMap<

@@ -4,7 +4,7 @@
 
 <h1>Z3 Code</h1>
 
-<p><strong>A personal AI workspace that brings multi-model coding, PR tracking, Linear tasks, quota monitoring, and daily triage into one calm window</strong></p>
+<p><strong>A calm, fast AI coding workspace bringing multi-model coding, PR tracking, Linear tasks, quota monitoring, and multi-machine workflows into one window</strong></p>
 
 <p>
   <a href="https://github.com/pingdotgg/t3code/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Based%20on-T3%20Code%20v0.1.15-18181b?style=flat-square" alt="Based on T3 Code v0.1.15" /></a>
@@ -15,10 +15,10 @@
 <p>
   <a href="./README.md">简体中文</a> ·
   <strong>English</strong> ·
-  <a href="#what-is-this">What It Does</a> ·
-  <a href="#5-things-i-use-every-day">Daily Highlights</a> ·
-  <a href="#desktop--mobile-together">Mobile Relay</a> ·
-  <a href="#quick-reference">Quick Reference</a>
+  <a href="#what-is-this">Overview</a> ·
+  <a href="#highlights">Highlights</a> ·
+  <a href="#quick-start--multi-machine-setup">Quick Start & Multi-Machine</a> ·
+  <a href="#maintenance-commands">Commands</a>
 </p>
 
 </div>
@@ -27,71 +27,82 @@
 
 ## What Is This?
 
-Daily development usually means juggling way too many tabs: switching between coding models, checking GitHub to see if PR checks passed, opening Linear to look up your own tasks, replying to team pings, and keeping an eye on remaining model quotas.
+Daily development usually means bouncing across half a dozen tabs: switching between coding models, refreshing GitHub to check CI status, digging through Linear for your own tickets, and checking remaining usage quotas across providers.
 
-**Z3 Code** is my personal workspace customized on top of open-source [T3 Code](https://github.com/pingdotgg/t3code). The goal is simple: **put coding, delegating tasks, tracking PRs and Linear issues, reviewing messages, and watching quotas into one quiet, fast desktop app**—built around how I actually work every day.
-
----
-
-## 5 Things I Use Every Day
-
-### 1. Pinned Assistant ("Guagua") + Live Right-Hand Activity Rail
-
-- **One front desk for everything**: The pinned thread at the top acts as a personal chief of staff—drop a quick message or voice note to spin up work across projects, check progress, or remember preferences.
-- **Quiet background radar**: Team pings, PR updates, and finished background threads show up on the right rail as short, plain-language cards.
-- **One-click decisions without breaking flow**: Incoming chat pings come with two ready-to-send reply drafts you can approve, tweak, or dismiss right from the rail—without interrupting your main conversation.
-- **Built-in safety rails**: External actions like sending messages or merging PRs never fire without explicit confirmation, and every action shows clear execution feedback.
-
-### 2. Focused PR Workspace
-
-- **Only the repos that matter**: Automatically filters down to personal and team repositories instead of showing every repo on disk.
-- **Three clean views**: Switch between Open, Merged, and All in one click.
-- **At-a-glance CI pill**: Every PR row shows a single-line check progress pill; hover over it to see exactly which check is running or failed without leaving the app.
-
-### 3. Instant Linear "My Issues"
-
-- **Fast sidebar shortcut**: The bottom-left shortcut opens Linear directly and queries only your own tasks (Assigned / Created / All mine), skipping slow GitHub repository scans.
-- **Familiar Linear layout**: Organized into Active, Backlog, and a collapsed Completed group with native status icons and colors.
-
-### 4. One-Screen Quota Overview
-
-- **All providers together**: Codex, Kaon Router (daily & weekly), and Antigravity (Gemini plus Claude/GPT) live on a single Usage → Limits page.
-- **Easy on the eyes**: Distinct, calm dark-mode gradients make it effortless to tell each family apart and see reset timers at a glance—plus compact subtle bars right in the chat sidebar.
-
-### 5. Tuned to Stay Smooth on a 16 GB Mac
-
-- **Light on resources**: Idle tabs and terminals wind down automatically so the app stays cool and responsive all day.
-- **Zero clutter**: Permanently hides distracting update badges and unused entries, keeps clean English/Chinese UI parity, and adds per-thread mute controls and custom avatars.
+**Z3 Code** is a customized distribution of open-source [T3 Code](https://github.com/pingdotgg/t3code). It puts **multi-model coding, focused PR tracking, instant Linear views, unified quota monitoring, and multi-machine control into one local-first desktop app** that works cleanly out of the box.
 
 ---
 
-## Desktop & Mobile Together
+## Highlights
 
-- **Always ready on desktop**: Runs locally on Mac for full-speed daily work.
-- **Pick up anywhere on mobile**: Connects through the official mobile app so you can check status, send voice instructions, or approve drafts on the go.
-- **Local-first data**: All chats, configs, and credentials stay in an isolated local home directory on your own machine.
+### 1. Instant Linear "My Issues"
+
+- **One-click sidebar entry**: Jump straight to Linear from the bottom-left shortcut and load only issues relevant to you (Assigned / Created / All mine), without waiting on unrelated repository scans.
+- **Native Linear organization**: Grouped into Active, Backlog, and a collapsed Completed section with familiar Linear status icons, colors, and priorities.
+
+### 2. Focused PR Workspace + Inline CI Pill
+
+- **Works with any workspace repository**: Automatically includes every valid Git repository bound in your workspace. If you want to narrow large multi-org setups, optionally set `VITE_Z3_PULL_REQUEST_OWNERS`.
+- **Three crisp states**: Switch between Open, Merged, and All in one click with zero filter clutter.
+- **Inline CI progress pill**: Each PR row displays a compact single-line check summary; hover to inspect individual passing, running, or failed checks without leaving the app.
+
+### 3. Unified Quota Overview
+
+- **All quota sources in one place**: Codex, Antigravity (Gemini plus Claude/GPT), and any custom HTTP quota source or API router appear together on a single Usage → Limits screen.
+- **Calm, glanceable bars**: Distinct dark-mode gradients separate providers and model families without visual glare, paired with compact progress bars right in the chat sidebar.
+
+### 4. Quiet Per-Thread & Scheduled Runs, Tuned for 16 GB Macs
+
+- **Zero interruptions**: Mute individual threads on demand while scheduled jobs and background runs write their results quietly without disruptive popups.
+- **Light on memory and battery**: Idle tabs and terminals wind down automatically for all-day use; distracting update badges stay hidden, English/Chinese UI stays in parity, and custom chat avatars are supported.
+
+### 5. Optional Workflow Activity Rail (Hidden by Default)
+
+- **Silent out of the box**: On standard workspaces without local coordinator workflows, the right-hand activity rail stays completely hidden—no layout space taken and no background subscriptions started.
+- **Opt-in command center**: When you run local workflows (such as PR watchers, reply drafts, or sub-task receipts) with a pinned coordinator thread, the rail surfaces concise 2–3 line cards with explicit confirmation gates and execution feedback for external actions.
 
 ---
 
-## Quick Reference
+## Quick Start & Multi-Machine Setup
 
-Collapsed by default so the homepage stays clean—expand whenever you need a command:
-
-<details>
-<summary><strong>Local startup & mobile relay commands</strong></summary>
+### Local Quick Start
 
 ```sh
-# Install dependencies
+# 1. Install dependencies
 pnpm install --frozen-lockfile
 
-# Launch desktop dev with an isolated home directory
+# 2. Launch desktop dev with an isolated home directory (does not touch official T3 Code data)
 T3CODE_DISABLE_AUTO_UPDATE=1 pnpm exec vp run dev:desktop \
   --home-dir "$HOME/.ze-code" \
   --port 4473 \
   --no-seed
 ```
 
-Mobile relay (T3 Connect):
+Sign in to your model providers (Codex, Claude, Antigravity, or custom HTTP quota sources) in Settings, add your local project folders, and you are ready to go.
+
+### Multi-Machine Setup (Primary + Secondary Mac + Mobile)
+
+- **Independent installs on every machine**: Clone and run the same command on both your primary workstation (e.g., MacBook Pro) and secondary machine (e.g., MacBook Air). Each machine keeps its own threads, credentials, and config cleanly isolated under `~/.ze-code`.
+- **Link machines together**: Connect machines via Linked Environments over LAN, Tailscale, or T3 Connect to switch environments from the sidebar header and delegate heavy builds to your primary machine from a lightweight laptop.
+- **Mobile relay on the go**: Pair the official mobile app with your desktop host to check progress, send voice instructions, or approve pending items away from your desk.
+
+---
+
+## Maintenance Commands
+
+<details>
+<summary><strong>Optional environment variables</strong></summary>
+
+| Variable                      | Default                     | Purpose                                                                 |
+| :---------------------------- | :-------------------------- | :---------------------------------------------------------------------- |
+| `VITE_Z3_PULL_REQUEST_OWNERS` | Unset (all valid repos)     | Comma-separated owner allowlist to narrow the PR list when desired      |
+| `Z3_BRANCH_PREFIX`            | `sync`                      | Branch prefix used by `upstream-sync.mjs` (default `sync/upstream-...`) |
+| `Z3_DESKTOP_APP_ID`           | Built-in compatible default | Override macOS bundle identifier for custom builds or launchers         |
+
+</details>
+
+<details>
+<summary><strong>Mobile relay (T3 Connect)</strong></summary>
 
 ```sh
 set -a; . ./.env; set +a
@@ -101,26 +112,29 @@ node apps/server/dist/bin.mjs connect status --base-dir "$HOME/.ze-code"
 ```
 
 > [!TIP]
-> Frontend changes hot-reload automatically. Only restart when server or desktop shell code changes, and make sure the previous process and ports have cleanly exited first.
+> Frontend edits hot-reload automatically. Restart only when server or desktop shell code changes, and make sure the previous process and ports have cleanly exited first.
 
 </details>
 
 <details>
 <summary><strong>Tracking upstream T3 Code releases</strong></summary>
 
-Currently synced to upstream [`v0.1.15`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.15). A twice-daily watcher checks for new stable releases and flags any overlap with custom files:
+Currently synced to upstream [`v0.1.15`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.15). Run the watcher script for a read-only check of new stable releases and overlapping custom files:
 
 ```sh
-# Run a read-only check right now (no notifications)
+# Read-only release check (no external notifications)
 node scripts/zecode/upstream-watch.mjs --dry-run
+
+# Create an isolated worktree branch for a stable upstream tag (default sync/upstream-vX-Y-Z)
+node scripts/zecode/upstream-sync.mjs --tag v0.1.16
 ```
 
-See [`.zecode/UPSTREAM.md`](./.zecode/UPSTREAM.md) for the full merge workflow.
+See [`.zecode/UPSTREAM.md`](./.zecode/UPSTREAM.md) for the full sync workflow.
 
 </details>
 
 <details>
-<summary><strong>Where things live in this repo</strong></summary>
+<summary><strong>Repository layout</strong></summary>
 
 | Area                             | Directory                               |
 | :------------------------------- | :-------------------------------------- |
@@ -136,5 +150,5 @@ See [`.zecode/UPSTREAM.md`](./.zecode/UPSTREAM.md) for the full merge workflow.
 ---
 
 <div align="center">
-  <sub>Customized from <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.15 (<a href="./LICENSE">MIT License</a>) · Maintained at <a href="https://github.com/chengzeli7/Z3-Code">chengzeli7/Z3-Code</a></sub>
+  <sub>Customized from <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.15 (<a href="./LICENSE">MIT License</a>)</sub>
 </div>

@@ -84,23 +84,23 @@ describe("thread details items", () => {
     const withoutCodex = toggleThreadDetailsUsageProvider(withClaude, codex, false);
     expect(withoutCodex).toEqual([antigravity, claude]);
 
-    const hiddenKaon = toggleThreadDetailsHiddenUsageSource(
+    const hiddenCustom = toggleThreadDetailsHiddenUsageSource(
       [],
-      '["http-kaon-router","kaon"]',
+      '["http-custom-router","custom"]',
       false,
     );
-    expect(hiddenKaon).toEqual(['["http-kaon-router","kaon"]']);
+    expect(hiddenCustom).toEqual(['["http-custom-router","custom"]']);
     expect(
-      toggleThreadDetailsHiddenUsageSource(hiddenKaon, '["http-kaon-router","kaon"]', false),
-    ).toEqual(hiddenKaon);
+      toggleThreadDetailsHiddenUsageSource(hiddenCustom, '["http-custom-router","custom"]', false),
+    ).toEqual(hiddenCustom);
     expect(
       isDefaultThreadDetailsSettings({
         ...DEFAULT_CLIENT_SETTINGS,
-        threadDetailsHiddenUsageSources: hiddenKaon,
+        threadDetailsHiddenUsageSources: hiddenCustom,
       }),
     ).toBe(false);
     expect(
-      toggleThreadDetailsHiddenUsageSource(hiddenKaon, '["http-kaon-router","kaon"]', true),
+      toggleThreadDetailsHiddenUsageSource(hiddenCustom, '["http-custom-router","custom"]', true),
     ).toEqual([]);
 
     expect(isDefaultThreadDetailsSettings(RESET_THREAD_DETAILS_ITEMS)).toBe(true);

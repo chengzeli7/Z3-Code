@@ -180,15 +180,15 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
             providers: [],
             usageLimitSources: [
               {
-                id: UsageLimitSourceId.make("http-kaon-router"),
+                id: UsageLimitSourceId.make("http-custom-router"),
                 kind: "http" as const,
-                label: "Kaon Router",
+                label: "Custom Router",
                 checkedAt,
                 accounts: [],
                 quotaAccounts: [
                   {
-                    id: "kaon-router",
-                    label: "Kaon Router",
+                    id: "custom-router",
+                    label: "Custom Router",
                     windows: [
                       {
                         id: "daily",
@@ -217,7 +217,7 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
       <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
     );
 
-    expect(screen.getByText("Kaon Router", { exact: true }).elements()).toHaveLength(1);
+    expect(screen.getByText("Custom Router", { exact: true }).elements()).toHaveLength(1);
     await expect.element(screen.getByText("今日 $12/$200", { exact: true })).toBeVisible();
     await expect.element(screen.getByText("94%", { exact: true })).toBeVisible();
     await expect.element(screen.getByText("resets in 4h 0m", { exact: true })).toBeVisible();
@@ -228,7 +228,7 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
     await expect
       .element(
         screen.getByRole("button", {
-          name: /Kaon Router · 今日 \$12\/\$200: 94% left, resets in 4h 0m/,
+          name: /Custom Router · 今日 \$12\/\$200: 94% left, resets in 4h 0m/,
         }),
       )
       .toBeVisible();
@@ -309,15 +309,15 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
             ],
             usageLimitSources: [
               {
-                id: UsageLimitSourceId.make("http-kaon-router"),
+                id: UsageLimitSourceId.make("http-custom-router"),
                 kind: "http" as const,
-                label: "Kaon Router",
+                label: "Custom Router",
                 checkedAt,
                 accounts: [],
                 quotaAccounts: [
                   {
-                    id: "kaon-router",
-                    label: "Kaon Router",
+                    id: "custom-router",
+                    label: "Custom Router",
                     windows: [
                       {
                         id: "daily",
@@ -343,7 +343,7 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
       .getByRole("heading", { level: 2 })
       .elements()
       .map((element) => element.textContent?.trim());
-    expect(headings).toEqual(["Codex", "Kaon Router", "Antigravity"]);
+    expect(headings).toEqual(["Codex", "Custom Router", "Antigravity"]);
   });
 
   it("assigns distinct vibrant energy-bar palettes by provider, Antigravity model family, and HTTP quota window", async () => {
@@ -395,15 +395,15 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
             providers: [codex, antigravity],
             usageLimitSources: [
               {
-                id: UsageLimitSourceId.make("http-kaon-router"),
+                id: UsageLimitSourceId.make("http-custom-router"),
                 kind: "http" as const,
-                label: "Kaon Router",
+                label: "Custom Router",
                 checkedAt,
                 accounts: [],
                 quotaAccounts: [
                   {
-                    id: "kaon-router",
-                    label: "Kaon Router",
+                    id: "custom-router",
+                    label: "Custom Router",
                     windows: [
                       {
                         id: "daily",

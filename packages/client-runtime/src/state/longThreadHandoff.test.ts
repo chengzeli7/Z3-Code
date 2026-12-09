@@ -545,43 +545,43 @@ describe("longThreadHandoff", () => {
     expect(
       isLongThreadHandoffAutoOfferSuppressedForProject({
         title: "Ze Dot",
-        workspaceRoot: "/Users/chengze/.ze-code-dot",
+        workspaceRoot: "/Users/dev/.ze-code-dot",
       }),
     ).toBe(true);
     expect(
       isLongThreadHandoffAutoOfferSuppressedForProject({
         title: "Custom Name",
-        workspaceRoot: "/Users/chengze/.ze-code-dot/",
+        workspaceRoot: "/Users/dev/.ze-code-dot/",
       }),
     ).toBe(true);
     expect(
       isLongThreadHandoffAutoOfferSuppressedForProject({
         title: "Custom Name",
-        workspaceRoot: "C:\\Users\\chengze\\.ze-code-dot\\",
+        workspaceRoot: "C:\\Users\\dev\\.ze-code-dot\\",
       }),
     ).toBe(true);
     expect(
       isLongThreadHandoffAutoOfferSuppressedForProject({
         title: "Ze Dot",
-        workspaceRoot: "/Users/chengze/other-dir",
+        workspaceRoot: "/Users/dev/other-dir",
       }),
     ).toBe(true);
     expect(
       isLongThreadHandoffAutoOfferSuppressedForProject({
         title: "ze-code",
-        workspaceRoot: "/Users/chengze/StudioProjects/ze-code",
+        workspaceRoot: "/Users/dev/StudioProjects/ze-code",
       }),
     ).toBe(false);
     expect(
       isLongThreadHandoffAutoOfferSuppressedForProject({
         title: "Ze Dot Backup",
-        workspaceRoot: "/Users/chengze/.ze-code-dot-backup",
+        workspaceRoot: "/Users/dev/.ze-code-dot-backup",
       }),
     ).toBe(false);
     expect(
       isLongThreadHandoffAutoOfferSuppressedForProject({
         title: "Subdir",
-        workspaceRoot: "/Users/chengze/.ze-code-dot/sub",
+        workspaceRoot: "/Users/dev/.ze-code-dot/sub",
       }),
     ).toBe(false);
     expect(isLongThreadHandoffAutoOfferSuppressedForProject(null)).toBe(false);
@@ -589,10 +589,10 @@ describe("longThreadHandoff", () => {
 
     const forty = makeTurns(LONG_THREAD_HANDOFF_TURN_THRESHOLD);
     const projection = { thread: makeThread(), ...forty };
-    const zeDotProject = { title: "Ze Dot", workspaceRoot: "/Users/chengze/.ze-code-dot" };
+    const zeDotProject = { title: "Ze Dot", workspaceRoot: "/Users/dev/.ze-code-dot" };
     const regularProject = {
       title: "ze-code",
-      workspaceRoot: "/Users/chengze/StudioProjects/ze-code",
+      workspaceRoot: "/Users/dev/StudioProjects/ze-code",
     };
 
     expect(

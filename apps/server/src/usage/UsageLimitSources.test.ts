@@ -472,15 +472,15 @@ it("projects standalone HTTP quota sources to opencode cliproxy pool accounts fo
     usedPercent: 5,
   };
   const standaloneHttp: UsageLimitSourceSnapshot = {
-    id: UsageLimitSourceId.make("http-kaon-router"),
+    id: UsageLimitSourceId.make("http-custom-router"),
     kind: "http",
-    label: "Kaon Router",
+    label: "Custom Router",
     checkedAt: at(0),
     accounts: [],
     quotaAccounts: [
       {
-        id: "kaon-router",
-        label: "Kaon Router",
+        id: "custom-router",
+        label: "Custom Router",
         windows: [dailyWindow, weeklyWindow],
       },
       {
@@ -540,13 +540,13 @@ it("projects standalone HTTP quota sources to opencode cliproxy pool accounts fo
   ).not.toThrow();
 
   expect(projected[0]).toEqual({
-    id: UsageLimitSourceId.make("http-kaon-router"),
+    id: UsageLimitSourceId.make("http-custom-router"),
     kind: "cliproxy",
-    label: "Kaon Router",
+    label: "Custom Router",
     checkedAt: at(0),
     accounts: [
       {
-        id: "Kaon Router",
+        id: "Custom Router",
         driver: ProviderDriverKind.make("opencode"),
         usageLimits: {
           checkedAt: at(0),
@@ -577,7 +577,7 @@ it("projects standalone HTTP quota sources to opencode cliproxy pool accounts fo
   const accounts = collectLimitAccounts(presentations);
   expect(
     accounts.map((account) => [account.driver, account.displayName, account.sourceLabel]),
-  ).toEqual([["opencode", "Kaon Router", "Kaon Router"]]);
+  ).toEqual([["opencode", "Custom Router", "Custom Router"]]);
   const pools = collectLimitPools(accounts, NOW);
   expect(pools).toHaveLength(1);
   expect(pools[0]?.driver).toBe("opencode");

@@ -24,7 +24,7 @@ const selectedIssue = {
   selectedHost: "linear.app",
   tracker: "linear",
   scope: "APP",
-  key: "APP-18028",
+  key: "DEMO-101",
 } as const;
 
 const state = vi.hoisted(() => ({
@@ -166,7 +166,7 @@ const panelSurfaces = () =>
   selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ISSUES_PANEL_REF).surfaces;
 
 function linearEntry(overrides: Partial<IssueListEntry> = {}): IssueListEntry {
-  const key = overrides.key ?? "APP-18028";
+  const key = overrides.key ?? "DEMO-101";
   return {
     tracker: IssueTrackerKind.make("linear"),
     host: "linear.app",
@@ -176,7 +176,7 @@ function linearEntry(overrides: Partial<IssueListEntry> = {}): IssueListEntry {
     title: "Selected issue",
     url: `https://linear.app/acme/issue/${key}`,
     projectId: ProjectId.make("project-1"),
-    projectTitle: "emochi-android",
+    projectTitle: "demo-app",
     state: { category: "open", name: "In Progress", workflowType: "started" },
     createdAt: "2026-10-01T00:00:00.000Z",
     updatedAt: "2026-10-02T00:00:00.000Z",
@@ -192,7 +192,7 @@ function linearEntry(overrides: Partial<IssueListEntry> = {}): IssueListEntry {
 
 function linearResult(entries: ReadonlyArray<IssueListEntry>): IssueListResult {
   return {
-    viewers: { "linear.app": "chengze" },
+    viewers: { "linear.app": "alex" },
     trackers: [
       {
         tracker: IssueTrackerKind.make("github"),
@@ -495,7 +495,7 @@ describe("IssuesPage (Linear)", () => {
   it("hides the issue panel when Back clears the selection and reopens it on Forward", async () => {
     using setupState = setup();
     setupState.registry.set(openAnswers, [
-      [environmentId, linearResult([linearEntry({ key: "APP-18028", title: "Selected issue" })])],
+      [environmentId, linearResult([linearEntry({ key: "DEMO-101", title: "Selected issue" })])],
     ]);
     const listOnly = { who: "assigned", status: "open" };
     state.search = listOnly;

@@ -36,8 +36,8 @@ function makeEntry(overrides: Partial<IssueListEntry> = {}): IssueListEntry {
     displayKey: "APP-100",
     title: "Fix crash",
     url: "https://linear.app/acme/issue/APP-100",
-    projectId: ProjectId.make("emochi-android"),
-    projectTitle: "emochi-android",
+    projectId: ProjectId.make("demo-app"),
+    projectTitle: "demo-app",
     state: { category: "open", name: "In Progress", workflowType: "started" },
     createdAt: "2026-10-01T00:00:00.000Z",
     updatedAt: "2026-10-02T00:00:00.000Z",
@@ -304,7 +304,7 @@ describe("Linear grouping and priority sorting", () => {
       updatedAt: "2026-10-05T00:00:00.000Z",
       issues: [
         {
-          projectId: ProjectId.make("emochi-android"),
+          projectId: ProjectId.make("demo-app"),
           tracker: LINEAR,
           host: "linear.app",
           scope: "APP",

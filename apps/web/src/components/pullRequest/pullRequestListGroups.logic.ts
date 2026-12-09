@@ -40,6 +40,7 @@ export function pullRequestGroups({
   authored,
   reviewing,
   partitionsWanted,
+  allowedOwners,
 }: {
   known: ReadonlyArray<EnvironmentPullRequestEntry>;
   /** The text-free rows already loaded, or undefined when the typed filters cannot vet them. */
@@ -56,6 +57,7 @@ export function pullRequestGroups({
   authored: ReadonlyArray<EnvironmentPullRequestEntry> | undefined;
   reviewing: ReadonlyArray<EnvironmentPullRequestEntry> | undefined;
   partitionsWanted: boolean;
+  allowedOwners?: ReadonlySet<string> | null;
 }) {
   const searchingHosts = new Set(
     providers.flatMap((provider) => (provider.searchesOnHost ? [provider.host] : [])),
@@ -64,10 +66,12 @@ export function pullRequestGroups({
   const allowZeCodeRows = (
     rows: ReadonlyArray<EnvironmentPullRequestEntry> | undefined,
   ): ReadonlyArray<EnvironmentPullRequestEntry> | undefined =>
-    rows?.filter((entry) => isZeCodePullRequestRepository(entry.repository));
+    rows?.filter((entry) => isZeCodePullRequestRepository(entry.repository, allowedOwners));
 
   const narrowRows = (rows: ReadonlyArray<EnvironmentPullRequestEntry>) => {
-    const allowedEntries = rows.filter((entry) => isZeCodePullRequestRepository(entry.repository));
+    const allowedEntries = rows.filter((entry) =>
+      isZeCodePullRequestRepository(entry.repository, allowedOwners),
+    );
     const involvementEntries = filterPullRequestsByInvolvement(
       allowedEntries,
       viewers,

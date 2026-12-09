@@ -134,15 +134,15 @@ describe("guaguaRelayAdapter", () => {
           kind: "danger",
           askedAt: "2026-12-08T01:01:00.000Z",
           request: {
-            title: "[飞书] Android 原生 · 黎星",
+            title: "[飞书] Android 原生 · 林舟",
             choices: ["发稳妥版", "发简短版", "edit_send", "暂不回复"],
             choiceDetails: [{ value: "edit_send", requireReason: true, description: "改后再发" }],
             data: {
               guaguaCardKind: "feishu",
               targetLabel: "飞书 · Android 原生",
-              senderName: "黎星",
+              senderName: "林舟",
               quote: "1985 麻烦看下权限",
-              summary: "黎星询问 PR #1985 合并权限",
+              summary: "林舟询问 PR #1985 合并权限",
               steadyDraft: "我看过了，我先帮你点合入。",
               shortDraft: "收到，我先帮你合。",
               shadowMode: false,
@@ -161,7 +161,7 @@ describe("guaguaRelayAdapter", () => {
             choices: ["Squash 合并", "普通合并", "暂不合并"],
             data: {
               guaguaCardKind: "pr",
-              repository: "FlowGPT/emochi-android",
+              repository: "acme/demo-app",
               number: 1988,
               prTitle: "fix(startup): forward-port",
               statusSummary: "CI 16/16 全绿 · AM 已批 · 可安全合入",
@@ -214,11 +214,11 @@ describe("guaguaRelayAdapter", () => {
           kind: "triage",
           askedAt: "2026-12-08T01:05:00.000Z",
           request: {
-            title: "Linear · APP-18112",
+            title: "Linear · DEMO-101",
             choices: ["已知晓"],
             data: {
               guaguaCardKind: "linear",
-              summaryLines: ["APP-18112（High · Todo）：启动缓存"],
+              summaryLines: ["DEMO-101（High · Todo）：启动缓存"],
               body: "linear markdown",
             },
           },
@@ -289,8 +289,22 @@ describe("guaguaRelayAdapter", () => {
     expect(validateFeishuEditDraft("发个代码 ```ts\n1\n```").issue).toBe("forbidden_content");
     expect(validateFeishuEditDraft("看下 https://evil.example.com/a").issue).toBe("disallowed_url");
     expect(
-      validateFeishuEditDraft("已合入 https://github.com/FlowGPT/emochi-android/pull/1988").issue,
+      validateFeishuEditDraft("已合入 https://github.com/acme/demo-app/pull/1988").issue,
     ).toBeNull();
+    expect(
+      validateFeishuEditDraft("参考 https://github.com/octocat/hello-world/issues/42").issue,
+    ).toBeNull();
+    expect(validateFeishuEditDraft("文档 https://example.feishu.cn/docx/abc123").issue).toBeNull();
+    expect(validateFeishuEditDraft("单子 https://linear.app/acme/issue/DEMO-101").issue).toBeNull();
+    expect(validateFeishuEditDraft("缺仓库 https://github.com/acme").issue).toBe("disallowed_url");
+    expect(validateFeishuEditDraft("明文 http://github.com/acme/demo-app/pull/1").issue).toBe(
+      "disallowed_url",
+    );
+    expect(validateFeishuEditDraft("内网 http://127.0.0.1:8080/admin").issue).toBe(
+      "disallowed_url",
+    );
+    expect(validateFeishuEditDraft("路径 /Users/dev/.ssh/id_rsa").issue).toBe("forbidden_content");
+    expect(validateFeishuEditDraft("密钥 sk-abcdefghijkl123456").issue).toBe("forbidden_content");
   });
 
   it("hides completed child threads completely and only surfaces stuck threads in needs with unified actionable counts", () => {
@@ -414,7 +428,7 @@ describe("guaguaRelayAdapter", () => {
           runId: "run-pr-legacy",
           workflow: "guagua-pr-watch",
           title:
-            "[影子] PR #1988 · CI 失败（Unit Tests (shard 5)、Unit Tests (testDebugUnitTest)） / GitHub mergeState=UNSTABLE · fix(startup): forward-port ad cache restore (APP-18112)",
+            "[影子] PR #1988 · CI 失败（Unit Tests (shard 5)、Unit Tests (testDebugUnitTest)） / GitHub mergeState=UNSTABLE · fix(startup): forward-port ad cache restore (DEMO-101)",
           status: "waiting",
           detail: "sleep recheck-wait-2",
           subject: {
@@ -422,7 +436,7 @@ describe("guaguaRelayAdapter", () => {
             key: "1988",
             address: {},
             title: "PR #1988",
-            url: "https://github.com/FlowGPT/emochi-android/pull/1988",
+            url: "https://github.com/acme/demo-app/pull/1988",
           },
         }),
         makeRun({
@@ -465,7 +479,7 @@ describe("guaguaRelayAdapter", () => {
     expect(prRun.kind).toBe("workflow-run");
     if (prRun.kind === "workflow-run") {
       expect(prRun.title).toBe("PR #1988 · CI unit tests failed");
-      expect(prRun.subtitle).toBe("Unit tests failed, watching for recheck · APP-18112");
+      expect(prRun.subtitle).toBe("Unit tests failed, watching for recheck · DEMO-101");
       expect(prRun.stepKind).toBe("recheck_wait");
       expect(prRun.shadowMode).toBe(true);
       expect(prRun.statusTone).toBe("warning");
@@ -486,7 +500,7 @@ describe("guaguaRelayAdapter", () => {
       runId: "r",
       questionName: "q",
       code: "F1",
-      title: "回复黎星",
+      title: "回复林舟",
       submittedAt: "2026-12-08T01:00:00.000Z",
       instantDismiss: false,
     } as const;

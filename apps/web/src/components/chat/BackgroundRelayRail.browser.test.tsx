@@ -31,7 +31,7 @@ function makeViewModel(): GuaguaRelayViewModel {
         questionName: "decide-0",
         workflow: "guagua-feishu-topic",
         askedAt: "2026-12-08T01:05:00.000Z",
-        title: "[飞书] Android 原生 · 黎星",
+        title: "[飞书] Android 原生 · 林舟",
         body: "full body for F1",
         choices: [
           { value: "发稳妥版", description: "发稳妥版", requireReason: false },
@@ -39,11 +39,11 @@ function makeViewModel(): GuaguaRelayViewModel {
           { value: "edit_send", description: "改后再发", requireReason: true },
           { value: "暂不回复", description: "忽略", requireReason: false },
         ],
-        links: [{ label: "打开飞书原文", url: "https://kaonai.feishu.cn/x" }],
+        links: [{ label: "打开飞书原文", url: "https://example.feishu.cn/x" }],
         targetLabel: "飞书 · Android 原生",
-        senderName: "黎星",
+        senderName: "林舟",
         quote: "1985 已经全绿，麻烦看下合入权限？",
-        summary: "黎星询问 PR #1985 合入权限",
+        summary: "林舟询问 PR #1985 合入权限",
         steadyDraft: "我看过了，我先帮你点合入。",
         shortDraft: "收到，我先帮你合。",
         shadowMode: false,
@@ -67,13 +67,11 @@ function makeViewModel(): GuaguaRelayViewModel {
           { value: "Squash 合并", description: "squash", requireReason: false },
           { value: "暂不合并", description: "defer", requireReason: false },
         ],
-        links: [
-          { label: "打开 PR #1988", url: "https://github.com/FlowGPT/emochi-android/pull/1988" },
-        ],
-        repository: "FlowGPT/emochi-android",
+        links: [{ label: "打开 PR #1988", url: "https://github.com/acme/demo-app/pull/1988" }],
+        repository: "acme/demo-app",
         prNumber: 1988,
         prTitle: "fix(startup): forward-port",
-        prUrl: "https://github.com/FlowGPT/emochi-android/pull/1988",
+        prUrl: "https://github.com/acme/demo-app/pull/1988",
         headSha: "abcdef123456",
         statusSummary: "CI 16/16 全绿 · AM 已批 · 可安全合入",
         shadowMode: false,
@@ -252,7 +250,7 @@ describe("BackgroundRelayRail", () => {
       '[data-guagua-draft-input="F1"]',
     )!;
     await userEvent.clear(draftArea);
-    await userEvent.type(draftArea, "我先帮你合，顺便找 Zekun 加权限");
+    await userEvent.type(draftArea, "我先帮你合，顺便找 Sam 加权限");
     expect(primaryBtn.textContent).toBe("Send");
     expect(screen.container.querySelector('[data-guagua-final-preview="F1"]')).not.toBeNull();
 
@@ -264,7 +262,7 @@ describe("BackgroundRelayRail", () => {
     await userEvent.click(screen.getByRole("button", { name: "Steady" }));
     expect(
       screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')?.value,
-    ).toBe("我先帮你合，顺便找 Zekun 加权限");
+    ).toBe("我先帮你合，顺便找 Sam 加权限");
 
     // Collapse & re-expand preserves persisted draft.
     await screen.rerender(
@@ -297,7 +295,7 @@ describe("BackgroundRelayRail", () => {
     );
     expect(
       screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')?.value,
-    ).toBe("我先帮你合，顺便找 Zekun 加权限");
+    ).toBe("我先帮你合，顺便找 Sam 加权限");
 
     // Over 800-char limit disables primary submit.
     await act(() => {
@@ -330,11 +328,11 @@ describe("BackgroundRelayRail", () => {
     expect(onBringToChat).toHaveBeenCalledWith({
       code: "F1",
       cardKind: "feishu",
-      title: "黎星询问 PR #1985 合入权限",
+      title: "林舟询问 PR #1985 合入权限",
       runId: "run-f1",
       questionName: "decide-0",
       targetLabel: "飞书 · Android 原生",
-      summary: "黎星询问 PR #1985 合入权限",
+      summary: "林舟询问 PR #1985 合入权限",
       quote: "1985 已经全绿，麻烦看下合入权限？",
       body: "full body for F1",
       choices: ["发稳妥版", "发简短版", "edit_send", "暂不回复"],
@@ -346,7 +344,7 @@ describe("BackgroundRelayRail", () => {
     await act(() => {
       useGuaguaRailStore
         .getState()
-        .setDraft(`${ENV_ID}:run-f1:decide-0:steady`, "我先帮你合，顺便找 Zekun 加权限");
+        .setDraft(`${ENV_ID}:run-f1:decide-0:steady`, "我先帮你合，顺便找 Sam 加权限");
     });
     await userEvent.click(
       screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')!,
@@ -355,7 +353,7 @@ describe("BackgroundRelayRail", () => {
       runId: "run-f1",
       name: "decide-0",
       choice: "edit_send",
-      reason: "我先帮你合，顺便找 Zekun 加权限",
+      reason: "我先帮你合，顺便找 Sam 加权限",
     });
     // Submitting F1 immediately enters stage-1 fade without blocking P1 below it.
     expect(
@@ -587,14 +585,14 @@ describe("BackgroundRelayRail", () => {
           workflow: "guagua-pr-watch",
           workflowKind: "pr_watch",
           title: "PR #1988 · CI 单测失败",
-          subtitle: "单测未通过，正在盯复检 · APP-18112",
+          subtitle: "单测未通过，正在盯复检 · DEMO-101",
           detail: "sleep recheck-wait-2",
           stepKind: "recheck_wait",
           statusTone: "warning",
           shadowMode: true,
           status: "waiting",
           updatedAt: "2026-12-08T02:00:00.000Z",
-          subjectUrl: "https://github.com/FlowGPT/emochi-android/pull/1988",
+          subjectUrl: "https://github.com/acme/demo-app/pull/1988",
         },
       ],
       briefs: [
@@ -711,7 +709,7 @@ describe("BackgroundRelayRail", () => {
           runId: "run-f-trial",
           workflow: "guagua-feishu-topic",
           version: 5,
-          title: "私聊 · 黎星",
+          title: "私聊 · 林舟",
           status: "waiting",
           detail: null,
           result: null,
@@ -734,11 +732,11 @@ describe("BackgroundRelayRail", () => {
           askedAt: "2026-12-08T02:01:00.000Z",
           thread: null,
           request: {
-            title: "私聊 · 黎星",
+            title: "私聊 · 林舟",
             choices: ["采用稳妥版（影子仅记录）", "暂不回复"],
             data: {
               guaguaCardKind: "feishu",
-              summary: "黎星确认发布时间",
+              summary: "林舟确认发布时间",
               steadyDraft: "好的，今天下午发。",
               shadowMode: true,
             },
@@ -805,7 +803,7 @@ describe("BackgroundRelayRail", () => {
     );
     expect(resolvedBanner?.dataset.guaguaExecutionBanner).toBe("shadow");
     expect(resolvedBanner?.textContent).toContain(
-      "Trial run complete (not sent to Feishu): 黎星确认发布时间",
+      "Trial run complete (not sent to Feishu): 林舟确认发布时间",
     );
 
     // Batch "Ignore all" clears multiple stuck child threads in one click.
@@ -951,11 +949,11 @@ describe("BackgroundRelayRail", () => {
     const card: GuaguaBringToChatInput = {
       code: "F1",
       cardKind: "feishu",
-      title: "@Rian 发来新消息：请确认 PR 合入",
+      title: "@Alex 发来新消息：请确认 PR 合入",
       runId: "run-f1",
       questionName: "decide-0",
       targetLabel: "飞书 · Android 群",
-      quote: "@Chengze 能帮忙看下吗？",
+      quote: "@Taylor 能帮忙看下吗？",
       body: "完整上下文：CI 已全绿，等待合入。",
       choices: ["发稳妥版", "暂不回复"],
     };
@@ -968,7 +966,7 @@ describe("BackgroundRelayRail", () => {
       '[data-composer-banner-id="guagua-card-quote"]',
     );
     expect(banner?.textContent).toContain("Quoted card F1");
-    expect(banner?.textContent).toContain("@Rian 发来新消息：请确认 PR 合入");
+    expect(banner?.textContent).toContain("@Alex 发来新消息：请确认 PR 合入");
 
     const infoTrigger = screen.container.querySelector<HTMLButtonElement>(
       '[data-composer-banner-details-trigger="guagua-card-quote"]',
