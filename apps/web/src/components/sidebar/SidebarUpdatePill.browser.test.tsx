@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => {
     isElectron: true,
     update: null as DesktopUpdateState | null,
     hasUpdates: false,
+    hasLocalUpdates: false,
     rows: [] as ReadonlyArray<UpdateEverythingRow>,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
@@ -83,16 +84,19 @@ function setup(
   {
     isElectron = true,
     hasUpdates = false,
+    hasLocalUpdates = hasUpdates,
     rows = [],
   }: {
     isElectron?: boolean;
     hasUpdates?: boolean;
+    hasLocalUpdates?: boolean;
     rows?: ReadonlyArray<UpdateEverythingRow>;
   } = {},
 ) {
   mocks.isElectron = isElectron;
   mocks.update = update;
   mocks.hasUpdates = hasUpdates;
+  mocks.hasLocalUpdates = hasLocalUpdates;
   mocks.rows = rows;
 }
 

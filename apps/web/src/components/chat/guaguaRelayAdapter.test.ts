@@ -1,0 +1,673 @@
+import {
+  EnvironmentId,
+  ThreadId,
+  type WorkflowQuestion,
+  type WorkflowRun,
+  type WorkflowRunsSnapshot,
+} from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+import {
+  adaptGuaguaRelayModel,
+  countGuaguaActionableNeeds,
+  resolveGuaguaExecutionOutcome,
+  summarizeGuaguaRelaySnapshot,
+  validateFeishuEditDraft,
+  type GuaguaChildThreadCandidate,
+} from "./guaguaRelayAdapter";
+
+const ENV_ID = EnvironmentId.make("env-test-1");
+const OTHER_ENV_ID = EnvironmentId.make("env-other");
+const MAIN_THREAD_ID = ThreadId.make("thread-main");
+const NOW_MS = Date.parse("2026-12-08T12:00:00.000Z");
+
+function makeRun(
+  overrides: Partial<WorkflowRun> & { readonly runId: string; readonly workflow: string },
+): WorkflowRun {
+  return {
+    version: 1,
+    title: overrides.workflow,
+    status: "waiting",
+    detail: null,
+    result: null,
+    pauses: 0,
+    retired: false,
+    resumesAt: null,
+    parentRunId: null,
+    parentStep: null,
+    tags: ["bot:guagua"],
+    startedAt: "2026-12-08T01:00:00.000Z",
+    updatedAt: "2026-12-08T01:05:00.000Z",
+    endedAt: null,
+    ...overrides,
+  };
+}
+
+function makeQuestion(
+  overrides: Partial<WorkflowQuestion> & { readonly runId: string; readonly name: string },
+): WorkflowQuestion {
+  return {
+    request: { title: overrides.name, choices: ["确认"] },
+    askedAt: "2026-12-08T01:01:00.000Z",
+    thread: null,
+    ...overrides,
+  };
+}
+
+function makeChildThread(overrides: {
+  readonly id: ThreadId;
+  readonly title: string;
+  readonly environmentId?: EnvironmentId;
+  readonly status?: string;
+  readonly activityRunStatus?: string | null;
+  readonly lastError?: string | null;
+  readonly hasPendingApprovals?: boolean;
+  readonly hasPendingUserInput?: boolean;
+  readonly workflowStep?: boolean;
+  readonly settledAt?: string | null;
+  readonly updatedAt?: string;
+}): GuaguaChildThreadCandidate {
+  return {
+    id: overrides.id,
+    environmentId: overrides.environmentId ?? ENV_ID,
+    title: overrides.title,
+    delegatedFrom: null,
+    workflowRun: null,
+    lineage: overrides.workflowStep ? { workflowStep: true } : {},
+    hasPendingApprovals: overrides.hasPendingApprovals ?? false,
+    hasPendingUserInput: overrides.hasPendingUserInput ?? false,
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: overrides.settledAt ?? null,
+    updatedAt: overrides.updatedAt ?? "2026-12-08T11:20:00.000Z",
+    source: {
+      createdBy: "agent",
+      creationSource: "mcp",
+      status: overrides.status ?? "completed",
+      activityRunStatus: overrides.activityRunStatus ?? null,
+      lastError: overrides.lastError ?? null,
+    },
+  };
+}
+
+describe("guaguaRelayAdapter", () => {
+  it("maps structured workflow questions into 3 tabs with deterministic binary code-point ordering", () => {
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({ runId: "run-b", workflow: "guagua-feishu-topic", version: 5 }),
+        makeRun({ runId: "run-A", workflow: "guagua-feishu-topic", version: 5 }),
+        makeRun({ runId: "run-p1", workflow: "guagua-pr-watch", version: 4 }),
+        makeRun({
+          runId: "run-w1",
+          workflow: "guagua-handoff",
+          version: 1,
+          tags: ["bot:guagua", "source:handoff", "thread:thread-child-1"],
+        }),
+        makeRun({
+          runId: "run-ci-1",
+          workflow: "guagua-pr-watch",
+          version: 4,
+          title: "PR #1990 · 等待 CI",
+          status: "waiting",
+          detail: "sleep recheck-wait-0",
+        }),
+        makeRun({ runId: "run-brief-1", workflow: "guagua-brief-card", version: 2 }),
+        makeRun({ runId: "run-linear-1", workflow: "guagua-linear-triage", version: 1 }),
+        makeRun({ runId: "run-alert-1", workflow: "guagua-feishu-alert", version: 1 }),
+      ],
+      questions: [
+        // Same askedAt: binary code-point puts "run-A" (65) before "run-b" (98), matching SQLite & guagua_inbox.mjs.
+        makeQuestion({
+          runId: "run-b",
+          name: "decide-0",
+          kind: "danger",
+          askedAt: "2026-12-08T01:01:00.000Z",
+          request: {
+            title: "Second",
+            choices: ["发稳妥版", "edit_send", "暂不回复"],
+            data: { guaguaCardKind: "feishu", summary: "第二条", steadyDraft: "草稿二" },
+          },
+        }),
+        makeQuestion({
+          runId: "run-A",
+          name: "decide-0",
+          kind: "danger",
+          askedAt: "2026-12-08T01:01:00.000Z",
+          request: {
+            title: "[飞书] Android 原生 · 林舟",
+            choices: ["发稳妥版", "发简短版", "edit_send", "暂不回复"],
+            choiceDetails: [{ value: "edit_send", requireReason: true, description: "改后再发" }],
+            data: {
+              guaguaCardKind: "feishu",
+              targetLabel: "飞书 · Android 原生",
+              senderName: "林舟",
+              quote: "1985 麻烦看下权限",
+              summary: "林舟询问 PR #1985 合并权限",
+              steadyDraft: "我看过了，我先帮你点合入。",
+              shortDraft: "收到，我先帮你合。",
+              shadowMode: false,
+              urgency: "P1",
+              body: "full markdown",
+            },
+          },
+        }),
+        makeQuestion({
+          runId: "run-p1",
+          name: "merge-confirm-0",
+          kind: "danger",
+          askedAt: "2026-12-08T01:02:00.000Z",
+          request: {
+            title: "[PR] PR #1988 全绿可合",
+            choices: ["Squash 合并", "普通合并", "暂不合并"],
+            data: {
+              guaguaCardKind: "pr",
+              repository: "acme/demo-app",
+              number: 1988,
+              prTitle: "fix(startup): forward-port",
+              statusSummary: "CI 16/16 全绿 · AM 已批 · 可安全合入",
+              shadowMode: false,
+              body: "pr markdown",
+            },
+          },
+        }),
+        makeQuestion({
+          runId: "run-w1",
+          name: "review-handoff",
+          kind: "handoff",
+          askedAt: "2026-12-08T01:03:00.000Z",
+          request: {
+            title: "[完工] 生图优化真机验证",
+            choices: ["已知晓", "打回重做"],
+            choiceDetails: [
+              { value: "打回重做", requireReason: true, description: "打回原子线程" },
+            ],
+            data: {
+              guaguaCardKind: "handoff",
+              threadId: "thread-child-1",
+              title: "生图优化真机验证",
+              summary: "Pixel 6 双权益路径已验通",
+              changes: ["apps/foo.kt"],
+              needsDecision: "确认是否推送",
+              status: "completed",
+              body: "handoff markdown",
+            },
+          },
+        }),
+        makeQuestion({
+          runId: "run-brief-1",
+          name: "open-brief",
+          kind: "brief",
+          askedAt: "2026-12-08T01:04:00.000Z",
+          request: {
+            title: "呱呱今日开盘 · 12-08",
+            choices: ["已知晓，进入收件箱处理"],
+            data: {
+              guaguaCardKind: "brief",
+              summaryLines: ["开放 PR：1 个", "内存余量：58%"],
+              body: "brief markdown",
+            },
+          },
+        }),
+        makeQuestion({
+          runId: "run-linear-1",
+          name: "triage-linear",
+          kind: "triage",
+          askedAt: "2026-12-08T01:05:00.000Z",
+          request: {
+            title: "Linear · DEMO-101",
+            choices: ["已知晓"],
+            data: {
+              guaguaCardKind: "linear",
+              summaryLines: ["DEMO-101（High · Todo）：启动缓存"],
+              body: "linear markdown",
+            },
+          },
+        }),
+        makeQuestion({
+          runId: "run-alert-1",
+          name: "ack-alert",
+          kind: "health",
+          askedAt: "2026-12-08T01:06:00.000Z",
+          request: {
+            title: "飞书凭证预警",
+            choices: ["已知晓"],
+            data: {
+              guaguaCardKind: "alert",
+              component: "feishu-token",
+              severity: "warning",
+              detail: "剩余 18 小时",
+              hint: "请执行 lark-cli auth login",
+              body: "alert markdown",
+            },
+          },
+        }),
+      ],
+    };
+
+    const model = adaptGuaguaRelayModel({
+      snapshot,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      nowMs: NOW_MS,
+    });
+
+    expect(model.counts).toEqual({
+      needs: 4,
+      workflowNeeds: 4,
+      orphanNeeds: 0,
+      working: 1,
+      brief: 3,
+      alerts: 1,
+      unlistedOpenQuestions: 0,
+      total: 8,
+    });
+    const summary = summarizeGuaguaRelaySnapshot(snapshot);
+    expect(summary.pendingDecisionCount).toBe(4);
+    expect([...summary.coveredHandoffCutoffByThreadId.keys()]).toEqual(["thread-child-1"]);
+    expect(summary.coveredHandoffCutoffByThreadId.get(ThreadId.make("thread-child-1"))).toBe(
+      Date.parse("2026-12-08T01:00:00.000Z"),
+    );
+
+    expect(
+      model.needs.map((item) => ("code" in item ? `${item.code}:${item.runId}` : item.kind)),
+    ).toEqual(["F1:run-A", "F2:run-b", "P1:run-p1", "W1:run-w1"]);
+    expect(model.working[0]?.code).toBe("R1");
+    expect(model.briefs.map((item) => item.code)).toEqual(["B1", "L1"]);
+    expect(model.alerts.map((item) => item.code)).toEqual(["A1"]);
+  });
+
+  it("aligns Feishu edit draft validation with backend sanitization rules", () => {
+    // Strips control chars, <at> tags, and @all/@所有人 before counting against 800.
+    const clean = validateFeishuEditDraft('  @所有人 <at user_id="u1">张三</at> 收到，稍后看。  ');
+    expect(clean).toEqual({
+      normalizedText: "收到，稍后看。",
+      charCount: 7,
+      issue: null,
+    });
+    expect(validateFeishuEditDraft("@all   ").issue).toBe("empty");
+    expect(validateFeishuEditDraft("x".repeat(801)).issue).toBe("too_long");
+    expect(validateFeishuEditDraft("发个代码 ```ts\n1\n```").issue).toBe("forbidden_content");
+    expect(validateFeishuEditDraft("看下 https://evil.example.com/a").issue).toBe("disallowed_url");
+    expect(
+      validateFeishuEditDraft("已合入 https://github.com/acme/demo-app/pull/1988").issue,
+    ).toBeNull();
+    expect(
+      validateFeishuEditDraft("参考 https://github.com/octocat/hello-world/issues/42").issue,
+    ).toBeNull();
+    expect(validateFeishuEditDraft("文档 https://example.feishu.cn/docx/abc123").issue).toBeNull();
+    expect(validateFeishuEditDraft("单子 https://linear.app/acme/issue/DEMO-101").issue).toBeNull();
+    expect(validateFeishuEditDraft("缺仓库 https://github.com/acme").issue).toBe("disallowed_url");
+    expect(validateFeishuEditDraft("明文 http://github.com/acme/demo-app/pull/1").issue).toBe(
+      "disallowed_url",
+    );
+    expect(validateFeishuEditDraft("内网 http://127.0.0.1:8080/admin").issue).toBe(
+      "disallowed_url",
+    );
+    expect(validateFeishuEditDraft("路径 /Users/dev/.ssh/id_rsa").issue).toBe("forbidden_content");
+    expect(validateFeishuEditDraft("密钥 sk-abcdefghijkl123456").issue).toBe("forbidden_content");
+  });
+
+  it("hides completed child threads completely and only surfaces stuck threads in needs with unified actionable counts", () => {
+    const childCovered = ThreadId.make("thread-child-covered");
+    const childCompleted = ThreadId.make("thread-child-completed");
+    const childStuckFailed = ThreadId.make("thread-child-stuck-failed");
+    const childStuckApproval = ThreadId.make("thread-child-stuck-approval");
+    const childStale = ThreadId.make("thread-child-stale");
+    const childOtherEnv = ThreadId.make("thread-child-other-env");
+    const childDismissed = ThreadId.make("thread-child-dismissed");
+    const childResurfaced = ThreadId.make("thread-child-resurfaced");
+    const childSettled = ThreadId.make("thread-child-settled");
+
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({
+          runId: "run-handoff-covered",
+          workflow: "guagua-handoff",
+          tags: ["bot:guagua", "source:handoff", `thread:${childCovered}`],
+          status: "completed",
+          startedAt: "2026-12-08T11:30:00.000Z",
+          updatedAt: "2026-12-08T11:30:00.000Z",
+          endedAt: "2026-12-08T11:30:00.000Z",
+        }),
+      ],
+      questions: [],
+    };
+
+    const threads = [
+      makeChildThread({ id: MAIN_THREAD_ID, title: "呱呱", status: "failed" }),
+      makeChildThread({ id: childCovered, title: "已交回执卡住子线程", status: "failed" }),
+      makeChildThread({ id: childCompleted, title: "普通已完工子线程", status: "completed" }),
+      makeChildThread({
+        id: childStuckFailed,
+        title: "编译失败卡住子线程",
+        status: "failed",
+        lastError: "Gradle exit 1",
+      }),
+      makeChildThread({
+        id: childStuckApproval,
+        title: "等待审批子线程",
+        status: "running",
+        activityRunStatus: "running",
+        hasPendingApprovals: true,
+      }),
+      makeChildThread({
+        id: childStale,
+        title: "超过 24h 旧卡住子线程",
+        status: "failed",
+        updatedAt: "2026-12-06T11:00:00.000Z",
+      }),
+      makeChildThread({
+        id: childOtherEnv,
+        title: "跨环境卡住子线程",
+        status: "failed",
+        environmentId: OTHER_ENV_ID,
+      }),
+      makeChildThread({
+        id: childDismissed,
+        title: "已忽略卡住子线程",
+        status: "failed",
+        updatedAt: "2026-12-08T11:00:00.000Z",
+      }),
+      makeChildThread({
+        id: childResurfaced,
+        title: "有新活动自动恢复卡住子线程",
+        status: "interrupted",
+        updatedAt: "2026-12-08T11:45:00.000Z",
+      }),
+      makeChildThread({
+        id: childSettled,
+        title: "已自动收起卡住子线程",
+        status: "failed",
+        settledAt: "2026-12-08T11:30:00.000Z",
+      }),
+    ];
+    const dismissedOrphans = {
+      [`${ENV_ID}:${childDismissed}`]: "2026-12-08T11:00:00.000Z",
+      [`${ENV_ID}:${childResurfaced}`]: "2026-12-08T09:00:00.000Z",
+    };
+
+    const model = adaptGuaguaRelayModel({
+      snapshot,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      nowMs: NOW_MS,
+      dismissedOrphans,
+      threads,
+    });
+
+    expect(
+      model.needs.map((item) => (item.kind === "orphan-child" ? item.threadId : null)),
+    ).toEqual([childStuckFailed, childStuckApproval, childResurfaced]);
+    expect(model.counts.workflowNeeds).toBe(0);
+    expect(model.counts.orphanNeeds).toBe(3);
+    expect(model.counts.needs).toBe(3);
+    expect(
+      countGuaguaActionableNeeds({
+        snapshot,
+        environmentId: ENV_ID,
+        activeThreadId: MAIN_THREAD_ID,
+        threads,
+        dismissedOrphans,
+        nowMs: NOW_MS,
+      }),
+    ).toBe(model.counts.needs);
+  });
+
+  it("cleans legacy jargon titles on PR watch runs and brief cards, filters periodic pollers, and resolves execution receipts", () => {
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({
+          runId: "run-poller",
+          workflow: "guagua-pr",
+          title: "guagua-pr trigger:guagua-pr/every:600000:2026-12-08T06:16:43.760Z",
+          status: "running",
+        }),
+        makeRun({
+          runId: "run-pr-legacy",
+          workflow: "guagua-pr-watch",
+          title:
+            "[影子] PR #1988 · CI 失败（Unit Tests (shard 5)、Unit Tests (testDebugUnitTest)） / GitHub mergeState=UNSTABLE · fix(startup): forward-port ad cache restore (DEMO-101)",
+          status: "waiting",
+          detail: "sleep recheck-wait-2",
+          subject: {
+            kind: "pullRequest",
+            key: "1988",
+            address: {},
+            title: "PR #1988",
+            url: "https://github.com/acme/demo-app/pull/1988",
+          },
+        }),
+        makeRun({
+          runId: "run-brief-legacy",
+          workflow: "guagua-brief-card",
+          title: "呱呱今日开盘 · 12-08 · 待拍板 1 · 开放 PR 1 · 内存余量 50%（影子期）",
+          status: "waiting",
+        }),
+      ],
+      questions: [
+        makeQuestion({
+          runId: "run-brief-legacy",
+          name: "open-brief",
+          kind: "brief",
+          request: {
+            title: "呱呱今日开盘 · 12-08 · 待拍板 1 · 开放 PR 1 · 内存余量 50%（影子期）",
+            choices: ["已知晓，进入收件箱处理"],
+            data: {
+              dateLabel: "12-08",
+              openPrCount: 1,
+              needsYouCount: 1,
+              shadowMode: true,
+              body: "- **16 GB 内存余量**：50% 可用",
+            },
+          },
+        }),
+      ],
+    };
+
+    const model = adaptGuaguaRelayModel({
+      snapshot,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      nowMs: NOW_MS,
+    });
+
+    // Periodic poller run is hidden; PR watch card is cleaned into crisp 2-line Chinese summary.
+    expect(model.working).toHaveLength(1);
+    const prRun = model.working[0]!;
+    expect(prRun.kind).toBe("workflow-run");
+    if (prRun.kind === "workflow-run") {
+      expect(prRun.title).toBe("PR #1988 · CI unit tests failed");
+      expect(prRun.subtitle).toBe("Unit tests failed, watching for recheck · DEMO-101");
+      expect(prRun.stepKind).toBe("recheck_wait");
+      expect(prRun.shadowMode).toBe(true);
+      expect(prRun.statusTone).toBe("warning");
+    }
+
+    // Legacy brief title loses jargon/shadow suffix and populates 2 concise summary lines.
+    expect(model.briefs).toHaveLength(1);
+    expect(model.briefs[0]?.title).toBe("今日开盘 · 12-08");
+    expect(model.briefs[0]?.shadowMode).toBe(true);
+    expect(model.briefs[0]?.summaryLines).toEqual([
+      "1 个开放 PR 待盯 · 内存余量 50%",
+      "另有 1 条待你拍板",
+    ]);
+
+    // Execution outcome mapping covers trial, live, rework, dismiss, and blocked runs.
+    const baseSub = {
+      key: "r:q",
+      runId: "r",
+      questionName: "q",
+      code: "F1",
+      title: "回复林舟",
+      submittedAt: "2026-12-08T01:00:00.000Z",
+      instantDismiss: false,
+    } as const;
+    expect(
+      resolveGuaguaExecutionOutcome({
+        submission: {
+          ...baseSub,
+          cardKind: "feishu",
+          choice: "采用稳妥版（影子仅记录）",
+          shadowMode: true,
+        },
+        run: makeRun({ runId: "r", workflow: "guagua-feishu-topic", status: "completed" }),
+        hasActiveAlerts: false,
+      }).receiptKind,
+    ).toBe("feishu_shadow");
+    expect(
+      resolveGuaguaExecutionOutcome({
+        submission: { ...baseSub, cardKind: "feishu", choice: "发稳妥版", shadowMode: false },
+        run: makeRun({ runId: "r", workflow: "guagua-feishu-topic", status: "completed" }),
+        hasActiveAlerts: false,
+      }).receiptKind,
+    ).toBe("feishu_sent");
+    expect(
+      resolveGuaguaExecutionOutcome({
+        submission: { ...baseSub, cardKind: "pr", choice: "Squash 合并", shadowMode: false },
+        run: makeRun({
+          runId: "r",
+          workflow: "guagua-pr-watch",
+          status: "stopped",
+          detail: "合并已被拦截：headSha 已变化",
+        }),
+        hasActiveAlerts: true,
+      }),
+    ).toEqual({ outcome: "blocked", receiptKind: "blocked", hasAlertHint: true });
+    expect(
+      resolveGuaguaExecutionOutcome({
+        submission: { ...baseSub, cardKind: "handoff", choice: "打回重做", shadowMode: false },
+        run: makeRun({ runId: "r", workflow: "guagua-handoff", status: "completed" }),
+        hasActiveAlerts: false,
+      }).receiptKind,
+    ).toBe("handoff_rework");
+  });
+
+  it("keeps identical run.startedAt cutoff across open and closed states and ignores non-handoff workflows even if self-labeled handoff", () => {
+    const handoffChild = ThreadId.make("thread-child-ack-race");
+    const spoofedThread = ThreadId.make("thread-spoofed-handoff");
+
+    // 10:00 handoff card opened, 10:05 new legacy receipt arrives, 10:10 user clicks Ack (updatedAt/endedAt = 10:10).
+    const closedSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({
+          runId: "run-handoff-closed",
+          workflow: "guagua-handoff",
+          status: "completed",
+          tags: ["bot:guagua", "source:handoff", `thread:${handoffChild}`],
+          startedAt: "2026-12-08T10:00:00.000Z",
+          updatedAt: "2026-12-08T10:10:00.000Z",
+          endedAt: "2026-12-08T10:10:00.000Z",
+        }),
+        makeRun({
+          runId: "run-feishu-spoof-handoff",
+          workflow: "guagua-feishu-topic",
+          status: "waiting",
+          startedAt: "2026-12-08T10:00:00.000Z",
+          updatedAt: "2026-12-08T10:00:00.000Z",
+        }),
+      ],
+      questions: [
+        // Non-handoff workflow self-reporting guaguaCardKind: "handoff" MUST NOT contribute a cutoff!
+        makeQuestion({
+          runId: "run-feishu-spoof-handoff",
+          name: "decide-0",
+          kind: "danger",
+          askedAt: "2026-12-08T10:09:00.000Z",
+          request: {
+            title: "Spoofed handoff kind from non-handoff workflow",
+            choices: ["发稳妥版"],
+            data: {
+              guaguaCardKind: "handoff",
+              threadId: spoofedThread,
+              summary: "非回执工作流",
+              steadyDraft: "收到",
+            },
+          },
+        }),
+      ],
+    };
+
+    const closedSummary = summarizeGuaguaRelaySnapshot(closedSnapshot);
+    const cutoffAfterClose = closedSummary.coveredHandoffCutoffByThreadId.get(handoffChild);
+    expect(cutoffAfterClose).toBe(Date.parse("2026-12-08T10:00:00.000Z"));
+    expect(Date.parse("2026-12-08T10:05:00.000Z") > cutoffAfterClose!).toBe(true);
+    expect(closedSummary.coveredHandoffCutoffByThreadId.has(spoofedThread)).toBe(false);
+
+    // While open, cutoff is the EXACT same `run.startedAt` (never moves forward or backward on close).
+    const openSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({
+          runId: "run-handoff-open",
+          workflow: "guagua-handoff",
+          status: "waiting",
+          tags: ["bot:guagua", "source:handoff", `thread:${handoffChild}`],
+          startedAt: "2026-12-08T10:00:00.000Z",
+          updatedAt: "2026-12-08T10:10:00.000Z",
+        }),
+      ],
+      questions: [
+        makeQuestion({
+          runId: "run-handoff-open",
+          name: "review-handoff",
+          kind: "handoff",
+          askedAt: "2026-12-08T10:00:06.000Z",
+          request: {
+            title: "[完工] 固定上报时间测试",
+            choices: ["已知晓", "打回重做"],
+            data: {
+              guaguaCardKind: "handoff",
+              threadId: handoffChild,
+              reportedAtIso: "2026-12-08T10:00:05.000Z",
+              title: "固定上报时间测试",
+              summary: "已完成",
+              status: "completed",
+            },
+          },
+        }),
+      ],
+    };
+    const openSummary = summarizeGuaguaRelaySnapshot(openSnapshot);
+    expect(openSummary.coveredHandoffCutoffByThreadId.get(handoffChild)).toBe(cutoffAfterClose);
+
+    // Invalid `run.startedAt` skips writing cutoff on BOTH open and closed paths (never falls back to askedAt).
+    const invalidStartedAtThread = ThreadId.make("thread-invalid-started-at");
+    const invalidSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({
+          runId: "run-handoff-invalid-started-at",
+          workflow: "guagua-handoff",
+          status: "waiting",
+          tags: ["bot:guagua", "source:handoff", `thread:${invalidStartedAtThread}`],
+          startedAt: "not-a-timestamp",
+          updatedAt: "2026-12-08T10:10:00.000Z",
+        }),
+      ],
+      questions: [
+        makeQuestion({
+          runId: "run-handoff-invalid-started-at",
+          name: "review-handoff",
+          kind: "handoff",
+          askedAt: "2026-12-08T10:00:06.000Z",
+          request: {
+            title: "[完工] 异常启动时间测试",
+            choices: ["已知晓"],
+            data: {
+              guaguaCardKind: "handoff",
+              threadId: invalidStartedAtThread,
+              title: "异常启动时间测试",
+              summary: "已完成",
+              status: "completed",
+            },
+          },
+        }),
+      ],
+    };
+    const invalidSummary = summarizeGuaguaRelaySnapshot(invalidSnapshot);
+    expect(invalidSummary.coveredHandoffCutoffByThreadId.has(invalidStartedAtThread)).toBe(false);
+  });
+});

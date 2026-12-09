@@ -72,7 +72,7 @@ export function CommandPaletteContent({
             ref={(input) => {
               if (!input) return;
               restorePendingSelection(input, pendingSelectionRef);
-              claimFocusInOpenDialog(input);
+              return claimFocusInOpenDialog(input);
             }}
           />
           {inputAccessory}

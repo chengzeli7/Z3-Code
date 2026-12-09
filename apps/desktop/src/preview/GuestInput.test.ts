@@ -39,8 +39,8 @@ const makeGuest = ({
 describe("preview guest input", () => {
   it("types into an unfocused guest's own page, not the app's focused field", async () => {
     const guest = makeGuest({ focused: false });
-    await guest.send("Input.insertText", { text: "pairing-code" });
-    expect(guest.webContents.insertText).toHaveBeenCalledWith("pairing-code");
+    await guest.send("Input.insertText", { text: "MiXeD-é-123" });
+    expect(guest.webContents.insertText).toHaveBeenCalledWith("MiXeD-é-123");
     expect(guest.sendCommand).not.toHaveBeenCalledWith("Input.insertText", expect.anything());
   });
 

@@ -2,12 +2,15 @@ import {
   type ChatAttachment,
   type ChatFileAttachment,
   type GuestMessageAttribution,
+  isThreadMoveMessage,
   type OrchestrationMessageContext,
   type OrchestrationV2Actor,
   type OrchestrationV2CreationSource,
   type OrchestrationV2IdleCompaction,
+  type OrchestrationV2LinkedSender,
   type OrchestrationV2UserMessageInputIntent,
   ScheduledTaskId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import {
   isAttachmentOnlyBootstrapPrompt,
@@ -66,6 +69,8 @@ export function resolveUserMessagePresentation(message: {
   readonly createdBy?: OrchestrationV2Actor;
   readonly creationSource?: OrchestrationV2CreationSource;
   readonly scheduledTaskId?: ScheduledTaskId | undefined;
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
   readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
 }): {
   readonly text: string;
@@ -105,17 +110,48 @@ export function resolveUserMessagePresentation(message: {
       scheduledTaskId: legacyTaskId === undefined ? undefined : ScheduledTaskId.make(legacyTaskId),
     };
   }
+  const hasCrossThreadSender =
+    message.senderThreadId !== undefined || message.linkedSender !== undefined;
   return {
     // The agent needs words to start a turn; people sent only the attachments.
     text: isAttachmentOnlyBootstrapPrompt(message.text) ? "" : message.text,
-    attribution:
-      message.createdBy !== "agent"
-        ? null
-        : message.creationSource === "server"
+    attribution: hasCrossThreadSender
+      ? "agent"
+      : message.createdBy === "agent"
+        ? message.creationSource === "server"
           ? "t3code"
-          : "agent",
+          : "agent"
+        : message.createdBy === "system"
+          ? "t3code"
+          : null,
     scheduledTaskId: undefined,
   };
+}
+
+/**
+ * True for user-role messages delivered by another agent, subthread, radar/MCP relay, or the
+ * server itself rather than typed by a person in this thread.
+ */
+export function isBackgroundInboundMessage(message: {
+  readonly id?: string;
+  readonly role: string;
+  readonly text: string;
+  readonly createdBy?: OrchestrationV2Actor;
+  readonly creationSource?: OrchestrationV2CreationSource;
+  readonly scheduledTaskId?: ScheduledTaskId | undefined;
+  readonly senderThreadId?: ThreadId | undefined;
+  readonly linkedSender?: OrchestrationV2LinkedSender | undefined;
+  readonly context?: { readonly guest?: GuestMessageAttribution | undefined } | undefined;
+}): boolean {
+  if (
+    message.role !== "user" ||
+    (message.id !== undefined &&
+      isThreadMoveMessage({ id: message.id, linkedSender: message.linkedSender }))
+  ) {
+    return false;
+  }
+  const { attribution } = resolveUserMessagePresentation(message);
+  return attribution === "agent" || attribution === "t3code";
 }
 
 type GroupableUserMessage = Parameters<typeof resolveUserMessagePresentation>[0] & {

@@ -7,6 +7,9 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   assignProjectsToEnvironments,
+  isZeCodePullRequestRepository,
+  parsePullRequestOwnerAllowlist,
+  pullRequestProjectQueries,
   rememberPullRequestHosts,
   resolvePickableEnvironments,
   type AssignableProject,
@@ -24,6 +27,53 @@ const project = (
 });
 
 const envs = (...ids: ReadonlyArray<string>) => ids as ReadonlyArray<EnvironmentId>;
+
+it("allows any valid repository by default and supports optional owner allowlist narrowing", () => {
+  expect(isZeCodePullRequestRepository("acme/demo-app")).toBe(true);
+  expect(isZeCodePullRequestRepository("acme/backend")).toBe(true);
+  expect(isZeCodePullRequestRepository("github.com/acme/demo-app")).toBe(true);
+  expect(isZeCodePullRequestRepository("GITHUB.COM/beta-org/z3-code")).toBe(true);
+  expect(isZeCodePullRequestRepository("gitlab.acme.dev/team/sub/web")).toBe(true);
+  expect(isZeCodePullRequestRepository("pingdotgg/t3code")).toBe(true);
+
+  expect(isZeCodePullRequestRepository("github.com/acme")).toBe(false);
+  expect(isZeCodePullRequestRepository("acme")).toBe(false);
+  expect(isZeCodePullRequestRepository("acme/bad repo")).toBe(false);
+  expect(isZeCodePullRequestRepository("github.com/acme/..")).toBe(false);
+  expect(isZeCodePullRequestRepository("")).toBe(false);
+  expect(isZeCodePullRequestRepository(undefined)).toBe(false);
+
+  const allowlist = parsePullRequestOwnerAllowlist("Acme, beta-org");
+  expect(allowlist).toEqual(new Set(["acme", "beta-org"]));
+  expect(parsePullRequestOwnerAllowlist("  ,  ")).toBeNull();
+  expect(parsePullRequestOwnerAllowlist(undefined)).toBeNull();
+
+  expect(isZeCodePullRequestRepository("acme/demo-app", allowlist)).toBe(true);
+  expect(isZeCodePullRequestRepository("GITHUB.COM/beta-org/z3-code", allowlist)).toBe(true);
+  expect(isZeCodePullRequestRepository("pingdotgg/t3code", allowlist)).toBe(false);
+  expect(isZeCodePullRequestRepository("github.com/other/repo", allowlist)).toBe(false);
+
+  const allWorkspaceProjects = [
+    project("app", "desktop", "github.com/acme/demo-app"),
+    project("backend", "desktop", "github.com/acme/backend"),
+    project("personal", "desktop", "github.com/beta-org/z3-code"),
+    project("oss", "desktop", "github.com/pingdotgg/t3code"),
+    project("unknown", "desktop"),
+  ];
+  const defaultAllowed = allWorkspaceProjects.filter(({ repositoryIdentity }) =>
+    isZeCodePullRequestRepository(repositoryIdentity?.canonicalKey),
+  );
+  expect(
+    pullRequestProjectQueries(defaultAllowed, envs("desktop"), undefined, undefined, true),
+  ).toEqual([{ environmentId: "desktop", projectIds: ["app", "backend", "personal", "oss"] }]);
+
+  const narrowed = allWorkspaceProjects.filter(({ repositoryIdentity }) =>
+    isZeCodePullRequestRepository(repositoryIdentity?.canonicalKey, allowlist),
+  );
+  expect(pullRequestProjectQueries(narrowed, envs("desktop"), undefined, undefined, true)).toEqual([
+    { environmentId: "desktop", projectIds: ["app", "backend", "personal"] },
+  ]);
+});
 
 const plain = (assignment: Map<EnvironmentId, ProjectId[]>) =>
   Object.fromEntries([...assignment].map(([id, projectIds]) => [id, projectIds]));

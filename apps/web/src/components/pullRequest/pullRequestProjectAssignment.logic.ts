@@ -18,6 +18,47 @@ export interface AssignableProject {
     | undefined;
 }
 
+export function parsePullRequestOwnerAllowlist(
+  raw: string | undefined,
+): ReadonlySet<string> | null {
+  if (!raw) return null;
+  const owners = raw
+    .split(/[,\s]+/)
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => entry.length > 0);
+  return owners.length > 0 ? new Set(owners) : null;
+}
+
+const CONFIGURED_PULL_REQUEST_OWNERS = parsePullRequestOwnerAllowlist(
+  import.meta.env?.VITE_Z3_PULL_REQUEST_OWNERS,
+);
+
+function looksLikeRepositoryHost(segment: string): boolean {
+  return segment.includes(".") || segment.includes(":") || segment.toLowerCase() === "localhost";
+}
+
+export function isZeCodePullRequestRepository(
+  repositoryOrCanonicalKey: string | undefined,
+  allowedOwners: ReadonlySet<string> | null = CONFIGURED_PULL_REQUEST_OWNERS,
+): boolean {
+  if (!repositoryOrCanonicalKey) return false;
+  const segments = repositoryOrCanonicalKey
+    .trim()
+    .replace(/^\/+|\/+$/g, "")
+    .split("/")
+    .filter((segment) => segment.length > 0);
+  if (segments.length < 2) return false;
+  if (segments.some((segment) => /\s/.test(segment) || segment === "." || segment === "..")) {
+    return false;
+  }
+  const hasHostPrefix = looksLikeRepositoryHost(segments[0]!);
+  if (hasHostPrefix && segments.length < 3) return false;
+  const owner = (hasHostPrefix ? segments[1] : segments[0])?.toLowerCase();
+  if (!owner) return false;
+  if (allowedOwners === null) return true;
+  return allowedOwners.has(owner);
+}
+
 export type PullRequestHostAvailability = ReadonlyMap<
   EnvironmentId,
   Pick<PullRequestHostRead, "hosts" | "projectHosts">
@@ -181,6 +222,7 @@ export function pullRequestProjectQueries(
   environmentIds: ReadonlyArray<EnvironmentId>,
   hostAvailability?: PullRequestHostAvailability,
   unreachableEnvironmentIds?: ReadonlySet<EnvironmentId>,
+  explicitProjectIds = false,
 ): ReadonlyArray<{
   readonly environmentId: EnvironmentId;
   readonly projectIds?: ReadonlyArray<ProjectId>;
@@ -198,7 +240,8 @@ export function pullRequestProjectQueries(
   return environmentIds.flatMap((environmentId) => {
     const projectIds = assignment.get(environmentId);
     if (projectIds === undefined) return [];
-    if (projectIds.length === totals.get(environmentId)) return [{ environmentId }];
+    if (!explicitProjectIds && projectIds.length === totals.get(environmentId))
+      return [{ environmentId }];
     const queries: Array<{ environmentId: EnvironmentId; projectIds: ReadonlyArray<ProjectId> }> =
       [];
     for (let offset = 0; offset < projectIds.length; offset += PULL_REQUEST_LIST_PROJECT_LIMIT) {

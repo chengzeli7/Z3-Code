@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "../../../lib/branding";
 import { useGT } from "gt-react-native";
 import { useEffect, useRef, useState } from "react";
 import { useNavigation, useNavigationState } from "@react-navigation/native";
@@ -70,7 +71,7 @@ export function WorkspaceListHeader(props: WorkspaceListHeaderProps) {
 
   return (
     <AppBar
-      title="T3 Code"
+      title={APP_BASE_NAME}
       titleContent={
         <WorkspaceBrandTitle
           accessibilityLabel={props.accessibilityLabel}

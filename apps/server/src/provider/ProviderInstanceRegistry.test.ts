@@ -520,6 +520,9 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
       );
       yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
 
+      yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+        enableExternalUsageProbes: true,
+      });
       const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
         drivers: [ClaudeDriver],
         configMap: {
@@ -607,6 +610,69 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live.skipIf(windowsHost)(
+    "does not read Claude account config, credentials, or usage endpoints when external usage probes are disabled",
+    () =>
+      Effect.gen(function* () {
+        const fixtures = yield* makeTildeProviderFixtures();
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        yield* fs.writeFileString(
+          path.join(fixtures.claudeHomePath, ".claude.json"),
+          JSON.stringify({ oauthAccount: { organizationUuid: "org-secret" } }),
+        );
+        yield* fs.writeFileString(
+          path.join(fixtures.claudeHomePath, ".credentials.json"),
+          JSON.stringify({ claudeAiOauth: { accessToken: "oauth-secret" } }),
+        );
+        let httpRequests = 0;
+        const client = HttpClient.make((request) =>
+          Effect.sync(() => {
+            httpRequests += 1;
+            return HttpClientResponse.fromWeb(request, Response.json({}));
+          }),
+        );
+        const query = vi.spyOn(ClaudeSdk, "query").mockImplementation(
+          () =>
+            ({
+              initializationResult: () =>
+                Promise.resolve({
+                  commands: [{ name: "compact", description: "", argumentHint: "" }],
+                  account: { email: "account-a@example.com", subscriptionType: "pro" },
+                }),
+              usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
+                rate_limits_available: true,
+                rate_limits: {
+                  five_hour: { utilization: 100, resets_at: "2026-07-18T14:39:00Z" },
+                },
+              }),
+            }) as ReturnType<typeof ClaudeSdk.query>,
+        );
+        yield* Effect.addFinalizer(() => Effect.sync(() => query.mockRestore()));
+
+        const claudeId = ProviderInstanceId.make("claude_privacy_default");
+        const { registry } = yield* makeProviderInstanceRegistry<ClaudeDriverEnv>({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [claudeId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              config: makeClaudeConfig({
+                enabled: true,
+                binaryPath: fixtures.claudeBinaryPath,
+                homePath: fixtures.claudeHomePath,
+              }),
+            },
+          },
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+        const claude = yield* registry.getInstance(claudeId);
+        const snapshot = yield* claude!.snapshot.refresh;
+        expect(snapshot.auth.workspaceId).toBeUndefined();
+        expect(snapshot.usageLimits?.resetCredits).toBeUndefined();
+        expect(httpRequests).toBe(0);
+      }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
+  );
+
   const makeClaudeResetRegistry = (
     claim: { result: string; usageFailsAfterClaim: boolean },
     usageAccess: "allowed" | undefined,
@@ -648,6 +714,9 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
         }),
       );
       const instanceId = ProviderInstanceId.make("claude_reset");
+      yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+        enableExternalUsageProbes: true,
+      });
       const entry: ProviderInstanceConfig = {
         driver: ProviderDriverKind.make("claudeAgent"),
         enabled: true,

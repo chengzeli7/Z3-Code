@@ -46,4 +46,29 @@ describe("CommandPaletteContent", () => {
 
     await expect.element(page.getByPlaceholder("Search projects")).toHaveFocus();
   });
+
+  it("centers the dialog viewport over the primary conversation pane when present", async () => {
+    await using _screen = await render(
+      <>
+        <div
+          data-workspace-area="conversation"
+          style={{ position: "fixed", left: "240px", top: 0, width: "640px", height: "600px" }}
+        />
+        <div data-side-chat-pane="side-1">
+          <div
+            data-workspace-area="conversation"
+            style={{ position: "fixed", left: "880px", top: 0, width: "500px", height: "600px" }}
+          />
+        </div>
+        <SubmenuPalette />
+      </>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Open" }));
+
+    const viewport = document.querySelector<HTMLElement>('[data-slot="command-dialog-viewport"]');
+    expect(viewport).not.toBeNull();
+    expect(viewport?.style.left).toBe("240px");
+    expect(viewport?.style.width).toBe("640px");
+  });
 });

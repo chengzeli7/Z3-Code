@@ -7647,6 +7647,35 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("archiving a thread queues cleanup of its terminals and browser tabs", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const threadId = ThreadId.make("runtime-layer-archive-cleanup-thread");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("archive-cleanup-create"),
+        threadId,
+        projectId: ProjectId.make("archive-cleanup-project"),
+        title: "Archive cleanup",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const commandId = CommandId.make("archive-cleanup-archive");
+      yield* orchestrator.dispatch({ type: "thread.archive", commandId, threadId });
+
+      const queued = (yield* outbox.listByCommandId(commandId)).map(
+        (effect) => effect.request.type,
+      );
+      assert.includeMembers(queued, ["terminal.cleanup", "preview.cleanup"]);
+    }),
+  );
+
   it.effect("cancels preparing work on archive and keeps it cancelled through replay", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

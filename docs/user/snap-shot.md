@@ -18,7 +18,7 @@ Available in the desktop app on **macOS**, **Windows**, and **Linux (Wayland)** 
 
 ## Linux Wayland desktops
 
-- **GNOME**: Installs the per-user **T3 Code SnapShots** extension (sign out and back in once to enable it; revoke via GNOME Extensions).
+- **GNOME**: Installs the per-user **Z3 Code SnapShots** extension (sign out and back in once to enable it; revoke via GNOME Extensions).
 - **KDE Plasma 6**: Installs the bundled capture helper (manage shortcuts in **System Settings → Keyboard → Shortcuts**; remove via **Manage capture → Access → Advanced**).
 - **Hyprland / Omarchy**: Installs the helper and previews the exact config binding before saving a backup and reloading (approve screen-sharing if prompted).
 - **Niri**: Previews, validates, and adds the binding to your Niri config (requires `gdbus`).

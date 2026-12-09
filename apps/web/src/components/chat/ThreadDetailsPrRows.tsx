@@ -4,6 +4,7 @@ import type {
   ProjectId,
   ScopedThreadRef,
   ThreadPullRequestLink,
+  ThreadPullRequestSnapshot,
   VcsStatusResult,
 } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
@@ -35,11 +36,23 @@ import {
 } from "../ThreadStatusIndicators";
 
 import { ThreadDetailsPrRow } from "./ThreadDetailsPrRow";
+import {
+  isPullRequestSameRepository,
+  type ThreadPrCheckoutContext,
+} from "./threadDetailsPrMismatch";
+
+function snapshotDiffStat(snapshot: ThreadPullRequestSnapshot | null | undefined) {
+  return snapshot?.additions !== undefined && snapshot.deletions !== undefined
+    ? { additions: snapshot.additions, deletions: snapshot.deletions }
+    : null;
+}
 
 function ThreadDetailsPrLinkRow({
   environmentId,
   projectId,
   link,
+  threadProject,
+  checkoutContext,
   onOpen,
   onActed,
   onStopWatching,
@@ -48,6 +61,8 @@ function ThreadDetailsPrLinkRow({
   environmentId: EnvironmentId;
   projectId: ProjectId | null;
   link: ThreadPullRequestLink;
+  threadProject: EnvironmentProject | null;
+  checkoutContext?: ThreadPrCheckoutContext | null | undefined;
   onOpen: (event: ReactMouseEvent<HTMLElement>) => void;
   onActed?: (() => void) | undefined;
   onStopWatching?: (() => void) | undefined;
@@ -73,7 +88,13 @@ function ThreadDetailsPrLinkRow({
       reference={link}
       status={prStatusIndicator(pr, linked?.sourceControlProvider, m)}
       project={project}
-      label={`#${link.number}${pr?.title ? `: ${pr.title}` : ""}`}
+      checkoutContext={
+        checkoutContext && isPullRequestSameRepository(threadProject, link.url)
+          ? checkoutContext
+          : null
+      }
+      snapshotDiffStat={snapshotDiffStat(link.snapshot)}
+      label={`#${link.number}${pr?.title ? `: ${pr.title}` : link.snapshot === null ? "" : `: ${link.snapshot.title}`}`}
       onOpen={onOpen}
       onStopWatching={onStopWatching}
       composerTarget={composerTarget}
@@ -87,6 +108,9 @@ function ThreadDetailsPrRows({
   projectId,
   links,
   currentLink,
+  currentUrl,
+  threadProject,
+  checkoutContext,
   onOpenLink,
   ...row
 }: ComponentProps<typeof ThreadDetailsPrRow> & {
@@ -94,6 +118,8 @@ function ThreadDetailsPrRows({
   projectId: ProjectId | null;
   links: ReadonlyArray<ThreadPullRequestLink>;
   currentLink: ThreadPullRequestLink | null;
+  currentUrl: string;
+  threadProject: EnvironmentProject | null;
   onOpenLink: (event: ReactMouseEvent<HTMLElement>, url: string) => void;
 }) {
   const expanded = useThreadDetailsExpanded(threadRef, "pullRequests");
@@ -112,7 +138,18 @@ function ThreadDetailsPrRows({
               watching: false,
             },
           });
-  const currentRow = <ThreadDetailsPrRow {...row} onStopWatching={stopWatching(currentLink)} />;
+  const currentRow = (
+    <ThreadDetailsPrRow
+      {...row}
+      checkoutContext={
+        checkoutContext && isPullRequestSameRepository(threadProject, currentUrl)
+          ? checkoutContext
+          : null
+      }
+      snapshotDiffStat={snapshotDiffStat(currentLink?.snapshot)}
+      onStopWatching={stopWatching(currentLink)}
+    />
+  );
   const rest =
     currentLink === null
       ? []
@@ -132,6 +169,8 @@ function ThreadDetailsPrRows({
               environmentId={row.environmentId}
               projectId={projectId}
               link={link}
+              threadProject={threadProject}
+              checkoutContext={checkoutContext}
               onOpen={(event) => onOpenLink(event, link.url)}
               onActed={row.onActed}
               onStopWatching={stopWatching(link)}
@@ -155,6 +194,7 @@ export function ThreadDetailsThreadPrRows({
   project,
   branchPr = null,
   branchSourceControlProvider,
+  checkoutContext,
   onActed,
   composerTarget,
 }: {
@@ -162,6 +202,7 @@ export function ThreadDetailsThreadPrRows({
   project: EnvironmentProject | null;
   branchPr?: VcsStatusResult["pr"];
   branchSourceControlProvider?: VcsStatusResult["sourceControlProvider"];
+  checkoutContext?: ThreadPrCheckoutContext | null;
   onActed?: () => void;
   composerTarget?: ComposerThreadTarget | undefined;
 }) {
@@ -194,6 +235,8 @@ export function ThreadDetailsThreadPrRows({
       projectId={thread?.projectId ?? null}
       links={thread?.pullRequests ?? []}
       currentLink={currentLink}
+      currentUrl={url}
+      threadProject={project}
       onOpenLink={openPrLink}
       environmentId={threadRef.environmentId}
       pr={pr}
@@ -201,6 +244,7 @@ export function ThreadDetailsThreadPrRows({
       reference={currentLink}
       status={displayed.status}
       project={rowProject}
+      checkoutContext={checkoutContext}
       label={`#${number}${pr?.title.trim() ? `: ${pr.title}` : ""}`}
       onOpen={(event) => openPrLink(event, url)}
       composerTarget={composerTarget}

@@ -558,6 +558,36 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   />
                   <View className="border-t border-border-subtle">
                     <SettingsSwitchRow
+                      icon="chart.bar.xaxis"
+                      label={gt`Provider quota probes`}
+                      subtitle={managedSubtitle(
+                        "enableExternalUsageProbes",
+                        projectSelected
+                          ? gt`Environment-wide setting. Select All projects to change it.`
+                          : gt`Read external provider credentials to check subscription limits and reset credits.`,
+                      )}
+                      value={uniform("enableExternalUsageProbes")}
+                      disabled={disabledFor("enableExternalUsageProbes")}
+                      onValueChange={(value) => write({ enableExternalUsageProbes: value })}
+                    />
+                  </View>
+                  <View className="border-t border-border-subtle">
+                    <SettingsSwitchRow
+                      icon="magnifyingglass"
+                      label={gt`Scan external AI tool history`}
+                      subtitle={managedSubtitle(
+                        "enableExternalSessionScanning",
+                        projectSelected
+                          ? gt`Environment-wide setting. Select All projects to change it.`
+                          : gt`Scan local session and usage histories from external AI coding tools.`,
+                      )}
+                      value={uniform("enableExternalSessionScanning")}
+                      disabled={disabledFor("enableExternalSessionScanning")}
+                      onValueChange={(value) => write({ enableExternalSessionScanning: value })}
+                    />
+                  </View>
+                  <View className="border-t border-border-subtle">
+                    <SettingsSwitchRow
                       icon="arrow.uturn.forward"
                       label={gt`Continue after restart`}
                       subtitle={managedSubtitle(

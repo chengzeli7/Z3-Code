@@ -1,3 +1,4 @@
+import { isBackgroundInboundMessage } from "@t3tools/client-runtime/user-message";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { type MessageId, type RunId } from "@t3tools/contracts";
 import { CHAT_LIST_ANCHOR_OFFSET } from "@t3tools/shared/chatList";
@@ -154,6 +155,8 @@ interface TimelineFollowInput {
   readonly timelineEntries: ReadonlyArray<TimelineEntry>;
   readonly timelineAnchorMessageId: MessageId | null;
   readonly setTimelineAnchor: Dispatch<SetStateAction<TimelineAnchor>>;
+  /** When true, live background receipts are held below the fold so the viewport stays put. */
+  readonly backgroundScrollHold?: boolean;
 }
 
 /**
@@ -176,6 +179,7 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     timelineEntries,
     timelineAnchorMessageId,
     setTimelineAnchor,
+    backgroundScrollHold = false,
   } = input;
   const [visitState, setVisit] = useState<TimelineFollowVisit>(() => ({
     threadKey: activeThreadKey,
@@ -258,7 +262,20 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     activeActivityRun !== null &&
     observedRun.runId !== activeActivityRun.runId
       ? serverProjection?.visibleTurnItems.find(
-          (row) => row.item.type === "user_message" && row.item.runId === activeActivityRun.runId,
+          (row) =>
+            row.item.type === "user_message" &&
+            row.item.runId === activeActivityRun.runId &&
+            !isBackgroundInboundMessage({
+              id: row.item.messageId,
+              role: "user",
+              text: row.item.text,
+              createdBy: row.item.createdBy,
+              creationSource: row.item.creationSource,
+              scheduledTaskId: row.item.scheduledTaskId,
+              senderThreadId: row.item.senderThreadId,
+              linkedSender: row.item.linkedSender,
+              context: row.item.context,
+            }),
         )
       : undefined;
   const runObservation = observeTimelineRun(observedRun, {
@@ -464,9 +481,10 @@ export function useTimelineFollow(input: TimelineFollowInput) {
   const onTimelineAnchorSizeChangedStable = useStableCallback(onTimelineAnchorSizeChanged);
 
   // The list ignores footer layout, so a new queued turn or status line there would land
-  // under the composer. Follow it when the reader was following the end.
+  // under the composer. Follow it when the reader was following the end and not holding
+  // position against incoming background updates.
   const onTimelineFooterGrow = () => {
-    if (readFollow().mode === "following") scrollToEndStable();
+    if (readFollow().mode === "following" && !backgroundScrollHold) scrollToEndStable();
   };
   const onTimelineFooterGrowStable = useStableCallback(onTimelineFooterGrow);
 

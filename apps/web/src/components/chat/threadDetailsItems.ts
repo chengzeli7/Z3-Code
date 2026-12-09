@@ -1,4 +1,8 @@
-import type { ClientSettings } from "@t3tools/contracts";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  type ClientSettings,
+  type ProviderInstanceId,
+} from "@t3tools/contracts";
 import { arrayMove } from "@dnd-kit/sortable";
 import { msg } from "gt-react";
 
@@ -73,8 +77,56 @@ export function setThreadDetailsItem(
   return visible === defaultVisible(item, settings) ? rest : { ...rest, [item.id]: visible };
 }
 
-export function isDefaultThreadDetailsVisibility(visibility: ThreadDetailsVisibility) {
-  return THREAD_DETAILS_ITEMS.every((item) => visibility[item.id] === item.defaultVisible);
+function isDefaultThreadDetailsUsageProviders(
+  providers: ReadonlyArray<ProviderInstanceId>,
+): boolean {
+  const defaults = DEFAULT_CLIENT_SETTINGS.threadDetailsUsageProviders;
+  return (
+    providers.length === defaults.length &&
+    providers.every((provider, index) => provider === defaults[index])
+  );
+}
+
+export function isDefaultThreadDetailsSettings(
+  settings: Pick<
+    ClientSettings,
+    | "threadDetailsItems"
+    | "threadDetailsOrder"
+    | "threadDetailsUsageEnabled"
+    | "threadDetailsUsageProviders"
+    | "threadDetailsHiddenUsageSources"
+  >,
+): boolean {
+  return (
+    THREAD_DETAILS_ITEMS.every(
+      (item) => resolveThreadDetailsVisibility(settings)[item.id] === item.defaultVisible,
+    ) &&
+    isDefaultThreadDetailsOrder(resolveThreadDetailsOrder(settings)) &&
+    isDefaultThreadDetailsUsageProviders(settings.threadDetailsUsageProviders) &&
+    settings.threadDetailsHiddenUsageSources.length === 0
+  );
+}
+
+export function toggleThreadDetailsUsageProvider(
+  current: ReadonlyArray<ProviderInstanceId>,
+  instanceId: ProviderInstanceId,
+  pinned: boolean,
+): ReadonlyArray<ProviderInstanceId> {
+  if (pinned) {
+    return current.includes(instanceId) ? current : [...current, instanceId];
+  }
+  return current.filter((id) => id !== instanceId);
+}
+
+export function toggleThreadDetailsHiddenUsageSource(
+  current: ReadonlyArray<string>,
+  sourceKey: string,
+  visible: boolean,
+): ReadonlyArray<string> {
+  if (visible) {
+    return current.filter((key) => key !== sourceKey);
+  }
+  return current.includes(sourceKey) ? current : [...current, sourceKey];
 }
 
 // The card's movable blocks. A block in a group shares one section with group neighbors next to it.
@@ -136,7 +188,7 @@ export function moveThreadDetailsBlock(
   return isDefaultThreadDetailsOrder(next) ? [] : next;
 }
 
-export function isDefaultThreadDetailsOrder(order: ReadonlyArray<ThreadDetailsBlockId>) {
+function isDefaultThreadDetailsOrder(order: ReadonlyArray<ThreadDetailsBlockId>) {
   return order.join() === DEFAULT_BLOCK_ORDER.join();
 }
 
@@ -145,4 +197,6 @@ export const RESET_THREAD_DETAILS_ITEMS = {
   threadDetailsItems: {},
   threadDetailsOrder: [],
   threadDetailsUsageEnabled: false,
+  threadDetailsUsageProviders: [...DEFAULT_CLIENT_SETTINGS.threadDetailsUsageProviders],
+  threadDetailsHiddenUsageSources: [...DEFAULT_CLIENT_SETTINGS.threadDetailsHiddenUsageSources],
 } satisfies Partial<ClientSettings>;

@@ -26,6 +26,8 @@ export function ThreadDetailsCard({
   handle,
   contentKey,
   onContextMenu,
+  belowCard,
+  belowCardExpanded = false,
   children,
 }: {
   threadRef: ScopedThreadRef;
@@ -34,6 +36,10 @@ export function ThreadDetailsCard({
   /** Changes when the set of rendered items changes, so cached heights are measured again. */
   contentKey: string;
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
+  /** Optional sibling card stacked directly below the details card in inline gutter mode. */
+  belowCard?: ReactNode;
+  /** When true, caps the details card share so belowCard keeps space to expand and scroll cleanly. */
+  belowCardExpanded?: boolean;
   children: (density: "full" | "compact" | "essential") => ReactNode;
 }) {
   const gt = useGT();
@@ -114,14 +120,21 @@ export function ThreadDetailsCard({
     environmentId,
     threadId,
   ]);
+  const hasBelowCard = belowCard !== undefined && belowCard !== null;
+  const detailsMaxHeight =
+    placement && hasBelowCard && belowCardExpanded
+      ? Math.max(180, Math.round(height * 0.56))
+      : height;
   const card = (
     <div
       className={cn(
         "dropdown-glass isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
+        hasBelowCard &&
+          "pointer-events-auto shrink-0 has-[[data-thread-details-items]]:not-has-[[data-thread-details-block]:not(:empty)]:hidden",
         mode === "popover" &&
           "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
       )}
-      style={placement ? { maxHeight: height } : undefined}
+      style={placement ? { maxHeight: detailsMaxHeight } : undefined}
       onContextMenu={onContextMenu}
       data-thread-details-card
     >
@@ -159,13 +172,16 @@ export function ThreadDetailsCard({
         useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open);
       }}
     >
-      {placement && inlineOpen ? (
+      {placement && (inlineOpen || hasBelowCard) ? (
         <aside
           {...detailsArea}
           data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
           // Skip the return transition to avoid overlapping the rising preview.
           className={cn(
-            "absolute z-20",
+            "absolute z-20 flex flex-col gap-2.5",
+            hasBelowCard
+              ? "pointer-events-none"
+              : "has-[[data-thread-details-items]]:not-has-[[data-thread-details-block]:not(:empty)]:hidden",
             topInset > 0 && "transition-[top] duration-150 ease-out motion-reduce:transition-none",
           )}
           style={{
@@ -177,7 +193,8 @@ export function ThreadDetailsCard({
           data-density={density}
           data-thread-details-panel="inline"
         >
-          {card}
+          {inlineOpen ? card : null}
+          {belowCard}
         </aside>
       ) : null}
       {/* Rendered in both modes: base-ui keeps a popup that unmounts mid-open

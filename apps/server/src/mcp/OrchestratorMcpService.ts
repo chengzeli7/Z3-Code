@@ -341,8 +341,14 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
  * get a short list by default and search for the rest. These providers have
  * small official catalogs, so all their current models are listed.
  */
-const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "muse"]);
+const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set([
+  "codex",
+  "claudeAgent",
+  "antigravity",
+  "muse",
+]);
 const LISTED_MODEL_LIMIT = 8;
+const MAX_DELEGATION_DEPTH = 4;
 
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
@@ -2185,6 +2191,14 @@ const make = Effect.gen(function* () {
       model: modelSelection.model,
       executedModel: runExecutedModel(childControls, executionRun),
       options: modelSelection.options ?? [],
+      ...(childControls.thread.worktreePath !== null || childControls.thread.branch !== null
+        ? {
+            workspace: {
+              worktreePath: childControls.thread.worktreePath,
+              branch: childControls.thread.branch,
+            },
+          }
+        : {}),
       summary: derivedResult,
       resultContextTransferId,
       latestTerminalRunId: terminalRun?.id ?? null,
@@ -3128,6 +3142,32 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      if (!isRetryOfAcceptedDelegation && parent.thread.lineage?.parentThreadId != null) {
+        let depth = 0;
+        let ancestorId: ThreadId | null = parent.thread.lineage.parentThreadId;
+        const visited = new Set<ThreadId>([parent.thread.id]);
+        while (ancestorId !== null && depth < MAX_DELEGATION_DEPTH) {
+          if (visited.has(ancestorId)) {
+            depth = MAX_DELEGATION_DEPTH;
+            break;
+          }
+          visited.add(ancestorId);
+          depth += 1;
+          const nextParentId: ThreadId | null = yield* threadManagement
+            .getThreadRecords(ancestorId, [])
+            .pipe(
+              Effect.map((record) => record.thread.lineage?.parentThreadId ?? null),
+              Effect.orElseSucceed(() => null),
+            );
+          ancestorId = nextParentId;
+        }
+        if (depth >= MAX_DELEGATION_DEPTH) {
+          return yield* failure(
+            "invalid_request",
+            `Delegation nesting limit (${MAX_DELEGATION_DEPTH}) reached. Complete this task directly instead of spawning deeper nested delegates.`,
+          );
+        }
+      }
       const target = yield* resolveTargetRechecking({
         parent,
         target: input.target,

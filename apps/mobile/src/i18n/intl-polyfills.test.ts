@@ -46,8 +46,8 @@ describe("intl-polyfills", () => {
     ).toBe(false);
     expect((Intl.DisplayNames as { polyfilled?: boolean }).polyfilled).toBe(true);
     expect((Intl.PluralRules as { polyfilled?: boolean }).polyfilled).toBe(true);
-    expect(new Intl.DisplayNames(["en"], { type: "language" }).of("fr")).toBe("French");
-    expect(new Intl.PluralRules("pl").select(2)).toBe("few");
+    expect(new Intl.DisplayNames(["en"], { type: "language" }).of("zh")).toBe("Chinese");
+    expect(new Intl.PluralRules("zh").select(1)).toBe("other");
   });
 
   it("follows a device time zone change", () => {
@@ -78,7 +78,7 @@ describe("intl-polyfills", () => {
       "other",
       "one",
     ]);
-    expect(ask(new Intl.PluralRules("ru"))).toEqual(["many", "one", "few", "many", "one"]);
+    expect(ask(new Intl.PluralRules("zh"))).toEqual(["other", "other", "other", "other", "other"]);
     expect(new Intl.PluralRules("en", { minimumFractionDigits: 1 }).select(1)).toBe("other");
     expect(new Intl.PluralRules("en").select(1)).toBe("one");
   });

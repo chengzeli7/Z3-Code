@@ -460,6 +460,7 @@ export interface ChatComposerProps {
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
+  hasGuaguaCardQuote?: boolean;
   resumeCompactionTokens: number | null;
   keepFullHistory: boolean;
   onToggleKeepFullHistory: () => void;
@@ -2964,7 +2965,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const commandRunsLocally = composerRunsDraftLocally({
     text: prompt,
     commandText: composerSendState.trimmedPrompt,
-    holdsOnlyText: holdsNoAttachedContext && replyTo === null,
+    holdsOnlyText: holdsNoAttachedContext && replyTo === null && props.hasGuaguaCardQuote !== true,
     sideChat: props.sideChatAvailable === true || (props.sideChatDisabledReason ?? null) !== null,
     usageLimits: props.onUsageLimitsCommand !== undefined,
     codexFeedback: codexFeedbackOffered,

@@ -45,9 +45,10 @@ export function useThreadFind({
   providerInstanceId?: ProviderInstanceId | null;
   skills?: readonly InlineSkill[];
 }) {
+  const isOpen = useThreadFindOpen(thread, enabled);
   // Read here rather than passed in: a streamed delta re-renders only the find
-  // provider, which refreshes open results from it.
-  const content = useThreadProjection(enabled ? thread : null)?.projection;
+  // provider, and only while the find bar is actually open.
+  const content = useThreadProjection(isOpen ? thread : null)?.projection;
   const skillsKey = serverSkills
     ? skills.map(({ name, displayName }) => `${name}\0${displayName ?? ""}`).join("\n")
     : "";
@@ -56,7 +57,6 @@ export function useThreadFind({
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshAfterSearchRef = useRef(false);
   const threadKey = thread ? scopedThreadKey(thread) : null;
-  const isOpen = useThreadFindOpen(thread, enabled);
   const stored = useThreadFindStore();
   const state = isOpen ? stored : CLOSED_THREAD_FIND;
   const theme = useRenderedAppearance();

@@ -188,23 +188,21 @@ export function IssueThreadLinks({
           )}
         </SharedTooltipTrigger>
       ) : null}
-      {pickerOpen ? (
-        <Dialog open onOpenChange={setPickerOpen}>
-          <DialogPopup className="max-w-md" finalFocus={triggerRef} showCloseButton={false}>
-            <DialogTitle className="sr-only">
-              <T>Link issue to a thread</T>
-            </DialogTitle>
-            <ThreadLinkPicker
-              environmentId={environmentId}
-              pending={pending}
-              isLinked={(candidate) =>
-                (candidate.issues ?? []).some((existing) => threadIssueKeysEqual(existing, key))
-              }
-              onSelect={(threadId) => void changeLink(threadId, false)}
-            />
-          </DialogPopup>
-        </Dialog>
-      ) : null}
+      <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
+        <DialogPopup className="max-w-md" finalFocus={triggerRef} showCloseButton={false}>
+          <DialogTitle className="sr-only">
+            <T>Link issue to a thread</T>
+          </DialogTitle>
+          <ThreadLinkPicker
+            environmentId={environmentId}
+            pending={pending}
+            isLinked={(candidate) =>
+              (candidate.issues ?? []).some((existing) => threadIssueKeysEqual(existing, key))
+            }
+            onSelect={(threadId) => void changeLink(threadId, false)}
+          />
+        </DialogPopup>
+      </Dialog>
     </>
   );
 }

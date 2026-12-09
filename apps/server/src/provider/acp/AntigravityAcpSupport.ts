@@ -331,7 +331,10 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
       : legacyAntigravityFamily(listed, resolved);
     if (legacyFamily !== undefined) {
       yield* input.runtime
-        .setConfigOption("model", resolved, { allowUnlistedValue: true })
+        .setConfigOption("model", resolved, {
+          allowUnlistedValue: true,
+          resendCurrentValue: explicit,
+        })
         .pipe(Effect.mapError(input.mapError));
       return legacyFamily;
     }
@@ -344,7 +347,10 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
         ),
       );
     }
-    yield* input.runtime.setModel(resolved).pipe(Effect.mapError(input.mapError));
+    // agy can advertise its default model before its executor has a plan model.
+    yield* input.runtime
+      .setModel(resolved, { resendCurrentValue: explicit })
+      .pipe(Effect.mapError(input.mapError));
     return resolved;
   },
 );

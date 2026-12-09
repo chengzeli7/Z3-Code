@@ -23,7 +23,10 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import {
+  isBackgroundInboundMessage,
+  resolveUserMessagePresentation,
+} from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowUpIcon,
@@ -110,6 +113,8 @@ export function QueuedRunsControl({
   readonly timestampFormat: TimestampFormat;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
+  readonly hideBackgroundRelayTurns?: boolean;
+  readonly coveredBackgroundSenderCutoffs?: ReadonlyMap<ThreadId, number> | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -135,7 +140,23 @@ export function QueuedRunsControl({
     queuedImageAttachmentResources,
   );
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
-  const queued = workflow?.queuedRuns ?? [];
+  const queued = (workflow?.queuedRuns ?? []).filter((entry) => {
+    if (!props.hideBackgroundRelayTurns || entry.message === undefined) return true;
+    if (!isBackgroundInboundMessage(entry.message)) return true;
+    if (props.coveredBackgroundSenderCutoffs === undefined) return false;
+    const senderId = entry.message.senderThreadId ?? entry.message.linkedSender?.threadId;
+    if (senderId === undefined) return true;
+    const cutoffMs = props.coveredBackgroundSenderCutoffs.get(senderId);
+    if (cutoffMs === undefined) return true;
+    const rawCreatedAt: unknown = entry.message.createdAt;
+    const createdMs = DateTime.isDateTime(rawCreatedAt)
+      ? DateTime.toEpochMillis(rawCreatedAt)
+      : typeof rawCreatedAt === "string"
+        ? Date.parse(rawCreatedAt)
+        : Number.NaN;
+    if (!Number.isFinite(createdMs)) return true;
+    return createdMs > cutoffMs;
+  });
   const activeRun = workflow?.activeRun ?? null;
   // A fresh message starts its own turn: it may skip compaction, but not steer into a turn.
   const canSendRun = (freshContext: boolean, stopBlocksPromotion = false) =>
@@ -577,7 +598,7 @@ function QueuedMessage(props: {
     <>
       {attribution === "t3code" ? (
         <p className="me-1 text-2xs text-muted-foreground/70">
-          <T>Sent by T3 Code</T>
+          <T>Sent by Z3 Code</T>
         </p>
       ) : null}
       {presentation?.guestName === undefined ? null : (
@@ -673,11 +694,13 @@ function QueuedMessage(props: {
                 <T>Open automation</T>
               </InlineButton>
             ) : null}
-            <TimelineRowTimestamp
-              createdAt={DateTime.formatIso(props.message.createdAt)}
-              timestampFormat={props.timestampFormat}
-              alwaysVisible
-            />
+            {DateTime.isDateTime(props.message.createdAt) ? (
+              <TimelineRowTimestamp
+                createdAt={DateTime.formatIso(props.message.createdAt)}
+                timestampFormat={props.timestampFormat}
+                alwaysVisible
+              />
+            ) : null}
           </span>
         ) : null}
         {props.children}

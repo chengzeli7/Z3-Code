@@ -11,6 +11,7 @@ import {
   isProviderAvailable,
   PROVIDER_DISPLAY_NAMES,
   type ServerProvider,
+  type ServerProviderResetCredits,
   type ServerProviderUsageLimits,
   type ServerProviderUsageWindow,
   type UsageLimitSourceAccount,
@@ -869,6 +870,9 @@ export function elapsedShare(window: ServerProviderUsageWindow, now: number): nu
   return Math.max(0, Math.min(1, (length - (resetsAt - now)) / length));
 }
 
+// Z3 Code keeps pace in tooltips and labels but draws no pace mark on quota bars.
+export const SHOW_USAGE_PACE_MARK = false;
+
 // Bars show quota remaining, so even pace tracks time remaining.
 export function paceRemainingPercent(
   window: ServerProviderUsageWindow,
@@ -906,6 +910,57 @@ export type ResetCountdown =
   | { readonly kind: "now" }
   | { readonly kind: "momentarily" }
   | { readonly kind: "in"; readonly ms: number };
+
+export type ResetCreditExpiryTone = "normal" | "soon" | "urgent";
+
+export interface ResetCreditExpiry {
+  /** Unique even when two credits expire at the same moment. */
+  readonly key: string;
+  readonly expiresAt: string;
+  readonly at: number;
+  readonly tone: ResetCreditExpiryTone;
+  /** The reset kind, when credits differ in what they refill. */
+  readonly label?: string;
+}
+
+const RESET_CREDIT_URGENT_MS = 48 * 60 * MINUTE;
+const RESET_CREDIT_SOON_MS = 7 * 24 * 60 * MINUTE;
+
+/** Soonest first. Older servers send only the next expiry; Claude sends one per reset kind. */
+export function resetCreditExpiries(
+  credits: ServerProviderResetCredits | undefined,
+  now: number,
+): ReadonlyArray<ResetCreditExpiry> {
+  if (!credits || credits.availableCount === 0) return [];
+  const sources: ReadonlyArray<{ readonly expiresAt: string; readonly label?: string }> =
+    credits.expiries ??
+    credits.options?.flatMap((option) =>
+      option.availableCount > 0 && option.expiresAt
+        ? [{ expiresAt: option.expiresAt, label: option.label }]
+        : [],
+    ) ??
+    (credits.nextExpiresAt ? [{ expiresAt: credits.nextExpiresAt }] : []);
+  const seen = new Map<string, number>();
+  return sources
+    .flatMap((source) => {
+      const at = Date.parse(source.expiresAt);
+      return Number.isFinite(at) && at > now ? [{ ...source, at }] : [];
+    })
+    .sort((a, b) => a.at - b.at)
+    .map((source): ResetCreditExpiry => {
+      const left = source.at - now;
+      const tone: ResetCreditExpiryTone =
+        left <= RESET_CREDIT_URGENT_MS
+          ? "urgent"
+          : left <= RESET_CREDIT_SOON_MS
+            ? "soon"
+            : "normal";
+      const id = `${source.label ?? ""}@${source.expiresAt}`;
+      const repeat = seen.get(id) ?? 0;
+      seen.set(id, repeat + 1);
+      return { ...source, key: `${id}#${repeat}`, tone };
+    });
+}
 
 export function resetCountdown(
   window: ServerProviderUsageWindow,

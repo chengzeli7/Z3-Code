@@ -22,6 +22,7 @@ import {
   prepareModelPreferencesPatch,
 } from "./useSettings";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
+import { LEGACY_THREAD_MUTE_STORAGE_KEY } from "../clientPersistenceStorage";
 
 beforeEach(() => {
   persistenceMocks.getClientSettings.mockReset().mockResolvedValue(null);
@@ -41,6 +42,36 @@ describe("client settings hydration", () => {
   };
   const onboardingCompletedAt = "2026-09-05T12:00:00.000Z";
   const complete = (current: ClientSettings) => ({ ...current, onboardingCompletedAt });
+
+  it("retains legacy mutes after a failed migration write and consumes them after a successful update", async () => {
+    const key = "local:old-thread";
+    const data = new Map([
+      [LEGACY_THREAD_MUTE_STORAGE_KEY, JSON.stringify({ state: { mutedThreadKeys: [key] } })],
+    ]);
+    vi.stubGlobal(
+      "window",
+      Object.assign(new EventTarget(), {
+        localStorage: {
+          getItem: (name: string) => data.get(name) ?? null,
+          removeItem: (name: string) => data.delete(name),
+        },
+      }),
+    );
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    persistenceMocks.getClientSettings.mockResolvedValue(savedSettings);
+    persistenceMocks.setClientSettings.mockRejectedValueOnce(new Error("Disk unavailable"));
+    try {
+      await ensureClientSettingsHydrated();
+      expect(getClientSettings()).toEqual({ ...savedSettings, mutedThreadKeys: [key] });
+      expect(data.has(LEGACY_THREAD_MUTE_STORAGE_KEY)).toBe(true);
+      await persistClientSettingsUpdate((current) => ({ ...current, mutedThreadKeys: [] }));
+      expect(persistenceMocks.setClientSettings).toHaveBeenLastCalledWith(savedSettings);
+      expect(data.has(LEGACY_THREAD_MUTE_STORAGE_KEY)).toBe(false);
+    } finally {
+      __resetClientSettingsPersistenceForTests();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("waits for saved model preferences before applying the first server edit", async () => {
     const provider = ProviderInstanceId.make("codex_work");

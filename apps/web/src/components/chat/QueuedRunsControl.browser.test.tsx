@@ -1,6 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
-import { RunId } from "@t3tools/contracts";
+import { RunId, ThreadId } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, type Atom, AtomRegistry } from "effect/reactivity";
 import { createRef, Profiler, type ComponentProps } from "react";
@@ -198,6 +199,75 @@ it("keeps the send shortcut without sending while editing the first queued messa
     expect(ref.current?.steerNext(false)).toBe(true);
   });
   expect(state.commandCalls).toBe(1);
+});
+
+it("hides only pre-cutoff covered background queued runs and keeps post-cutoff and unparseable follow-ups visible", async () => {
+  setup();
+  const childSender = ThreadId.make("thread:child-covered");
+  const cutoffMs = Date.parse("2026-12-08T10:00:00.000Z");
+  state.workflow = {
+    activeRun: { id: "run:active" },
+    canPromoteToSteer: true,
+    queuedRuns: [
+      {
+        run: { id: RunId.make("run:bg-old"), userMessageId: "message:bg-old" },
+        text: "Covered old handoff ping",
+        attachments: [],
+        message: {
+          id: "message:bg-old",
+          role: "user",
+          text: "Covered old handoff ping",
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: childSender,
+          createdAt: DateTime.makeUnsafe("2026-12-08T09:59:00.000Z"),
+        },
+      },
+      {
+        run: { id: RunId.make("run:bg-new"), userMessageId: "message:bg-new" },
+        text: "Post-cutoff follow-up receipt",
+        attachments: [],
+        message: {
+          id: "message:bg-new",
+          role: "user",
+          text: "Post-cutoff follow-up receipt",
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: childSender,
+          createdAt: DateTime.makeUnsafe("2026-12-08T10:05:00.000Z"),
+        },
+      },
+      {
+        run: { id: RunId.make("run:bg-bad-ts"), userMessageId: "message:bg-bad-ts" },
+        text: "Unparseable timestamp receipt",
+        attachments: [],
+        message: {
+          id: "message:bg-bad-ts",
+          role: "user",
+          text: "Unparseable timestamp receipt",
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: childSender,
+          createdAt: "invalid-date",
+        },
+      },
+    ],
+  };
+
+  await using _screen = await renderQueue({
+    hideBackgroundRelayTurns: true,
+    coveredBackgroundSenderCutoffs: new Map([[childSender, cutoffMs]]),
+  });
+
+  await expect
+    .element(page.getByText("Covered old handoff ping", { exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(page.getByText("Post-cutoff follow-up receipt", { exact: true }))
+    .toBeVisible();
+  await expect
+    .element(page.getByText("Unparseable timestamp receipt", { exact: true }))
+    .toBeVisible();
 });
 
 it("shows a queued code fragment with its first line's indentation", async () => {

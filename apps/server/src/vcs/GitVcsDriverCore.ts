@@ -1717,7 +1717,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         kind: "client",
         attributes: {
           "git.operation": input.operation,
-          "git.cwd": input.cwd,
           "git.args_count": input.args.length,
         },
       }),

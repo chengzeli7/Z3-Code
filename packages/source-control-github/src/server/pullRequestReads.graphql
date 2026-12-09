@@ -53,6 +53,25 @@ fragment CheckContext on StatusCheckRollupContext {
   }
 }
 
+# Branch protection and active rulesets can narrow repository-level merge methods on the target
+# branch. Gated to github.com (`$branchRules`) because older Enterprise servers may lack these
+# fields.
+fragment BaseRefMergeRules on Ref {
+  refUpdateRule @include(if: $branchRules) {
+    requiresLinearHistory
+  }
+  rules(first: 100) @include(if: $branchRules) {
+    nodes {
+      type
+      parameters {
+        ... on PullRequestParameters {
+          allowedMergeMethods
+        }
+      }
+    }
+  }
+}
+
 # The detail of a pull request with the viewer's standing on it. Pull refs let the comparison
 # (`$headRef` is `refs/pull/<number>/head`) share this read without first resolving a fork branch.
 query PullRequestCore(
@@ -63,6 +82,7 @@ query PullRequestCore(
   $required: Boolean!
   $requestedReviewers: Int!
   $mergeQueue: Boolean!
+  $branchRules: Boolean!
 ) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed
@@ -144,6 +164,7 @@ query PullRequestCore(
         compare(headRef: $headRef) {
           behindBy
         }
+        ...BaseRefMergeRules
       }
       reviewRequests(first: $requestedReviewers) {
         nodes {
@@ -417,7 +438,7 @@ query PullRequestSubject($owner: String!, $name: String!, $number: Int!, $subjec
 }
 
 # Core detail and write checks share one read of permissions and merge settings.
-query ViewerPermissions($owner: String!, $name: String!, $number: Int!) {
+query ViewerPermissions($owner: String!, $name: String!, $number: Int!, $branchRules: Boolean!) {
   repository(owner: $owner, name: $name) {
     mergeCommitAllowed
     squashMergeAllowed
@@ -429,6 +450,9 @@ query ViewerPermissions($owner: String!, $name: String!, $number: Int!) {
       viewerDidAuthor
       headRepository {
         viewerPermission
+      }
+      baseRef @include(if: $branchRules) {
+        ...BaseRefMergeRules
       }
     }
   }

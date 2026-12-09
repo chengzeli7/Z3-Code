@@ -6,6 +6,7 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -373,13 +374,54 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
               event.properties.serverArch === "arm64" &&
               event.properties.serverAppVersion === event.properties.t3CodeVersion &&
               event.properties.serverMode === "web" &&
-              event.properties.wsl === "other" &&
-              event.properties.serverWslDistro === "other",
+              event.properties.wsl === undefined &&
+              event.properties.serverWslDistro === undefined,
           ),
         ),
         true,
       );
       assert.equal(JSON.stringify(batchRequests).includes("Acme-Client-Secret-Ubuntu"), false);
+    }),
+  );
+
+  it.effect("does not send batch requests or create an anonymous id by default", () =>
+    Effect.gen(function* () {
+      const capturedPaths: Array<string> = [];
+      const layerServerConfig = ServerConfig.ServerConfig.layerTest(process.cwd(), {
+        prefix: "t3-telemetry-default-off-",
+      });
+      const layerTelemetry = AnalyticsService.layer.pipe(Layer.provideMerge(layerServerConfig));
+      const layerBatchServer = HttpServer.serve(
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          capturedPaths.push(request.url);
+          return HttpServerResponse.jsonUnsafe({});
+        }),
+      );
+      const layerRuntime = layerTelemetry.pipe(
+        Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(HostProcess.Platform, "linux"),
+            Layer.succeed(HostProcess.Architecture, "arm64"),
+            ManagedPolicy.layerTest(),
+          ),
+        ),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+      );
+
+      yield* Effect.gen(function* () {
+        yield* Layer.launch(layerBatchServer).pipe(Effect.forkScoped);
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const analytics = yield* AnalyticsService.AnalyticsService;
+        const recorded = yield* analytics.record("test.default_disabled", { index: 1 });
+        yield* analytics.flush;
+        assert.isFalse(recorded);
+        assert.isFalse(yield* fs.exists(config.anonymousIdPath));
+      }).pipe(Effect.provide(layerRuntime));
+
+      assert.deepEqual(capturedPaths, []);
     }),
   );
 

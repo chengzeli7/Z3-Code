@@ -377,6 +377,34 @@ export type HtmlPreviewWidth = typeof HtmlPreviewWidth.Type;
 export const EffortDisplay = Schema.Literals(["label", "bars"]);
 export type EffortDisplay = typeof EffortDisplay.Type;
 
+export const ChatAvatarShape = Schema.Literals(["squircle", "circle"]);
+export type ChatAvatarShape = typeof ChatAvatarShape.Type;
+const DEFAULT_CHAT_AVATAR_SHAPE: ChatAvatarShape = "squircle";
+
+export const UserAvatarPreset = Schema.Literals([
+  "indigo",
+  "slate",
+  "emerald",
+  "amber",
+  "rose",
+  "geometric",
+]);
+export type UserAvatarPreset = typeof UserAvatarPreset.Type;
+const DEFAULT_USER_AVATAR_PRESET: UserAvatarPreset = "indigo";
+
+export const USER_AVATAR_INITIALS_MAX_LENGTH = 4;
+export const UserAvatarInitials = Schema.String.check(
+  Schema.isMaxLength(USER_AVATAR_INITIALS_MAX_LENGTH),
+);
+export type UserAvatarInitials = typeof UserAvatarInitials.Type;
+
+export const USER_AVATAR_IMAGE_MAX_LENGTH = 40_000;
+export const UserAvatarImage = Schema.String.check(
+  Schema.isMaxLength(USER_AVATAR_IMAGE_MAX_LENGTH),
+  Schema.isPattern(/^data:image\/(?:webp|jpeg|png);base64,[A-Za-z0-9+/=]+$/),
+);
+export type UserAvatarImage = typeof UserAvatarImage.Type;
+
 export const ToolCallVisibility = Schema.Literals(["showAll", "hideSuccessful", "hideAll", "zen"]);
 export type ToolCallVisibility = typeof ToolCallVisibility.Type;
 
@@ -435,6 +463,10 @@ export const ClientSettingsSchema = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  mutedThreadKeys: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  mutedScheduledTaskKeys: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -581,6 +613,16 @@ export const ClientSettingsSchema = Schema.Struct({
   threadDetailsItems: Schema.Record(Schema.String, Schema.Boolean).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  // Provider instances pinned to the thread details Usage limits section regardless of active thread.
+  threadDetailsUsageProviders: Schema.Array(ProviderInstanceId).pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed([ProviderInstanceId.make("antigravity"), ProviderInstanceId.make("codex")]),
+    ),
+  ),
+  // Standalone HTTP quota account keys hidden from the thread details Usage limits section.
+  threadDetailsHiddenUsageSources: Schema.Array(Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   // Thread details card section ids, top first. Sections missing here take their default place,
   // so new sections appear and unknown ids survive a downgrade. Empty means the default order.
   threadDetailsOrder: Schema.Array(Schema.String).pipe(
@@ -629,7 +671,7 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   speechCorrectionWord: SpeechCorrectionCue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   // A locale code or "system". Open string so new locales and downgrades need no migration.
-  language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("en"))),
+  language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("system"))),
   snapShotEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   snapShotIncludeAccessibility: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
@@ -647,6 +689,17 @@ export const ClientSettingsSchema = Schema.Struct({
   // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  chatAvatarsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  chatAvatarShape: ChatAvatarShape.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_CHAT_AVATAR_SHAPE)),
+  ),
+  userAvatarPreset: UserAvatarPreset.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_USER_AVATAR_PRESET)),
+  ),
+  userAvatarInitials: UserAvatarInitials.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
+  userAvatarImage: Schema.NullOr(UserAvatarImage).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
 });
 export type ClientSettings = typeof ClientSettingsSchema.Type;
 
@@ -1467,7 +1520,13 @@ export const ServerSettings = Schema.Struct({
   agentFeedback: Schema.Struct({
     mode: AgentFeedbackMode.pipe(Schema.withDecodingDefaultKey(Effect.succeed("off" as const))),
   }).pipe(Schema.withDecodingDefault(Effect.succeed({ mode: "off" as const }))),
-  enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  enableProviderUpdateChecks: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+  enableExternalUsageProbes: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  enableExternalSessionScanning: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   continueThreadsAfterServerUpdate: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
@@ -2201,6 +2260,8 @@ export const ServerSettingsPatch = Schema.Struct({
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
   agentFeedback: Schema.optionalKey(Schema.Struct({ mode: AgentFeedbackMode })),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
+  enableExternalUsageProbes: Schema.optionalKey(Schema.Boolean),
+  enableExternalSessionScanning: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
@@ -2434,6 +2495,8 @@ export function requiredScopesForProjectMutation(
 export const ClientSettingsPatch = Schema.Struct({
   notificationMode: Schema.optionalKey(NotificationMode),
   inAppNotificationsEnabled: Schema.optionalKey(Schema.Boolean),
+  mutedThreadKeys: Schema.optionalKey(Schema.Array(Schema.String)),
+  mutedScheduledTaskKeys: Schema.optionalKey(Schema.Array(Schema.String)),
   diffColorScheme: Schema.optionalKey(DiffColorScheme),
   chatWidth: Schema.optionalKey(ChatWidth),
   htmlPreviewWidth: Schema.optionalKey(HtmlPreviewWidth),
@@ -2495,6 +2558,8 @@ export const ClientSettingsPatch = Schema.Struct({
   screenReaderWindowTitle: Schema.optionalKey(Schema.Boolean),
   threadDetailsUsageEnabled: Schema.optionalKey(Schema.Boolean),
   threadDetailsItems: Schema.optionalKey(Schema.Record(Schema.String, Schema.Boolean)),
+  threadDetailsUsageProviders: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
+  threadDetailsHiddenUsageSources: Schema.optionalKey(Schema.Array(Schema.String)),
   threadDetailsOrder: Schema.optionalKey(Schema.Array(Schema.String)),
   sidebarRowLayout: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   sidebarWorkingShelfEnabled: Schema.optionalKey(Schema.Boolean),
@@ -2527,5 +2592,10 @@ export const ClientSettingsPatch = Schema.Struct({
   snapShotAnimations: Schema.optionalKey(Schema.Boolean),
   wordWrap: Schema.optionalKey(Schema.Boolean),
   mathRenderingEnabled: Schema.optionalKey(Schema.Boolean),
+  chatAvatarsEnabled: Schema.optionalKey(Schema.Boolean),
+  chatAvatarShape: Schema.optionalKey(ChatAvatarShape),
+  userAvatarPreset: Schema.optionalKey(UserAvatarPreset),
+  userAvatarInitials: Schema.optionalKey(UserAvatarInitials),
+  userAvatarImage: Schema.optionalKey(Schema.NullOr(UserAvatarImage)),
 });
 export type ClientSettingsPatch = typeof ClientSettingsPatch.Type;

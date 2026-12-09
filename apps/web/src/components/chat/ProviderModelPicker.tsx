@@ -34,19 +34,21 @@ import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
-/** Holds the page still behind the open picker; its lifetime is the popup element's. */
-function lockBackgroundScroll(popup: HTMLElement | null) {
-  if (!popup) return;
+/** Holds the page still behind the open picker while it is open. */
+function lockBackgroundScroll() {
   const { documentElement, body } = document;
   const previousDocumentOverscrollBehavior = documentElement.style.overscrollBehavior;
+  const alreadyLocked = body.style.overflow === "hidden";
   const previousBodyOverflow = body.style.overflow;
   const previousBodyPaddingRight = body.style.paddingRight;
-  const scrollbarWidth = window.innerWidth - documentElement.clientWidth;
+  const scrollbarWidth = alreadyLocked ? 0 : window.innerWidth - documentElement.clientWidth;
 
   documentElement.style.overscrollBehavior = "contain";
-  body.style.overflow = "hidden";
-  if (scrollbarWidth > 0) {
-    body.style.paddingRight = `${scrollbarWidth}px`;
+  if (!alreadyLocked) {
+    body.style.overflow = "hidden";
+    if (scrollbarWidth > 0) {
+      body.style.paddingRight = `${scrollbarWidth}px`;
+    }
   }
 
   const shouldAllowOverlayScroll = (target: EventTarget | null) => {
@@ -80,8 +82,10 @@ function lockBackgroundScroll(popup: HTMLElement | null) {
     document.removeEventListener("wheel", preventBackgroundWheel, { capture: true });
     document.removeEventListener("touchmove", preventBackgroundTouchMove, { capture: true });
     documentElement.style.overscrollBehavior = previousDocumentOverscrollBehavior;
-    body.style.overflow = previousBodyOverflow;
-    body.style.paddingRight = previousBodyPaddingRight;
+    if (!alreadyLocked) {
+      body.style.overflow = previousBodyOverflow;
+      body.style.paddingRight = previousBodyPaddingRight;
+    }
   };
 }
 
@@ -147,6 +151,11 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the server for newly released models on every open; a parent, a keybinding or the palette can open the picker, so no one handler sees them all
   useEffect(() => {
     if (isMenuOpen) refreshModelCatalog();
+  }, [isMenuOpen]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- locks background wheel/touch scrolling only while open so closing immediately restores scroll
+  useEffect(() => {
+    if (!isMenuOpen) return;
+    return lockBackgroundScroll();
   }, [isMenuOpen]);
   const gt = useGT();
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -462,14 +471,7 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
       </PopoverTrigger>
       <PopoverPopup
         {...(props.isComposerOwned ? composerFloatingLayerProps : {})}
-        ref={(popup) => {
-          popupRef.current = popup;
-          const unlock = lockBackgroundScroll(popup);
-          return () => {
-            popupRef.current = null;
-            unlock?.();
-          };
-        }}
+        ref={popupRef}
         initialFocus={isCoarsePointer ? popupRef : searchInputRef}
         align={props.popupAlign ?? "start"}
         // Docked, the popup opens above the composer and slides over it when that space is short,

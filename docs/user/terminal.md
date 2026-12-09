@@ -29,4 +29,4 @@ On iOS/iPadOS, long-press the terminal to paste or choose **Select Text**.
 
 ## fish shell
 
-T3 Code launches `fish` with `no-query-term` to avoid startup delays, which overrides universal `fish_features`. To keep custom flags or re-enable `query-term`, export `fish_features` in the environment that launches T3 Code.
+Z3 Code launches `fish` with `no-query-term` to avoid startup delays, which overrides universal `fish_features`. To keep custom flags or re-enable `query-term`, export `fish_features` in the environment that launches Z3 Code.

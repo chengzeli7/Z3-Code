@@ -13,11 +13,10 @@ import {
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
-  shouldCreateNewThreadInCurrentProject,
-  resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
   pinOrderKeyBetween,
+  resolveSidebarFolderDot,
   resolveSidebarSweepKeys,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
@@ -791,46 +790,41 @@ describe("groupSidebarThreadsByProject", () => {
   });
 });
 
-describe("shouldCreateNewThreadInCurrentProject", () => {
-  it("opens the picker when several projects are open, or only archived ones exist", () => {
-    expect(shouldCreateNewThreadInCurrentProject(false, 2, 3)).toBe(false);
-    expect(shouldCreateNewThreadInCurrentProject(false, 0, 2)).toBe(false);
-    expect(shouldCreateNewThreadInCurrentProject(false, 1, 3)).toBe(true);
-    expect(shouldCreateNewThreadInCurrentProject(false, 0, 0)).toBe(true);
-    expect(shouldCreateNewThreadInCurrentProject(true, 2, 2)).toBe(true);
-  });
-});
+describe("resolveSidebarFolderDot", () => {
+  it("flags the most urgent hidden thread and stays quiet otherwise", () => {
+    const idle = {
+      hasActionableProposedPlan: false,
+      hasPendingApprovals: false,
+      hasPendingUserInput: false,
+      interactionMode: "default" as const,
+      latestRun: makeLatestRun(),
+      lastVisitedAt: "2026-03-09T10:06:00.000Z",
+      runtime: null,
+    };
+    const runtime = {
+      status: "running" as const,
+      activeRunId: null,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "Codex",
+      lastError: null,
+      updatedAt: "2026-03-09T10:00:00.000Z",
+    };
+    const working = { ...idle, runtime };
+    const unread = { ...idle, lastVisitedAt: "2026-03-09T10:04:00.000Z" };
+    const limited = {
+      ...idle,
+      runtime: { ...runtime, status: "failed" as const, lastErrorClass: "usage_limit" as const },
+    };
 
-describe("resolveScopedNewThreadProjectRef", () => {
-  const local = { environmentId: "env-local", projectId: "api" };
-  const remote = { environmentId: "env-remote", projectId: "api-remote" };
-  const api = { environmentId: "env-local", id: "api", memberProjectRefs: [local, remote] };
-  const viewedWeb = { environmentId: "env-local", projectId: "web" };
-
-  it("starts in the one scoped project even while another project's thread is open", () => {
+    expect(resolveSidebarFolderDot([idle])).toBeNull();
+    // A waiting thread stays quiet even with an unread completion, like its row.
     expect(
-      resolveScopedNewThreadProjectRef({
-        shiftKey: false,
-        scopedProjectGroups: [api],
-        viewed: viewedWeb,
-      }),
-    ).toBe(local);
-    expect(
-      resolveScopedNewThreadProjectRef({
-        shiftKey: false,
-        scopedProjectGroups: [api],
-        viewed: null,
-      }),
-    ).toBe(local);
-  });
-
-  it("keeps the viewed thread's environment when that thread is in the scoped project", () => {
-    expect(
-      resolveScopedNewThreadProjectRef({
-        shiftKey: false,
-        scopedProjectGroups: [api],
-        viewed: { environmentId: "env-remote", projectId: "api-remote" },
-      }),
-    ).toBe(remote);
+      resolveSidebarFolderDot([{ ...unread, runtime: { ...runtime, status: "idle" as const } }]),
+    ).toBeNull();
+    expect(resolveSidebarFolderDot([idle, working])).toBe("working");
+    expect(resolveSidebarFolderDot([working, unread])).toBe("unread");
+    expect(resolveSidebarFolderDot([idle, unread])).toBe("unread");
+    expect(resolveSidebarFolderDot([working, limited])).toBe("attention");
+    expect(resolveSidebarFolderDot([unread, limited])).toBe("attention");
   });
 });

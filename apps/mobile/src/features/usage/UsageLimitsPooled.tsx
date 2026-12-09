@@ -9,6 +9,7 @@ import {
   collectLimitPools,
   displayLimitWindows,
   paceRemainingPercent,
+  SHOW_USAGE_PACE_MARK,
   remainingPercent,
   type LimitAccount,
   type LimitPoolWindow,
@@ -17,6 +18,7 @@ import {
   collectExternalUsageLinks,
   collectLimitNotices,
   cursorUsageWindowDetails,
+  usageWindowLabel,
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react-native";
 import { Fragment, type ReactNode, use, useId, useState } from "react";
@@ -90,7 +92,7 @@ function PaceGap({
 }) {
   const [width, setWidth] = useState(0);
   const tickX =
-    timeLeft === null || width < 6
+    !SHOW_USAGE_PACE_MARK || timeLeft === null || width < 6
       ? null
       : Math.min(Math.max((width * timeLeft) / 100, 3), width - 3);
   return (
@@ -211,7 +213,9 @@ function PoolWindowCard({
       <View className={wide ? "gap-1" : "flex-row items-start justify-between gap-3"}>
         <View className="gap-1">
           {label !== null ? (
-            <Text className="text-sm font-t3-medium text-foreground">{label ?? pool.label}</Text>
+            <Text className="text-sm font-t3-medium text-foreground">
+              {label ?? usageWindowLabel(pool.label, m)}
+            </Text>
           ) : null}
           <View className="flex-row items-baseline gap-1.5">
             <Text className="text-sm leading-(--text-3xl--line-height) text-foreground-muted">
@@ -491,7 +495,9 @@ export function UsageLimitsSection({
                 const reset = resetLabels(window, now, m);
                 return (
                   <View key={window.id} className="flex-row justify-between gap-3">
-                    <Text className="shrink text-sm text-foreground-muted">{window.label}</Text>
+                    <Text className="shrink text-sm text-foreground-muted">
+                      {usageWindowLabel(window.label, m)}
+                    </Text>
                     <Text className="text-sm text-foreground-muted">
                       {gt`${{ remaining: remainingPercent(window) }}% left`}
                       {reset ? ` · ${reset.compact}` : ""}
@@ -616,6 +622,7 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
   const evenPace = window ? paceRemainingPercent(window, now) : null;
   const reset = pool?.resets.find((candidate) => candidate.member.account.key === accountKey);
   const [revealed, setRevealed] = useState(false);
+  const m = useMessages();
   const gt = useGT();
   return (
     <SettingsScreen title={gt({ context: "screen title" })`Account`}>
@@ -658,7 +665,9 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
               ) : null}
             </View>
             <View className="gap-3 rounded-[24px] border-continuous bg-grouped-card p-4">
-              <Text className="text-sm font-t3-medium text-foreground">{window.label}</Text>
+              <Text className="text-sm font-t3-medium text-foreground">
+                {usageWindowLabel(window.label, m)}
+              </Text>
               <Text className="text-3xl font-t3-bold tabular-nums text-foreground">
                 <T>
                   <Var>{remainingPercent(window)}</Var>% left

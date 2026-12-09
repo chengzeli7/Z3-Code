@@ -24,7 +24,9 @@ const dismissKey = (environmentId: EnvironmentId, runId: RunId) => `${environmen
  * the comparison skips to the last run that ran. Detail can lag the shell, so it skips only once
  * the runs include that cancelled run.
  */
-function offeredPromptSuggestion<Suggestion extends { readonly runId: RunId }>(
+function offeredPromptSuggestion<
+  Suggestion extends { readonly runId: RunId; readonly text: string },
+>(
   suggestion: Suggestion | null | undefined,
   latestRun: Thread["latestRun"] | undefined,
   runs: ReadonlyArray<OrchestrationV2Run>,
@@ -39,7 +41,7 @@ function offeredPromptSuggestion<Suggestion extends { readonly runId: RunId }>(
         candidate.status === "cancelled" &&
         candidate.startedAt === null,
     );
-  return suggestion &&
+  return suggestion?.text.trim() &&
     !skippedUnseenRun &&
     run?.runId === suggestion.runId &&
     run.status === "completed"

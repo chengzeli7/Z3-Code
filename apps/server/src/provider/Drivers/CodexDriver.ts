@@ -97,7 +97,7 @@ function codexStandaloneHome(commandPath: string): string | null {
 
 // Standalone updates locate their install through CODEX_HOME. Account and auth-overlay
 // homes can share an executable, so only the updater uses the executable's owning home.
-function makeCodexMaintenanceResolver(sharedHomePath: string) {
+export function makeCodexMaintenanceResolver(sharedHomePath: string) {
   return makePackageManagedProviderMaintenanceResolver({
     provider: DRIVER_KIND,
     npmPackageName: "@openai/codex",
@@ -260,7 +260,10 @@ export const CodexDriver: ProviderDriver<
     );
     const resolveMaintenance: typeof resolveInstallation = (options) =>
       resolveInstallation(options).pipe(
-        Effect.map((capabilities) => withCodexNativeLatestVersion(capabilities, httpClient)),
+        Effect.map((capabilities) => ({
+          ...withCodexNativeLatestVersion(capabilities, httpClient),
+          update: null,
+        })),
       );
 
     const orchestrationAdapter = yield* createCodexAdapterV2(

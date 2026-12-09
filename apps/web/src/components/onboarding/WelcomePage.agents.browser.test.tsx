@@ -818,3 +818,23 @@ it("follows the Codex CLI install after Set up moves a signed-out ChatGPT accoun
   );
   expect(pageText()).not.toContain("Installing");
 });
+
+it("shows distinct ready, installed-needs-sign-in, and not-installed readiness states with quick actions", async () => {
+  setup([
+    agent("claudeAgent", "Claude Code"),
+    agent("codex", "Codex", signedOut),
+    agent("antigravity", "Antigravity", notInstalled),
+  ]);
+  await using _screen = await mountWelcome();
+
+  expect(pageText()).toContain("Ready");
+  expect(pageText()).toContain("Installed · Sign in required");
+  expect(pageText()).toContain("Not installed");
+  expect(button("Start chatting with Claude Code")).toBeTruthy();
+  expect(button("Copy login command")).toBeTruthy();
+  expect(button("Copy install command")).toBeTruthy();
+  const providerSettingsLinks = [...document.querySelectorAll("a")].filter(
+    (anchor) => anchor.textContent?.trim() === "Provider settings",
+  );
+  expect(providerSettingsLinks.length).toBeGreaterThan(0);
+});

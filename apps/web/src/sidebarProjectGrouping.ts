@@ -123,6 +123,21 @@ export function resolveSidebarProjectScopeKeys(input: {
   ];
 }
 
+export function resolveActiveScopedProjectGroups(input: {
+  readonly groups: ReadonlyArray<SidebarProjectSnapshot>;
+  readonly keys: ReadonlyArray<string>;
+  readonly settings?: ProjectGroupingSettings;
+  readonly canClearMissingScope?: boolean;
+}): SidebarProjectSnapshot[] {
+  const archivedProjectKeys = new Set(
+    input.groups.filter((group) => group.archived).map((group) => group.projectKey),
+  );
+  const activeKeys = new Set(
+    resolveSidebarProjectScopeKeys(input).filter((key) => !archivedProjectKeys.has(key)),
+  );
+  return input.groups.filter((group) => !group.archived && activeKeys.has(group.projectKey));
+}
+
 export function buildPhysicalToLogicalProjectKeyMap(input: {
   projects: ReadonlyArray<Project>;
   settings: ProjectGroupingSettings;

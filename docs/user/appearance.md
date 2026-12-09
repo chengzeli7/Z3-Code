@@ -28,7 +28,7 @@ Sidebars, the right panel, and the terminal drawer open immediately by default. 
 
 ## Custom themes
 
-On web and desktop, choose **Create theme** in **Settings → Appearance** to edit a palette, import a T3 Code or VS Code theme, or export your theme as JSON. An imported VS Code theme also colors code with its syntax colors.
+On web and desktop, choose **Create theme** in **Settings → Appearance** to edit a palette, import a Z3 Code or VS Code theme, or export your theme as JSON. An imported VS Code theme also colors code with its syntax colors.
 
 ### Custom CSS
 
@@ -41,7 +41,7 @@ Open **Custom CSS** in the theme editor for styling beyond palette colors. Custo
 
 ### Ask an agent
 
-An agent running on the same machine as the server in **Full access** mode can restyle T3 Code for you (for example, "give T3 Code a solarized theme"). It publishes an [environment theme](#environment-themes) and switches connected web and desktop clients to it. Ask the agent to switch back to a built-in theme to undo.
+An agent running on the same machine as the server in **Full access** mode can restyle Z3 Code for you (for example, "give Z3 Code a solarized theme"). It publishes an [environment theme](#environment-themes) and switches connected web and desktop clients to it. Ask the agent to switch back to a built-in theme to undo.
 
 ## Environment themes
 

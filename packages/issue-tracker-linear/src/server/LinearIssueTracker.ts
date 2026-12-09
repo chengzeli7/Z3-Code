@@ -12,11 +12,13 @@ import {
   type IssueEvent,
   type IssueExternalTemplate,
   type IssueLinkedPullRequest,
+  type IssuePriority,
   type IssueReaction,
   type IssueReactionContent,
   type IssueState,
   type IssueTemplate,
   type IssueViewerPermissions,
+  type IssueWorkflowStateType,
   type StandaloneIssueTrackerDescriptor,
 } from "@t3tools/contracts";
 import {
@@ -71,7 +73,7 @@ const VIEWER_PERMISSIONS: IssueViewerPermissions = {
 const COMMENTS_PAGE = 50;
 const CLOSED_STATE_TYPES = ["completed", "canceled", "duplicate"];
 /** The order Linear lists a workflow in; within a type, its own `position` decides. */
-const STATE_TYPE_ORDER = [
+const STATE_TYPE_ORDER: ReadonlyArray<IssueWorkflowStateType> = [
   "triage",
   "backlog",
   "unstarted",
@@ -81,12 +83,23 @@ const STATE_TYPE_ORDER = [
   "duplicate",
 ];
 
+function toWorkflowStateType(type: string): IssueWorkflowStateType | undefined {
+  return STATE_TYPE_ORDER.find((candidate) => candidate === type);
+}
+
+function toPriority(value: number): IssuePriority | undefined {
+  return value === 0 || value === 1 || value === 2 || value === 3 || value === 4
+    ? value
+    : undefined;
+}
+
 function inWorkflowOrder(
   states: ReadonlyArray<LinearApi.LinearWorkflowState>,
 ): ReadonlyArray<LinearApi.LinearWorkflowState> {
   return states.toSorted(
     (a, b) =>
-      STATE_TYPE_ORDER.indexOf(a.type) - STATE_TYPE_ORDER.indexOf(b.type) ||
+      STATE_TYPE_ORDER.indexOf(a.type as IssueWorkflowStateType) -
+        STATE_TYPE_ORDER.indexOf(b.type as IssueWorkflowStateType) ||
       (a.position ?? 0) - (b.position ?? 0),
   );
 }
@@ -127,9 +140,19 @@ function parseIdentifier(key: string): string | null {
 }
 
 function toState(state: LinearApi.LinearWorkflowState): IssueState {
+  const workflowType = toWorkflowStateType(state.type);
   return CLOSED_STATE_TYPES.includes(state.type)
-    ? { category: "closed", name: state.name, closeReason: state.type }
-    : { category: "open", name: state.name };
+    ? {
+        category: "closed",
+        name: state.name,
+        closeReason: state.type,
+        ...(workflowType === undefined ? {} : { workflowType }),
+      }
+    : {
+        category: "open",
+        name: state.name,
+        ...(workflowType === undefined ? {} : { workflowType }),
+      };
 }
 
 /**
@@ -164,6 +187,7 @@ function userName(user: LinearApi.LinearUser): string {
 
 /** Linear's connections report no totals, so a listing shows no comment count. */
 function toSummary(issue: LinearApi.LinearIssue, commentCount = 0): TrackerIssueSummary {
+  const priority = toPriority(issue.priority);
   return {
     key: issue.identifier,
     displayKey: issue.identifier,
@@ -177,6 +201,7 @@ function toSummary(issue: LinearApi.LinearIssue, commentCount = 0): TrackerIssue
     assignees: issue.assignee === null ? [] : [toActor(issue.assignee)],
     labels: issue.labels.nodes.map((label) => ({ name: label.name, color: label.color })),
     commentCount,
+    ...(priority === undefined ? {} : { priority }),
   };
 }
 
@@ -478,6 +503,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
             first: input.limit,
             after: input.cursor,
             orderBy: input.sort === "created" ? "createdAt" : "updatedAt",
+            refresh: input.refresh,
           })
           .pipe(
             Effect.map((page) => ({

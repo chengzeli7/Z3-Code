@@ -1,7 +1,16 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { ORCHESTRATION_V2_WS_METHODS, RunId, ThreadId, WS_METHODS } from "@t3tools/contracts";
+import {
+  NodeId,
+  ORCHESTRATION_V2_WS_METHODS,
+  PlanId,
+  RunId,
+  ThreadId,
+  WS_METHODS,
+  type OrchestrationV2PlanArtifact,
+} from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { isMacPlatform } from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
@@ -10,12 +19,14 @@ import { expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import stylesheet from "~/index.css?inline";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
 import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
+import { readLastDesktopThread } from "~/lastDesktopThread";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
 import {
@@ -27,6 +38,7 @@ import {
   emitThreadEvent,
   installFakeEnvironment,
   rejectPendingCommand,
+  runningRun,
   threadWithHistory,
   type FakeDriver,
 } from "../../test/fakeEnvironment";
@@ -111,6 +123,16 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
+vi.mock(import("~/lastDesktopThread"), { spy: true });
+
+it("starts the desktop router at the saved thread from a bare landing", () => {
+  const saved = scopeThreadRef(ENVIRONMENT_ID, ThreadId.make("desktop-startup-thread"));
+  vi.mocked(readLastDesktopThread).mockReturnValue(saved);
+  using _restore = { [Symbol.dispose]: () => vi.mocked(readLastDesktopThread).mockRestore() };
+  const history = createMemoryHistory({ initialEntries: ["/"] });
+  getRouter(history);
+  expect(history.location.pathname).toBe(`/${saved.environmentId}/${saved.threadId}`);
+});
 it("a new draft does not load its reserved thread before the server lists it", async () => {
   using _environment = installFakeEnvironment([]);
   using fetchSpy = vi.spyOn(globalThis, "fetch");
@@ -457,6 +479,99 @@ it("Enter on an empty prompt resumes an interrupted thread", async () => {
   );
 });
 
+it("shows live task progress above the composer and removes it when every step completes", async () => {
+  await page.viewport(1280, 800);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const history = threadWithHistory("task-progress", 1);
+  const run = runningRun(history.id, "task-progress-run", 2, "task-progress-user");
+  using _environment = installFakeEnvironment([{ ...history, runs: [...history.runs, run] }]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${history.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  await expect.element(page.getByText("Answer 0 for task-progress.")).toBeVisible();
+
+  const plan = {
+    id: PlanId.make("task-progress-plan"),
+    threadId: history.id,
+    runId: run.id,
+    nodeId: NodeId.make("task-progress-node"),
+    kind: "todo_list",
+    status: "active",
+    steps: [
+      { id: "one", text: "Review", status: "completed" },
+      { id: "two", text: "Check recovery after reconnect", status: "running" },
+      { id: "three", text: "Report", status: "pending" },
+      { id: "four", text: "Verify logs", status: "pending" },
+      { id: "five", text: "Check retries", status: "pending" },
+      { id: "six", text: "Run unit tests", status: "pending" },
+      { id: "seven", text: "Inspect diff", status: "pending" },
+      { id: "eight", text: "Publish summary", status: "pending" },
+    ],
+  } satisfies OrchestrationV2PlanArtifact;
+  await act(() => emitThreadEvent(history.id, { type: "plan.updated", payload: plan }));
+  const progress = page.getByRole("button", { name: /Step 2\/8.*Check recovery after reconnect/ });
+  await expect.element(progress).toHaveAttribute("aria-expanded", "false");
+  await expect.element(progress.getByText("Check reco...")).toBeVisible();
+  const indicator = progress.element().querySelector("span[aria-hidden=true]")!;
+  expect(getComputedStyle(indicator).animationIterationCount).toBe("infinite");
+  await progress.click();
+  const popup = page.getByRole("dialog", { name: "Task steps" });
+  await expect.element(popup.getByText("Check recovery after reconnect")).toBeVisible();
+  expect(getComputedStyle(popup.getByText("Review").element()).textDecorationLine).toBe(
+    "line-through",
+  );
+  const stepList = popup.element().querySelector<HTMLElement>("ol")!;
+  const popoverViewport = popup
+    .element()
+    .querySelector<HTMLElement>('[data-slot="popover-viewport"]')!;
+  expect(stepList.scrollHeight).toBeGreaterThan(stepList.clientHeight);
+  expect(popoverViewport.scrollHeight).toBeLessThanOrEqual(popoverViewport.clientHeight);
+
+  await act(() =>
+    emitThreadEvent(history.id, { type: "run.updated", payload: { ...run, status: "waiting" } }),
+  );
+  await expect.element(progress.getByText("Blocked")).toBeVisible();
+  expect(getComputedStyle(indicator).animationName).toBe("none");
+  await act(() =>
+    emitThreadEvent(history.id, { type: "run.updated", payload: { ...run, status: "failed" } }),
+  );
+  await expect.element(progress.getByText("Ended unexpectedly")).toBeVisible();
+  await act(async () => {
+    await emitThreadEvent(history.id, { type: "run.updated", payload: run });
+    await emitThreadEvent(history.id, {
+      type: "plan.updated",
+      payload: {
+        ...plan,
+        steps: plan.steps.map((step) => ({
+          ...step,
+          status: step.id === "three" ? "running" : "completed",
+        })),
+      },
+    });
+  });
+  const nextProgress = page.getByRole("button", { name: /Step 3.*Report/ });
+  await expect.element(nextProgress).toHaveAttribute("aria-expanded", "true");
+  await act(() =>
+    emitThreadEvent(history.id, {
+      type: "plan.updated",
+      payload: { ...plan, steps: plan.steps.map((step) => ({ ...step, status: "completed" })) },
+    }),
+  );
+  await expect.element(nextProgress).not.toBeInTheDocument();
+  await expect.element(popup).not.toBeInTheDocument();
+});
 it("a mounted thread view lets go of the thread structures it has replaced", async () => {
   // Items are shared with the fixture, so a reopen's snapshot also carries the earlier updates.
   const history = threadWithHistory("updated", 3);
@@ -511,6 +626,40 @@ it("a mounted thread view lets go of the thread structures it has replaced", asy
       .flatMap((structure, round) => (structure.deref() ? [round] : []));
     expect(kept).toEqual([]);
   });
+});
+
+it("a shortcut conditioned on rightPanelOpen sees the thread's open right panel", async () => {
+  await page.viewport(1280, 800);
+  const thread = threadWithHistory("thread-panel-shortcut", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  const composer = page.getByTestId("composer-editor");
+  const toggle = page.getByRole("button", { name: "Toggle right panel", exact: true });
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.click();
+  await page.getByRole("button", { name: /^Files/ }).click();
+  await composer.click();
+  await vi.waitFor(() => {
+    expect(
+      document.querySelector('[data-slot="menu-popup"]:is([data-open],[data-ending-style])'),
+    ).toBeNull();
+  });
+  await userEvent.keyboard(
+    isMacPlatform(navigator.platform) ? "{Meta>}t{/Meta}" : "{Control>}t{/Control}",
+  );
+  await expect.element(page.getByRole("menuitem", { name: /Files/ })).toBeVisible();
+  await expect.element(toggle).toHaveAttribute("aria-pressed", "true");
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

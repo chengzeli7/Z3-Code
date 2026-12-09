@@ -730,11 +730,13 @@ function ConfiguredCloudLinkRow({
   // sign-in button instead of its switch; the onboarding dialog that opens after
   // a fresh sign-in offers both linking and publishing.
   const signedOut = isSignedIn === false;
-  const signInButton = (
+  const desktopDev = window.desktopBridge?.getAppBranding?.()?.stageLabel === "Dev";
+  const showSignIn = signedOut && !desktopDev;
+  const signInButton = showSignIn ? (
     <Button size="sm" variant="outline" onClick={openAuthPrompt}>
       <T>Sign in</T>
     </Button>
-  );
+  ) : null;
   const refreshLinkState = useEffectEvent(cloudLinkState.refresh);
   // The onboarding dialog keeps this atom mounted from app start, so its revalidate-on-mount never
   // fires for this row. Refresh on open, but leave a read that is still running to answer.
@@ -875,10 +877,10 @@ function ConfiguredCloudLinkRow({
       ) : (
         <SettingsRow
           title={setting("t3-connect").title}
-          description={gt`Run \`t3 connect link\` on the host, then restart T3 Code there.`}
+          description={gt`Run \`t3 connect link\` on the host, then restart Z3 Code there.`}
         />
       )}
-      {signedOut && showSwitch ? null : (
+      {signedOut && (showSwitch || desktopDev) ? null : (
         <SettingsRow
           title={setting("publish-agent-activity").title}
           description={

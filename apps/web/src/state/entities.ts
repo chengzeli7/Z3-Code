@@ -173,11 +173,17 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
 }
 
 /** Every thread shell, held through streaming ticks and recorded opens unless `live` is set. */
-export function useQuietThreadShells(live = false): ReadonlyArray<EnvironmentThreadShell> {
+export function useQuietThreadShells(
+  options: boolean | { readonly enabled?: boolean; readonly live?: boolean } = false,
+): ReadonlyArray<EnvironmentThreadShell> {
+  const live = typeof options === "boolean" ? options : (options.live ?? false);
+  const enabled = typeof options === "boolean" ? true : (options.enabled ?? true);
   return useAtomValue(
-    live
-      ? environmentThreadShells.visibleThreadShellsAtom
-      : environmentThreadShells.quietThreadShellsAtom,
+    !enabled
+      ? EMPTY_THREAD_SHELLS_ATOM
+      : live
+        ? environmentThreadShells.visibleThreadShellsAtom
+        : environmentThreadShells.quietThreadShellsAtom,
   );
 }
 
@@ -275,6 +281,11 @@ export function useAssistantMessageText(
       ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
       : environmentThreadDetails.assistantMessageTextAtom(ref, itemId),
   );
+}
+
+/** Imperatively reads one assistant message's text without subscribing the caller to stream ticks. */
+export function readAssistantMessageText(ref: ScopedThreadRef, itemId: string): string | null {
+  return appAtomRegistry.get(environmentThreadDetails.assistantMessageTextAtom(ref, itemId));
 }
 
 /** Visible turn items without their streamed text; see ThreadStructure. */

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import type { ManagedPolicyDocument } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as RelayTracing from "@t3tools/shared/relayTracing";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -22,21 +23,26 @@ const tracesTo = (policy?: ManagedPolicyDocument) =>
 
 it.effect("a policy with telemetry off stops relay tracing to T3 Connect", () =>
   Effect.gen(function* () {
-    assert.isTrue(yield* tracesTo());
+    assert.isTrue(
+      yield* tracesTo().pipe(
+        Effect.provideService(HostProcess.Environment, { T3CODE_TELEMETRY_ENABLED: "true" }),
+      ),
+    );
     assert.isFalse(
       yield* tracesTo({
         schemaVersion: 1,
         organization: "Example Corp",
         limits: { telemetry: false },
-      }),
+      }).pipe(Effect.provideService(HostProcess.Environment, { T3CODE_TELEMETRY_ENABLED: "true" })),
     );
   }),
 );
 
 it("reports the server's relay tracing policy to clients", () => {
-  assert.isTrue(allowedFor({}, undefined));
+  assert.isFalse(allowedFor({}, undefined));
   assert.isFalse(allowedFor({ T3CODE_TELEMETRY_ENABLED: "false" }, undefined));
   assert.isFalse(allowedFor({ CI: "true" }, undefined));
+  assert.isTrue(allowedFor({ T3CODE_TELEMETRY_ENABLED: "true" }, undefined));
   assert.isTrue(allowedFor({ CI: "true", T3CODE_TELEMETRY_ENABLED: "true" }, undefined));
   assert.isFalse(
     allowedFor(

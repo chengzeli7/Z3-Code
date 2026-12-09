@@ -579,6 +579,14 @@ export const OpenCodeDriver: ProviderDriver<
     );
     let unsupportedUsageVersion: string | undefined;
     const checkUsageLimits = Effect.gen(function* () {
+      const serverSettings = yield* host.settings.get;
+      if (!serverSettings.enableExternalUsageProbes) {
+        return {
+          checkedAt: DateTime.formatIso(yield* DateTime.now),
+          windows: [],
+          unavailable: { reason: "unsupported" as const },
+        };
+      }
       if (!effectiveConfig.enabled) return yield* legacyUsageLimits;
       const runtime = yield* runtimeProbe.get;
       if (runtime.generation === "v1" || runtime.version === unsupportedUsageVersion)
@@ -751,7 +759,8 @@ export const OpenCodeDriver: ProviderDriver<
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
-      checkProviderOnSettingsChange: () => false,
+      checkProviderOnSettingsChange: (previous, next) =>
+        previous.enableExternalUsageProbes !== next.enableExternalUsageProbes,
       // A failed or still-loading catalog must recover without a manual
       // refresh. Healthy instances need no recurring server starts.
       refreshOnInterval: (snapshot) =>

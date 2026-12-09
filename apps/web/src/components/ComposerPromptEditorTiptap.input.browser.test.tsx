@@ -581,6 +581,39 @@ const file = {
   file: new File(["notes"], "notes.txt", { type: "text/plain" }),
 } satisfies ComposerFileAttachment;
 
+it("shows the input hint again when the conversation changes to an empty draft", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  const hint = "Ask anything";
+  const renderDraft = (draftKey: string, value: string, withAttachment: boolean) => (
+    <ComposerPromptEditor
+      draftKey={draftKey}
+      editorRef={editorRef}
+      value={value}
+      cursor={value.length}
+      contextRecords={
+        withAttachment
+          ? new Map([[fileContextReference(file).contextId, { kind: "file", record: file }]])
+          : new Map()
+      }
+      skills={[]}
+      disabled={false}
+      placeholder={hint}
+      onChange={() => {}}
+      onPaste={() => {}}
+    />
+  );
+  await using screen = await render(renderDraft("first", "A saved draft", false));
+  expect(screen.container.textContent).not.toContain(hint);
+  await screen.rerender(renderDraft("second", "\n  ", true));
+  await expect.element(screen.getByText(hint)).toBeVisible();
+  await screen.rerender(renderDraft("first", "A saved draft", false));
+  await screen.rerender(null);
+  await screen.rerender(renderDraft("second", "", false));
+  await expect.element(screen.getByText(hint)).toBeVisible();
+  await screen.rerender(renderDraft("first", "A saved draft", false));
+  expect(screen.container.textContent).not.toContain(hint);
+});
+
 describe("composer context undo lifetime", () => {
   async function mountComposer(destinationValue = "", disabled = false) {
     const initialValue = `Draft A ${formatInlineContextReference(fileContextReference(file))}`;

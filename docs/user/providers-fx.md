@@ -1,6 +1,6 @@
 # fx
 
-Run [fx](https://fx.sh) in T3 Code using the fx login and backends configured on your server machine. Requires **fx 0.0.13+** (macOS 15+ for releases after 0.0.13).
+Run [fx](https://fx.sh) in Z3 Code using the fx login and backends configured on your server machine. Requires **fx 0.0.13+** (macOS 15+ for releases after 0.0.13).
 
 ## Set up and update
 

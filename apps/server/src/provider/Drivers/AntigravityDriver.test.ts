@@ -23,6 +23,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -1041,6 +1042,25 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(after.models).toEqual(before.models);
         expect(after.auth).toEqual(before.auth);
         expect(JSON.stringify(after)).not.toContain("sk-secret-123");
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "does not probe Antigravity usage quota when external usage probes are disabled",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        const enriched = yield* h.instance.snapshot.streamChanges.pipe(
+          Stream.filter((snapshot) => snapshot.usageLimits !== undefined),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+        yield* h.instance.snapshot.refresh;
+        const [snapshot] = Array.from(yield* Fiber.join(enriched));
+        expect(snapshot?.usageLimits?.unavailable?.reason).toBe("unsupported");
+        expect(h.launches.some((launch) => launch.args.includes("quota"))).toBe(false);
         yield* h.assertClosed;
       }),
   );

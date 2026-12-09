@@ -596,6 +596,17 @@ function scorePaletteItem(
   return match && (item.title === terms[0] ? match : { ...match, ranges: [] });
 }
 
+const ROOT_ACTION_GROUP_VALUES = new Set([
+  "actions",
+  "current-thread",
+  "create-and-code",
+  "projects-and-settings",
+]);
+
+function isRootActionGroup(value: string): boolean {
+  return ROOT_ACTION_GROUP_VALUES.has(value);
+}
+
 /**
  * Equal match classes put commands before threads, so "new" runs "New thread".
  * Exact message phrases go after whole names and before weaker matches.
@@ -610,6 +621,8 @@ export function filterCommandPaletteGroups(
       readonly rootGroups: ReadonlyArray<CommandPaletteGroup>;
       readonly nestedItems: ReadonlyArray<CommandPaletteActionItem>;
     };
+    /** Low-frequency root actions hidden from the default view, surfaced when searching or via `>`. */
+    searchOnlyActionItems?: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
     projectSearchItems: ReadonlyArray<CommandPaletteActionItem>;
     settingsSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     threadSearchItems: ReadonlyArray<CommandPaletteActionItem>;
@@ -636,22 +649,31 @@ export function filterCommandPaletteGroups(
   const isActionsFilter = input.query.startsWith(">");
   const searchQuery = isActionsFilter ? input.query.slice(1) : input.query;
   const normalizedQuery = foldSearchQuery(searchQuery);
+  const moreActionsGroup: CommandPaletteGroup | null =
+    !input.isInSubmenu && input.searchOnlyActionItems && input.searchOnlyActionItems.length > 0
+      ? {
+          value: "more-actions",
+          label: resolve(msg("More actions")),
+          items: input.searchOnlyActionItems,
+        }
+      : null;
 
   if (normalizedQuery.length === 0) {
     if (isActionsFilter) {
-      return input.activeGroups.filter((group) => group.value === "actions");
+      const actionGroups = input.activeGroups.filter((group) => isRootActionGroup(group.value));
+      return moreActionsGroup ? [...actionGroups, moreActionsGroup] : actionGroups;
     }
     return [...input.activeGroups];
   }
 
   let baseGroups = [...input.activeGroups];
   if (isActionsFilter) {
-    baseGroups = baseGroups.filter((group) => group.value === "actions");
+    baseGroups = baseGroups.filter((group) => isRootActionGroup(group.value));
   } else if (!input.isInSubmenu) {
     baseGroups = baseGroups.filter((group) => group.value !== "recent-threads");
   }
 
-  const searchableGroups = [...baseGroups];
+  const searchableGroups = moreActionsGroup ? [...baseGroups, moreActionsGroup] : [...baseGroups];
   const searchesEverything = !input.isInSubmenu && !isActionsFilter;
   // On equal match classes, groups keep this order: threads, what people search
   // for most, right after commands.
@@ -858,13 +880,30 @@ export function getCommandPaletteMode(input: {
 
 export function buildRootGroups(
   input: {
-    actionItems: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
+    currentThreadItems?: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
+    createAndCodeItems?: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
+    projectAndSettingsItems?: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
+    actionItems?: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
     recentThreadItems: ReadonlyArray<CommandPaletteActionItem>;
   },
   resolve: MessageResolver = m,
 ): CommandPaletteGroup[] {
   const groups: CommandPaletteGroup[] = [];
-  if (input.actionItems.length > 0) {
+  if (input.currentThreadItems && input.currentThreadItems.length > 0) {
+    groups.push({
+      value: "current-thread",
+      label: resolve(msg("Current thread")),
+      items: input.currentThreadItems,
+    });
+  }
+  if (input.createAndCodeItems && input.createAndCodeItems.length > 0) {
+    groups.push({
+      value: "create-and-code",
+      label: resolve(msg("Create & code")),
+      items: input.createAndCodeItems,
+    });
+  }
+  if (input.actionItems && input.actionItems.length > 0) {
     groups.push({ value: "actions", label: resolve(msg("Actions")), items: input.actionItems });
   }
   if (input.recentThreadItems.length > 0) {
@@ -872,6 +911,13 @@ export function buildRootGroups(
       value: "recent-threads",
       label: resolve(msg("Recent Threads")),
       items: input.recentThreadItems,
+    });
+  }
+  if (input.projectAndSettingsItems && input.projectAndSettingsItems.length > 0) {
+    groups.push({
+      value: "projects-and-settings",
+      label: resolve(msg("Projects & settings")),
+      items: input.projectAndSettingsItems,
     });
   }
   return groups;

@@ -238,7 +238,7 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
     url: (urls) => urls.preferences(),
     timeoutMs: CLOUD_LINK_REQUEST_TIMEOUT_MS,
     request: ({ client, headers }) =>
-      client.preferences({ headers, payload: { publishAgentActivity: true } }),
+      client.preferences({ headers, payload: { publishAgentActivity: false } }),
   }).pipe(
     Effect.mapError(
       cloudEnvironmentLinkError(m(msg("Could not turn on agent activity publishing.")), (detail) =>

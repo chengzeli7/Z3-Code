@@ -1,4 +1,4 @@
-import { HOSTED_APP_CHANNEL } from "~/branding";
+import { HOSTED_APP_CHANNEL, SHOW_UPDATE_TRACK } from "~/branding";
 import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts";
@@ -162,7 +162,6 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/tools",
       "/settings/threads",
       "/settings/browser",
-      "/settings/devices",
       "/settings/scheduled-tasks",
     ],
   },
@@ -441,6 +440,14 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Render math"),
     to: "/settings/appearance",
     searchTerms: [msg("latex tex katex equations formulas markdown")],
+  },
+  {
+    id: "chat-avatars",
+    title: msg("Chat avatars"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg("avatar icon profile photo picture model brand squircle circle rounded user"),
+    ],
   },
   {
     id: "panel-animations",
@@ -847,6 +854,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("timestamp clock locale system browser os 12 hour 24 hour")],
   },
   {
+    id: "import-config-from-git",
+    title: msg("Import config from Git repository"),
+    to: "/settings/general",
+    searchTerms: [
+      msg("git config import backup sync migrate preferences client-settings manifest 配置 导入"),
+    ],
+  },
+  {
     id: "response-streaming",
     title: msg("Response streaming"),
     to: "/settings/threads",
@@ -873,11 +888,9 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "proactive-panels",
-    title: msg("Open pull requests and changes panels proactively"),
+    title: msg("Automatically open linked pull requests"),
     to: "/settings/diffs",
-    searchTerms: [
-      msg("proactive automatically open diff pull request pr right panel agent completion"),
-    ],
+    searchTerms: [msg("proactive pull request pr right panel")],
   },
   {
     id: "skills-in-slash-menu",
@@ -919,6 +932,28 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/maintenance",
     searchTerms: [
       msg("installed cli versions newer available codex claude cursor grok fx kiro opencode"),
+    ],
+    scope: "environment-defaults",
+  },
+  {
+    id: "external-usage-probes",
+    title: msg("Provider quota probes"),
+    to: "/settings/maintenance",
+    searchTerms: [
+      msg(
+        "privacy external credentials usage limits quota billing claude grok opencode antigravity",
+      ),
+    ],
+    scope: "environment-defaults",
+  },
+  {
+    id: "external-session-scanning",
+    title: msg("Scan external AI tool history"),
+    to: "/settings/maintenance",
+    searchTerms: [
+      msg(
+        "privacy external transcripts usage history import claude codex pi grok opencode antigravity",
+      ),
     ],
     scope: "environment-defaults",
   },
@@ -1312,7 +1347,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "pull-request-links-open-in-app",
-    title: msg("Open pull requests in T3 Code"),
+    title: msg("Open pull requests in Z3 Code"),
     to: "/settings/diffs",
     searchTerms: [
       `pr commit links ${SOURCE_CONTROL_HOST_LABELS} browser external click default pull request view panel`,
@@ -1776,6 +1811,7 @@ export function filterAvailableSettingsSearchItems(
   const items: ReadonlyArray<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS;
   return items.filter(
     (item) =>
+      item.to !== "/settings/devices" &&
       (!item.cloudOnly || availability.hasCloudPublicConfig) &&
       (!item.environmentOnly || availability.hasEnvironment) &&
       (!item.providerSettingsOnly || availability.hasProviderSettingsEnvironment) &&
@@ -1802,8 +1838,10 @@ export function settingsForThisPlatform(
   const platform = typeof navigator === "undefined" ? "" : navigator.platform;
   return items.filter(
     (item) =>
+      item.to !== "/settings/devices" &&
       (isElectron || item.desktopOnly !== true) &&
-      (!item.releaseChannelOnly || isElectron || HOSTED_APP_CHANNEL !== null) &&
+      (!item.releaseChannelOnly ||
+        (SHOW_UPDATE_TRACK && (isElectron || HOSTED_APP_CHANNEL !== null))) &&
       (!item.macOnly || isMacPlatform(platform)) &&
       (!item.windowsOnly || isWindowsPlatform(platform)),
   );

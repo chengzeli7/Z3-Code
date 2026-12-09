@@ -112,6 +112,8 @@ import { TerminalViewport } from "../ThreadTerminalDrawer";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import {
   AgentRowLayout,
+  NeedsSignInMark,
+  NotInstalledMark,
   ReadyMark,
   RowIcon,
   SetupAgentRow,
@@ -316,6 +318,7 @@ export function WelcomePage({
               isPrimary={isPrimary}
               setupInstanceId={setupInstanceId}
               onImportSourceEnabled={() => scans[0]?.refresh()}
+              onStartChat={agentReady && !isImporting ? start : undefined}
             />
             {projectsOpen ? (
               <div id={`projects:${environmentId}`}>
@@ -426,7 +429,7 @@ function TelemetryNotice({ environmentId }: { readonly environmentId: Environmen
     <p className="mt-auto pt-12 text-2xs leading-relaxed text-muted-foreground/70">
       {telemetryOff === undefined ? (
         <T>
-          T3 Code collects pseudonymous product usage data to improve the app. To opt out, see the{" "}
+          Z3 Code collects pseudonymous product usage data to improve the app. To opt out, see the{" "}
           <a
             className="underline decoration-current/40 underline-offset-2 hover:text-muted-foreground"
             href={PRIVACY_POLICY_URL}
@@ -525,6 +528,7 @@ function AgentsSection({
   isPrimary,
   setupInstanceId,
   onImportSourceEnabled,
+  onStartChat,
 }: {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -532,6 +536,7 @@ function AgentsSection({
   readonly setupInstanceId: ProviderInstanceId | undefined;
   // The project scan only reads agents that are on, so turning one on can find more history.
   readonly onImportSourceEnabled: () => void;
+  readonly onStartChat?: () => void;
 }) {
   const { serverConfig, checking, readyCount, firstClass, found, available } =
     useWelcomeAgents(environmentId);
@@ -783,6 +788,7 @@ function AgentsSection({
               platform={serverConfig?.environment.platform.os ?? "unknown"}
               setup={setup}
               onOpenTerminal={() => openTerminal(provider)}
+              {...(onStartChat ? { onStartChat } : {})}
               settingsLink={(actionLabel) => settingsAction(provider, actionLabel)}
             />
           ))}
@@ -1262,7 +1268,7 @@ function PhoneConnectLink({ environmentId }: { readonly environmentId: Environme
     link !== null &&
     link.linked &&
     link.linkRevoked !== true &&
-    link.cloudUserId === userId &&
+    (!isSignedIn || link.cloudUserId === userId) &&
     link.managedTunnelActive !== false;
   // The server checks the tunnel on its own; until it has, the result is unknown.
   const reachability = shared ? link.reachability?.status : undefined;
@@ -1288,7 +1294,7 @@ function PhoneConnectLink({ environmentId }: { readonly environmentId: Environme
       </>
     );
   }
-  if (isSignedIn && reachability === "reachable") {
+  if (reachability === "reachable") {
     return (
       <p className="flex gap-1.5 text-sm text-foreground">
         <CheckIcon className="mt-0.5 size-4 shrink-0 text-success-foreground" />
@@ -1296,14 +1302,14 @@ function PhoneConnectLink({ environmentId }: { readonly environmentId: Environme
       </p>
     );
   }
-  if (isSignedIn && shared && reachability === undefined) {
+  if (shared && reachability === undefined) {
     return (
       <p className="text-sm text-foreground">
         <T>T3 Connect is on for this computer. Sign in to the app with the same account.</T>
       </p>
     );
   }
-  if (isSignedIn) {
+  if (isSignedIn || shared) {
     // Signing in alone does not share this computer, for example after "Not now".
     return (
       <>
@@ -1378,14 +1384,18 @@ function AgentRow({
     ? (provider.compatibilityAdvisory?.message ?? null)
     : null;
   const detail =
-    compact || state === "ready" || state === "checking"
-      ? null
-      : state === "attention"
-        ? (provider.unavailableReason ??
-          brokenMessage ??
-          provider.message ??
-          getProviderSummary(provider, messages).headline)
-        : (brokenMessage ?? getProviderSummary(provider, messages).headline);
+    compact || state === "ready" || state === "checking" ? null : state === "signIn" ? (
+      <NeedsSignInMark />
+    ) : state === "install" ? (
+      <NotInstalledMark />
+    ) : state === "attention" ? (
+      (provider.unavailableReason ??
+      brokenMessage ??
+      provider.message ??
+      getProviderSummary(provider, messages).headline)
+    ) : (
+      (brokenMessage ?? getProviderSummary(provider, messages).headline)
+    );
   return (
     <AgentRowLayout
       provider={provider}
@@ -1647,7 +1657,7 @@ function useProjectImport({
       })),
     ),
   );
-  // Projects already in T3 Code stay in the list, but reopening the page does not import their
+  // Projects already in Z3 Code stay in the list, but reopening the page does not import their
   // history again unless the user picks them. The scan can be 30 s old, so the live list decides.
   const projects = useProjects();
   const isNewProject = isNewOnboardingProject(projects);

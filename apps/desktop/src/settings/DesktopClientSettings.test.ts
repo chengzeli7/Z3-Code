@@ -17,6 +17,8 @@ const clientSettings: ClientSettings = {
   ...DEFAULT_CLIENT_SETTINGS,
   notificationMode: "notifications-and-sound",
   inAppNotificationsEnabled: true,
+  mutedThreadKeys: ["environment-1:thread-1"],
+  mutedScheduledTaskKeys: ['["environment-1","scheduled-task:nightly"]'],
   appearanceContrast: 100,
   browserDefaultViewport: { _tag: "preset", width: 1024, height: 600, presetId: "nest-hub" },
   browserDefaultZoomFactor: 1.25,

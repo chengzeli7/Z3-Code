@@ -16,6 +16,7 @@ import { SidebarInset } from "./ui/sidebar";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities";
+import { forgetLastDesktopThread, rememberLastDesktopThread } from "../lastDesktopThread";
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
@@ -170,6 +171,19 @@ export function ThreadRouteView({
     unlistedThreadDetail.error,
   );
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- remembers the foreground server thread across desktop sessions
+  useEffect(() => {
+    if (
+      serverThreadRef &&
+      !background &&
+      renderState === "ready" &&
+      !hiddenByTagFilter &&
+      !offShellBlocked
+    ) {
+      rememberLastDesktopThread(serverThreadRef);
+    }
+  }, [serverThreadRef, background, renderState, hiddenByTagFilter, offShellBlocked]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending file drops and navigates the router home once a server thread is confirmed missing
   useEffect(() => {
     if (target.kind !== "server" || !bootstrapComplete) {
@@ -178,6 +192,7 @@ export function ThreadRouteView({
     if (renderState === "missing") {
       const { clearPendingFileDropsForThread } = useSidebarPendingFileDropStore.getState();
       clearPendingFileDropsForThread(target.threadRef);
+      if (!background) forgetLastDesktopThread(target.threadRef);
       // A navigation under way, such as archive opening the project's draft, is not replaced.
       if (!background && !navigating) {
         void navigate({ to: "/", replace: true });

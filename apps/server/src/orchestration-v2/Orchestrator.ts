@@ -1055,6 +1055,33 @@ function legacyPullRequestLink(
 }
 
 const DELEGATED_RESULT_INLINE_BYTES = 16_000;
+const DELEGATED_RESULT_MIN_PREVIEW_BYTES = 1_200;
+
+function truncateUtf8Prefix(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (Buffer.byteLength(text.slice(0, mid), "utf8") <= maxBytes) low = mid;
+    else high = mid - 1;
+  }
+  return text.slice(0, low);
+}
+
+function truncateUtf8Suffix(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    if (Buffer.byteLength(text.slice(mid), "utf8") <= maxBytes) high = mid;
+    else low = mid + 1;
+  }
+  return text.slice(low);
+}
 
 function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
@@ -1062,17 +1089,35 @@ function delegatedCompletionWakeDetail(
 ): string {
   let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
   return taskIds
-    .map((taskId) => {
+    .map((taskId, index) => {
       const task = tasks.find((candidate) => candidate.id === taskId);
       // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
       const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
       const label = `Delegated task ${taskId}${task?.title == null ? "" : ` (${task.title})`}${thread}${task === undefined ? " reached a terminal state" : ` [${task.status}]`}`;
       if (task?.result != null) {
         const detail = `${label}:\n${task.result}`;
-        const bytes = Buffer.byteLength(detail);
+        const bytes = Buffer.byteLength(detail, "utf8");
         if (bytes <= remainingBytes) {
           remainingBytes -= bytes;
           return detail;
+        }
+        // Keep an actionable head+tail preview instead of dropping the whole result on budget overflow.
+        const remainingTasks = Math.max(1, taskIds.length - index);
+        const taskBudget = Math.max(
+          DELEGATED_RESULT_MIN_PREVIEW_BYTES,
+          Math.floor(remainingBytes / remainingTasks),
+        );
+        const usableBudget = Math.min(remainingBytes, taskBudget);
+        const trailer = `\n\n[Truncated (${bytes} bytes total). Use task_status with taskId ${taskId} to read the full result.]`;
+        const marker = "\n\n... [middle omitted] ...\n\n";
+        const overhead = Buffer.byteLength(`${label}:\n${marker}${trailer}`, "utf8");
+        const contentBudget = usableBudget - overhead;
+        if (contentBudget >= 400) {
+          const headBytes = Math.floor(contentBudget * 0.6);
+          const tailBytes = contentBudget - headBytes;
+          const preview = `${label}:\n${truncateUtf8Prefix(task.result, headBytes)}${marker}${truncateUtf8Suffix(task.result, tailBytes)}${trailer}`;
+          remainingBytes = Math.max(0, remainingBytes - Buffer.byteLength(preview, "utf8"));
+          return preview;
         }
       }
       return `${label}. Use task_status with taskId ${taskId} to read the result.`;
@@ -4372,6 +4417,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
+    const originScheduledTaskId = command.initialMessage?.scheduledTaskId;
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -4394,6 +4440,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
+      ...(originScheduledTaskId === undefined ? {} : { originScheduledTaskId }),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,
@@ -6347,6 +6394,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           commandId: command.commandId,
           threadId: command.threadId,
           request: { type: "terminal.cleanup" },
+        } satisfies PendingOrchestrationEffectV2,
+        {
+          id: `effect:${command.commandId}:preview.cleanup`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: { type: "preview.cleanup" },
         } satisfies PendingOrchestrationEffectV2,
       ]);
     }

@@ -16,8 +16,12 @@ import {
   type ServerSettings as ServerSettingsValue,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
+import {
+  collectHttpQuotaSources,
+  collectLimitAccounts,
+  collectLimitPools,
+} from "@t3tools/shared/usageLimits";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
-import { collectLimitAccounts } from "@t3tools/shared/usageLimits";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -452,6 +456,138 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
     expect(yield* Fiber.join(stalled)).toBeNull();
   }),
 );
+
+it("projects standalone HTTP quota sources to opencode cliproxy pool accounts for mobile clients", () => {
+  const dailyWindow: ServerProviderUsageWindow = {
+    id: "daily",
+    kind: "other",
+    label: "今日 $12/$200",
+    usedPercent: 6,
+    resetsAt: at(4),
+  };
+  const weeklyWindow: ServerProviderUsageWindow = {
+    id: "weekly",
+    kind: "weekly",
+    label: "本周 $45/$1000",
+    usedPercent: 5,
+  };
+  const standaloneHttp: UsageLimitSourceSnapshot = {
+    id: UsageLimitSourceId.make("http-custom-router"),
+    kind: "http",
+    label: "Custom Router",
+    checkedAt: at(0),
+    accounts: [],
+    quotaAccounts: [
+      {
+        id: "custom-router",
+        label: "Custom Router",
+        windows: [dailyWindow, weeklyWindow],
+      },
+      {
+        id: "bound-account",
+        label: "Bound Codex",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        windows: [dailyWindow],
+      },
+      {
+        id: "empty-account",
+        label: "Empty",
+        windows: [],
+      },
+    ],
+  };
+  const duplicateLabelHttp: UsageLimitSourceSnapshot = {
+    id: UsageLimitSourceId.make("http-dup"),
+    kind: "http",
+    label: "Team Quotas",
+    checkedAt: at(0),
+    accounts: [],
+    quotaAccounts: [
+      { id: "acct-a", label: "Shared", windows: [dailyWindow] },
+      { id: "acct-b", label: "Shared", windows: [weeklyWindow] },
+    ],
+  };
+  const boundOnlyHttp: UsageLimitSourceSnapshot = {
+    id: UsageLimitSourceId.make("http-bound-only"),
+    kind: "http",
+    label: "Bound Only",
+    checkedAt: at(0),
+    accounts: [],
+    quotaAccounts: [
+      {
+        id: "bound",
+        label: "Bound",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        windows: [dailyWindow],
+      },
+    ],
+  };
+  const existingHub = hub([{ driver: "codex", windows: [weeklyWindow] }]);
+
+  const projected = UsageLimitSources.projectUsageLimitSourcesForMobile([
+    standaloneHttp,
+    duplicateLabelHttp,
+    boundOnlyHttp,
+    existingHub,
+  ]);
+
+  expect(() =>
+    encodeConfigEvent({
+      version: 1,
+      type: "usageLimitSourcesUpdated",
+      payload: { sources: projected },
+    }),
+  ).not.toThrow();
+
+  expect(projected[0]).toEqual({
+    id: UsageLimitSourceId.make("http-custom-router"),
+    kind: "cliproxy",
+    label: "Custom Router",
+    checkedAt: at(0),
+    accounts: [
+      {
+        id: "Custom Router",
+        driver: ProviderDriverKind.make("opencode"),
+        usageLimits: {
+          checkedAt: at(0),
+          windows: [dailyWindow, weeklyWindow],
+        },
+      },
+    ],
+  });
+  expect("quotaAccounts" in projected[0]!).toBe(false);
+  expect(projected[1]?.accounts.map((account) => account.id)).toEqual([
+    "Shared (acct-a)",
+    "Shared (acct-b)",
+  ]);
+  expect(projected[2]).toBe(boundOnlyHttp);
+  expect(projected[3]).toBe(existingHub);
+
+  // Confirm projected snapshots feed mobile's pooled UI without duplicate plain-text HTTP cards.
+  const presentations = new Map([
+    [
+      EnvironmentId.make("env-1"),
+      {
+        entry: { target: { label: "Desk" } },
+        serverConfig: { providers: [], usageLimitSources: [projected[0]!] },
+      },
+    ],
+  ]);
+  expect(collectHttpQuotaSources(presentations)).toEqual([]);
+  const accounts = collectLimitAccounts(presentations);
+  expect(
+    accounts.map((account) => [account.driver, account.displayName, account.sourceLabel]),
+  ).toEqual([["opencode", "Custom Router", "Custom Router"]]);
+  const pools = collectLimitPools(accounts, NOW);
+  expect(pools).toHaveLength(1);
+  expect(pools[0]?.driver).toBe("opencode");
+  expect(
+    pools[0]?.windows.map((window) => [window.id, window.label, window.remainingPercent]),
+  ).toEqual([
+    ["weekly", "本周 $45/$1000", 95],
+    ["daily", "今日 $12/$200", 94],
+  ]);
+});
 
 it.effect(
   "keeps checkedAt fresh for pooled multi-environment limits on unchanged polls while ignoring unrelated settings edits",

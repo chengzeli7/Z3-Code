@@ -316,6 +316,7 @@ function projectOverrides(
 export function SettingsRow({
   title,
   description,
+  descriptionWidth = "readable",
   status,
   resetAction,
   onResetOverride,
@@ -332,6 +333,7 @@ export function SettingsRow({
 }: Omit<ComponentPropsWithoutRef<"div">, "title"> & {
   title: ReactNode;
   description?: ReactNode;
+  descriptionWidth?: "readable" | "full";
   status?: ReactNode;
   resetAction?: ReactNode;
   onResetOverride?: () => void;
@@ -558,7 +560,12 @@ export function SettingsRow({
             ) : null}
           </div>
           {description ? (
-            <p className="max-w-2xl text-pretty text-xs leading-normal text-muted-foreground">
+            <p
+              className={cn(
+                "text-pretty text-xs leading-normal text-muted-foreground",
+                descriptionWidth === "readable" && "max-w-2xl",
+              )}
+            >
               {description}
             </p>
           ) : null}
@@ -627,11 +634,15 @@ export function SettingsPageContainer({
   children,
   className,
   width = "readable",
+  showScope = true,
+  scrollFade = true,
   searchTargetFallbacks,
 }: {
   children: ReactNode;
   className?: string;
   width?: WorkspacePageWidth;
+  showScope?: boolean;
+  scrollFade?: boolean;
   searchTargetFallbacks?: Readonly<Record<string, string | undefined>>;
 }) {
   const navigate = useNavigate();
@@ -657,11 +668,14 @@ export function SettingsPageContainer({
       onTargetHandled={clearTargetHash}
     >
       <div
-        className="topbar-scroll-fade scrollbar-gutter-both flex-1 overflow-y-auto"
+        className={cn(
+          "scrollbar-gutter-both flex-1 overflow-y-auto",
+          scrollFade && "topbar-scroll-fade",
+        )}
         data-settings-page-scroll
       >
         <WorkspacePageContainer width={width} className={cn("gap-8", className)}>
-          <SettingsScopeSentence />
+          {showScope ? <SettingsScopeSentence /> : null}
           {children}
         </WorkspacePageContainer>
       </div>

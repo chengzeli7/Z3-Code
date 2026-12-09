@@ -330,17 +330,17 @@ function resultOfRun(
   readonly messageId: OrchestrationV2ConversationMessage["id"] | null;
   readonly turnItemId: OrchestrationV2TurnItem["id"] | null;
 } {
-  const turnItem =
-    projection.turnItems
-      .filter(
-        (
-          candidate,
-        ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
-          candidate.runId === run.id &&
-          candidate.type === "assistant_message" &&
-          candidate.text.trim().length > 0,
-      )
-      .toSorted((left, right) => right.ordinal - left.ordinal)[0] ?? null;
+  const sortedTurnItems = projection.turnItems
+    .filter(
+      (
+        candidate,
+      ): candidate is Extract<OrchestrationV2TurnItem, { readonly type: "assistant_message" }> =>
+        candidate.runId === run.id &&
+        candidate.type === "assistant_message" &&
+        candidate.text.trim().length > 0,
+    )
+    .toSorted((left, right) => right.ordinal - left.ordinal);
+  const turnItem = sortedTurnItems[0] ?? null;
   const messages = projection.messages.filter(
     (candidate) =>
       candidate.runId === run.id &&
@@ -366,7 +366,28 @@ function resultOfRun(
     failure !== undefined && turnItem !== null && turnItem.ordinal < failure.ordinal
       ? (message?.text ?? turnItem.text)
       : undefined;
-  const report = message?.text ?? turnItem?.text;
+  const latestReport = message?.text ?? turnItem?.text;
+  // When a child posts a full report and then follows a final tool call with a brief closing line,
+  // retain the preceding assistant report so the parent does not lose the substantive findings.
+  const previousTurnItem =
+    failure === undefined &&
+    latestReport !== undefined &&
+    latestReport.trim().length <= 400 &&
+    sortedTurnItems.length > 1
+      ? sortedTurnItems[1]
+      : undefined;
+  const previousText =
+    previousTurnItem === undefined
+      ? undefined
+      : (messages.find((candidate) => candidate.id === previousTurnItem.messageId)?.text ??
+        previousTurnItem.text);
+  const report =
+    latestReport !== undefined &&
+    previousText !== undefined &&
+    previousText.trim().length > 0 &&
+    !latestReport.includes(previousText.trim())
+      ? `${previousText.trim()}\n\n${latestReport.trim()}`
+      : latestReport;
   const text =
     (failure?.type === "error"
       ? reportBeforeFailure === undefined

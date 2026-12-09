@@ -63,6 +63,12 @@ import {
   useSidebar,
   useSidebarVisibility,
 } from "./ui/sidebar";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "./ui/alert-dialog";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { registerCommands, registerMenuAction } from "../shortcuts/dispatcher";
 import { resolveThreadRouteRef } from "../threadRoutes";
@@ -419,6 +425,31 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
   );
 }
 
+function DesktopUpToDateDialog() {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for the native application menu action
+  useEffect(() => registerMenuAction("show-up-to-date", () => setOpen(true)), []);
+
+  return (
+    <AlertDialog open={open} onOpenChange={setOpen}>
+      <AlertDialogPopup bottomStickOnMobile={false} className="max-w-[16.25rem]">
+        <div className="flex flex-col items-center gap-3 px-4 pt-5 pb-4">
+          <img src="/icon-192x192.png" alt="" className="size-16" />
+          <AlertDialogTitle size="sm" className="text-center">
+            {gt`Up to date`}
+          </AlertDialogTitle>
+        </div>
+        <div className="grid px-4 pb-4">
+          <AlertDialogAction size="sm-pill" onClick={() => setOpen(false)}>
+            {gt`Confirm`}
+          </AlertDialogAction>
+        </div>
+      </AlertDialogPopup>
+    </AlertDialog>
+  );
+}
+
 export function AppSidebarLayout({
   children,
   showSidebar = true,
@@ -512,6 +543,7 @@ export function AppSidebarLayout({
         <BackgroundThreadAnnouncer />
         <SidebarControl showSidebar={showSidebar} />
         {isElectron ? <HistorySwipeNavigation /> : null}
+        {isElectron ? <DesktopUpToDateDialog /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>
   );

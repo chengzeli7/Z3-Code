@@ -6,6 +6,7 @@ import type {
   EnvironmentProject,
   EnvironmentThread,
   EnvironmentThreadShell,
+  EnvironmentThreadStructure,
 } from "@t3tools/client-runtime/state/shell";
 import {
   allowsPreviewTunnel,
@@ -329,6 +330,22 @@ export function useServerConfigs(): ReadonlyMap<EnvironmentId, ServerConfig> {
 
 const selectReportedModelSelection = (thread: EnvironmentThread | null) =>
   thread === null ? null : deriveReportedModelSelection(thread.projection);
+
+const EMPTY_QUIET_THREAD_ATOM = Atom.make<EnvironmentThreadStructure | null>(null).pipe(
+  Atom.withLabel("mobile-thread-quiet:empty"),
+);
+
+export function useQuietThreadProjection(
+  ref: ScopedThreadRef | null,
+): EnvironmentThreadStructure | null {
+  return useAtomValue(
+    ref === null ? EMPTY_QUIET_THREAD_ATOM : environmentThreadDetails.quietThreadAtom(ref),
+  );
+}
+
+export function readAssistantMessageText(ref: ScopedThreadRef, itemId: string): string | null {
+  return appAtomRegistry.get(environmentThreadDetails.assistantMessageTextAtom(ref, itemId));
+}
 
 export function useThreadReportedModelSelection(ref: ScopedThreadRef | null) {
   return useAtomValue(

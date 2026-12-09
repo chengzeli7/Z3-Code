@@ -1,11 +1,15 @@
 import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
+import "~/index.css";
 
 import "~/index.css";
 
 import { render } from "../../test/render";
 import { SidebarFooter, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
 import { __setClientSettingsForTests } from "../hooks/useSettings";
+import { dispatchMenuAction } from "../shortcuts/dispatcher";
+
+vi.mock(import("../env"), async (original) => ({ ...(await original()), isElectron: true }));
 
 vi.mock(import("../state/server"), async (original) => {
   const actual = await original();
@@ -20,6 +24,20 @@ vi.mock(import("../state/server"), async (original) => {
 vi.mock(import("./Sidebar"), () => ({ default: (() => null) as never }));
 
 import { AppSidebarLayout } from "./AppSidebarLayout";
+
+it("shows and dismisses the update confirmation from the desktop menu", async () => {
+  await using screen = await render(<AppSidebarLayout>Workspace</AppSidebarLayout>);
+  dispatchMenuAction("show-up-to-date");
+  const dialog = screen.getByRole("alertdialog", { name: "Up to date" });
+  await expect.element(dialog).toBeVisible();
+  const confirm = dialog.getByRole("button", { name: "Confirm" });
+  const popupBounds = dialog.element().getBoundingClientRect();
+  const buttonBounds = confirm.element().getBoundingClientRect();
+  expect(buttonBounds.width).toBeGreaterThan(popupBounds.width * 0.8);
+  expect(buttonBounds.left - popupBounds.left).toBeCloseTo(popupBounds.right - buttonBounds.right);
+  await userEvent.click(confirm);
+  await expect.element(dialog).not.toBeInTheDocument();
+});
 
 describe("sidebar toggle shortcut", () => {
   it("leaves the key to a focused terminal when its rule excludes terminalFocus", async () => {

@@ -18,7 +18,6 @@ import * as ManagedEndpointProvider from "../environments/ManagedEndpointProvide
 import * as HookInbox from "../hooks/HookInbox.ts";
 import * as T3ChatAccounts from "../t3chat/T3ChatAccounts.ts";
 import * as AccountDeletion from "./AccountDeletion.ts";
-import * as AccountEmails from "./AccountEmails.ts";
 
 const signingKey = new TextEncoder().encode("clerk-webhook-test-signing-key");
 const signingSecret = `whsec_${Base64.encode(signingKey)}`;
@@ -76,33 +75,13 @@ describe("Clerk webhook", () => {
       );
       expect(requested).toEqual([]);
       expect(yield* respond(clerkRequest(userDeleted))).toBe(200);
-      const withUser = {
-        type: "user.deleted",
-        data: {
-          id: "user_3",
-          deleted: true,
-          object: "user",
-          user: {
-            id: "user_3",
-            primary_email_address_id: "idn_primary",
-            email_addresses: [
-              { id: "idn_other", email_address: "other@example.com" },
-              { id: "idn_primary", email_address: "primary@example.com" },
-            ],
-          },
-        },
-      };
-      expect(yield* respond(clerkRequest(withUser))).toBe(200);
-      expect(requested).toEqual(["user_1", "user_3 primary@example.com"]);
+      expect(requested).toEqual(["user_1"]);
     }).pipe(
       Effect.provideService(RelayConfiguration.RelayConfiguration, config),
       Effect.provide(
         Layer.mergeAll(
           Layer.mock(AccountDeletion.AccountDeletion, {
-            request: ({ userId, notifyEmail }) =>
-              Effect.sync(
-                () => void requested.push([userId, notifyEmail].filter(Boolean).join(" ")),
-              ),
+            request: ({ userId }) => Effect.sync(() => void requested.push(userId)),
           }),
           Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
         ),
@@ -115,12 +94,6 @@ const layerAccountDeletionTest = (fakeDb: RelayDb.RelayDb["Service"], calls: Arr
   AccountDeletion.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(AccountEmails.AccountEmails, {
-          sendDeletionNotice: ({ to }) =>
-            to.startsWith("bounce")
-              ? Effect.fail(new AccountEmails.AccountEmailFailed({ cause: new Error("rejected") }))
-              : Effect.sync(() => void calls.push(`notice ${to}`)),
-        }),
         Layer.succeed(RelayDb.RelayDb, fakeDb),
         Layer.succeed(RelayDb.RelayTransactions, { withTransaction: (effect) => effect }),
         Layer.succeed(RelayConfiguration.RelayConfiguration, config),
@@ -257,29 +230,22 @@ describe("AccountDeletion", () => {
       { userId: "user_fresh", requestedAt: "2026-11-24T11:59:00.000Z", attempts: 0 },
       { userId: "user_broken", requestedAt: "2026-11-24T11:00:00.000Z", attempts: 2 },
     ];
-    // processPending selects the pending deletions, then the notices to send.
-    const selected = [pending, []];
     const fakeDb = {
-      select: () => {
-        const rows = selected.shift() ?? [];
-        return {
-          from: () => ({
-            where: () =>
-              Object.assign(Effect.succeed([]), {
-                orderBy: () => ({ limit: () => Effect.succeed(rows) }),
-              }),
-          }),
-        };
-      },
+      select: () => ({
+        from: () => ({
+          where: () =>
+            Object.assign(Effect.succeed([]), {
+              orderBy: () => ({ limit: () => Effect.succeed(pending) }),
+            }),
+        }),
+      }),
       update: (table: Table) => ({
         set: (values: Record<string, unknown>) => ({
-          where: (condition: SQL | undefined) => {
-            const done = Effect.sync(() => {
+          where: (condition: SQL | undefined) =>
+            Effect.sync(() => {
               const action = "completedAt" in values ? "complete" : "retry";
               calls.push(`${action} ${getTableName(table)} ${params(condition).join(",")}`);
-            });
-            return Object.assign(done, { returning: () => Effect.succeed([]) });
-          },
+            }),
         }),
       }),
       delete: (table: Table) => ({
@@ -303,68 +269,4 @@ describe("AccountDeletion", () => {
       ]);
     }).pipe(Effect.provide(layerAccountDeletionTest(fakeDb, calls)));
   });
-
-  it.effect(
-    "sends each deletion notice once, marks failures for retry, and gives up after a day",
-    () => {
-      const calls: Array<string> = [];
-      const notices = [
-        {
-          userId: "user_done",
-          completedAt: "2026-11-24T11:30:00.000Z",
-          notifyEmail: "done@example.com",
-        },
-        {
-          userId: "user_bounce",
-          completedAt: "2026-11-24T11:30:00.000Z",
-          notifyEmail: "bounce@example.com",
-        },
-      ];
-      // processPending selects the pending deletions, then the notices to send.
-      const selected = [[], notices];
-      const fakeDb = {
-        select: () => {
-          const rows = selected.shift() ?? [];
-          return {
-            from: () => ({
-              where: () =>
-                Object.assign(Effect.succeed([]), {
-                  orderBy: () => ({ limit: () => Effect.succeed(rows) }),
-                }),
-            }),
-          };
-        },
-        update: () => ({
-          set: (values: Record<string, unknown>) => ({
-            where: (condition: SQL | undefined) =>
-              Object.assign(
-                Effect.sync(() => {
-                  const action = "notifyFailedAt" in values ? "failed" : "clear";
-                  calls.push(`${action} ${params(condition).join(",")}`);
-                }),
-                {
-                  returning: () =>
-                    Effect.sync(() => {
-                      calls.push(`give up before ${params(condition).join(",")}`);
-                      return [{ userId: "user_old" }];
-                    }),
-                },
-              ),
-          }),
-        }),
-      } as unknown as RelayDb.RelayDb["Service"];
-
-      return Effect.gen(function* () {
-        yield* TestClock.setTime(Date.parse("2026-11-24T12:00:00.000Z"));
-        const accounts = yield* AccountDeletion.AccountDeletion;
-        yield* accounts.processPending;
-        expect(calls).toEqual([
-          "give up before 2026-11-23T12:00:00.000Z",
-          "notice done@example.com",
-          "clear user_done",
-          "failed user_bounce",
-        ]);
-      }).pipe(Effect.provide(layerAccountDeletionTest(fakeDb, calls)));
-    },
-  );
 });

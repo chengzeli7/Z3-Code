@@ -42,7 +42,13 @@ function startOfLocalDay(ms: number) {
   return day;
 }
 
-export function CustomSnoozeDialog() {
+export function CustomSnoozeDialog({
+  open = true,
+  onOpenChangeComplete,
+}: {
+  open?: boolean;
+  onOpenChangeComplete?: (open: boolean) => void;
+}) {
   const gt = useGT();
   const locale = useFormattingLocale();
   const id = useId();
@@ -62,10 +68,11 @@ export function CustomSnoozeDialog() {
     mode === "date" ? { mode, date: localSnoozeDate(date), time } : { mode, amount, unit };
   return (
     <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) finishCustomSnooze(null);
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) finishCustomSnooze(null);
       }}
+      onOpenChangeComplete={onOpenChangeComplete}
     >
       <DialogPopup className="sm:max-w-md">
         <form

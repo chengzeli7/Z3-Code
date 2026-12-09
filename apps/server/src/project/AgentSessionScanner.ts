@@ -1929,6 +1929,9 @@ export const make = Effect.gen(function* () {
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-settings", cause })),
     );
+    if (!settings.enableExternalSessionScanning) {
+      return { candidates: [], truncated: false, metadataTruncated: false };
+    }
 
     const runtimeRows = yield* runtimes
       .list()
@@ -2213,8 +2216,19 @@ export const make = Effect.gen(function* () {
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
     const cutoffMs = nowMs - RECENT_THREAD_WINDOW_MS;
 
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.mapError((cause) => new AgentSessionScanError({ operation: "read-settings", cause })),
+    );
+    if (!settings.enableExternalSessionScanning) {
+      return Stream.empty;
+    }
+
     // Imports recorded since a budget-truncated collection can free budget for transcripts it cut off.
-    if (cachedCandidates === null || cachedCandidates.metadataTruncated) {
+    if (
+      cachedCandidates === null ||
+      cachedCandidates.metadataTruncated ||
+      cachedCandidates.candidates.length === 0
+    ) {
       cachedCandidates = yield* collectCandidates();
     }
     const { candidates } = cachedCandidates;

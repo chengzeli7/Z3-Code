@@ -263,13 +263,19 @@ export const ProviderStatusBanner = memo(function ProviderStatusBanner({
       : gt`${{ provider: providerName }} provider status`;
   const message = incompatible?.message ?? getProviderStatusMessage(status, messages);
   const isWarning =
-    incompatible?.status !== "broken" && (status.status === "warning" || incompatible !== null);
+    incompatible?.status !== "broken" &&
+    (status.status === "warning" || incompatible !== null || isUnauthenticated);
+  const isNeutralMissing = !status.installed && incompatible === null;
 
   return (
     <div className="pointer-events-auto mx-auto w-fit max-w-[calc(100%-2rem)] pt-3">
       <Alert
-        variant={isWarning ? "warning" : "error"}
-        role={incompatible && incompatible.status !== "broken" ? "status" : "alert"}
+        variant={isNeutralMissing ? "default" : isWarning ? "warning" : "error"}
+        role={
+          isNeutralMissing || (incompatible && incompatible.status !== "broken")
+            ? "status"
+            : "alert"
+        }
         surface="glass"
         controlAlignment="first-line"
       >

@@ -243,7 +243,9 @@ export interface FakeThread {
   /** Makes this a thread deleted on the server: the shell leaves it out and its detail says so. */
   readonly deleted?: true;
   readonly id: ThreadId;
+  readonly projectId?: ProjectId;
   readonly title: string;
+  readonly pinned?: true;
   /** Defaults to GPT-5.4 on Codex. */
   readonly modelSelection?: ModelSelection;
   /** The first is the thread's active provider thread. */
@@ -259,6 +261,14 @@ export interface FakeThread {
 }
 
 /** A thread of `turns` user prompts, each answered in markdown with a list and inline code. */
+export function runningRun(threadId: ThreadId, id: string, ordinal: number, userMessageId: string) {
+  return {
+    ...run(threadId, RunId.make(id), ordinal, userMessageId),
+    status: "running" as const,
+    completedAt: null,
+  };
+}
+
 export function threadWithHistory(
   name: string,
   turns: number,
@@ -292,7 +302,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
   const modelSelection = thread.modelSelection ?? MODEL;
   return {
     id: thread.id,
-    projectId: PROJECT_ID,
+    projectId: thread.projectId ?? PROJECT_ID,
     title: thread.title,
     providerInstanceId: modelSelection.instanceId,
     modelSelection,
@@ -331,6 +341,7 @@ function shellOf(thread: FakeThread): OrchestrationV2ThreadShell {
     settledAt: thread.olderSettled ? AT : null,
     lastVisitedAt: AT,
     deletedAt: null,
+    ...(thread.pinned ? { pinnedAt: AT } : {}),
     ...(thread.woke ? { snoozedAt: AT, snoozedUntil: WOKE_AT } : {}),
   };
 }
@@ -606,7 +617,10 @@ export function installFakeEnvironment(
   options?: {
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
-    readonly extraProjects?: ReadonlyArray<Pick<OrchestrationProjectShell, "id" | "title">>;
+    readonly extraProjects?: ReadonlyArray<
+      Pick<OrchestrationProjectShell, "id" | "title"> &
+        Partial<Pick<OrchestrationProjectShell, "workspaceRoot">>
+    >;
     /** Commands left unanswered even when accepting, until `rejectPendingCommand`. */
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
@@ -631,7 +645,7 @@ export function installFakeEnvironment(
     ...(options?.extraProjects ?? []).map((extra) => ({
       ...project,
       ...extra,
-      workspaceRoot: `/workspace/${extra.title}`,
+      workspaceRoot: extra.workspaceRoot ?? `/workspace/${extra.title}`,
     })),
   ];
   publishSnapshots();

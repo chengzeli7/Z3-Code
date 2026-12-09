@@ -108,9 +108,25 @@ export interface RememberedTimelinePosition {
 }
 
 const rememberedTimelinePositions = new Map<string, RememberedTimelinePosition>();
+const openTimelineAtEndHandlers = new Map<string, () => void>();
 
 export function readTimelinePosition(threadKey: string) {
   return rememberedTimelinePositions.get(threadKey);
+}
+
+export function openThreadTimelineAtEnd(threadKey: string) {
+  const position = readTimelinePosition(threadKey);
+  if (position && !position.atEnd) rememberTimelinePosition(threadKey, position, true);
+  openTimelineAtEndHandlers.get(threadKey)?.();
+}
+
+export function onOpenThreadTimelineAtEnd(threadKey: string, handler: () => void) {
+  openTimelineAtEndHandlers.set(threadKey, handler);
+  return () => {
+    if (openTimelineAtEndHandlers.get(threadKey) === handler) {
+      openTimelineAtEndHandlers.delete(threadKey);
+    }
+  };
 }
 
 export function rememberTimelinePosition(

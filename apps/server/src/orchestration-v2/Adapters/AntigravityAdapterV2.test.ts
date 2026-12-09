@@ -301,10 +301,27 @@ describe("AntigravityAdapterV2 compaction", () => {
           assert.instanceOf(error, ProviderAdapter.ProviderAdapterTurnStartError);
           assert.instanceOf(error.cause, ProviderAdapter.ProviderCompactionUnsupportedError);
         }
-        const prompts = (yield* fileSystem.readFileString(requestLog))
+        const requests = (yield* fileSystem.readFileString(requestLog))
           .trim()
           .split("\n")
-          .map((line) => JSON.parse(line) as { method?: string; params?: { prompt?: unknown } })
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                method: string;
+                params: { configId?: string; value?: string; prompt?: unknown };
+              },
+          );
+        const modelAndPrompt = requests.filter(
+          (request) =>
+            (request.method === "session/set_config_option" &&
+              request.params.configId === "model") ||
+            request.method === "session/prompt",
+        );
+        assert.deepEqual(
+          modelAndPrompt.map((request) => request.params.value ?? request.method),
+          compact ? [modelSelection.model, "session/prompt"] : [modelSelection.model],
+        );
+        const prompts = requests
           .filter((request) => request.method === "session/prompt")
           .map((request) => request.params?.prompt);
         assert.deepEqual(prompts, compact ? [[{ type: "text", text: "/compact" }]] : []);
@@ -4498,10 +4515,12 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
                     [
                       { title: "Create a.txt", status: "in_progress" },
                       { title: "Create b.txt", status: "pending" },
+                      { title: "Drop c.txt", status: "pending" },
                     ],
                     [
                       { title: "Create a.txt", status: "done" },
                       { title: "Create b.txt", status: "in_progress" },
+                      { title: "Drop c.txt", status: "skipped" },
                     ],
                   ];
                   for (const [index, steps] of calls.entries()) {

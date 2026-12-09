@@ -1,10 +1,11 @@
 import {
   DEFAULT_PROVIDER_HEALTH_REFRESH_INTERVAL,
   HttpQuotaResponse,
+  ProviderDriverKind,
   UsageLimitSourceError,
+  type UsageLimitSourceAccount,
   type UsageLimitSourceConsumeResetCreditInput,
   type ProviderConsumeResetCreditResult,
-  type ProviderDriverKind,
   type ServerSettings,
   UsageLimitSourceConfig,
   settingsSecretLiteral,
@@ -376,6 +377,66 @@ export const make = Effect.gen(function* () {
 export const layer = Layer.effect(UsageLimitSources, make).pipe(
   Layer.provide(SecretResolverLayer.layer),
 );
+
+const MOBILE_HTTP_QUOTA_DRIVER = ProviderDriverKind.make("opencode");
+
+/**
+ * Official mobile clients drop `kind: "http"` snapshots or render them as plain text.
+ * Project standalone HTTP quota accounts into `cliproxy` `opencode` accounts so mobile
+ * renders native progress-bar cards without changing desktop output.
+ */
+export function projectUsageLimitSourcesForMobile(
+  sources: ReadonlyArray<UsageLimitSourceSnapshot>,
+): ReadonlyArray<UsageLimitSourceSnapshot> {
+  return sources.map((source) => {
+    if (source.kind !== "http") return source;
+    const standalone = (source.quotaAccounts ?? []).filter(
+      (account) => account.providerInstanceId === undefined && account.windows.length > 0,
+    );
+    if (standalone.length === 0) return source;
+
+    const labelCounts = new Map<string, number>();
+    for (const account of standalone) {
+      const label = account.label.trim();
+      if (label.length > 0) {
+        labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+      }
+    }
+
+    const usedIds = new Set<string>();
+    const accounts: UsageLimitSourceAccount[] = standalone.map((account) => {
+      const label = account.label.trim();
+      const preferredId =
+        label.length > 0 && labelCounts.get(label) === 1
+          ? label
+          : label.length > 0
+            ? `${label} (${account.id})`
+            : account.id;
+      let id = preferredId;
+      let suffix = 2;
+      while (usedIds.has(id)) {
+        id = `${preferredId} #${suffix}`;
+        suffix += 1;
+      }
+      usedIds.add(id);
+      return {
+        id,
+        driver: MOBILE_HTTP_QUOTA_DRIVER,
+        usageLimits: {
+          checkedAt: source.checkedAt,
+          windows: account.windows,
+        },
+      };
+    });
+
+    const { quotaAccounts: _quotaAccounts, ...rest } = source;
+    return {
+      ...rest,
+      kind: "cliproxy",
+      accounts,
+    };
+  });
+}
 
 /** A hub returns a usage limit only when every account it routes the model to is spent. */
 export function hubPoolResetAt(

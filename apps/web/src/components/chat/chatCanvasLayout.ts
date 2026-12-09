@@ -16,6 +16,10 @@ export interface ChatCanvasPreview {
 
 const GAP = 12;
 export const DETAILS_CARD_CLEARANCE = 32;
+// 12px bubble-to-avatar gap + 28px avatar + 24px breathing room before the floating details card.
+export const AVATAR_DETAILS_CARD_EXTRA_CLEARANCE = 32;
+const AVATAR_MIN_LEFT_MARGIN = 80;
+const DETAILS_CARD_VISUAL_CENTER_OFFSET = 28;
 
 export function resolveChatCanvasLayout({
   container,
@@ -27,6 +31,7 @@ export function resolveChatCanvasLayout({
   composerHeight = 0,
   detailsCard = null,
   findBar = null,
+  avatarRightClearance = 0,
 }: {
   container: PreviewMiniPlayerSize;
   preview: ChatCanvasPreview | null;
@@ -37,14 +42,38 @@ export function resolveChatCanvasLayout({
   composerHeight?: number;
   detailsCard?: PreviewMiniPlayerObstacles["detailsCard"];
   findBar?: PreviewMiniPlayerObstacles["detailsCard"];
+  avatarRightClearance?: number;
 }) {
   const centeredWidth = Math.max(0, Math.min(maxChatWidth, container.width - padding * 2));
-  const laneRight = detailsCard
+  const baseLaneRight = detailsCard
     ? detailsCard.left - DETAILS_CARD_CLEARANCE
     : container.width - padding;
-  const normalWidth = Math.max(0, Math.min(centeredWidth, laneRight - padding));
+  const normalWidth = Math.max(0, Math.min(centeredWidth, baseLaneRight - padding));
   const canvasCenterLeft = (container.width - normalWidth) / 2;
-  const normalLeft = Math.max(padding, Math.min(canvasCenterLeft, laneRight - normalWidth));
+  // Center within the unobstructed visual span (0..detailsCard.left) with a gentle +28px optical
+  // nudge toward the full-canvas center so left-aligned assistant copy stays balanced.
+  const visualCenterLeft = detailsCard
+    ? Math.min(
+        canvasCenterLeft,
+        (detailsCard.left - normalWidth) / 2 + DETAILS_CARD_VISUAL_CENTER_OFFSET,
+      )
+    : canvasCenterLeft;
+  const baseNormalLeft = Math.max(padding, Math.min(visualCenterLeft, baseLaneRight - normalWidth));
+  // Shift the lane left only within spare left margin so outer avatars clear the details card
+  // without compressing the reading column or crowding the left minimap rail.
+  const currentDetailsClearance = detailsCard
+    ? detailsCard.left - (baseNormalLeft + normalWidth)
+    : Number.POSITIVE_INFINITY;
+  const neededAvatarShift = Math.max(
+    0,
+    DETAILS_CARD_CLEARANCE + avatarRightClearance - currentDetailsClearance,
+  );
+  const avatarShift =
+    detailsCard && neededAvatarShift > 0
+      ? Math.max(0, Math.min(neededAvatarShift, baseNormalLeft - AVATAR_MIN_LEFT_MARGIN))
+      : 0;
+  const normalLeft = baseNormalLeft - avatarShift;
+  const laneRight = detailsCard ? baseLaneRight - avatarShift : baseLaneRight;
   let chat = {
     left: normalLeft,
     width: normalWidth,
@@ -58,7 +87,21 @@ export function resolveChatCanvasLayout({
     const canReflowChat =
       normalWidth === centeredWidth &&
       container.width > padding + minChatWidth + PREVIEW_MINI_PLAYER_MIN_SIZE.width + GAP * 2;
-    frame = resolvePreviewMiniPlayerFrame({ ...preview, container });
+    const dragObstacle =
+      detailsCard && findBar
+        ? {
+            left: Math.min(detailsCard.left, findBar.left),
+            right: Math.max(detailsCard.right, findBar.right),
+            bottom: Math.max(detailsCard.bottom, findBar.bottom),
+          }
+        : (detailsCard ?? findBar);
+    frame = resolvePreviewMiniPlayerFrame({
+      ...preview,
+      container,
+      ...(preview.position === null && preview.width === null && dragObstacle
+        ? { obstacles: { detailsCard: dragObstacle, composer: null } }
+        : {}),
+    });
     // Reserve a chat lane only if the preview still has room to drag.
     const minimumPreviewX =
       explicitlySized ||
@@ -91,14 +134,6 @@ export function resolveChatCanvasLayout({
       ...frame,
       ...clampPreviewMiniPlayerPosition(frame, container, frame, findBarObstacles, minimumPreviewX),
     };
-    const dragObstacle =
-      detailsCard && findBar
-        ? {
-            left: Math.min(detailsCard.left, findBar.left),
-            right: Math.max(detailsCard.right, findBar.right),
-            bottom: Math.max(detailsCard.bottom, findBar.bottom),
-          }
-        : (detailsCard ?? findBar);
     const cardObstacle = preview.position === null ? dragObstacle : findBar;
     frame = {
       ...frame,

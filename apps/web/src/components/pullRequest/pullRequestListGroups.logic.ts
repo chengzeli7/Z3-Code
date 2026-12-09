@@ -19,6 +19,7 @@ import {
   type EnvironmentPullRequestEntry,
   type PullRequestPartitionsSnapshot,
 } from "./pullRequestList.logic";
+import { isZeCodePullRequestRepository } from "./pullRequestProjectAssignment.logic";
 
 export const pullRequestListEntryId = (target: Parameters<typeof pullRequestSurfaceId>[0]) =>
   pullRequestSurfaceId({ ...target, repository: target.repository.toLowerCase() });
@@ -39,6 +40,7 @@ export function pullRequestGroups({
   authored,
   reviewing,
   partitionsWanted,
+  allowedOwners,
 }: {
   known: ReadonlyArray<EnvironmentPullRequestEntry>;
   /** The text-free rows already loaded, or undefined when the typed filters cannot vet them. */
@@ -55,13 +57,26 @@ export function pullRequestGroups({
   authored: ReadonlyArray<EnvironmentPullRequestEntry> | undefined;
   reviewing: ReadonlyArray<EnvironmentPullRequestEntry> | undefined;
   partitionsWanted: boolean;
+  allowedOwners?: ReadonlySet<string> | null;
 }) {
   const searchingHosts = new Set(
     providers.flatMap((provider) => (provider.searchesOnHost ? [provider.host] : [])),
   );
 
+  const allowZeCodeRows = (
+    rows: ReadonlyArray<EnvironmentPullRequestEntry> | undefined,
+  ): ReadonlyArray<EnvironmentPullRequestEntry> | undefined =>
+    rows?.filter((entry) => isZeCodePullRequestRepository(entry.repository, allowedOwners));
+
   const narrowRows = (rows: ReadonlyArray<EnvironmentPullRequestEntry>) => {
-    const involvementEntries = filterPullRequestsByInvolvement(rows, viewers, involvement);
+    const allowedEntries = rows.filter((entry) =>
+      isZeCodePullRequestRepository(entry.repository, allowedOwners),
+    );
+    const involvementEntries = filterPullRequestsByInvolvement(
+      allowedEntries,
+      viewers,
+      involvement,
+    );
     return hasLocalFilters
       ? involvementEntries.filter((entry) =>
           matchesPullRequestFilters(entry, localFilters, pullRequestEntryViewer(entry, viewers)),
@@ -104,12 +119,14 @@ export function pullRequestGroups({
     if (baselineEmpty) {
       return groupPullRequestsByInvolvement(entries, viewers);
     }
-    const narrow = (rows: ReadonlyArray<EnvironmentPullRequestEntry> | undefined) =>
-      rows === undefined || !hasLocalFilters
-        ? rows
-        : rows.filter((entry) =>
+    const narrow = (rows: ReadonlyArray<EnvironmentPullRequestEntry> | undefined) => {
+      const allowed = allowZeCodeRows(rows);
+      return allowed === undefined || !hasLocalFilters
+        ? allowed
+        : allowed.filter((entry) =>
             matchesPullRequestFilters(entry, localFilters, pullRequestEntryViewer(entry, viewers)),
           );
+    };
     const narrowedAuthored = narrow(partitionsWanted ? (authored ?? held?.authored) : undefined);
     const narrowedReviewing = narrow(partitionsWanted ? (reviewing ?? held?.reviewing) : undefined);
     if (narrowedAuthored === undefined || narrowedReviewing === undefined) {

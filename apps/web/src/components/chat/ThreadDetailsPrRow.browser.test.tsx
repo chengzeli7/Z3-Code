@@ -5,16 +5,23 @@ import {
   SourceControlProviderKind,
   ThreadId,
   type PullRequestCheck,
+  type PullRequestState,
   type ScopedThreadRef,
+  type ThreadPullRequestLink,
+  type VcsRef,
 } from "@t3tools/contracts";
 import { DraftId } from "~/composerDraftStore";
 import { AsyncResult } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+import type { ThreadPrCheckoutContext } from "./threadDetailsPrMismatch";
 
 const state = vi.hoisted(() => ({
   issuesSupported: false,
   isDraft: false,
   headSha: "shown-head",
+  detailLoaded: true,
+  localRefs: [] as VcsRef[],
   status: "success" as PullRequestCheck["status"],
   extraStatus: null as PullRequestCheck["status"] | null,
   mergeMethods: ["merge"] as Array<"merge" | "squash" | "rebase">,
@@ -81,11 +88,12 @@ const queryData = () => ({
 vi.mock(import("~/state/query"), async (importOriginal) => ({
   ...(await importOriginal()),
   useEnvironmentQuerySelector: ((_atom: unknown, select: (result: unknown) => unknown) =>
-    select(AsyncResult.success(queryData()))) as never,
+    select(AsyncResult.success(state.detailLoaded ? queryData() : null))) as never,
   useEnvironmentQueryIsNewer: () => true,
   useEnvironmentQueryRefresh: () => ({ refresh: vi.fn(), isPending: () => false }),
   useEnvironmentQuery: (() => ({
     data: {
+      refs: state.localRefs,
       code: { additions: 1, deletions: 0 },
       tests: { additions: 0, deletions: 0 },
       mocks: { additions: 0, deletions: 0 },
@@ -230,6 +238,8 @@ async function setup() {
 
   state.issuesSupported = false;
   state.headSha = "shown-head";
+  state.detailLoaded = true;
+  state.localRefs = [];
   state.isDraft = false;
   state.status = "success";
   state.extraStatus = null;
@@ -242,6 +252,158 @@ async function setup() {
   useUiStateStore.getState().setPullRequestMergeMethod("merge");
   return renderUi(null);
 }
+
+const localFeatureRef: VcsRef = {
+  name: "feature",
+  current: false,
+  isDefault: false,
+  worktreePath: "/worktrees/feature",
+};
+
+function linkedCheckoutRow(
+  checkout: Partial<ThreadPrCheckoutContext> = {},
+  prState: PullRequestState = "open",
+  project: EnvironmentProject = repositoryProject,
+) {
+  state.projects = [repositoryProject];
+  state.pullRequests = [
+    {
+      host: "github.com",
+      repository: "owner/repo",
+      number: 1,
+      url: "https://github.com/owner/repo/pull/1",
+      source: "manual",
+      linkedAt: "2026-12-04T00:00:00.000Z",
+      stack: null,
+      snapshot: {
+        title: "Test PR",
+        state: prState,
+        isDraft: false,
+        headBranch: "feature",
+        baseBranch: "main",
+        additions: 7,
+        deletions: 2,
+        updatedAt: null,
+        syncedAt: "2026-12-04T00:00:00.000Z",
+      },
+    } satisfies ThreadPullRequestLink,
+  ];
+  return (
+    <ThreadDetailsThreadPrRows
+      threadRef={threadRef}
+      project={project}
+      checkoutContext={{
+        checkoutBranch: "another-feature",
+        checkoutCwd: project.workspaceRoot,
+        projectCwd: project.workspaceRoot,
+        activeWorktreePath: null,
+        canOperateThread: true,
+        isWorktreeChangeBlocked: false,
+        onSwitchToWorktree: vi.fn().mockResolvedValue(true),
+        ...checkout,
+      }}
+    />
+  );
+}
+
+it("shows PR totals before detail loads and switches to the matching local worktree", async () => {
+  await using screen = await setup();
+  state.detailLoaded = false;
+  state.localRefs = [localFeatureRef];
+  const onSwitchToWorktree = vi.fn().mockResolvedValue(true);
+  await screen.rerender(linkedCheckoutRow({ onSwitchToWorktree }));
+
+  const mismatch = page.elementLocator(
+    screen.container.querySelector("[data-pr-branch-mismatch]")!,
+  );
+  await expect.element(mismatch.getByText("feature", { exact: true })).toBeVisible();
+  await expect.element(mismatch.getByText("+7", { exact: true })).toBeVisible();
+  await expect.element(mismatch.getByText("-2", { exact: true })).toBeVisible();
+  await mismatch.getByRole("button", { name: "Switch", exact: true }).click();
+  expect(onSwitchToWorktree).toHaveBeenCalledExactlyOnceWith({
+    branch: "feature",
+    worktreePath: "/worktrees/feature",
+    nextWorktreePath: "/worktrees/feature",
+  });
+
+  state.detailLoaded = true;
+  await screen.rerender(linkedCheckoutRow({ onSwitchToWorktree }));
+  const updatedMismatch = page.elementLocator(
+    screen.container.querySelector("[data-pr-branch-mismatch]")!,
+  );
+  await expect.element(updatedMismatch.getByText("+1", { exact: true })).toBeVisible();
+  await expect.element(updatedMismatch.getByText("+7", { exact: true })).not.toBeInTheDocument();
+});
+
+const mismatchHiddenCases: ReadonlyArray<{
+  reason: string;
+  checkoutBranch: string;
+  prState: PullRequestState;
+  project?: EnvironmentProject;
+}> = [
+  { reason: "matching checkout", checkoutBranch: "feature", prState: "open" },
+  { reason: "merged pull request", checkoutBranch: "another-feature", prState: "merged" },
+  {
+    reason: "pull request from another repository",
+    checkoutBranch: "another-feature",
+    prState: "open",
+    project: {
+      ...repositoryProject,
+      id: ProjectId.make("different"),
+      repositoryIdentity: {
+        ...repositoryProject.repositoryIdentity,
+        canonicalKey: "github.com/owner/different",
+        locator: {
+          ...repositoryProject.repositoryIdentity.locator,
+          remoteUrl: "https://github.com/owner/different.git",
+        },
+        name: "different",
+        displayName: "owner/different",
+      },
+    },
+  },
+];
+
+it.each(mismatchHiddenCases)(
+  "hides the mismatch for a $reason",
+  async ({ checkoutBranch, prState, project }) => {
+    await using screen = await setup();
+    state.detailLoaded = false;
+    state.localRefs = [localFeatureRef];
+    await screen.rerender(linkedCheckoutRow({ checkoutBranch }, prState, project));
+    expect(screen.container.querySelector("[data-pr-branch-mismatch]")).toBeNull();
+    await expect
+      .element(screen.getByRole("button", { name: "Switch", exact: true }))
+      .not.toBeInTheDocument();
+  },
+);
+
+it("shows the PR branch and totals without a Switch button when no local worktree matches", async () => {
+  await using screen = await setup();
+  state.localRefs = [{ ...localFeatureRef, name: "feature-2" }];
+  await screen.rerender(linkedCheckoutRow());
+
+  const mismatch = page.elementLocator(
+    screen.container.querySelector("[data-pr-branch-mismatch]")!,
+  );
+  await expect.element(mismatch.getByText("feature", { exact: true })).toBeVisible();
+  await expect.element(mismatch.getByText("+1", { exact: true })).toBeVisible();
+  await expect
+    .element(mismatch.getByRole("button", { name: "Switch", exact: true }))
+    .not.toBeInTheDocument();
+});
+
+it.each([{ isWorktreeChangeBlocked: true }, { canOperateThread: false }])(
+  "disables switching worktrees with %o",
+  async (checkout) => {
+    await using screen = await setup();
+    state.localRefs = [localFeatureRef];
+    await screen.rerender(linkedCheckoutRow(checkout));
+    await expect
+      .element(screen.getByRole("button", { name: "Switch", exact: true }))
+      .toBeDisabled();
+  },
+);
 
 it("adds the failing checks to a given composer instead of opening a new thread", async () => {
   await using screen = await setup();

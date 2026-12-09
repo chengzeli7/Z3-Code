@@ -107,8 +107,13 @@ const availableArea = (
     PREVIEW_MINI_PLAYER_EDGE_GAP * 2,
 });
 
-const minimumPreviewMiniPlayerWidth = (source: PreviewMiniPlayerSize) =>
-  (PREVIEW_MINI_PLAYER_MIN_SIZE.height * source.width) / source.height;
+const minimumPreviewMiniPlayerWidth = (source: PreviewMiniPlayerSize) => {
+  const min =
+    source.height > source.width
+      ? { width: PREVIEW_MINI_PLAYER_MIN_SIZE.height, height: PREVIEW_MINI_PLAYER_MIN_SIZE.width }
+      : PREVIEW_MINI_PLAYER_MIN_SIZE;
+  return Math.max(min.width, (min.height * source.width) / source.height);
+};
 
 function fitPreviewMiniPlayerWidth(
   desiredWidth: number,
@@ -126,10 +131,11 @@ function fitPreviewMiniPlayerWidth(
 }
 
 function defaultPreviewMiniPlayerWidth(source: PreviewMiniPlayerSize): number {
-  return Math.min(
+  const boxed = Math.min(
     PREVIEW_MINI_PLAYER_DEFAULT_BOX.width,
     (PREVIEW_MINI_PLAYER_DEFAULT_BOX.height * source.width) / source.height,
   );
+  return source.height > source.width ? Math.max(PREVIEW_MINI_PLAYER_MIN_SIZE.width, boxed) : boxed;
 }
 
 const clampToContainer = (
@@ -236,19 +242,31 @@ export function resolvePreviewMiniPlayerFrame(input: {
     container,
     obstacles = NO_PREVIEW_MINI_PLAYER_OBSTACLES,
   } = input;
-  const size = fitPreviewMiniPlayerWidth(
-    width ?? defaultPreviewMiniPlayerWidth(source),
-    source,
-    availableArea(
-      container,
-      position && width ? { composer: obstacles.composer, detailsCard: null } : obstacles,
-      position && width
-        ? spanOf(clampToContainer(position, container, { width, height: 0 }).x, width)
-        : null,
-    ),
-    width ?? undefined,
-  );
   const { detailsCard } = obstacles;
+  const minimumWidth = minimumPreviewMiniPlayerWidth(source);
+  const desiredWidth = width ?? defaultPreviewMiniPlayerWidth(source);
+  let area = availableArea(
+    container,
+    position && width ? { composer: obstacles.composer, detailsCard: null } : obstacles,
+    position && width ? spanOf(position.x, width) : null,
+  );
+  // Fit an auto-placed preview under the details card whenever the slot below it still meets min height.
+  if (position === null && width === null && detailsCard) {
+    const belowWidth = Math.min(desiredWidth, container.width - PREVIEW_MINI_PLAYER_EDGE_GAP * 2);
+    const belowSpan = spanOf(
+      Math.max(PREVIEW_MINI_PLAYER_EDGE_GAP, detailsCard.right - belowWidth),
+      belowWidth,
+    );
+    const belowHeight =
+      floorFor(belowSpan, container, obstacles) -
+      detailsCard.bottom -
+      PREVIEW_MINI_PLAYER_EDGE_GAP * 2;
+    const minHeight = minimumWidth / (source.width / source.height);
+    if (belowHeight >= minHeight) {
+      area = { width: area.width, height: Math.min(area.height, belowHeight) };
+    }
+  }
+  const size = fitPreviewMiniPlayerWidth(desiredWidth, source, area, width ?? minimumWidth);
   const anchored =
     position ??
     (detailsCard

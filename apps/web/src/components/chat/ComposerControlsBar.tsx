@@ -133,6 +133,7 @@ export function ComposerControlsBar(props: {
     getModelDisabledReason,
   } = props;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
+  const accessWarning = compatibleRuntimeMode === "full-access";
   const {
     accessDisplay,
     showModeBlock,
@@ -177,6 +178,7 @@ export function ComposerControlsBar(props: {
               hidden={composerControlsHidden || restingHiddenBlockCount > 0}
               accessDisplay={accessDisplay}
               emphasized={!accessMatchesDefault}
+              warning={accessWarning}
               onRuntimeModeChange={handleRuntimeModeChange}
             />
           ),
@@ -217,7 +219,7 @@ export function ComposerControlsBar(props: {
       triggerClassName={cn(
         "group/model-trigger",
         MODEL_TRIGGER_STATES,
-        composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
+        composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13 text-sm sm:text-xs",
       )}
       triggerSuffix={effort.suffix}
       triggerDetail={effort.detail}
@@ -306,6 +308,7 @@ export function ComposerControlsBar(props: {
             hidden={composerControlsHidden || hiddenRestingBlockIds.length === 0}
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
+            warning={accessWarning && overflowShowsPermissions}
             onRuntimeModeChange={handleRuntimeModeChange}
           />
         </div>

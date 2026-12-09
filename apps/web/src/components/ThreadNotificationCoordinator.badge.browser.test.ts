@@ -1,5 +1,10 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId } from "@t3tools/contracts";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -67,17 +72,27 @@ vi.mock(import("../state/threads"), async (original) => {
     },
   };
 });
-vi.mock(import("../hooks/useSettings"), async (original) => ({
-  ...(await original()),
-  subscribeClientSettings: ((listener: () => void) => {
-    state.settingsListeners.add(listener);
-    return () => state.settingsListeners.delete(listener);
-  }) as never,
-  getClientSettings: (() => ({
-    notificationMode: state.mode,
-    inAppNotificationsEnabled: state.inApp,
-  })) as never,
-}));
+vi.mock(import("../hooks/useSettings"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    subscribeClientSettings: (listener: () => void) => {
+      state.settingsListeners.add(listener);
+      const unsubscribe = actual.subscribeClientSettings(listener);
+      return () => {
+        state.settingsListeners.delete(listener);
+        unsubscribe();
+      };
+    },
+    getClientSettings: () => ({
+      ...actual.getClientSettings(),
+      notificationMode: state.mode as ReturnType<
+        typeof actual.getClientSettings
+      >["notificationMode"],
+      inAppNotificationsEnabled: state.inApp,
+    }),
+  };
+});
 vi.mock(import("../threadNotifications"), async (original) => ({
   ...(await original()),
   playNotificationSound: state.sound,
@@ -86,6 +101,9 @@ vi.mock(import("../threadNotifications"), async (original) => ({
 }));
 
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
+import { setScheduledTaskMuted, setThreadMuted } from "../threadMuteStore";
+import { __setClientSettingsForTests } from "../hooks/useSettings";
+import { ensureLocalApi } from "../localApi";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
@@ -113,6 +131,7 @@ class TestNotification extends EventTarget {
 const thread = {
   id: "thread",
   title: "Test thread",
+  originScheduledTaskId: undefined as ScheduledTaskId | undefined,
   archivedAt: null as string | null,
   hasPendingApprovals: false,
   hasPendingUserInput: false,
@@ -131,6 +150,7 @@ function toV2ThreadShell(input: typeof thread) {
     id: input.id,
     projectId: "project",
     title: input.title,
+    originScheduledTaskId: input.originScheduledTaskId,
     providerInstanceId: "codex",
     modelSelection: { instanceId: "codex", model: "gpt-5.4" },
     runtimeMode: "full-access",
@@ -193,7 +213,9 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 // starting the service.
 function setup() {
   vi.clearAllMocks();
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   const stack = new AsyncDisposableStack();
+  stack.use(vi.spyOn(ensureLocalApi().persistence, "setClientSettings").mockResolvedValue());
   registry = AtomRegistry.make();
   const testRegistry = registry;
   stack.defer(() => testRegistry.dispose());
@@ -390,6 +412,69 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   },
 );
 
+it("suppresses desktop, in-app, sound, and badge for muted threads and clears existing alerts when muted", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.inApp = true;
+  const envId = EnvironmentId.make("one");
+  const mutedRef = { environmentId: envId, threadId: ThreadId.make("muted") };
+  const loudRef = { environmentId: envId, threadId: ThreadId.make("loud") };
+  await setThreadMuted(mutedRef, true);
+
+  state.shells.set("one", shell({ id: "muted" }, { id: "loud" }));
+  app.start();
+
+  // Muted thread completes -> zero desktop notification, zero toast, zero sound, zero badge.
+  state.shells.set(
+    "one",
+    shell(
+      {
+        id: "muted",
+        latestTurn: {
+          turnId: "t1",
+          state: "completed",
+          completedAt: "2026-09-13T07:01:00.000Z",
+        },
+      },
+      { id: "loud" },
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(0);
+  expect(state.toast).not.toHaveBeenCalled();
+  expect(state.sound).not.toHaveBeenCalled();
+  expect(state.badge).not.toHaveBeenCalledWith(1);
+
+  // Unmuted thread completes -> desktop notification + badge 1.
+  state.shells.set(
+    "one",
+    shell(
+      {
+        id: "muted",
+        latestTurn: {
+          turnId: "t1",
+          state: "completed",
+          completedAt: "2026-09-13T07:01:00.000Z",
+        },
+      },
+      {
+        id: "loud",
+        latestTurn: {
+          turnId: "t2",
+          state: "completed",
+          completedAt: "2026-09-13T07:02:00.000Z",
+        },
+      },
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(1);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
+  // Muting the loud thread immediately closes its active notification and clears the badge.
+  await setThreadMuted(loudRef, true);
+  expect(TestNotification.sent[0]?.close).toHaveBeenCalledTimes(1);
+  expect(state.badge).toHaveBeenLastCalledWith(0);
+});
+
 it("closes a completion notification once the thread is read on another client", async () => {
   await using app = setup();
   app.start();
@@ -435,4 +520,46 @@ it("gives each Windows notification for a thread its own tag and closes the prev
     to: "/$environmentId/$threadId",
     params: { environmentId: EnvironmentId.make("one"), threadId: "thread" },
   });
+});
+
+it("keeps new threads from a muted task quiet and resumes alerts after unmuting", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.inApp = true;
+  const environmentId = EnvironmentId.make("one");
+  const taskId = ScheduledTaskId.make("scheduled-task:nightly");
+  const taskThread = (id: string) => ({ id, originScheduledTaskId: taskId });
+  const completed = (turnId: string) => ({
+    turnId,
+    state: "completed",
+    completedAt: "2026-09-13T07:01:00.000Z",
+  });
+  await setScheduledTaskMuted(environmentId, taskId, true);
+  app.start();
+  state.shells.set("one", shell(taskThread("first"), taskThread("second")));
+  state.shells.set(
+    "one",
+    shell({ ...taskThread("first"), latestTurn: completed("first") }, taskThread("second")),
+  );
+  focused = true;
+  state.shells.set("one", shell({ ...taskThread("second"), latestTurn: completed("second") }));
+
+  expect(TestNotification.sent).toHaveLength(0);
+  expect(state.toast).not.toHaveBeenCalled();
+  expect(state.sound).not.toHaveBeenCalled();
+  expect(state.badge).not.toHaveBeenCalledWith(1);
+
+  await setScheduledTaskMuted(environmentId, taskId, false);
+  state.shells.set("one", shell(taskThread("third"), taskThread("fourth")));
+  state.shells.set(
+    "one",
+    shell({ ...taskThread("third"), latestTurn: completed("third") }, taskThread("fourth")),
+  );
+  expect(state.toast).toHaveBeenCalledTimes(1);
+  focused = false;
+  state.shells.set("one", shell({ ...taskThread("fourth"), latestTurn: completed("fourth") }));
+
+  expect(TestNotification.sent).toHaveLength(1);
+  expect(state.sound).toHaveBeenCalledTimes(2);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
 });

@@ -80,6 +80,8 @@ Combine with `!`, `&&`, `||`, and parentheses:
 
 The last matching rule in `keybindings.json` wins, even across different commands. Place more specific rules after general ones.
 
+`chat.new` (`mod+n` by default) opens a new thread directly in the active thread's project, or the single project selected in the sidebar filter, or without a project when none is active. `chat.newInProject` (`mod+shift+n`) opens the project chooser instead. `chat.newWithoutProject` (`mod+alt+n`) always starts a thread without a project.
+
 ## Commands with special behavior
 
 - `thread.stop`: Interrupts the running turn (unbound by default).

@@ -131,7 +131,9 @@ const layerService = (input: {
 }) =>
   ServerConfig.layerTest(process.cwd(), { prefix: input.prefix }).pipe(
     Layer.provideMerge(NodeServices.layer),
-    Layer.provideMerge(ServerSettings.layerTest(input.settings ?? {})),
+    Layer.provideMerge(
+      ServerSettings.layerTest(input.settings ?? { enableProviderUpdateChecks: true }),
+    ),
     Layer.provideMerge(layerHttpClient(input.response)),
   );
 
@@ -245,6 +247,38 @@ describe("ModelManifest service", () => {
         }),
       ),
     ),
+  );
+
+  it.effect(
+    "does not fetch under DEFAULT_SERVER_SETTINGS (provider update checks off by default)",
+    () =>
+      Effect.gen(function* () {
+        let fetchCount = 0;
+        const service = yield* ModelManifest.make.pipe(
+          Effect.provide(
+            layerHttpClient(() => {
+              fetchCount += 1;
+              return Response.json(REMOTE_MANIFEST);
+            }),
+          ),
+        );
+        assert.deepStrictEqual(yield* service.refresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
+        assert.deepStrictEqual(
+          yield* service.refreshOnDemand,
+          ModelManifest.BUNDLED_MODEL_MANIFEST,
+        );
+        assert.deepStrictEqual(yield* service.forceRefresh, ModelManifest.BUNDLED_MODEL_MANIFEST);
+        assert.strictEqual(fetchCount, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerService({
+            prefix: "model-manifest-default-off-test",
+            response: () => Response.json(REMOTE_MANIFEST),
+            settings: {},
+          }),
+        ),
+      ),
   );
 
   it.effect("does not fetch when provider update checks are disabled", () =>

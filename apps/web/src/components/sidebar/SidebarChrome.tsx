@@ -1,6 +1,12 @@
-import { ArrowLeftIcon, ArrowRightIcon, ChartNoAxesColumnIcon, SettingsIcon } from "lucide-react";
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  CalendarClockIcon,
+  ChartNoAxesColumnIcon,
+  SettingsIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
-import { T, useGT } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { memo } from "react";
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 
@@ -15,7 +21,7 @@ import {
 } from "../../navigationHistory";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { cn } from "../../lib/utils";
-import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
+import { usePullRequestsSupported } from "../../state/environments";
 import { T3Wordmark } from "../T3Wordmark";
 import {
   resolveEnvironmentIdentificationPillLabel,
@@ -33,9 +39,9 @@ import {
   SidebarTrigger,
   useSidebarMobile,
 } from "../ui/sidebar";
-import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "../issue/issueListPreferences";
-import { IssueGlyph } from "../issue/issuePresentation";
+import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
+import { LinearIcon } from "../Icons";
 import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
 import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
 import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
@@ -57,10 +63,11 @@ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
     stageLabel,
     environmentIdentificationMode,
   );
-  const pillLabel =
+  const resolvedPillLabel =
     environmentIdentificationMode === "pill"
       ? resolveEnvironmentIdentificationPillLabel(stageLabel)
       : null;
+  const pillLabel = resolvedPillLabel === "Dev" ? null : resolvedPillLabel;
 
   return (
     <div
@@ -174,7 +181,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
   const gt = useGT();
   return (
     <Link
-      aria-label={gt`T3 Code home`}
+      aria-label={gt`Z3 Code home`}
       className={cn(
         "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
         onBackdrop ? "text-white" : "text-foreground",
@@ -189,7 +196,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
 function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   return (
     <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
-      <T3Wordmark aria-label="T3" className="h-[1cap] w-auto shrink-0" />
+      <T3Wordmark aria-hidden className="h-[1cap] w-auto shrink-0" />
       <span
         className={cn(
           "truncate [text-box:trim-both_cap_alphabetic] supports-[text-box:trim-both_cap_alphabetic]:py-1",
@@ -203,12 +210,18 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
   );
 }
 
+function matchesUtilityRoute(pathname: string, route: string): boolean {
+  return pathname === route || pathname.startsWith(`${route}/`);
+}
+
 function SidebarUtilityItem({
   icon,
+  isActive = false,
   label,
   onClick,
 }: {
   icon: ReactNode;
+  isActive?: boolean;
   label: string;
   onClick: () => void;
 }) {
@@ -216,7 +229,19 @@ function SidebarUtilityItem({
     <SidebarMenuItem className="shrink-0">
       <SharedTooltipTrigger
         render={
-          <SidebarMenuButton aria-label={label} onClick={onClick} size="icon">
+          <SidebarMenuButton
+            aria-current={isActive ? "page" : undefined}
+            aria-label={label}
+            isActive={isActive}
+            onClick={(event) => {
+              if (event.detail > 0) {
+                event.currentTarget.blur();
+              }
+              onClick();
+            }}
+            size="icon"
+            variant="utility"
+          >
             {icon}
           </SidebarMenuButton>
         }
@@ -226,16 +251,25 @@ function SidebarUtilityItem({
   );
 }
 
+// Permanently hide the bottom-left app/provider update controls in Z3 Code desktop.
+function shouldRenderSidebarUpdateControls(): boolean {
+  return false;
+}
+
 const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
   const navigate = useNavigate();
   const navigateToMainApp = useNavigateToMainApp();
   const gt = useGT();
+  const resolve = useMessages();
   const { isMobile, setOpenMobile } = useSidebarMobile();
-  const isOnUtilityPage = useLocation({
-    select: (location) => isSidebarUtilityPage(location.pathname),
-  });
+  const pathname = useLocation({ select: (location) => location.pathname });
+  const showBackButton =
+    isSidebarUtilityPage(pathname) &&
+    pathname !== "/scheduled-tasks" &&
+    pathname !== "/attention" &&
+    pathname !== "/pull-requests" &&
+    pathname !== "/issues";
   const pullRequestsSupported = usePullRequestsSupported();
-  const issuesSupported = useIssuesSupported();
   const [hiddenEntries] = useHiddenNavigationEntries();
   const closeMobileSidebar = () => {
     if (isMobile) {
@@ -249,9 +283,12 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
       search: readPullRequestListPreferences(),
     });
   };
-  const handleIssuesClick = () => {
+  const handleLinearClick = () => {
     closeMobileSidebar();
-    void navigate({ to: "/issues", search: readIssueListPreferences() });
+    void navigate({
+      to: "/issues",
+      search: readIssueListPreferences(),
+    });
   };
   const handleSettingsClick = () => {
     closeMobileSidebar();
@@ -272,7 +309,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
 
   return (
     <SidebarMenu className="flex-row items-center">
-      {isOnUtilityPage ? (
+      {showBackButton ? (
         <SidebarMenuItem className="min-w-0 flex-1">
           <SidebarMenuButton onClick={handleBackClick}>
             <ArrowLeftIcon />
@@ -285,46 +322,59 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
         <>
           <SidebarUtilityItem
             icon={<SettingsIcon />}
+            isActive={matchesUtilityRoute(pathname, "/settings")}
             label={gt`Settings`}
             onClick={handleSettingsClick}
           />
           {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
             <SidebarUtilityItem
               icon={<PullRequestGlyph.pullRequest />}
+              isActive={matchesUtilityRoute(pathname, "/pull-requests")}
               label={gt`Pull requests`}
               onClick={handlePullRequestsClick}
-            />
-          ) : null}
-          {issuesSupported && !hiddenEntries.includes("issues") ? (
-            <SidebarUtilityItem
-              icon={<IssueGlyph.issue />}
-              label={gt({ context: "sidebar link to the list of issues" })`Issues`}
-              onClick={handleIssuesClick}
             />
           ) : null}
           {!hiddenEntries.includes("usage") ? (
             <SidebarUtilityItem
               icon={<ChartNoAxesColumnIcon />}
+              isActive={matchesUtilityRoute(pathname, "/usage")}
               label={gt`Usage`}
               onClick={handleUsageClick}
             />
           ) : null}
+          <SidebarUtilityItem
+            icon={<CalendarClockIcon />}
+            isActive={matchesUtilityRoute(pathname, "/scheduled-tasks")}
+            label={resolve(msg("Scheduled tasks"))}
+            onClick={() => {
+              closeMobileSidebar();
+              void navigate({ to: "/scheduled-tasks" });
+            }}
+          />
+          <SidebarUtilityItem
+            icon={<LinearIcon />}
+            isActive={matchesUtilityRoute(pathname, "/issues")}
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- product brand name
+            label="Linear"
+            onClick={handleLinearClick}
+          />
         </>
       )}
       <SidebarThreadUndoNotice />
-      <SidebarUpdatePill />
+      {shouldRenderSidebarUpdateControls() ? <SidebarUpdatePill /> : null}
     </SidebarMenu>
   );
 });
 
 export const SidebarChromeFooter = memo(function SidebarChromeFooter() {
+  const showUpdateControls = shouldRenderSidebarUpdateControls();
   return (
     <SidebarFooter>
       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
         <SidebarHostPressureWarning />
-        <SidebarProviderUpdatePill />
-        <SidebarUpdateArchitectureWarning />
+        {showUpdateControls ? <SidebarProviderUpdatePill /> : null}
+        {showUpdateControls ? <SidebarUpdateArchitectureWarning /> : null}
       </div>
       <SidebarUtilityMenu />
     </SidebarFooter>

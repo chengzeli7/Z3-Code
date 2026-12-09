@@ -52,22 +52,32 @@ interface LinkPullRequestDialogProps {
   threadRef: ScopedThreadRef;
   projectId: string | null;
   onOpenChange: (open: boolean) => void;
+  onOpenChangeComplete?: (open: boolean) => void;
 }
 
 export function LinkPullRequestDialogHost() {
   const threadRef = useAtomValue(linkPullRequestDialogThreadAtom);
-  const thread = useThreadShell(threadRef);
   const linking = usePullRequestLinking(threadRef?.environmentId);
-  if (threadRef === null || linking.mode === "unsupported") return null;
+  const activeThreadRef = threadRef !== null && linking.mode !== "unsupported" ? threadRef : null;
+  const [retainedThreadRef, setRetainedThreadRef] = useState<ScopedThreadRef | null>(null);
+  if (activeThreadRef !== null && retainedThreadRef !== activeThreadRef) {
+    setRetainedThreadRef(activeThreadRef);
+  }
+  const shownThreadRef = activeThreadRef ?? retainedThreadRef;
+  const thread = useThreadShell(shownThreadRef);
+  if (shownThreadRef === null) return null;
   return (
     <LinkPullRequestDialog
-      open
-      threadRef={threadRef}
+      open={activeThreadRef !== null}
+      threadRef={shownThreadRef}
       projectId={thread?.projectId ?? null}
       onOpenChange={(open) => {
-        if (!open && appAtomRegistry.get(linkPullRequestDialogThreadAtom) === threadRef) {
+        if (!open && appAtomRegistry.get(linkPullRequestDialogThreadAtom) === shownThreadRef) {
           appAtomRegistry.set(linkPullRequestDialogThreadAtom, null);
         }
+      }}
+      onOpenChangeComplete={(open) => {
+        if (!open) setRetainedThreadRef(null);
       }}
     />
   );
@@ -78,6 +88,7 @@ function LinkPullRequestDialog({
   threadRef,
   projectId,
   onOpenChange,
+  onOpenChangeComplete,
 }: LinkPullRequestDialogProps) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -145,7 +156,11 @@ function LinkPullRequestDialog({
           : null;
 
   return (
-    <Dialog open={open} onOpenChange={(next) => (pending ? undefined : onOpenChange(next))}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => (pending ? undefined : onOpenChange(next))}
+      onOpenChangeComplete={onOpenChangeComplete}
+    >
       <DialogPopup className="max-w-xl" initialFocus={inputRef}>
         <DialogHeader>
           <DialogTitle>

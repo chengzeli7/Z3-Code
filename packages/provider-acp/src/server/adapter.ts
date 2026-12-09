@@ -10134,6 +10134,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           for (const selection of configSelections) {
             if (!availableConfigIds.has(selection.id)) continue;
             // Advertised values union models; skip per-model rejections instead of failing session open.
+            let resolvedValue = selection.value;
             const option = configOptions.find((candidate) => candidate.id === selection.id);
             if (
               option !== undefined &&
@@ -10143,15 +10144,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const advertisedValues = option.options.flatMap((entry) =>
                 "value" in entry ? [entry.value] : entry.options.map((choice) => choice.value),
               );
-              if (!advertisedValues.includes(selection.value)) continue;
+              if (!advertisedValues.includes(selection.value)) {
+                const normalized = selection.value.toLowerCase();
+                const matched = advertisedValues.find(
+                  (candidate) => candidate.toLowerCase() === normalized,
+                );
+                if (matched === undefined) continue;
+                resolvedValue = matched;
+              }
             }
-            yield* runtime.setConfigOption(selection.id, selection.value).pipe(
+            yield* runtime.setConfigOption(selection.id, resolvedValue).pipe(
               Effect.catchTags({
                 AcpRequestError: (error) =>
                   error.code === -32602
                     ? Effect.logWarning("ACP session rejected a configuration option value", {
                         optionId: selection.id,
-                        value: selection.value,
+                        value: resolvedValue,
                         detail: error.message,
                       })
                     : Effect.fail(error),
@@ -11020,6 +11028,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
+            hasBrowserTools: mcpSession?.capabilities?.has("preview") === true,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
           } satisfies T3AcpInstructionState;

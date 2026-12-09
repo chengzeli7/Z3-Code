@@ -1,6 +1,13 @@
 import { minuteTick } from "@t3tools/client-runtime/clock";
 import { useSyncExternalStore } from "react";
 
-export function useNowMinute(): string {
-  return useSyncExternalStore(minuteTick.subscribe, minuteTick.getSnapshot, minuteTick.getSnapshot);
+const noopSubscribe = () => () => {};
+const disabledSnapshot = () => "";
+
+export function useNowMinute(enabled = true): string {
+  return useSyncExternalStore(
+    enabled ? minuteTick.subscribe : noopSubscribe,
+    enabled ? minuteTick.getSnapshot : disabledSnapshot,
+    enabled ? minuteTick.getSnapshot : disabledSnapshot,
+  );
 }

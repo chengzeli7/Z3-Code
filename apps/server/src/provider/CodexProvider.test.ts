@@ -14,6 +14,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
   applyPreferredCodexDefaultModel,
   codexCustomEndpoint,
+  codexDefaultReasoningEffortOverride,
   codexRoutesSpendNativeQuota,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
@@ -266,6 +267,69 @@ it("uses standard routing when the catalog has no default service tier", () => {
       currentValue: "default",
     },
   ]);
+});
+
+it("defaults GPT-6+ Codex models to high reasoning effort when supported", () => {
+  assert.strictEqual(codexDefaultReasoningEffortOverride("gpt-6.2-sol"), "high");
+  assert.strictEqual(codexDefaultReasoningEffortOverride("openai.gpt-6.2-astra"), "high");
+  assert.strictEqual(codexDefaultReasoningEffortOverride("gpt-6-astra"), "high");
+  assert.strictEqual(codexDefaultReasoningEffortOverride("gpt-5.6-sol"), undefined);
+
+  const solCapabilities = mapCodexModelCapabilities({
+    additionalSpeedTiers: [],
+    defaultReasoningEffort: "low",
+    defaultServiceTier: "ultrafast",
+    description: "GPT-6.2 Sol",
+    displayName: "GPT-6.2 Sol",
+    hidden: false,
+    id: "gpt-6.2-sol",
+    isDefault: true,
+    model: "gpt-6.2-sol",
+    serviceTiers: [],
+    supportedReasoningEfforts: [
+      { description: "Low", reasoningEffort: "low" },
+      { description: "Medium", reasoningEffort: "medium" },
+      { description: "High", reasoningEffort: "high" },
+      { description: "Extra High", reasoningEffort: "xhigh" },
+    ],
+  });
+  const solReasoning = solCapabilities.optionDescriptors?.find(
+    (descriptor) => descriptor.id === "reasoningEffort",
+  );
+  assert.deepStrictEqual(solReasoning, {
+    id: "reasoningEffort",
+    label: "Reasoning",
+    type: "select",
+    options: [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium" },
+      { id: "high", label: "High", isDefault: true },
+      { id: "xhigh", label: "Extra High" },
+    ],
+    currentValue: "high",
+  });
+
+  // Falls back to catalog default when a model does not advertise high reasoning.
+  const withoutHighCapabilities = mapCodexModelCapabilities({
+    additionalSpeedTiers: [],
+    defaultReasoningEffort: "low",
+    defaultServiceTier: null,
+    description: "GPT-6 Lite",
+    displayName: "GPT-6 Lite",
+    hidden: false,
+    id: "gpt-6-lite",
+    isDefault: false,
+    model: "gpt-6-lite",
+    serviceTiers: [],
+    supportedReasoningEfforts: [
+      { description: "Low", reasoningEffort: "low" },
+      { description: "Medium", reasoningEffort: "medium" },
+    ],
+  });
+  const withoutHighReasoning = withoutHighCapabilities.optionDescriptors?.find(
+    (descriptor) => descriptor.id === "reasoningEffort",
+  );
+  assert.strictEqual(withoutHighReasoning?.currentValue, "low");
 });
 
 it("marks the most preferred available model as default", () => {

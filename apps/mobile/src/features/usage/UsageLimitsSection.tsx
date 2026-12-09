@@ -15,15 +15,23 @@ import {
   type ResetCreditChoice,
   paceOf,
   paceRemainingPercent,
+  SHOW_USAGE_PACE_MARK,
   remainingPercent,
   resetCountdown,
+  resetCreditExpiries,
 } from "@t3tools/shared/usageLimits";
-import { formatDuration, limitsNotice, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+import {
+  formatDuration,
+  limitsNotice,
+  resetCreditChoices,
+  usageWindowLabel,
+} from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { type ReactNode, use, useContext, useRef, useState } from "react";
 import { Atom } from "effect/reactivity";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { formatMessageTimestamp } from "@t3tools/shared/messageTimestamp";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { ProviderIcon } from "../../components/ProviderIcon";
@@ -69,7 +77,7 @@ function WindowRow(props: {
   const resetsIn = resetLabels(window, now, m)?.full;
   const [barWidth, setBarWidth] = useState(0);
   const tickX =
-    timeLeft === null || barWidth < 6
+    !SHOW_USAGE_PACE_MARK || timeLeft === null || barWidth < 6
       ? null
       : Math.min(Math.max((barWidth * timeLeft) / 100, 3), barWidth - 3);
   const bar = (
@@ -96,7 +104,7 @@ function WindowRow(props: {
   return (
     <View className="gap-1">
       <View className="flex-row items-baseline justify-between gap-3">
-        <Text className="text-sm text-foreground">{window.label}</Text>
+        <Text className="text-sm text-foreground">{usageWindowLabel(window.label, m)}</Text>
         <Text className="text-sm font-t3-medium tabular-nums text-foreground">
           <T>
             <Var>{remaining}</Var>% left
@@ -314,6 +322,30 @@ export function ResetCredits(props: {
           ) : null}
         </View>
       ))}
+      {dense
+        ? null
+        : resetCreditExpiries(credits, now).map((expiry) => (
+            <View key={expiry.key} className="flex-row flex-wrap items-baseline gap-x-2">
+              <Text className="text-xs tabular-nums text-foreground">
+                {expiry.label
+                  ? gt`${{ label: expiry.label }} · expires ${{ when: formatMessageTimestamp(expiry.expiresAt, now) }}`
+                  : gt({
+                      context: "when a reset credit expires",
+                    })`Expires ${{ when: formatMessageTimestamp(expiry.expiresAt, now) }}`}
+              </Text>
+              <Text
+                className={
+                  expiry.tone === "normal"
+                    ? "text-xs tabular-nums text-foreground-tertiary"
+                    : "text-xs font-t3-medium tabular-nums text-warning-foreground"
+                }
+              >
+                {gt({
+                  context: "time before a reset credit expires",
+                })`${{ duration: formatDuration(expiry.at - now, m) }} left`}
+              </Text>
+            </View>
+          ))}
       {!canManageProviders ? (
         <Text className="text-xs text-foreground-tertiary">
           <T>This connection cannot manage provider accounts.</T>

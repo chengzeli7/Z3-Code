@@ -38,15 +38,18 @@ import { createModelSelection, pickModelSelection } from "@t3tools/shared/model"
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
 import * as Schema from "effect/Schema";
-import { APP_VERSION, HOSTED_APP_CHANNEL, HOSTED_APP_CHANNEL_LABEL } from "../../branding";
+import {
+  APP_VERSION,
+  HOSTED_APP_CHANNEL,
+  HOSTED_APP_CHANNEL_LABEL,
+  SHOW_UPDATE_TRACK,
+} from "../../branding";
 import { AboutVersionTitle } from "./AboutVersionTitle";
 import { CliCommandSettingsRow } from "./CliCommandSettingsRow";
 import { MobileAppSettingsRow } from "./MobileAppSettingsRow";
 import {
-  canCheckForUpdate,
   getDesktopUpdateActionError,
   getDesktopUpdateButtonTooltip,
-  getDesktopUpdateDisabledReason,
   getDesktopUpdateInstallConfirmationMessage,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
@@ -84,10 +87,7 @@ import { useTextGenerationTargets } from "../../textGenerators";
 import { ensureLocalApi, readLocalApi } from "../../localApi";
 import { isDefaultSidebarRowLayout, resolveSidebarRowLayout } from "../sidebar/sidebarRowLayout";
 import {
-  isDefaultThreadDetailsOrder,
-  isDefaultThreadDetailsVisibility,
-  resolveThreadDetailsOrder,
-  resolveThreadDetailsVisibility,
+  isDefaultThreadDetailsSettings,
   RESET_THREAD_DETAILS_ITEMS,
 } from "../chat/threadDetailsItems";
 import { isMacPlatform } from "../../lib/utils";
@@ -138,6 +138,8 @@ import { UpdateTrackSwitchDialog } from "./UpdateTrackSwitchDialog";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
+import { UpstreamUpdateDialog, useUpstreamUpdateCheck } from "./UpstreamUpdateDialog";
+import { GitConfigImportDialog } from "./GitConfigImportDialog";
 import { canUpdateServer } from "../ServerUpdateAction";
 import { downloadLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { useUpdateEverythingRun } from "../sidebar/updateEverythingRun";
@@ -195,6 +197,8 @@ function AboutVersionSection() {
   // A second run would replace the first run's progress and local download.
   const updateRun = useUpdateEverythingRun();
   const checkProviderUpdates = useCheckProviderUpdates();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const upstreamUpdate = useUpstreamUpdateCheck(primaryEnvironmentId);
 
   const hasDesktopBridge = typeof window !== "undefined" && Boolean(window.desktopBridge);
   const selectedUpdateChannel = updateState?.channel ?? "latest";
@@ -229,16 +233,14 @@ function AboutVersionSection() {
 
   const handleButtonClick = async () => {
     const bridge = window.desktopBridge;
-    if (!bridge) return;
-
     const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
 
-    if (action === "download") {
+    if (bridge && action === "download") {
       void downloadLocalUpdate(bridge, { notifyDownloaded: false });
       return;
     }
 
-    if (action === "install") {
+    if (bridge && action === "install") {
       if (isUpdateActionPending) return;
       setIsUpdateActionPending(true);
       let confirmed = false;
@@ -295,59 +297,23 @@ function AboutVersionSection() {
       return;
     }
 
-    if (typeof bridge.checkForUpdate !== "function") return;
+    // Z3 Code has no update feed of its own; it checks T3 Code's stable releases instead.
     void checkProviderUpdates();
-    void bridge
-      .checkForUpdate()
-      .then((result) => {
-        if (!result.checked) {
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: gt`Could not check for updates`,
-              description:
-                updatesDenial ??
-                result.state.message ??
-                gt`Automatic updates are not available in this build.`,
-            }),
-          );
-        }
-      })
-      .catch((error: unknown) => {
-        toastManager.add(
-          stackedThreadToast({
-            type: "error",
-            title: gt`Could not check for updates`,
-            description:
-              error instanceof Error
-                ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-                : gt`Update check failed.`,
-          }),
-        );
-      });
+    void upstreamUpdate.run();
   };
 
   const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
   const buttonTooltip = updateState ? getDesktopUpdateButtonTooltip(updateState, messages) : null;
   const buttonDisabled =
-    action === "none"
-      ? !canCheckForUpdate(updateState)
-      : isDesktopUpdateButtonDisabled(updateState);
+    action === "none" ? upstreamUpdate.checking : isDesktopUpdateButtonDisabled(updateState);
 
   const actionLabel: Record<string, string> = { download: gt`Download`, install: gt`Install` };
-  const statusLabel: Record<string, string> = {
-    checking: gt`Checking…`,
-    downloading: gt`Downloading…`,
-    // Off its track, "up to date" only means no switch is pending; Review moves it.
-    ...(appOffTrack ? {} : { "up-to-date": gt`Up to Date` }),
-  };
   const buttonLabel =
-    actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
+    actionLabel[action] ?? (upstreamUpdate.checking ? gt`Checking…` : gt`Check for Updates`);
   const description =
     action === "download" || action === "install"
       ? gt`Update available.`
-      : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
-        gt`Current version of the application.`);
+      : gt`Z3 Code follows T3 Code stable releases.`;
 
   return (
     <>
@@ -374,7 +340,7 @@ function AboutVersionSection() {
           </Tooltip>
         }
       />
-      {hasDesktopBridge ? (
+      {!SHOW_UPDATE_TRACK ? null : hasDesktopBridge ? (
         <SettingsRow
           {...setting("update-track")}
           description={
@@ -483,6 +449,11 @@ function AboutVersionSection() {
       {switchChannel === null ? null : (
         <UpdateTrackSwitchDialog channel={switchChannel} onClose={() => setSwitchChannel(null)} />
       )}
+      <UpstreamUpdateDialog
+        environmentId={primaryEnvironmentId}
+        result={upstreamUpdate.result}
+        onClose={upstreamUpdate.close}
+      />
     </>
   );
 }
@@ -530,6 +501,13 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.mathRenderingEnabled !== DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled
       ? [gt`Render math`]
+      : []),
+    ...(settings.chatAvatarsEnabled !== DEFAULT_UNIFIED_SETTINGS.chatAvatarsEnabled ||
+    settings.chatAvatarShape !== DEFAULT_UNIFIED_SETTINGS.chatAvatarShape ||
+    settings.userAvatarPreset !== DEFAULT_UNIFIED_SETTINGS.userAvatarPreset ||
+    settings.userAvatarInitials !== DEFAULT_UNIFIED_SETTINGS.userAvatarInitials ||
+    settings.userAvatarImage !== DEFAULT_UNIFIED_SETTINGS.userAvatarImage
+      ? [gt`Chat avatars`]
       : []),
     ...(settings.panelAnimationDurationMs !== DEFAULT_UNIFIED_SETTINGS.panelAnimationDurationMs
       ? [gt`Panel animations`]
@@ -585,10 +563,7 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(!isDefaultSidebarRowLayout(resolveSidebarRowLayout(settings.sidebarRowLayout))
       ? [gt`Sidebar thread rows`]
       : []),
-    ...(!isDefaultThreadDetailsVisibility(resolveThreadDetailsVisibility(settings)) ||
-    !isDefaultThreadDetailsOrder(resolveThreadDetailsOrder(settings))
-      ? [gt`Thread details`]
-      : []),
+    ...(!isDefaultThreadDetailsSettings(settings) ? [gt`Thread details`] : []),
     ...(settings.diffFilesCollapsed !== DEFAULT_UNIFIED_SETTINGS.diffFilesCollapsed
       ? [gt`Default diff file state`]
       : []),
@@ -597,7 +572,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.diffLayout !== DEFAULT_UNIFIED_SETTINGS.diffLayout ? [gt`Diff layout`] : []),
     ...(settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled
-      ? [gt`Open pull requests and changes panels proactively`]
+      ? [gt`Automatically open linked pull requests`]
       : []),
     ...(settings.showSkillsInSlashMenu !== DEFAULT_UNIFIED_SETTINGS.showSkillsInSlashMenu
       ? [gt`Show skills in slash menu`]
@@ -626,6 +601,13 @@ export function useSettingsRestore(onRestored?: () => void) {
       : []),
     ...(settings.enableProviderUpdateChecks !== DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks
       ? [gt`Provider update checks`]
+      : []),
+    ...(settings.enableExternalUsageProbes !== DEFAULT_UNIFIED_SETTINGS.enableExternalUsageProbes
+      ? [gt`Provider quota probes`]
+      : []),
+    ...(settings.enableExternalSessionScanning !==
+    DEFAULT_UNIFIED_SETTINGS.enableExternalSessionScanning
+      ? [gt`Scan external AI tool history`]
       : []),
     ...(settings.continueThreadsAfterServerUpdate !==
     DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate
@@ -730,6 +712,11 @@ export function useSettingsRestore(onRestored?: () => void) {
       htmlPreviewWidth: DEFAULT_UNIFIED_SETTINGS.htmlPreviewWidth,
       effortDisplay: DEFAULT_UNIFIED_SETTINGS.effortDisplay,
       mathRenderingEnabled: DEFAULT_UNIFIED_SETTINGS.mathRenderingEnabled,
+      chatAvatarsEnabled: DEFAULT_UNIFIED_SETTINGS.chatAvatarsEnabled,
+      chatAvatarShape: DEFAULT_UNIFIED_SETTINGS.chatAvatarShape,
+      userAvatarPreset: DEFAULT_UNIFIED_SETTINGS.userAvatarPreset,
+      userAvatarInitials: DEFAULT_UNIFIED_SETTINGS.userAvatarInitials,
+      userAvatarImage: DEFAULT_UNIFIED_SETTINGS.userAvatarImage,
       language: DEFAULT_UNIFIED_SETTINGS.language,
       timestampFormat: DEFAULT_UNIFIED_SETTINGS.timestampFormat,
       notificationMode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
@@ -762,6 +749,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       snoozePresets: DEFAULT_UNIFIED_SETTINGS.snoozePresets,
       responseStreamingMode: DEFAULT_UNIFIED_SETTINGS.responseStreamingMode,
       enableProviderUpdateChecks: DEFAULT_UNIFIED_SETTINGS.enableProviderUpdateChecks,
+      enableExternalUsageProbes: DEFAULT_UNIFIED_SETTINGS.enableExternalUsageProbes,
+      enableExternalSessionScanning: DEFAULT_UNIFIED_SETTINGS.enableExternalSessionScanning,
       continueThreadsAfterServerUpdate: DEFAULT_UNIFIED_SETTINGS.continueThreadsAfterServerUpdate,
       backgroundActivity: DEFAULT_UNIFIED_SETTINGS.backgroundActivity,
       keepAwakeWhileAgentsWork: DEFAULT_UNIFIED_SETTINGS.keepAwakeWhileAgentsWork,
@@ -872,6 +861,8 @@ export function GeneralSettingsPanel() {
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const [gitConfigImportOpen, setGitConfigImportOpen] = useState(false);
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
@@ -982,8 +973,8 @@ export function GeneralSettingsPanel() {
           {...setting("working-shelf")}
           description={
             <T>
-              Fold working and monitoring threads into a Working section. They return to the top of
-              the inbox when they need you. The boring sidebar in Labs has no Working section.
+              Show ongoing threads in a collapsible section above ended threads. The boring sidebar
+              in Labs shows both in the same list.
             </T>
           }
           resetAction={
@@ -1246,6 +1237,35 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
+
+      <SettingsSection id="configuration" title={gt`Configuration`}>
+        <SettingsRow
+          {...setting("import-config-from-git")}
+          description={
+            <T>
+              Preview and import safe UI and notification preferences from a Git repository or local
+              folder. Scripts in the repository are never run automatically.
+            </T>
+          }
+          control={
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={primaryEnvironmentId === null}
+              onClick={() => setGitConfigImportOpen(true)}
+            >
+              <T>Import from Git…</T>
+            </Button>
+          }
+        />
+      </SettingsSection>
+
+      <GitConfigImportDialog
+        open={gitConfigImportOpen}
+        environmentId={primaryEnvironmentId}
+        onOpenChange={setGitConfigImportOpen}
+        onApplyPatch={(patch) => updateSettings(patch)}
+      />
     </SettingsPageContainer>
   );
 }
@@ -1811,11 +1831,11 @@ export function DiffsSettingsPanel() {
       <SettingsSection id="pull-requests" title={gt`Pull requests`}>
         <SettingsRow
           {...setting("proactive-panels")}
-          description={gt`Open linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.`}
+          description={gt`Open the pull request panel when a pull request is linked to the thread.`}
           resetAction={
             settings.proactivePanelsEnabled !== DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled ? (
               <SettingResetButton
-                ariaLabel={gt`Reset proactive panels to default`}
+                ariaLabel={gt`Reset automatic pull request opening to default`}
                 onClick={() =>
                   updateSettings({
                     proactivePanelsEnabled: DEFAULT_UNIFIED_SETTINGS.proactivePanelsEnabled,
@@ -1830,7 +1850,7 @@ export function DiffsSettingsPanel() {
               onCheckedChange={(checked) =>
                 updateSettings({ proactivePanelsEnabled: Boolean(checked) })
               }
-              aria-label={gt`Open pull requests and changes panels proactively`}
+              aria-label={gt`Automatically open linked pull requests`}
             />
           }
         />
@@ -2433,6 +2453,70 @@ export function MaintenanceSettingsPanel() {
         />
       </SettingsSection>
 
+      <SettingsSection id="privacy" title={gt`Privacy & external tools`}>
+        <SettingsRow
+          serverScoped
+          settingKeys={["enableExternalUsageProbes"]}
+          {...setting("external-usage-probes")}
+          description={gt`Read external provider account credentials to check subscription limits and reset credits during health checks.`}
+          resetAction={
+            settings.enableExternalUsageProbes !==
+            DEFAULT_UNIFIED_SETTINGS.enableExternalUsageProbes ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset provider quota probes to default`}
+                onClick={() =>
+                  updateSettings({
+                    enableExternalUsageProbes: DEFAULT_UNIFIED_SETTINGS.enableExternalUsageProbes,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["enableExternalUsageProbes"]}
+              checked={settings.enableExternalUsageProbes}
+              disabled={!hasServerTargets}
+              onCheckedChange={(checked) =>
+                updateSettings({ enableExternalUsageProbes: Boolean(checked) })
+              }
+              aria-label={gt`Provider quota probes`}
+            />
+          }
+        />
+        <SettingsRow
+          serverScoped
+          settingKeys={["enableExternalSessionScanning"]}
+          {...setting("external-session-scanning")}
+          description={gt`Scan local session and usage histories written by external AI coding tools outside Z3 Code.`}
+          resetAction={
+            settings.enableExternalSessionScanning !==
+            DEFAULT_UNIFIED_SETTINGS.enableExternalSessionScanning ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset external tool session scanning to default`}
+                onClick={() =>
+                  updateSettings({
+                    enableExternalSessionScanning:
+                      DEFAULT_UNIFIED_SETTINGS.enableExternalSessionScanning,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <ScopedSwitch
+              settingKeys={["enableExternalSessionScanning"]}
+              checked={settings.enableExternalSessionScanning}
+              disabled={!hasServerTargets}
+              onCheckedChange={(checked) =>
+                updateSettings({ enableExternalSessionScanning: Boolean(checked) })
+              }
+              aria-label={gt`Scan external AI tool history`}
+            />
+          }
+        />
+      </SettingsSection>
+
       <SettingsSection id="background" title={gt`Background activity`}>
         <BackgroundActivitySettingsRow />
         <SettingsRow
@@ -2523,17 +2607,8 @@ export function AboutSettingsPanel() {
             }
           />
         ) : null}
-        {isElectron || HOSTED_APP_CHANNEL ? (
-          <AboutVersionSection />
-        ) : (
-          <>
-            <SettingsRow
-              id={setting("app-version").id}
-              title={<AboutVersionTitle />}
-              description={gt`Current version of the application.`}
-            />
-          </>
-        )}
+        {/* Z3 Code checks T3 Code releases from every surface, not only the desktop updater. */}
+        <AboutVersionSection />
         <MobileAppSettingsRow />
         {primaryEnvironmentId === null ? null : (
           <SettingsRow
@@ -2553,7 +2628,7 @@ export function AboutSettingsPanel() {
           {...setting("privacy-policy")}
           description={
             telemetryOff === undefined
-              ? gt`How we handle your data, including the pseudonymous product usage data T3 Code collects.`
+              ? gt`How we handle your data, including the pseudonymous product usage data Z3 Code collects.`
               : gt`How we handle your data. ${{ telemetryOff }}`
           }
           control={
@@ -2568,7 +2643,7 @@ export function AboutSettingsPanel() {
         />
         <SettingsRow
           {...setting("open-source-licenses")}
-          description={gt`Notices for dependencies, assets, and optional tools used by T3 Code.`}
+          description={gt`Notices for dependencies, assets, and optional tools used by Z3 Code.`}
           control={
             <Button
               render={<Link to="/settings/open-source-licenses" />}

@@ -130,6 +130,22 @@ describe("sameThreadStructure", () => {
   it("sees changes outside the turn items", () => {
     expect(sameThreadStructure(before, { ...before, runs: [] })).toBe(false);
   });
+
+  it("compares the active turn summary by value", () => {
+    const activeTurnSummary = { count: 10, throughRunOrdinal: 12 };
+    const summaryBefore = { ...before, activeTurnSummary };
+    const summaryCopy = { ...before, activeTurnSummary: { ...activeTurnSummary } };
+    expect(sameThreadStructure(summaryBefore, summaryCopy)).toBe(true);
+    for (const summary of [
+      { ...activeTurnSummary, count: 9 },
+      { ...activeTurnSummary, throughRunOrdinal: 13 },
+    ]) {
+      const summaryAfter = { ...before, activeTurnSummary: summary };
+      expect(sameThreadStructure(summaryBefore, summaryAfter)).toBe(false);
+    }
+    expect(sameThreadStructure(summaryBefore, before)).toBe(false);
+    expect(sameThreadStructure(before, summaryBefore)).toBe(false);
+  });
 });
 
 describe("lastVisitedAtAtom", () => {

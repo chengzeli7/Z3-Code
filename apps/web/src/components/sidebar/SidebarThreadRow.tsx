@@ -18,10 +18,7 @@ import {
   hasQueuedTurnStart,
   QUEUED_TURN_START_GRACE_MS,
 } from "@t3tools/client-runtime/state/thread-settled";
-import {
-  resolveSettledThreadTimestamp,
-  resolveThreadActivityTimestamp,
-} from "@t3tools/client-runtime/state/thread-sort";
+import { resolveSettledThreadTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { type EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
 import {
   formatWorkingDurationLabel,
@@ -30,19 +27,30 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
+import { AsyncResult } from "effect/reactivity";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ScopedThreadRef,
+  type ThreadId,
+  type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
+import { useGuaguaRailStore } from "../../backgroundRelayStore";
+import { useQuietThreadShells } from "../../state/entities";
+import { useEnvironmentQuerySelector } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { isBackgroundRelayEnabledForThread } from "../chat/backgroundRelay.logic";
+import { countGuaguaActionableNeeds } from "../chat/guaguaRelayAdapter";
+import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
   AlarmClockIcon,
   AlarmClockOffIcon,
   ArrowRightLeftIcon,
+  BellOffIcon,
   BotIcon,
   CheckIcon,
   CircleAlertIcon,
@@ -82,6 +90,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
+import { setThreadMuted, useIsThreadMuted } from "../../threadMuteStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
@@ -106,6 +115,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import {
   animateSidebarLayoutChanges,
+  resolveSidebarMessageTime,
   resolveSidebarRowAccessibility,
   type SidebarDropVerb,
   resolveThreadLastVisitedAt,
@@ -784,6 +794,45 @@ function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
   );
 }
 
+const selectGuaguaWorkflowSnapshot = (
+  result: AsyncResult.AsyncResult<WorkflowRunsSnapshot, unknown>,
+): WorkflowRunsSnapshot | null => AsyncResult.getOrElse(result, () => null);
+
+function GuaguaPendingBadge(props: {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}) {
+  const gt = useGT();
+  const enabled = useWorkflowEnvironmentIds().includes(props.environmentId);
+  const snapshot = useEnvironmentQuerySelector(
+    enabled
+      ? serverEnvironment.workflowsLive({ environmentId: props.environmentId, input: {} })
+      : null,
+    selectGuaguaWorkflowSnapshot,
+  );
+  const threads = useQuietThreadShells({ enabled });
+  const dismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
+  const count = enabled
+    ? countGuaguaActionableNeeds({
+        snapshot,
+        environmentId: props.environmentId,
+        activeThreadId: props.threadId,
+        threads,
+        dismissedOrphans,
+      })
+    : 0;
+  if (count <= 0) return null;
+  return (
+    <span
+      data-guagua-sidebar-badge="true"
+      aria-label={gt`${{ count }} pending decisions`}
+      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-3xs font-semibold text-warning tabular-nums"
+    >
+      {count}
+    </span>
+  );
+}
+
 const NO_INTENT_PREFETCH = {
   onPointerEnter: undefined,
   onPointerLeave: undefined,
@@ -894,7 +943,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
+  const isMuted = useIsThreadMuted(threadRef, thread.source.originScheduledTaskId);
+  const isUnread = !isMuted && hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
   const wokeAtDate = props.wokeAt === null ? null : parseTimestampDate(props.wokeAt);
@@ -1418,17 +1468,36 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     )
   ) : null;
 
+  const handleUnmuteClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    void setThreadMuted(threadRef, false, thread.source.originScheduledTaskId);
+  };
+  const scheduledTaskUnmuteLabel =
+    thread.source.originScheduledTaskId === undefined
+      ? null
+      : gt`Unmute scheduled task notifications`;
+  const muteIndicator = isMuted ? (
+    <SharedTooltipTrigger
+      render={
+        <button
+          type="button"
+          data-testid={`sidebar-mute-indicator-${thread.id}`}
+          aria-label={scheduledTaskUnmuteLabel ?? gt`Muted · Click to unmute`}
+          onClick={handleUnmuteClick}
+          onPointerDown={handleActionPointerDown}
+          className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/75 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        />
+      }
+      label={<>{scheduledTaskUnmuteLabel ?? <T>Muted · Click to unmute</T>}</>}
+    >
+      <BellOffIcon aria-hidden className="size-3 shrink-0" />
+    </SharedTooltipTrigger>
+  ) : null;
+
   const hostPressureIcon = (
     <SidebarThreadHostPressureIcon environmentId={thread.environmentId} threadId={thread.id} />
   );
 
-  const environmentIcon = (
-    <EnvironmentMachineIcon
-      aria-hidden
-      kind={props.environmentMachine}
-      className="size-3.5 shrink-0 text-icon-muted"
-    />
-  );
   // Components are created here rather than in itemNode, where the compiler cannot cache them:
   // a fresh element would re-render each one whenever the row does.
   const projectFavicon = props.project ? (
@@ -1438,22 +1507,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       className="size-4 shrink-0"
     />
   ) : null;
-  const compactEnvironment =
-    props.environmentLabel === null ? null : (
-      <SharedTooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={props.environmentLabel}
-            className="inline-flex shrink-0 items-center"
-          />
-        }
-        side="top"
-        label={props.environmentLabel}
-      >
-        {environmentIcon}
-      </SharedTooltipTrigger>
-    );
   // A worktree's own icon names its branch too, so icon only keeps it for worktree threads.
   const compactBranch = checkoutThread.worktreePath?.trim() ? (
     <ThreadWorktreeIndicator thread={checkoutThread} />
@@ -1482,7 +1535,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       providerEntryByInstanceId={props.providerEntryByInstanceId}
     />
   );
-  const activityTime = <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />;
+  const activityTime = <RelativeTimeLabel timestamp={resolveSidebarMessageTime(thread)} />;
   const runningSubagents = thread.runningSubagentCount ?? 0;
   const subagentsLabel = gt`${plural(
     { count: runningSubagents },
@@ -1576,20 +1629,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
           </span>
         ) : null;
       case "environment":
-        if (props.environmentLabel === null) return null;
-        return token.form === "compact" ? (
-          compactEnvironment
-        ) : (
-          <span
-            className={cn(
-              "flex items-center gap-1.5 text-secondary-label text-xs",
-              sidebarRowItemFlexClassName(token, titleStretches),
-            )}
-          >
-            {environmentIcon}
-            <span className="min-w-0 truncate">{props.environmentLabel}</span>
-          </span>
-        );
+        // Z3 Code selects machines in the sidebar header picker instead of repeating them on rows.
+        return null;
       case "branch":
         if (!checkoutThread.branch) return null;
         return token.form === "compact" ? (
@@ -1724,6 +1765,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
     >
       {renderLine("bottom", tokensFor("bottom"))}
+      {titleLine === "bottom" ? muteIndicator : null}
     </div>
   );
   const titleLineItems = renderLine("middle", tokensFor("middle"));
@@ -1738,6 +1780,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     reservesWrappedTitle: titleWraps && !titleGrows,
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
+
+  const showGuaguaBadge =
+    !props.preview &&
+    isBackgroundRelayEnabledForThread({
+      embedded: false,
+      isServerThread: true,
+      isSubagentConversation: false,
+      project: props.project,
+      thread: {
+        title: thread.title,
+        pinnedAt: props.isPinned ? "pinned" : null,
+      },
+    });
+  const guaguaPendingBadge = showGuaguaBadge ? (
+    <GuaguaPendingBadge environmentId={thread.environmentId} threadId={thread.id} />
+  ) : null;
 
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
@@ -1808,6 +1866,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {title}
             {multiline ? titleLineItems : null}
             {pinIndicator}
+            {guaguaPendingBadge}
+            {muteIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
             {multiline || !shows("issues") ? null : issueBadge}
@@ -1890,7 +1950,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                         timestamp={
                           variantAction === "unsettle"
                             ? resolveSettledThreadTimestamp(thread)
-                            : resolveThreadActivityTimestamp(thread)
+                            : resolveSidebarMessageTime(thread)
                         }
                       />
                     </span>
@@ -1981,6 +2041,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               </span>
             )}
             {props.sweepAction !== null ? dragDestination : null}
+            {multiline || !shows("pullRequest") ? null : prBadge}
           </div>
           {multiline ? metaLine : null}
         </ThreadHoverCardTrigger>
@@ -2054,6 +2115,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
               {pinIndicator}
+              {guaguaPendingBadge}
+              {titleLine === "top" ||
+              (titleLine === "middle" && middleFolds) ||
+              (titleLine === "bottom" && bottomFolds)
+                ? muteIndicator
+                : null}
               {hostPressureIcon}
               {renderLine("top", topTokens.slice(leadingTopTokens))}
             </div>
@@ -2086,7 +2153,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   {statusInSlot && statusNode !== null ? (
                     statusNode
                   ) : timeInStatusSlot ? (
-                    <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+                    <RelativeTimeLabel timestamp={resolveSidebarMessageTime(thread)} />
                   ) : null}
                 </span>
                 {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (
@@ -2168,6 +2235,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               )}
             >
               {titleLineItems}
+              {titleLine === "middle" ? muteIndicator : null}
             </div>
           )}
           {metaLine}
@@ -2387,7 +2455,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
               />
             </span>
             <span className="min-w-8 shrink-0 text-right text-xs text-muted-foreground/55 tabular-nums">
-              <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+              <RelativeTimeLabel timestamp={resolveSidebarMessageTime(thread)} />
             </span>
           </span>
           {props.searchMatch ? (

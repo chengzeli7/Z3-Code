@@ -556,6 +556,10 @@
       "types": "./src/state/contextWindow.ts",
       "default": "./src/state/contextWindow.ts"
     },
+    "./state/long-thread-handoff": {
+      "types": "./src/state/longThreadHandoff.ts",
+      "default": "./src/state/longThreadHandoff.ts"
+    },
     "./state/thread-subagents": {
       "types": "./src/state/threadSubagents.ts",
       "default": "./src/state/threadSubagents.ts"

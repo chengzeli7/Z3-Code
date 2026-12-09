@@ -348,6 +348,9 @@ function shouldBroadcastDownloadProgress(
   return nextStep !== previousStep || nextPercent === 100;
 }
 
+export const NO_UPDATE_FEED_REASON =
+  "Automatic updates are not available because no update feed is configured.";
+
 function getAutoUpdateDisabledReason(args: {
   policy: DesktopUpdatePolicy.UpdatePolicy;
   isDevelopment: boolean;
@@ -362,7 +365,7 @@ function getAutoUpdateDisabledReason(args: {
     return args.policy.message ?? "Updates are turned off on this machine.";
   }
   if (!args.hasUpdateFeedConfig) {
-    return "Automatic updates are not available because no update feed is configured.";
+    return NO_UPDATE_FEED_REASON;
   }
   if (args.isDevelopment || !args.isPackaged) {
     return "Automatic updates are only available in packaged production builds.";
@@ -1465,7 +1468,7 @@ export const make = Effect.gen(function* () {
       if (Option.isSome(channelBlockedReason(nextChannel))) {
         return yield* new DesktopUpdateChannelManagedError({
           channel: nextChannel,
-          policyMessage: policy.message ?? "Your administrator manages T3 Code updates.",
+          policyMessage: policy.message ?? "Your administrator manages Z3 Code updates.",
         });
       }
       // A background check holds the updater only briefly, so wait it out instead of refusing.

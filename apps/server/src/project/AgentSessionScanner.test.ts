@@ -59,6 +59,7 @@ interface ScannerTestInput {
   readonly piAgentDir?: string;
   readonly importedWorkspaceRoots?: ReadonlyArray<string>;
   readonly configBaseDir?: string;
+  readonly enableExternalSessionScanning?: boolean;
   readonly providerInstances?: ContractServerSettings["providerInstances"];
   readonly importedTranscripts?: {
     readonly cwd: string;
@@ -97,6 +98,7 @@ const layerScannerTest = (input: ScannerTestInput) =>
     Layer.provide(
       Layer.mergeAll(
         ServerSettings.layerTest({
+          enableExternalSessionScanning: input.enableExternalSessionScanning ?? true,
           providerInstances: {
             [ProviderInstanceId.make("claudeAgent")]: {
               driver: ProviderDriverKind.make("claudeAgent"),
@@ -317,6 +319,42 @@ const awaitGateReader = (gatePath: string) =>
 
 it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
   describe("scan", () => {
+    it.effect("skips external AI tool directories when disabled (default)", () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const claudeHomePath = yield* makeTempDir("t3code-claude-disabled-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-disabled-");
+        const workspace = yield* makeTempDir("t3code-workspace-disabled-");
+
+        yield* writeTranscript({
+          filePath: path.join(claudeHomePath, "projects", "-slug-disabled", "a.jsonl"),
+          contents: claudeSessionLine(workspace),
+          mtimeMs: Date.parse("2026-01-01T00:00:00.000Z"),
+        });
+
+        const result = yield* runScan({
+          claudeHomePath,
+          codexHomePath,
+          enableExternalSessionScanning: false,
+        });
+        expect(result).toEqual({
+          candidates: [],
+          scannedAt: expect.any(String),
+        });
+
+        const scanner = yield* AgentSessionScanner.AgentSessionScanner.pipe(
+          Effect.provide(
+            layerScannerTest({
+              claudeHomePath,
+              codexHomePath,
+              enableExternalSessionScanning: false,
+            }),
+          ),
+        );
+        expect(Array.from(yield* Stream.runCollect(scanner.recentThreads(workspace)))).toEqual([]);
+      }),
+    );
+
     it.effect("reads Claude project cwds from transcripts, newest first", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;

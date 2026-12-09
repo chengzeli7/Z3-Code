@@ -773,9 +773,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 message: couldNotVerify
                   ? startupFailure
                     ? `Update command completed, but the provider cannot start: ${startupFailure.trim()}`
-                    : "Update command completed, but T3 Code could not verify the provider version."
+                    : "Update command completed, but Z3 Code could not verify the provider version."
                   : stillOutdated
-                    ? "Update command completed, but T3 Code still detects an outdated provider version."
+                    ? "Update command completed, but Z3 Code still detects an outdated provider version."
                     : needsOpenCodeServerRestart(verifiedProviders)
                       ? OPENCODE_SERVER_RESTART_MESSAGE
                       : "Provider updated.",

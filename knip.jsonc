@@ -34,6 +34,8 @@
         // These fixture scripts are injected into a browser page by path.
         "fixtures/*/*.js",
         "knip-schemas.ts",
+        "zecode/upstream-sync.mjs",
+        "zecode/upstream-watch.mjs",
         "linux-after-pack.ts",
         "mobile-behavior/fake-fx.ts",
         "mobile-behavior/run.ts",

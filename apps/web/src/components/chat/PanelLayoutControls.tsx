@@ -1,4 +1,5 @@
 import {
+  InboxIcon,
   PanelBottomIcon,
   PanelRightIcon,
   SquareMenuIcon,
@@ -25,6 +26,12 @@ export interface PanelLayoutControlsProps {
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
   showRightPanelControl?: boolean;
+  showBackgroundRelayControl?: boolean;
+  backgroundRelayOpen?: boolean;
+  backgroundRelayBadgeCount?: number;
+  backgroundRelayHasUnread?: boolean;
+  backgroundRelayShortcutLabel?: string | null;
+  onToggleBackgroundRelay?: () => void;
   terminalAvailable: boolean;
   terminalOpen: boolean;
   terminalShortcutLabel: string | null;
@@ -45,6 +52,12 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   showThreadPanelControl = true,
   showTerminalControl = true,
   showRightPanelControl = true,
+  showBackgroundRelayControl = false,
+  backgroundRelayOpen = false,
+  backgroundRelayBadgeCount = 0,
+  backgroundRelayHasUnread = false,
+  backgroundRelayShortcutLabel = null,
+  onToggleBackgroundRelay,
   terminalAvailable,
   terminalOpen,
   terminalShortcutLabel,
@@ -97,6 +110,41 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
       data-panel-layout-controls
     >
+      {showBackgroundRelayControl && onToggleBackgroundRelay ? (
+        <SharedTooltipTrigger
+          render={<span className="flex shrink-0" />}
+          label={
+            backgroundRelayShortcutLabel
+              ? gt`Toggle background activity (${{ shortcut: backgroundRelayShortcutLabel }})`
+              : gt`Toggle background activity`
+          }
+          side="bottom"
+        >
+          <Toggle
+            className="shrink-0 [-webkit-app-region:no-drag]"
+            pressed={backgroundRelayOpen}
+            onPressedChange={onToggleBackgroundRelay}
+            aria-label={gt`Toggle background activity`}
+            data-background-relay-rail-toggle="true"
+            variant="ghost"
+            size="sm"
+          >
+            <InboxIcon className="size-4" />
+            {backgroundRelayBadgeCount > 0 ? (
+              <span
+                className={cn(
+                  "inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-3xs font-semibold tabular-nums",
+                  backgroundRelayHasUnread
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-muted text-muted-foreground",
+                )}
+              >
+                {backgroundRelayBadgeCount}
+              </span>
+            ) : null}
+          </Toggle>
+        </SharedTooltipTrigger>
+      ) : null}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
@@ -214,7 +262,12 @@ export function ThreadPanelHeaderControl(props: PanelLayoutControlsProps) {
       )}
       data-workspace-titlebar-controls
     >
-      <PanelLayoutControls {...props} showTerminalControl={false} showRightPanelControl={false} />
+      <PanelLayoutControls
+        {...props}
+        showBackgroundRelayControl={false}
+        showTerminalControl={false}
+        showRightPanelControl={false}
+      />
     </div>
   );
 }

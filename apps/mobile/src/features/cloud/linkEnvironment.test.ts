@@ -178,7 +178,7 @@ function linkStateResponse() {
     cloudUserId: null,
     relayUrl: null,
     relayIssuer: null,
-    publishAgentActivity: true,
+    publishAgentActivity: false,
   };
 }
 
@@ -286,7 +286,7 @@ describe("mobile cloud link environment client", () => {
 
       yield* linkPreparedEnvironment(false);
 
-      expect(bodies[0]).toEqual({ publishAgentActivity: true });
+      expect(bodies[0]).toEqual({ publishAgentActivity: false });
       expect(bodies[2]).toMatchObject({
         endpoint: {
           httpBaseUrl: "https://desktop.example.test/",

@@ -6,6 +6,8 @@ import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";
+import { runtimeModeConfig } from "./runtimeModeConfig";
+import { cn } from "~/lib/utils";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
 
 export const CompactComposerControlsMenu = memo(function CompactComposerControlsMenu(props: {
@@ -13,6 +15,8 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   showPermissions: boolean;
   size?: "sm" | "xs";
+  /** Show the current mode's icon in the warning color instead of the ellipsis (full access). */
+  warning?: boolean;
   /** Close the portaled popup when its trigger hides. */
   hidden?: boolean;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
@@ -34,13 +38,20 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
           <ComposerControl
             ref={triggerRef}
             size={size}
-            className="shrink-0"
+            className={cn(
+              "shrink-0",
+              props.warning && "text-warning-foreground hover:text-warning-foreground",
+            )}
             aria-label={gt`More composer controls`}
             data-composer-shortcut={props.showPermissions ? "composer.mode" : undefined}
           />
         }
       >
-        <ComposerControlIcon icon={EllipsisIcon} size={size} />
+        <ComposerControlIcon
+          icon={props.warning ? runtimeModeConfig[props.runtimeMode].icon : EllipsisIcon}
+          size={size}
+          {...(props.warning ? { className: "text-current" } : {})}
+        />
       </MenuTrigger>
       <MenuPopup align="start" {...composerFloatingLayerProps}>
         {props.showPermissions ? (

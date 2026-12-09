@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { resolveChatCanvasLayout, type ChatCanvasPreview } from "./chatCanvasLayout";
+import {
+  AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
+  resolveChatCanvasLayout,
+  type ChatCanvasPreview,
+} from "./chatCanvasLayout";
 
 const preview: ChatCanvasPreview = {
   key: "browser:one",
@@ -75,6 +79,27 @@ describe("chat canvas layout", () => {
     expect(result.frame!.x).toBe(12);
     expect(result.frame!.y + result.frame!.height).toBeLessThanOrEqual(708);
   });
+  it("fits an auto-placed portrait device directly under a tall details card", () => {
+    const detailsCard = { left: 988, right: 1268, bottom: 390 };
+    const result = resolveChatCanvasLayout({
+      container: { width: 1280, height: 880 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard,
+      preview: {
+        key: "device:host:pixel",
+        width: null,
+        position: null,
+        source: { width: 1080, height: 2400 },
+      },
+    });
+    expect(result.frame).toEqual({ x: 1058, y: 402, width: 210, height: 466 });
+    expect(result.frame!.x + result.frame!.width).toBe(detailsCard.right);
+    expect(result.frame!.y).toBeGreaterThanOrEqual(detailsCard.bottom + 12);
+    expect(result.overlapsDetailsCard).toBe(false);
+    expect(result.overlapsChat).toBe(false);
+    expectClear(result);
+  });
 });
 
 describe("html preview lane", () => {
@@ -109,12 +134,69 @@ describe("workspace card beside chat", () => {
       detailsCard: { left: width - 292, right: width - 12, bottom: 400 },
       preview: player,
     });
-  it("keeps chat centered while the card fits beside it", () => {
-    expect(withCard(1500).chat).toEqual({ left: 382, width: 736, insetStart: 0, insetEnd: 0 });
+  it("centers chat inside the visual span left of the details card with a +28px optical nudge", () => {
+    const result = withCard(1500);
+    // detailsCard.left = 1208 -> visual center 236 + 28px optical nudge = 264 (< full-canvas center 382).
+    expect(result.chat).toEqual({ left: 264, width: 736, insetStart: 0, insetEnd: 236 });
+    expect(result.chat.left).toBeLessThan(382);
+    expect(1208 - (result.chat.left + result.chat.width)).toBe(208);
+  });
+  it("centers across the full canvas width when no details card is present", () => {
+    const withoutCard = resolveChatCanvasLayout({
+      container: { width: 1500, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: null,
+      preview: null,
+    });
+    expect(withoutCard.chat).toEqual({ left: 382, width: 736, insetStart: 0, insetEnd: 0 });
   });
   it("narrows chat only after it reaches the left padding", () => {
     expect(withCard(1108).chat).toMatchObject({ left: 48, width: 736 });
     expect(withCard(1028).chat).toEqual({ left: 48, width: 656, insetStart: 0, insetEnd: 276 });
     expect(withCard(1012).chat).toMatchObject({ left: 48, width: 640 });
+  });
+  it("keeps avatar clearance balanced and shifts within spare left margin when needed", () => {
+    const medium = resolveChatCanvasLayout({
+      container: { width: 1220, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: { left: 928, right: 1208, bottom: 400 },
+      preview: null,
+    });
+    const mediumWithAvatar = resolveChatCanvasLayout({
+      container: { width: 1220, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: { left: 928, right: 1208, bottom: 400 },
+      preview: null,
+      avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
+    });
+    // detailsCard.left = 928 -> 96 + 28 = 124; right gap 68px already clears 32 + 32 = 64px.
+    expect(medium.chat).toMatchObject({ left: 124, width: 736 });
+    expect(mediumWithAvatar.chat).toMatchObject({ left: 124, width: 736 });
+
+    // Tighter width: nudged position (109) leaves 53px right clearance, so avatars pull it back 11px to 98px (64px clearance).
+    const tighterWithAvatar = resolveChatCanvasLayout({
+      container: { width: 1190, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: { left: 898, right: 1178, bottom: 400 },
+      preview: null,
+      avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
+    });
+    expect(tighterWithAvatar.chat).toMatchObject({ left: 98, width: 736 });
+    expect(898 - (tighterWithAvatar.chat.left + tighterWithAvatar.chat.width)).toBe(64);
+
+    // Ultrawide keeps the +28px optical nudge with zero extra avatar shift.
+    const ultrawide = resolveChatCanvasLayout({
+      container: { width: 1500, height: 900 },
+      maxChatWidth: 736,
+      composerHeight: 180,
+      detailsCard: { left: 1208, right: 1488, bottom: 400 },
+      preview: null,
+      avatarRightClearance: AVATAR_DETAILS_CARD_EXTRA_CLEARANCE,
+    });
+    expect(ultrawide.chat).toEqual({ left: 264, width: 736, insetStart: 0, insetEnd: 236 });
   });
 });

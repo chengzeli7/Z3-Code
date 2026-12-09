@@ -122,6 +122,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
     // wrappers that scope themselves to their cwd refuse to run there.
     const { stateDir } = yield* ServerConfig.ServerConfig;
     const httpClient = yield* HttpClient.HttpClient;
+    const externalUsageProbesEnabled = host.settings.get.pipe(
+      Effect.map((serverSettings) => serverSettings.enableExternalUsageProbes),
+      Effect.orElseSucceed(() => false),
+    );
     const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
     const resetCreditCoordinator = yield* ResetCreditCoordinator.ResetCreditCoordinator;
     const catalogService = yield* ModelCatalog.ModelCatalog;
@@ -229,8 +233,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       modelRoutes.route,
     );
 
-    // The organization ID comes from Claude's sign-in file, which T3 reads only with usage access.
-    const readOrganizationId = usageAccess.pipe(
+    const effectiveUsageAccess = Effect.all([usageAccess, externalUsageProbesEnabled]).pipe(
+      Effect.map(([allowed, enabled]) => allowed && enabled),
+    );
+    // The organization ID comes from Claude's sign-in file, which Z3 Code reads only with usage access
+    // and external usage probes enabled.
+    const readOrganizationId = effectiveUsageAccess.pipe(
       Effect.flatMap((allowed) =>
         allowed ? ClaudeResetCredits.readClaudeOrganizationId(accountConfigPath) : Effect.undefined,
       ),
@@ -294,8 +302,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
       stateDir,
       processEnv,
     );
-    // A probe holds the organization ID only if access was allowed, so a changed answer probes again.
-    const resolveCapabilities = usageAccess.pipe(
+    // A probe holds the organization ID only if access and external usage probes are allowed.
+    const resolveCapabilities = effectiveUsageAccess.pipe(
       Effect.flatMap((allowed) =>
         Cache.get(capabilitiesProbeCache, `${capabilitiesCacheKey}\0${allowed}`),
       ),
@@ -313,9 +321,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv, Path.
               stateDir,
               catalog,
               scopedLimitNames,
-              // Reset credits need Claude's sign-in token, which T3 reads only with usage access.
+              // Reset credits need Claude's sign-in token, which Z3 Code reads only with usage access
+              // and external usage probes enabled.
               (version) =>
-                usageAccess.pipe(
+                effectiveUsageAccess.pipe(
                   Effect.flatMap((allowed) =>
                     allowed
                       ? ClaudeResetCredits.readClaudeResetCredits(configDir, version)

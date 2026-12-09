@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { useStore } from "zustand";
 import { ChatCanvasContext, ChatCanvasTimelineContext } from "./ChatCanvasContext";
-import type { ChatCanvasPreview } from "./chatCanvasLayout";
+import { AVATAR_DETAILS_CARD_EXTRA_CLEARANCE, type ChatCanvasPreview } from "./chatCanvasLayout";
 import {
   resolveChatCanvasModel,
   selectCanvasMeasurements,
   type ChatCanvasStore,
 } from "./canvasStore";
+import { useClientSettings } from "../../hooks/useSettings";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { observeResize } from "../../lib/observeResize";
 import type { ScopedThreadRef } from "@t3tools/contracts";
@@ -155,12 +156,14 @@ export function ChatCanvas({
       ? false
       : selectThreadPanelOpen(state.threadPanelVisibilityByThreadKey, threadRef, "inline"),
   );
+  const chatAvatarsEnabled = useClientSettings((settings) => settings.chatAvatarsEnabled);
   const model = resolveChatCanvasModel({
     measurements,
     detailsCardMeasurement,
     threadRef,
     preview,
     detailsCardInlineOpen,
+    avatarRightClearance: chatAvatarsEnabled ? AVATAR_DETAILS_CARD_EXTRA_CLEARANCE : 0,
   });
   const context = {
     container: model.container,
@@ -178,7 +181,17 @@ export function ChatCanvas({
   // A floating preview over the lower half of the chat covers the timeline's last rows.
   const previewEndInset =
     !frame || frame.y + frame.height / 2 < height / 2 ? null : Math.ceil(height - frame.y);
-  const timelineContext = { previewEndInset, registerTimeline };
+  const detailsObstacleLeft =
+    detailsCardInlineOpen && model.detailsCardPlacement ? model.detailsCardPlacement.x : null;
+  const previewObstacleLeft =
+    !layout.overlapsChat && layout.frame && layout.frame.x >= layout.chat.left + layout.chat.width
+      ? layout.frame.x
+      : null;
+  const rightObstacleLeft =
+    detailsObstacleLeft !== null && previewObstacleLeft !== null
+      ? Math.min(detailsObstacleLeft, previewObstacleLeft)
+      : (detailsObstacleLeft ?? previewObstacleLeft);
+  const timelineContext = { previewEndInset, rightObstacleLeft, registerTimeline };
   const htmlPreviewLane =
     layout.htmlPreview.width > layout.chat.width
       ? {

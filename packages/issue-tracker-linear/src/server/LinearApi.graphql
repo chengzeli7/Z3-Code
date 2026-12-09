@@ -59,6 +59,7 @@ fragment LinearIssue on Issue {
   identifier
   number
   title
+  priority
   url
   createdAt
   updatedAt

@@ -56,7 +56,7 @@ import { Menu, MenuPopup } from "../ui/menu";
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
-  "anchor" | "handle"
+  "anchor" | "handle" | "belowCard" | "belowCardExpanded"
 > {
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
@@ -102,6 +102,12 @@ interface ThreadDetailsPanelProps extends Pick<
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const visible = useClientSettings(resolveThreadDetailsVisibility);
+  const pinnedUsageProviders = useClientSettings(
+    (settings) => settings.threadDetailsUsageProviders,
+  );
+  const hiddenUsageSources = useClientSettings(
+    (settings) => settings.threadDetailsHiddenUsageSources,
+  );
   const order = useClientSettings(resolveThreadDetailsOrder);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const t3File = useT3ProjectFileState(
@@ -163,9 +169,16 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
       anchor={props.anchor}
       handle={props.handle}
-      contentKey={`${order.join()}:${THREAD_DETAILS_ITEMS.filter((item) => visible[item.id])
-        .map((item) => item.id)
-        .join()}`}
+      {...(props.belowCard !== undefined ? { belowCard: props.belowCard } : {})}
+      {...(props.belowCardExpanded !== undefined
+        ? { belowCardExpanded: props.belowCardExpanded }
+        : {})}
+      contentKey={`${order.join()}:${[
+        ...THREAD_DETAILS_ITEMS.filter((item) => visible[item.id]).map((item) => item.id),
+        ...(visible.usage
+          ? [`usage:${pinnedUsageProviders.join("|")}:${hiddenUsageSources.join("|")}`]
+          : []),
+      ].join(",")}`}
       onContextMenu={(event) => {
         // Popups the card opens bubble here through React; they, fields, links, and selected text
         // keep their own menus.
@@ -324,7 +337,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         };
         return (
           <>
-            <div className="group/details-items">
+            <div className="group/details-items" data-thread-details-items>
               <ThreadDetailsBlocks order={order} blocks={blocks} density={density} />
 
               {/* Shown only when no section above has content, so an emptied card can be refilled. */}
@@ -363,7 +376,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 align="start"
                 side="bottom"
               >
-                <ThreadDetailsItemsMenuItems />
+                <ThreadDetailsItemsMenuItems
+                  providers={props.usage.providers}
+                  sources={props.usage.sources}
+                />
               </MenuPopup>
             </Menu>
           </>

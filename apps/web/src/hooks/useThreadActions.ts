@@ -55,6 +55,8 @@ import { useDiffPanelStore } from "../diffPanelStore";
 import { usePreviewMiniPlayerStore } from "../previewMiniPlayerStore";
 import { clearThreadPreviewState } from "../previewStateStore";
 import { useRightPanelStore } from "../rightPanelStore";
+import { removeBackgroundRelayThreadState } from "../backgroundRelayStore";
+import { removeMutedThread } from "../threadMuteStore";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { removeThreadDetailsExpanded } from "../threadDetailsExpandedStore";
 import { buildThreadRouteParams, resolveThreadRouteRef } from "../threadRoutes";
@@ -273,6 +275,8 @@ function clearDeletedThreadPanelState(ref: ScopedThreadRef) {
   useRightPanelStore.getState().removeThread(ref);
   useDiffPanelStore.getState().removeThread(ref);
   usePreviewMiniPlayerStore.getState().removeThread(ref);
+  void removeMutedThread(ref);
+  removeBackgroundRelayThreadState(scopedThreadKey(ref));
   removeThreadDetailsExpanded(ref);
 }
 

@@ -1,4 +1,4 @@
-import type { EnvironmentId, PullRequestAction } from "@t3tools/contracts";
+import type { PullRequestAction } from "@t3tools/contracts";
 import { EyeIcon, LayersIcon, PenLineIcon, UsersIcon, type LucideIcon } from "lucide-react";
 import { useMessages } from "gt-react";
 import { useDeferredValue, type RefCallback } from "react";
@@ -58,7 +58,6 @@ function PullRequestGroupHeader({
 
 export function PullRequestListGroups({
   groups,
-  environmentLabels,
   query,
   selected,
   showProvider,
@@ -72,8 +71,6 @@ export function PullRequestListGroups({
   onCloseSweepStart,
 }: {
   groups: ReadonlyArray<PullRequestGroup<EnvironmentPullRequestEntry>>;
-  /** Only when rows come from more than one server, so each says which. */
-  environmentLabels: ReadonlyMap<EnvironmentId, string> | null;
   query: string;
   selected: {
     readonly environmentId: string | undefined;
@@ -108,7 +105,6 @@ export function PullRequestListGroups({
             ) : null}
             {group.entries.map((entry) => {
               const entryKey = pullRequestEntryKey(entry);
-              const environmentLabel = environmentLabels?.get(entry.environmentId);
               return (
                 <PullRequestRow
                   key={entryKey}
@@ -117,7 +113,6 @@ export function PullRequestListGroups({
                   entry={entry}
                   showProjectTitle
                   showProvider={showProvider}
-                  {...(environmentLabel !== undefined ? { environmentLabel } : {})}
                   matchedElsewhere={
                     query.length > 0 &&
                     scorePullRequestMatch(entry, query) <= MATCHED_ELSEWHERE_SCORE

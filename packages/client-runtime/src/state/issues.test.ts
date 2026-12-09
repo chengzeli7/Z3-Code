@@ -163,4 +163,32 @@ describe("createMergedIssueListAtoms", () => {
       registry.dispose();
     }
   });
+
+  it("pairs settled answers with their exact targets while another target is still pending", () => {
+    const slowEnv = EnvironmentId.make("slow");
+    const fastEnv = EnvironmentId.make("fast");
+    const slowAtom = Atom.make<AsyncResult.AsyncResult<IssueListResult>>(AsyncResult.initial(true));
+    const fastAtom = Atom.make<AsyncResult.AsyncResult<IssueListResult>>(
+      AsyncResult.success(answer),
+    );
+    const listings = createMergedIssueListAtoms(
+      {
+        list: (target) => (target.environmentId === slowEnv ? slowAtom : fastAtom),
+        refreshList: () => {},
+      },
+      String,
+    );
+    const registry = AtomRegistry.make();
+    const slowTarget: IssueListTarget = { environmentId: slowEnv, input: { state: "open" } };
+    const fastTarget: IssueListTarget = { environmentId: fastEnv, input: { state: "open" } };
+    try {
+      const listing = listings.atom([slowTarget, fastTarget]);
+      const view = registry.get(listing);
+      expect(view.isPending).toBe(true);
+      expect(view.answers).toEqual([[fastEnv, answer]]);
+      expect(view.targetAnswers).toEqual([[fastTarget, answer]]);
+    } finally {
+      registry.dispose();
+    }
+  });
 });

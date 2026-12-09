@@ -613,6 +613,81 @@ describe("V2 session presentation", () => {
     ).toEqual([workspacePreparationItem.id]);
   });
 
+  it.each([
+    { statuses: ["pending"], label: "Step 1/1 · Verify the change" },
+    { statuses: ["running"], label: "Step 1/1 · Verify the change" },
+    { statuses: ["completed"], label: "Tasks 1/1" },
+    {
+      statuses: ["completed", "completed", "completed", "running", "pending"],
+      label: "Step 4/5 · Implement the fix and add tests",
+    },
+    {
+      statuses: ["completed", "completed", "completed", "completed", "completed"],
+      label: "Tasks 5/5",
+    },
+  ] as const)("shows $label in the timeline for $statuses", ({ statuses, label }) => {
+    const projection = makeThreadProjectionFixture();
+    const now = DateTime.makeUnsafe("2026-09-04T00:00:00.000Z");
+    const runId = RunId.make("run-tasks");
+    const nodeId = NodeId.make("node-tasks");
+    const planId = PlanId.make("plan-tasks");
+    const steps = statuses.map((status, index) => ({
+      id: `step-${index + 1}`,
+      text: index === 3 ? "Implement the fix and add tests" : "Verify the change",
+      status,
+    }));
+    const item = {
+      id: TurnItemId.make("item-tasks"),
+      threadId: projection.thread.id,
+      runId,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 0,
+      status: "completed" as const,
+      title: null,
+      startedAt: now,
+      completedAt: now,
+      updatedAt: now,
+      type: "todo_list" as const,
+      planId,
+      steps,
+    } satisfies OrchestrationV2TurnItem;
+    const plans = [
+      {
+        id: planId,
+        threadId: projection.thread.id,
+        runId,
+        nodeId,
+        kind: "todo_list" as const,
+        status: "active" as const,
+        steps,
+      },
+    ];
+
+    expect(
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          {
+            position: 0,
+            visibility: "local",
+            sourceThreadId: projection.thread.id,
+            sourceItemId: item.id,
+            item,
+          },
+        ],
+        optimisticMessages: [],
+        plans,
+      }),
+    ).toMatchObject([
+      {
+        kind: "work",
+        entry: { label },
+      },
+    ]);
+  });
   it("waits for a dispatched turn item before adding queued input to the timeline", () => {
     const projection = makeThreadProjectionFixture();
     const now = DateTime.makeUnsafe("2026-06-20T00:00:00.000Z");

@@ -1,6 +1,6 @@
 import type { IssueListEntry } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { ExternalLinkIcon } from "lucide-react";
+import { ExternalLinkIcon, SignalIcon, TagIcon, UsersIcon } from "lucide-react";
 
 import { cn } from "~/lib/utils";
 import { formatRelativeTimeLabel } from "~/timestampFormat";
@@ -13,32 +13,44 @@ import {
   PullRequestLabelChip,
   PullRequestMetaLine,
 } from "../pullRequest/pullRequestPresentation";
-import { IssueStateGlyph, issueTrackerPresentation } from "./issuePresentation";
+import { PullRequestMetaRow } from "../pullRequest/PullRequestSummaryTab";
+import {
+  IssuePriorityGlyph,
+  issuePriorityLabel,
+  issueStatePresentation,
+  issueTrackerPresentation,
+} from "./issuePresentation";
 
 /** The issue panel while its detail loads, showing what the list row already knows. */
 export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
   const gt = useGT();
   const messages = useMessages();
   const tracker = seed ? issueTrackerPresentation(seed.tracker) : null;
+  const seedState = seed ? issueStatePresentation(seed.state) : null;
+
   return (
     <div
       role="status"
       aria-label={gt`Loading issue`}
       className={cn(
-        "scrollbar-gutter-both flex h-full min-h-0 flex-col gap-4 overflow-hidden px-4 pt-3 pb-4",
+        "scrollbar-gutter-both flex h-full min-h-0 flex-col gap-4 overflow-hidden px-4 pb-4",
         !seed && "motion-safe:animate-skeleton",
       )}
     >
-      {seed && tracker ? (
-        <>
-          <PullRequestDetailTitleRow className="gap-2">
-            <IssueStateGlyph state={seed.state} />
-            <span className="shrink-0 font-mono text-xs text-muted-foreground">
+      {seed && tracker && seedState ? (
+        <div className="pb-1">
+          <PullRequestDetailTitleRow className="h-7 gap-1 text-sm sm:text-xs">
+            <span className="min-w-0 truncate font-medium text-muted-foreground">{seed.scope}</span>
+            <span className={cn("shrink-0 font-mono font-medium", seedState.toneClassName)}>
               {seed.displayKey}
             </span>
-            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-              <tracker.Icon aria-hidden className="mr-1 inline size-3 align-[-2px]" />
-              {seed.scope}
+            <span className="flex-1" />
+            <span className="flex shrink-0 items-center gap-1 font-medium text-muted-foreground">
+              <seedState.Icon
+                aria-hidden
+                className={cn("size-3.5 shrink-0", seedState.toneClassName)}
+              />
+              {seedState.label}
             </span>
             <Button
               size="icon-xs"
@@ -50,8 +62,8 @@ export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
             </Button>
           </PullRequestDetailTitleRow>
           {/* Leaves room for the edit button, so the title wraps the same once loaded. */}
-          <h2 className="pr-7 text-base font-semibold leading-snug">{seed.title}</h2>
-          <PullRequestMetaLine className="text-xs text-muted-foreground">
+          <h2 className="mt-1 pr-7 text-base font-semibold leading-snug">{seed.title}</h2>
+          <PullRequestMetaLine className="mt-2 min-h-5 text-xs text-muted-foreground">
             <PullRequestActorLabel actor={seed.author} />
             <span>
               <T>
@@ -66,36 +78,50 @@ export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
               </span>
             ) : null}
           </PullRequestMetaLine>
-          {/* Both rows hold the height of the picker button the loaded panel puts in them. */}
-          <div className="flex min-h-6 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="shrink-0">
-              <T>Labels</T>
-            </span>
-            {seed.labels.length === 0 ? (
-              <span>
-                <T context="no labels">none</T>
-              </span>
+          <div className="mt-4 space-y-2">
+            {seed.priority !== undefined ? (
+              <PullRequestMetaRow icon={<SignalIcon className="size-3.5" />} label={gt`Priority`}>
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <IssuePriorityGlyph priority={seed.priority} />
+                  <span>{issuePriorityLabel(seed.priority, messages)}</span>
+                </span>
+              </PullRequestMetaRow>
             ) : null}
-            {seed.labels.map((label) => (
-              <PullRequestLabelChip key={label.name} label={label} />
-            ))}
-          </div>
-          <div className="flex min-h-6 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-            <span className="shrink-0">
-              <T>Assignees</T>
-            </span>
-            {seed.assignees.length === 0 ? (
-              <span>
-                <T context="no assignees">none</T>
+            <PullRequestMetaRow icon={<TagIcon className="size-3.5" />} label={gt`Labels`}>
+              <span className="flex min-w-0 flex-wrap items-center gap-1">
+                {seed.labels.length === 0 ? (
+                  <span className="text-muted-foreground">
+                    <T context="no labels">None</T>
+                  </span>
+                ) : (
+                  seed.labels.map((label) => (
+                    <PullRequestLabelChip
+                      key={label.name}
+                      label={label}
+                      size="default"
+                      className="max-w-48"
+                    />
+                  ))
+                )}
               </span>
-            ) : null}
-            {seed.assignees.map((actor) => (
-              <PullRequestActorLabel key={actor.login} actor={actor} />
-            ))}
+            </PullRequestMetaRow>
+            <PullRequestMetaRow icon={<UsersIcon className="size-3.5" />} label={gt`Assignees`}>
+              <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                {seed.assignees.length === 0 ? (
+                  <span className="text-muted-foreground">
+                    <T context="no assignees">None</T>
+                  </span>
+                ) : (
+                  seed.assignees.map((actor) => (
+                    <PullRequestActorLabel key={actor.login} actor={actor} />
+                  ))
+                )}
+              </span>
+            </PullRequestMetaRow>
           </div>
-        </>
+        </div>
       ) : (
-        <>
+        <div className="space-y-3 pt-1">
           <div className="flex h-7 items-center gap-2">
             <GhostBar className="size-4 rounded-full" />
             <GhostBar className="w-12" />
@@ -104,7 +130,7 @@ export function IssueDetailGhost({ seed }: { seed?: IssueListEntry | null }) {
           <GhostBar className="h-5 w-3/4" />
           <GhostBar className="w-48" />
           <GhostBar className="w-32" />
-        </>
+        </div>
       )}
       <div className={cn("flex flex-col gap-4", seed && "motion-safe:animate-skeleton")}>
         <div className="flex flex-col gap-2.5 rounded-lg border border-border/60 p-3">

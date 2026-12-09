@@ -1,4 +1,5 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -66,12 +67,14 @@ NodeChildProcess.execFileSync(
   { stdio: "inherit" },
 );
 
-await waitForResources({
-  baseDir: desktopDir,
-  files: requiredFiles,
-  tcpHost: devServer.hostname,
-  tcpPort: port,
-});
+const waitForAppResources = () =>
+  waitForResources({
+    baseDir: desktopDir,
+    files: requiredFiles,
+    tcpHost: devServer.hostname,
+    tcpPort: port,
+  });
+await waitForAppResources();
 
 const childEnv = { ...process.env };
 delete childEnv.ELECTRON_RUN_AS_NODE;
@@ -85,6 +88,8 @@ let shuttingDown = false;
 let restartTimer = null;
 let currentApp = null;
 let restartQueue = Promise.resolve();
+let restartRequest = 0;
+let launchedFingerprint = null;
 const expectedExits = new WeakSet();
 const watchers = [];
 
@@ -111,10 +116,26 @@ function cleanupStaleDevApps() {
   );
 }
 
+// Builds in this checkout rewrite outputs with identical bytes; restarting on mtime alone kills the app.
+function readBundleFingerprint() {
+  const hash = NodeCrypto.createHash("sha256");
+  for (const file of requiredFiles) {
+    try {
+      hash.update(NodeFS.readFileSync(NodePath.join(desktopDir, file)));
+    } catch {
+      hash.update("missing");
+    }
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
 function startApp() {
   if (shuttingDown || currentApp !== null) {
     return;
   }
+
+  launchedFingerprint = readBundleFingerprint();
 
   const electronArgs = remoteDebuggingPort
     ? [`--remote-debugging-port=${remoteDebuggingPort}`]
@@ -131,13 +152,13 @@ function startApp() {
 
   currentApp = app;
 
-  app.once("error", () => {
+  app.once("error", (error) => {
     if (currentApp === app) {
       currentApp = null;
     }
 
     if (!shuttingDown) {
-      scheduleRestart();
+      scheduleRestart(`spawn failed: ${error.message}`, { force: true });
     }
   });
 
@@ -148,7 +169,7 @@ function startApp() {
 
     const exitedAbnormally = signal !== null || code !== 0;
     if (!shuttingDown && !expectedExits.has(app) && exitedAbnormally) {
-      scheduleRestart();
+      scheduleRestart(`Electron exited (code=${code}, signal=${signal})`, { force: true });
     }
   });
 }
@@ -192,7 +213,7 @@ async function stopApp() {
   });
 }
 
-function scheduleRestart() {
+function scheduleRestart(reason, { force = false } = {}) {
   if (shuttingDown) {
     return;
   }
@@ -200,16 +221,29 @@ function scheduleRestart() {
   if (restartTimer) {
     clearTimeout(restartTimer);
   }
+  const request = ++restartRequest;
 
   restartTimer = setTimeout(() => {
     restartTimer = null;
     restartQueue = restartQueue
       .catch(() => undefined)
       .then(async () => {
-        await stopApp();
-        if (!shuttingDown) {
-          startApp();
+        if (shuttingDown || request !== restartRequest) return;
+        console.info(`[dev-electron] Waiting to restart: ${reason}`);
+        await waitForAppResources();
+        if (shuttingDown || request !== restartRequest) return;
+        if (!force && currentApp !== null && readBundleFingerprint() === launchedFingerprint) {
+          console.info(`[dev-electron] Skipped restart, bundle unchanged: ${reason}`);
+          return;
         }
+        await stopApp();
+        if (!shuttingDown && request === restartRequest) {
+          startApp();
+          console.info(`[dev-electron] Relaunched Electron: ${reason}`);
+        }
+      })
+      .catch((error) => {
+        console.warn("[dev-electron] Restart deferred:", error);
       });
   }, restartDebounceMs);
 }
@@ -219,12 +253,12 @@ function startWatchers() {
     const watcher = NodeFS.watch(
       NodePath.join(desktopDir, directory),
       { persistent: true },
-      (_eventType, filename) => {
+      (eventType, filename) => {
         if (typeof filename !== "string" || !files.has(filename)) {
           return;
         }
 
-        scheduleRestart();
+        scheduleRestart(`${eventType}: ${directory}/${filename}`);
       },
     );
 

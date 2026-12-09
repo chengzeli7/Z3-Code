@@ -407,4 +407,51 @@ it.layer(layerTest)("CursorDriver", (it) => {
       });
     }),
   );
+
+  it.effect("does not probe Cursor usage endpoints when external usage probes are disabled", () =>
+    Effect.gen(function* () {
+      const usageRequests: string[] = [];
+      const client = HttpClient.make((request) => {
+        if (
+          request.url.includes("GetCurrentPeriodUsage") ||
+          request.url.includes("api2.cursor.sh")
+        ) {
+          usageRequests.push(request.url);
+          return Effect.die(`Unexpected Cursor usage request: ${request.url}`);
+        }
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json(
+              request.url.endsWith("/v1/me")
+                ? {
+                    apiKeyName: "T3 Code",
+                    createdAt: "2026-01-01T00:00:00.000Z",
+                    userEmail: "cursor@example.com",
+                  }
+                : { items: [{ id: "auto", displayName: "Auto" }] },
+            ),
+          ),
+        );
+      });
+      const instance = yield* CursorDriver.create({
+        instanceId: ProviderInstanceId.make("cursor-privacy"),
+        displayName: "Cursor",
+        enabled: true,
+        environment: [{ name: "CURSOR_API_KEY", value: "test-key", sensitive: true }],
+        config: CursorDriver.defaultConfig(),
+      }).pipe(Effect.provideService(HttpClient.HttpClient, client));
+
+      const enriched = yield* instance.snapshot.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.usageLimits !== undefined),
+        Stream.take(1),
+        Stream.runCollect,
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* instance.snapshot.refresh;
+      const [snapshot] = Array.from(yield* Fiber.join(enriched));
+      expect(snapshot?.usageLimits?.unavailable?.reason).toBe("unsupported");
+      expect(usageRequests).toEqual([]);
+    }),
+  );
 });

@@ -1,8 +1,9 @@
 import { Dialog as CommandDialogPrimitive } from "@base-ui/react/dialog";
 import { SearchIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type * as React from "react";
 import { cn } from "~/lib/utils";
+import { observeResize } from "~/lib/observeResize";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import {
   Autocomplete,
@@ -37,12 +38,84 @@ function CommandDialogBackdrop({ className, ...props }: CommandDialogPrimitive.B
   );
 }
 
-function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.Viewport.Props) {
+const MIN_ANCHORED_VIEWPORT_WIDTH_PX = 480;
+
+interface CommandDialogHorizontalBounds {
+  readonly left: number;
+  readonly width: number;
+}
+
+function findCommandDialogAnchorElement(): HTMLElement | null {
+  if (typeof document === "undefined") return null;
+  const conversations = document.querySelectorAll<HTMLElement>(
+    '[data-workspace-area="conversation"]',
+  );
+  for (const candidate of conversations) {
+    if (candidate.closest("[data-side-chat-pane]") !== null) continue;
+    if (candidate.getBoundingClientRect().width >= MIN_ANCHORED_VIEWPORT_WIDTH_PX) {
+      return candidate;
+    }
+  }
+  const inset = document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]');
+  if (inset && inset.getBoundingClientRect().width >= MIN_ANCHORED_VIEWPORT_WIDTH_PX) {
+    return inset;
+  }
+  return null;
+}
+
+function measureCommandDialogHorizontalBounds(): CommandDialogHorizontalBounds | null {
+  const anchor = findCommandDialogAnchorElement();
+  if (!anchor) return null;
+  const rect = anchor.getBoundingClientRect();
+  if (rect.width < MIN_ANCHORED_VIEWPORT_WIDTH_PX) return null;
+  return { left: Math.round(rect.left), width: Math.round(rect.width) };
+}
+
+function CommandDialogViewport({
+  className,
+  style,
+  ...props
+}: CommandDialogPrimitive.Viewport.Props) {
   // Short desktop windows would put the search field under the native window controls.
   const nativeTitlebarHeight = useNativeTitlebarHeight();
-  const titlebarStyle = {
+  const [anchorBounds, setAnchorBounds] = useState<CommandDialogHorizontalBounds | null>(() =>
+    measureCommandDialogHorizontalBounds(),
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks external DOM layout bounds of the active conversation pane
+  useEffect(() => {
+    const sync = () => {
+      const next = measureCommandDialogHorizontalBounds();
+      setAnchorBounds((current) =>
+        current?.left === next?.left && current?.width === next?.width ? current : next,
+      );
+    };
+    sync();
+    const anchor = findCommandDialogAnchorElement();
+    const stopObserving = anchor ? observeResize(anchor, sync) : null;
+    window.addEventListener("resize", sync);
+    return () => {
+      stopObserving?.();
+      window.removeEventListener("resize", sync);
+    };
+  }, []);
+
+  const baseViewportStyle = {
     "--command-titlebar-height": `${nativeTitlebarHeight}px`,
+    ...(anchorBounds
+      ? {
+          left: `${anchorBounds.left}px`,
+          right: "auto",
+          width: `${anchorBounds.width}px`,
+        }
+      : {}),
   } as React.CSSProperties;
+  const viewportStyle: CommandDialogPrimitive.Viewport.Props["style"] =
+    typeof style === "function"
+      ? (state) => ({ ...baseViewportStyle, ...style(state) })
+      : style
+        ? { ...baseViewportStyle, ...style }
+        : baseViewportStyle;
   return (
     <CommandDialogPrimitive.Viewport
       className={cn(
@@ -50,7 +123,7 @@ function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.V
         className,
       )}
       data-slot="command-dialog-viewport"
-      style={titlebarStyle}
+      style={viewportStyle}
       {...props}
     />
   );

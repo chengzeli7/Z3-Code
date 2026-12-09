@@ -15,6 +15,7 @@ import {
   type LimitPace,
   paceOf,
   paceRemainingPercent,
+  SHOW_USAGE_PACE_MARK,
   remainingPercent,
   type ResetCreditChoice,
 } from "@t3tools/shared/usageLimits";
@@ -40,7 +41,11 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
-import { formatResetsIn, resetCreditChoices } from "@t3tools/shared/usageLimitsCopy";
+import {
+  formatResetsIn,
+  resetCreditChoices,
+  usageWindowLabel,
+} from "@t3tools/shared/usageLimitsCopy";
 import { PROVIDER_PRESENTATION } from "./usageProviders";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -56,14 +61,20 @@ const PACE: Record<LimitPace, { readonly label: string; readonly icon: typeof Ga
   },
 };
 
-export function barColor(driver: ServerProvider["driver"]): string {
+function barColor(driver: ServerProvider["driver"]): string {
   const presentation = Object.values(PROVIDER_PRESENTATION).find(
     (entry) => entry.driverKind === driver,
   );
   return presentation?.color ?? "var(--foreground)";
 }
 
-export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
+export function PaceIcon({
+  pace,
+  iconClassName = "size-3.5",
+}: {
+  readonly pace: LimitPace;
+  readonly iconClassName?: string;
+}) {
   const Icon = PACE[pace].icon;
   const m = useMessages();
   return (
@@ -77,7 +88,7 @@ export function PaceIcon({ pace }: { readonly pace: LimitPace }) {
       }
       label={m(PACE[pace].label)}
     >
-      <Icon className="size-3.5" aria-hidden />
+      <Icon className={iconClassName} aria-hidden />
     </SharedTooltipTrigger>
   );
 }
@@ -117,7 +128,7 @@ export function usePaceMark(timeLeft: number | null) {
     measure();
     return observeResize(bar, measure);
   }, [bar]);
-  return [setBar, roomy ? paceMarkStyles(timeLeft) : null] as const;
+  return [setBar, roomy && SHOW_USAGE_PACE_MARK ? paceMarkStyles(timeLeft) : null] as const;
 }
 
 function WindowBar({
@@ -139,7 +150,7 @@ function WindowBar({
   const resetsAt = window.resetsAt
     ? formatUpcomingTimestamp(window.resetsAt, timestampFormat, now, undefined, m)
     : null;
-  const label = window.label;
+  const label = usageWindowLabel(window.label, m);
   const summary =
     timeLeft === null
       ? resetsIn
@@ -235,7 +246,9 @@ export function LimitWindows({
         return (
           <Fragment key={window.id}>
             <span className="flex min-w-0 items-center gap-2 text-xs">
-              <span className="truncate text-muted-foreground">{window.label}</span>
+              <span className="truncate text-muted-foreground">
+                {usageWindowLabel(window.label, m)}
+              </span>
               <span className="ms-auto shrink-0 font-medium text-foreground tabular-nums">
                 {gt`${{ remaining: remainingPercent(window) }}% left`}
               </span>

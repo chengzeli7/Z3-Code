@@ -689,8 +689,8 @@ export type ChangesLineTotals = {
 
 // `branchChanges ?? workingTree` treats `{0,0}` as present, so a zero branch total hid a dirty
 // working tree and the Changes row read +0 while Diff still showed the work.
-// The Diff panel's branch comparison wins when it has file stats, so a remembered base or
-// hidden whitespace reads the same in the row as in the panel.
+// The branch preview wins when it has file stats, so a remembered base and per-file
+// breakdown stay in sync while keeping full (whitespace-inclusive) line totals like PRs.
 export function resolveChangesTotals(
   status: VcsStatusResult | null | undefined,
   branchPreview?: ReviewDiffPreviewSource | null,

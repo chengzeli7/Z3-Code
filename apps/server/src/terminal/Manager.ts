@@ -273,6 +273,9 @@ export class TerminalManager extends Context.Service<
 
     readonly hasActiveSubprocess: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
 
+    /** Threads that have at least one running shell. */
+    readonly threadIdsWithRunningSessions: Effect.Effect<ReadonlyArray<string>>;
+
     readonly subscribe: (
       listener: (event: TerminalEvent) => Effect.Effect<void>,
       registerCleanup?: (stop: () => void) => void,
@@ -4829,6 +4832,15 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     closeIdle,
     closeOnSettle,
     hasActiveSubprocess,
+    threadIdsWithRunningSessions: readManagerState.pipe(
+      Effect.map((state) => [
+        ...new Set(
+          [...state.sessions.values()]
+            .filter((session) => session.status === "running")
+            .map((session) => session.threadId),
+        ),
+      ]),
+    ),
     subscribe,
     listMetadata,
     subscribeMetadata,

@@ -832,6 +832,26 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
   }
 }
 
+function formatToolSourceDisplayName(source: ToolActivitySource): string {
+  const normalizedKey = source.key.trim().toLowerCase();
+  const normalizedName = source.name.trim().toLowerCase().replace(/[_-]+/gu, " ");
+  if (
+    normalizedKey === "mcp:t3-code" ||
+    normalizedKey === "mcp:t3_code" ||
+    normalizedKey === "mcp:t3code" ||
+    normalizedKey === "mcp:t3-code-direct" ||
+    normalizedKey === "mcp:t3_code_direct" ||
+    normalizedKey === "t3-code" ||
+    normalizedName === "t3 code" ||
+    normalizedName === "t3 code direct" ||
+    normalizedName === "t3code"
+  ) {
+    // oxlint-disable-next-line t3code/no-untranslated-copy -- product name stays in English
+    return "Z3 Code";
+  }
+  return source.name;
+}
+
 // An approval answers another step in the group; counting it would add a phantom "used 1 tool".
 function summarizedSteps(
   entries: ReadonlyArray<WorkLogPresentationEntry>,
@@ -904,7 +924,7 @@ export function summarizeToolGroup(
   const labels = selected.map(({ label }) => label);
   if (sources.size > 0) {
     const sourceValues = [...sources.values()];
-    const sourceNames = [...new Set(sourceValues.map((source) => source.name))];
+    const sourceNames = [...new Set(sourceValues.map(formatToolSourceDisplayName))];
     const names = joinClauses(sourceNames, resolve);
     const allIntegrations = sourceValues.every((source) => source.kind === "integration");
     labels.unshift(

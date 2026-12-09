@@ -65,7 +65,6 @@ import {
   collapseExpandedComposerCursor,
 } from "../../composer-logic";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
-import { recordPromptSent } from "../GitHubStarPrompt";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { rememberCopiedComposerAttachments } from "~/lib/copiedComposerAttachments";
@@ -112,6 +111,12 @@ import { threadEnvironment } from "../../state/threads";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
+import {
+  buildGuaguaCardContextRecord,
+  withGuaguaCardReference,
+  type GuaguaBringToChatInput,
+} from "./guaguaCardQuote";
+import { useGuaguaRailStore } from "../../backgroundRelayStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { environmentPresentations } from "../../state/presentation";
 import {
@@ -314,6 +319,8 @@ interface ComposerSendInput {
   }) => Promise<AtomCommandResult<void, unknown>>;
   /** Links a checked-out pull request to its thread; best effort, failures only logged. */
   readonly linkCheckoutPullRequest: (threadRef: ScopedThreadRef, url: string) => void;
+  /** Called only after a message carrying a quoted Guagua card succeeds. */
+  readonly onQuotedGuaguaCardSent?: ((card: GuaguaBringToChatInput) => void) | undefined;
 }
 
 /**
@@ -398,6 +405,7 @@ export function useComposerSend(input: ComposerSendInput) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    onQuotedGuaguaCardSent,
   } = input;
   const linkedEnvironments = useLinkedEnvironments(environmentId);
   const handleNewThread = useNewThreadHandler();
@@ -645,13 +653,22 @@ export function useComposerSend(input: ComposerSendInput) {
     if (onSideChat && sendCtx && sideChatCommand && sideChatDisabledReason === null) {
       const replyTo =
         useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
-      const prompt = withReplyReference(sideChatCommand.prompt, replyTo);
+      const quotedGuaguaCard =
+        useGuaguaRailStore.getState().quotedCardByThreadKey[routeThreadKey] ?? null;
+      const guaguaCardContextRecord = quotedGuaguaCard
+        ? buildGuaguaCardContextRecord(quotedGuaguaCard)
+        : null;
+      const prompt = withGuaguaCardReference(
+        withReplyReference(sideChatCommand.prompt, replyTo),
+        guaguaCardContextRecord,
+      );
       const { sendableTerminalContexts, hasSendableContent } = deriveComposerSendState({
         prompt,
         imageCount: sendCtx.images.length + sendCtx.files.length,
         terminalContexts: sendCtx.terminalContexts,
         elementContextCount:
           (replyTo === null ? 0 : 1) +
+          (guaguaCardContextRecord === null ? 0 : 1) +
           sendCtx.previewAnnotations.length +
           sendCtx.reviewComments.length +
           sendCtx.threadContexts.length +
@@ -661,6 +678,7 @@ export function useComposerSend(input: ComposerSendInput) {
       if (
         sendCtx.answeringPendingUserInput &&
         (replyTo !== null ||
+          guaguaCardContextRecord !== null ||
           sendCtx.images.length > 0 ||
           sendCtx.files.length > 0 ||
           sendableTerminalContexts.length > 0 ||
@@ -684,6 +702,7 @@ export function useComposerSend(input: ComposerSendInput) {
         prompt,
         sendableTerminalContexts,
         replyTo,
+        guaguaCardContextId: guaguaCardContextRecord?.contextId ?? null,
       });
       const capabilities = liveAttachmentCapabilities(environmentId, snapshot.files);
       if (capabilities.fileBlockReason !== null) {
@@ -696,6 +715,9 @@ export function useComposerSend(input: ComposerSendInput) {
       // Cleared at send, like a regular message, so nothing in it can change or vanish mid-start.
       if (sendsDraft) {
         clearComposerDraftContent(composerDraftTarget);
+        if (quotedGuaguaCard !== null) {
+          useGuaguaRailStore.getState().clearQuotedCard(routeThreadKey);
+        }
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = "";
           composerRef.current?.resetCursorState();
@@ -718,6 +740,7 @@ export function useComposerSend(input: ComposerSendInput) {
             text: snapshot.messageText || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
             context: buildMessageContext({
               ...snapshot,
+              ...(guaguaCardContextRecord ? { extraRecords: [guaguaCardContextRecord] } : {}),
               attachments: snapshot.attachments.map((attachment, index) => ({
                 attachment,
                 attachmentId: attachmentIds[index]!,
@@ -741,9 +764,16 @@ export function useComposerSend(input: ComposerSendInput) {
         if (startedOk && capabilities.supportsAttachmentUploads) {
           releaseDraftAttachments(snapshot.attachments);
         }
+        if (startedOk && quotedGuaguaCard !== null) {
+          onQuotedGuaguaCardSent?.(quotedGuaguaCard);
+        }
         // A restore clones the images first, so the sent previews can go either way.
-        if (!startedOk)
+        if (!startedOk) {
           restoreComposerDraft(composerDraftTarget, { ...snapshot, draftText: promptAtSend });
+          if (quotedGuaguaCard !== null) {
+            useGuaguaRailStore.getState().setQuotedCard(routeThreadKey, quotedGuaguaCard);
+          }
+        }
         for (const image of snapshot.images) {
           if (image.previewUrl.startsWith("blob:")) URL.revokeObjectURL(image.previewUrl);
         }
@@ -844,7 +874,15 @@ export function useComposerSend(input: ComposerSendInput) {
       : promptAtSend;
     const replyTo =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
-    const promptForSend = withReplyReference(draftPrompt, replyTo);
+    const quotedGuaguaCard =
+      useGuaguaRailStore.getState().quotedCardByThreadKey[routeThreadKey] ?? null;
+    const guaguaCardContextRecord = quotedGuaguaCard
+      ? buildGuaguaCardContextRecord(quotedGuaguaCard)
+      : null;
+    const promptForSend = withGuaguaCardReference(
+      withReplyReference(draftPrompt, replyTo),
+      guaguaCardContextRecord,
+    );
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
     if (queuedRunEdit.isEditing) {
       // A queued message stays in its thread, so saving `/side` would send it to main.
@@ -967,7 +1005,8 @@ export function useComposerSend(input: ComposerSendInput) {
       composerReviewComments.length === 0 &&
       composerThreadContexts.length === 0 &&
       composerEnvironmentContexts.length === 0 &&
-      replyTo === null;
+      replyTo === null &&
+      quotedGuaguaCard === null;
     if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
       armFreshSession(routeThreadKey);
       clearComposerDraftContent(composerDraftTarget);
@@ -1017,6 +1056,7 @@ export function useComposerSend(input: ComposerSendInput) {
       threadContexts: composerThreadContexts,
       environmentContexts: composerEnvironmentContexts,
       replyTo,
+      guaguaCardContextId: guaguaCardContextRecord?.contextId ?? null,
     });
     const {
       files: composerFilesSnapshot,
@@ -1150,6 +1190,7 @@ export function useComposerSend(input: ComposerSendInput) {
         threadContexts: composerThreadContextsSnapshot,
         environmentContexts: composerEnvironmentContextsSnapshot,
         replyTo,
+        ...(guaguaCardContextRecord ? { extraRecords: [guaguaCardContextRecord] } : {}),
         attachments: composerAttachmentsSnapshot.map((attachment, index) => ({
           attachment,
           attachmentId: attachmentIds[index] ?? attachment.id,
@@ -1342,9 +1383,16 @@ export function useComposerSend(input: ComposerSendInput) {
           sameIds(attachmentIds, attachmentIdsAtSend) ||
           (annotationImageId !== undefined &&
             sameIds(attachmentIds, attachmentIdsBeforeAnnotation));
-        // The reply is not in the prompt, so cancelling or changing it is checked on its own.
+        // The reply and quoted card are not in the prompt, so cancelling or changing them is checked separately.
         const liveReply = liveDraft?.replyTo ?? null;
-        return !promptUnchanged || !attachmentsUnchanged || liveReply !== replyTo;
+        const liveQuotedCard =
+          useGuaguaRailStore.getState().quotedCardByThreadKey[routeThreadKey] ?? null;
+        return (
+          !promptUnchanged ||
+          !attachmentsUnchanged ||
+          liveReply !== replyTo ||
+          liveQuotedCard !== quotedGuaguaCard
+        );
       };
       const draftBeforeDecline = useComposerDraftStore
         .getState()
@@ -1357,7 +1405,10 @@ export function useComposerSend(input: ComposerSendInput) {
         respondingRequestIdsRef.current.includes(approval.requestId),
       );
       if (approvalFeedbackTarget !== undefined) {
-        if (composerAttachmentsSnapshot.length > 0 || outgoingMessageContext !== undefined) {
+        if (
+          composerAttachmentsSnapshot.length > 0 ||
+          (outgoingMessageContext?.records.length ?? 0) > 0
+        ) {
           setThreadError(
             threadIdForSend,
             m(msg("Send approval feedback without attachments or added context.")),
@@ -1459,6 +1510,9 @@ export function useComposerSend(input: ComposerSendInput) {
       draftTarget: composerDraftTarget,
     });
     if (multipleModelSelections !== null) {
+      if (quotedGuaguaCard !== null) {
+        useGuaguaRailStore.getState().clearQuotedCard(routeThreadKey);
+      }
       await sendToMultipleModels({
         threadId: threadIdForSend,
         project: activeProject,
@@ -1527,6 +1581,9 @@ export function useComposerSend(input: ComposerSendInput) {
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
     clearComposerDraftContent(composerDraftTarget);
+    if (quotedGuaguaCard !== null) {
+      useGuaguaRailStore.getState().clearQuotedCard(routeThreadKey);
+    }
     // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
       promptRef.current = "";
@@ -1700,6 +1757,9 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = startResult;
       } else {
         turnStartSucceeded = true;
+        if (quotedGuaguaCard !== null) {
+          onQuotedGuaguaCardSent?.(quotedGuaguaCard);
+        }
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,
@@ -1752,7 +1812,6 @@ export function useComposerSend(input: ComposerSendInput) {
           if (submissionIntent === "background") handleNewThreadInActiveProject();
           else advanceToNextThread?.();
         }
-        void recordPromptSent(environmentId);
       }
     }
 
@@ -1885,6 +1944,9 @@ export function useComposerSend(input: ComposerSendInput) {
         );
       } else {
         const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
+        if (quotedGuaguaCard !== null) {
+          useGuaguaRailStore.getState().setQuotedCard(routeThreadKey, quotedGuaguaCard);
+        }
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = sendSnapshot.draftText;
           composerImagesRef.current = retryComposerImages;

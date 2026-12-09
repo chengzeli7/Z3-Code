@@ -124,9 +124,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
      previewMiniPlayerLayout.ts), then dialogs and popovers (50 and up), including the
      thread details card when it opens as a popover and the composer suggestion menu. */
   --z-sheet: 46;
-  --glass-blur: 12px;
-  --glass-opacity: 80%;
-  --glass-saturation: 1.14;
+  --glass-blur: 8px;
+  --glass-opacity: 84%;
+  --glass-saturation: 1.1;
   --desktop-window-right-resize-inset: 0px;
   --workspace-topbar-height: 52px;
   --workspace-controls-top: 0px;
@@ -161,8 +161,8 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     /* Keeps the idle thumb above 3:1 (WCAG 1.4.11) on #000; 35% renders as gray 89, just under. */
     --app-scrollbar-thumb: rgb(255 255 255 / 36%);
     --app-scrollbar-thumb-hover: rgb(255 255 255 / 45%);
-    --glass-blur: 16px;
-    --glass-saturation: 1.08;
+    --glass-blur: 10px;
+    --glass-saturation: 1.06;
   }
 }
 
@@ -238,6 +238,7 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-skeleton: skeleton 2.4s infinite;
   /* Duty-cycled indicator animations: long holds with stepped ramps, so the
      compositor updates discrete frames instead of every vsync. */
+  --animate-task-progress-breathe: task-progress-breathe 2s infinite;
   --animate-status-pulse: status-pulse 2s infinite;
   --animate-status-ping: status-ping 2s infinite;
   /* Stash pulses hold a highlight for 1.2s; the row then eases back over 200ms, the count snaps.
@@ -266,6 +267,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --color-diff-deletion-foreground: var(--diff-deletion-foreground);
   --color-info-foreground: var(--info-foreground);
   --color-info: var(--info);
+  --color-linear-progress: var(--linear-progress);
+  --color-linear-review: var(--linear-review);
+  --color-linear-test: var(--linear-test);
+  --color-linear-done: var(--linear-done);
+  --color-linear-triage: var(--linear-triage);
   --color-guest: var(--guest);
   --color-guest-foreground: var(--guest-foreground);
   --color-guest-surface: var(--guest-surface);
@@ -346,6 +352,21 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     from,
     85.7% {
       color: var(--color-primary);
+    }
+  }
+  @keyframes task-progress-breathe {
+    0%,
+    40% {
+      opacity: 1;
+      animation-timing-function: steps(6);
+    }
+    50%,
+    90% {
+      opacity: 0.25;
+      animation-timing-function: steps(6);
+    }
+    100% {
+      opacity: 1;
     }
   }
   @keyframes status-pulse {
@@ -443,6 +464,330 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+/* Vibrant energy-bar palette for the full Usage -> Limits page (UsageLimitsPooled). */
+@utility usage-limit-palette {
+  --usage-limit-accent: #0284c7;
+  --usage-limit-dot: #0ea5e9;
+  --usage-limit-dot-glow: 0 0 8px rgb(14 165 233 / 42%);
+  --usage-limit-icon: #0284c7;
+  --usage-limit-pct: #0369a1;
+  --usage-limit-bar-start: #0ea5e9;
+  --usage-limit-bar-end: #6366f1;
+  --usage-limit-bar-glow: none;
+
+  @variant dark {
+    --usage-limit-accent: #2c7fb8;
+    --usage-limit-dot: #3898d4;
+    --usage-limit-dot-glow: 0 0 6px rgb(56 152 212 / 32%);
+    --usage-limit-icon: #3898d4;
+    --usage-limit-pct: #6eaed6;
+    --usage-limit-bar-start: #075985;
+    --usage-limit-bar-end: #3730a3;
+    --usage-limit-bar-glow: none;
+  }
+
+  &[data-limit-palette="codex"] {
+    --usage-limit-accent: #059669;
+    --usage-limit-dot: #10b981;
+    --usage-limit-dot-glow: 0 0 8px rgb(16 185 129 / 45%);
+    --usage-limit-icon: #059669;
+    --usage-limit-pct: #0f766e;
+    --usage-limit-bar-start: #00c48c;
+    --usage-limit-bar-end: #06b6d4;
+
+    @variant dark {
+      --usage-limit-accent: #0d9468;
+      --usage-limit-dot: #10a375;
+      --usage-limit-dot-glow: 0 0 6px rgb(16 163 117 / 35%);
+      --usage-limit-icon: #10a375;
+      --usage-limit-pct: #38b895;
+      --usage-limit-bar-start: #047857;
+      --usage-limit-bar-end: #0e7490;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="http-daily"] {
+    --usage-limit-accent: #ea580c;
+    --usage-limit-dot: #f97316;
+    --usage-limit-dot-glow: 0 0 8px rgb(249 115 22 / 45%);
+    --usage-limit-icon: #ea580c;
+    --usage-limit-pct: #b45309;
+    --usage-limit-bar-start: #f97316;
+    --usage-limit-bar-end: #facc15;
+
+    @variant dark {
+      --usage-limit-accent: #c26a1b;
+      --usage-limit-dot: #d17a22;
+      --usage-limit-dot-glow: 0 0 6px rgb(209 122 34 / 35%);
+      --usage-limit-icon: #d17a22;
+      --usage-limit-pct: #cfa04c;
+      --usage-limit-bar-start: #9a3412;
+      --usage-limit-bar-end: #b45309;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="http-weekly"] {
+    --usage-limit-accent: #c2410c;
+    --usage-limit-dot: #f97316;
+    --usage-limit-dot-glow: 0 0 8px rgb(249 115 22 / 45%);
+    --usage-limit-icon: #ea580c;
+    --usage-limit-pct: #c2410c;
+    --usage-limit-bar-start: #ea580c;
+    --usage-limit-bar-end: #fbbf24;
+
+    @variant dark {
+      --usage-limit-accent: #a85a24;
+      --usage-limit-dot: #d17a22;
+      --usage-limit-dot-glow: 0 0 6px rgb(209 122 34 / 35%);
+      --usage-limit-icon: #d17a22;
+      --usage-limit-pct: #c99162;
+      --usage-limit-bar-start: #7c2d12;
+      --usage-limit-bar-end: #a16207;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="antigravity-gemini"] {
+    --usage-limit-accent: #2563eb;
+    --usage-limit-dot: #6366f1;
+    --usage-limit-dot-glow: 0 0 8px rgb(99 102 241 / 45%);
+    --usage-limit-icon: #4f46e5;
+    --usage-limit-pct: #4338ca;
+    --usage-limit-bar-start: #3b82f6;
+    --usage-limit-bar-end: #a855f7;
+
+    @variant dark {
+      --usage-limit-accent: #4a78cc;
+      --usage-limit-dot: #6366d6;
+      --usage-limit-dot-glow: 0 0 6px rgb(99 102 214 / 35%);
+      --usage-limit-icon: #6366d6;
+      --usage-limit-pct: #8d9de0;
+      --usage-limit-bar-start: #1d4ed8;
+      --usage-limit-bar-end: #6d28d9;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="antigravity-claude-gpt"] {
+    --usage-limit-accent: #e11d48;
+    --usage-limit-dot: #f43f5e;
+    --usage-limit-dot-glow: 0 0 8px rgb(244 63 94 / 45%);
+    --usage-limit-icon: #e11d48;
+    --usage-limit-pct: #be123c;
+    --usage-limit-bar-start: #e11d48;
+    --usage-limit-bar-end: #fb923c;
+
+    @variant dark {
+      --usage-limit-accent: #b83354;
+      --usage-limit-dot: #c43b5c;
+      --usage-limit-dot-glow: 0 0 6px rgb(196 59 92 / 35%);
+      --usage-limit-icon: #c43b5c;
+      --usage-limit-pct: #d47987;
+      --usage-limit-bar-start: #9f1239;
+      --usage-limit-bar-end: #c2410c;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="claude"] {
+    --usage-limit-accent: #ea580c;
+    --usage-limit-dot: #f97316;
+    --usage-limit-dot-glow: 0 0 8px rgb(234 88 12 / 45%);
+    --usage-limit-icon: #ea580c;
+    --usage-limit-pct: #c2410c;
+    --usage-limit-bar-start: #ea580c;
+    --usage-limit-bar-end: #fb7185;
+
+    @variant dark {
+      --usage-limit-accent: #b8622a;
+      --usage-limit-dot: #c46c31;
+      --usage-limit-dot-glow: 0 0 6px rgb(196 108 49 / 35%);
+      --usage-limit-icon: #c46c31;
+      --usage-limit-pct: #cf8c60;
+      --usage-limit-bar-start: #9a3412;
+      --usage-limit-bar-end: #be123c;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="opencode"] {
+    --usage-limit-accent: #0284c7;
+    --usage-limit-dot: #0ea5e9;
+    --usage-limit-dot-glow: 0 0 8px rgb(2 132 199 / 45%);
+    --usage-limit-icon: #0284c7;
+    --usage-limit-pct: #0369a1;
+    --usage-limit-bar-start: #0284c7;
+    --usage-limit-bar-end: #22d3ee;
+
+    @variant dark {
+      --usage-limit-accent: #1d7db3;
+      --usage-limit-dot: #268cc4;
+      --usage-limit-dot-glow: 0 0 6px rgb(38 140 196 / 35%);
+      --usage-limit-icon: #268cc4;
+      --usage-limit-pct: #64a5cc;
+      --usage-limit-bar-start: #0369a1;
+      --usage-limit-bar-end: #0e7490;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="pi"] {
+    --usage-limit-accent: #059669;
+    --usage-limit-dot: #10b981;
+    --usage-limit-dot-glow: 0 0 8px rgb(5 150 105 / 45%);
+    --usage-limit-icon: #059669;
+    --usage-limit-pct: #047857;
+    --usage-limit-bar-start: #059669;
+    --usage-limit-bar-end: #34d399;
+
+    @variant dark {
+      --usage-limit-accent: #109468;
+      --usage-limit-dot: #17a374;
+      --usage-limit-dot-glow: 0 0 6px rgb(23 163 116 / 35%);
+      --usage-limit-icon: #17a374;
+      --usage-limit-pct: #4eb891;
+      --usage-limit-bar-start: #065f46;
+      --usage-limit-bar-end: #047857;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="muse"] {
+    --usage-limit-accent: #2563eb;
+    --usage-limit-dot: #3b82f6;
+    --usage-limit-dot-glow: 0 0 8px rgb(37 99 235 / 45%);
+    --usage-limit-icon: #2563eb;
+    --usage-limit-pct: #1d4ed8;
+    --usage-limit-bar-start: #2563eb;
+    --usage-limit-bar-end: #38bdf8;
+
+    @variant dark {
+      --usage-limit-accent: #3d75c9;
+      --usage-limit-dot: #4b82d4;
+      --usage-limit-dot-glow: 0 0 6px rgb(75 130 212 / 35%);
+      --usage-limit-icon: #4b82d4;
+      --usage-limit-pct: #7ca3db;
+      --usage-limit-bar-start: #1e40af;
+      --usage-limit-bar-end: #0369a1;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="cursor"] {
+    --usage-limit-accent: #7c3aed;
+    --usage-limit-dot: #8b5cf6;
+    --usage-limit-dot-glow: 0 0 8px rgb(124 58 237 / 45%);
+    --usage-limit-icon: #7c3aed;
+    --usage-limit-pct: #6d28d9;
+    --usage-limit-bar-start: #7c3aed;
+    --usage-limit-bar-end: #c084fc;
+
+    @variant dark {
+      --usage-limit-accent: #7b52c4;
+      --usage-limit-dot: #875fd1;
+      --usage-limit-dot-glow: 0 0 6px rgb(135 95 209 / 35%);
+      --usage-limit-icon: #875fd1;
+      --usage-limit-pct: #a78bd9;
+      --usage-limit-bar-start: #5b21b6;
+      --usage-limit-bar-end: #7e22ce;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-palette="grok"] {
+    --usage-limit-accent: #475569;
+    --usage-limit-dot: #64748b;
+    --usage-limit-dot-glow: 0 0 8px rgb(100 116 139 / 40%);
+    --usage-limit-icon: #475569;
+    --usage-limit-pct: #334155;
+    --usage-limit-bar-start: #475569;
+    --usage-limit-bar-end: #94a3b8;
+
+    @variant dark {
+      --usage-limit-accent: #7b899c;
+      --usage-limit-dot: #8c9aad;
+      --usage-limit-dot-glow: 0 0 6px rgb(140 154 173 / 26%);
+      --usage-limit-icon: #8c9aad;
+      --usage-limit-pct: #aebac9;
+      --usage-limit-bar-start: #334155;
+      --usage-limit-bar-end: #64748b;
+      --usage-limit-bar-glow: none;
+    }
+  }
+
+  &[data-limit-tone="error"] {
+    --usage-limit-accent: var(--error);
+    --usage-limit-bar-start: #dc2626;
+    --usage-limit-bar-end: #fb7185;
+
+    @variant dark {
+      --usage-limit-bar-start: #991b1b;
+      --usage-limit-bar-end: #be123c;
+      --usage-limit-bar-glow: none;
+    }
+  }
+}
+
+@utility usage-limit-accent {
+  background-color: var(--usage-limit-accent);
+}
+
+@utility usage-limit-dot {
+  background-color: var(--usage-limit-dot);
+  box-shadow: var(--usage-limit-dot-glow);
+}
+
+@utility usage-limit-icon {
+  color: var(--usage-limit-icon);
+}
+
+@utility usage-limit-pct {
+  color: var(--usage-limit-pct);
+}
+
+@utility usage-limit-track-hatch {
+  background-image: repeating-linear-gradient(
+    -55deg,
+    rgb(0 0 0 / 3.5%) 0 5px,
+    transparent 5px 10px
+  );
+
+  @variant dark {
+    background-image: repeating-linear-gradient(
+      -55deg,
+      rgb(255 255 255 / 2.4%) 0 5px,
+      rgb(255 255 255 / 0.8%) 5px 10px
+    );
+  }
+}
+
+@utility usage-limit-bar-fill {
+  background-image: linear-gradient(
+    90deg,
+    var(--usage-limit-bar-start),
+    var(--usage-limit-bar-end)
+  );
+  box-shadow: var(--usage-limit-bar-glow);
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0 0 auto 0;
+    height: 45%;
+    border-radius: inherit;
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+    background: linear-gradient(to bottom, rgb(255 255 255 / 26%), rgb(255 255 255 / 0%));
+    pointer-events: none;
+
+    @variant dark {
+      background: linear-gradient(to bottom, rgb(255 255 255 / 7%), rgb(255 255 255 / 0%));
+    }
+  }
+}
+
 /* A bare ::highlight rule makes every element compute a highlight style each time it restyles,
    such as a reply under the pointer during a scroll. Each rule here sits under a marker that its
    feature sets only while it paints. */
@@ -526,12 +871,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
 }
 
 @utility dialog-backdrop {
-  background: color-mix(in srgb, var(--background) 60%, transparent);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
+  background: color-mix(in srgb, var(--background) 62%, transparent);
 
   @variant dark {
-    background: color-mix(in srgb, var(--background) 64%, transparent);
+    background: color-mix(in srgb, var(--background) 68%, transparent);
   }
 }
 
@@ -670,6 +1013,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   animation: var(--animate-spin);
   animation-play-state: var(--visible-animation-state, paused);
   will-change: var(--visible-animation-will-change, auto);
+}
+
+@utility visible-animate-status-pulse {
+  animation: var(--animate-status-pulse);
+  animation-play-state: var(--visible-animation-state, paused);
 }
 
 @keyframes live-activity-focus {
@@ -1268,6 +1616,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --warning: var(--color-amber-500);
   --warning-foreground: var(--color-amber-700);
   --warning-surface: color-mix(in srgb, var(--warning) 8%, transparent);
+  --linear-progress: #ca8a04;
+  --linear-review: #16a34a;
+  --linear-test: #ea580c;
+  --linear-done: #5e6ad2;
+  --linear-triage: #dc4c1f;
   --update: var(--primary);
   --update-foreground: var(--primary);
   /* Keep every sidebar primitive on the same light surface hierarchy, including
@@ -1322,6 +1675,11 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
     --success-foreground: var(--color-emerald-400);
     --warning-foreground: var(--color-amber-400);
     --warning-surface: color-mix(in srgb, var(--warning) 16%, transparent);
+    --linear-progress: #f2c94c;
+    --linear-review: #27ae60;
+    --linear-test: #f2994a;
+    --linear-done: #6875e5;
+    --linear-triage: #f26430;
     --update-foreground: var(--color-blue-400);
     --sidebar: var(--card);
     --sidebar-control-surface: var(--muted);
@@ -2011,12 +2369,8 @@ code {
 
 /* Chat markdown rendering */
 
-.chat-markdown > :first-child {
-  margin-top: 0;
-}
-
-.chat-markdown > :last-child {
-  margin-bottom: 0;
+.chat-markdown:not(.user-message-markdown) {
+  line-height: 1.68;
 }
 
 .chat-markdown p,
@@ -2028,6 +2382,27 @@ code {
 .composer-tiptap ul,
 .composer-tiptap ol {
   margin: 0.65rem 0;
+}
+
+.chat-markdown:not(.user-message-markdown)
+  :where(p, ul, ol, blockquote, pre, .chat-markdown-table-container) {
+  margin: 0.8rem 0;
+}
+
+.chat-markdown > :first-child {
+  margin-top: 0;
+}
+
+.chat-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-markdown:not(.user-message-markdown) li > :is(ul, ol) {
+  margin: 0.35rem 0;
+}
+
+.chat-markdown:not(.user-message-markdown) li > p + p {
+  margin-top: 0.45rem;
 }
 
 :is(.chat-markdown, .composer-tiptap) h1,
@@ -2164,6 +2539,10 @@ code {
 
 .chat-markdown li + li {
   margin-top: 0.25rem;
+}
+
+.chat-markdown:not(.user-message-markdown) li + li {
+  margin-top: 0.45rem;
 }
 
 /* GitHub-style task lists: the checkbox replaces the list marker. */
@@ -2315,17 +2694,18 @@ code {
 }
 
 .chat-markdown :not(pre) > code {
-  border: 1px solid transparent;
-  border-radius: 0.25rem;
+  border: 1px solid color-mix(in srgb, var(--contrast-foreground) 7%, transparent);
+  border-radius: 0.3rem;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
-  background: color-mix(in srgb, var(--contrast-foreground) 10%, transparent);
-  padding: 0.1em 0.35em;
+  background: color-mix(in srgb, var(--contrast-foreground) 5.5%, transparent);
+  padding: 0.08em 0.34em;
   color: var(--contrast-foreground);
-  font-size: 0.85em;
+  font-size: 0.84em;
 }
 
 .chat-markdown.user-message-markdown :not(pre) > code {
+  border-color: transparent;
   background: color-mix(in srgb, var(--contrast-message-foreground) 10%, transparent);
   color: var(--contrast-message-foreground);
 }

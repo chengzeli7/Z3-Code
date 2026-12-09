@@ -202,7 +202,10 @@ export const make = Effect.gen(function* () {
   // Host label and machine probes spawn OS commands; run them concurrently with startup and join on descriptor reads.
   const hostMetadataFiber = yield* Effect.all(
     {
-      label: resolveServerEnvironmentLabel({ cwdBaseName }),
+      label: resolveServerEnvironmentLabel({
+        cwdBaseName,
+        labelPath: path.join(serverConfig.stateDir, "environment-label"),
+      }),
       machine: detectServerEnvironmentMachineKind(),
     },
     { concurrency: "unbounded" },

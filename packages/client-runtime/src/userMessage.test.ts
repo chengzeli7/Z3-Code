@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { ComposerContextId, GuestMessageId } from "@t3tools/contracts";
+import { ComposerContextId, EnvironmentId, GuestMessageId, ThreadId } from "@t3tools/contracts";
 
-import { resolveUserMessageFileCards, resolveUserMessagePresentation } from "./userMessage.ts";
+import {
+  isBackgroundInboundMessage,
+  resolveUserMessageFileCards,
+  resolveUserMessagePresentation,
+} from "./userMessage.ts";
 
 describe("resolveUserMessageFileCards", () => {
   const file = {
@@ -89,5 +93,52 @@ describe("resolveUserMessagePresentation", () => {
         },
       }),
     ).toEqual({ text: "Why?", attribution: "guest", scheduledTaskId: undefined, guestName: "Sam" });
+  });
+
+  it("treats cross-thread sender messages as agent inbound even without agent createdBy", () => {
+    const senderThreadId = ThreadId.make("thread-child");
+    expect(
+      resolveUserMessagePresentation({
+        role: "user",
+        createdBy: "user",
+        senderThreadId,
+        text: "Build finished",
+      }),
+    ).toEqual({
+      text: "Build finished",
+      attribution: "agent",
+      scheduledTaskId: undefined,
+    });
+    expect(
+      isBackgroundInboundMessage({
+        id: "msg-1",
+        role: "user",
+        createdBy: "user",
+        senderThreadId,
+        text: "Build finished",
+      }),
+    ).toBe(true);
+    expect(
+      isBackgroundInboundMessage({
+        id: "thread:import:deadbeef:continue",
+        role: "user",
+        createdBy: "agent",
+        linkedSender: {
+          environmentId: EnvironmentId.make("env-remote"),
+          threadId: senderThreadId,
+          title: "Moved",
+        },
+        text: "Continue",
+      }),
+    ).toBe(false);
+    expect(
+      isBackgroundInboundMessage({
+        id: "msg-human",
+        role: "user",
+        createdBy: "user",
+        creationSource: "web",
+        text: "Hey there",
+      }),
+    ).toBe(false);
   });
 });

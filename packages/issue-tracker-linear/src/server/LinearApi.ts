@@ -3,10 +3,15 @@
  * `LinearApi.graphql` and their client is generated (`vp run generate`). A rate-limit refusal
  * arrives as HTTP 429 or as a `RATELIMITED` GraphQL error on a 400; both map to `rate-limited`.
  */
+import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
+import * as Exit from "effect/Exit";
+import * as Hash from "effect/Hash";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -112,6 +117,7 @@ export class LinearApi extends Context.Service<
       readonly first: number;
       readonly after?: string | undefined;
       readonly orderBy: "updatedAt" | "createdAt";
+      readonly refresh?: boolean | undefined;
     }) => Effect.Effect<
       { readonly nodes: ReadonlyArray<LinearIssue>; readonly nextCursor: string | null },
       IssueTrackerError
@@ -294,7 +300,7 @@ export const make = Effect.gen(function* () {
       ? Effect.void
       : Effect.fail(fail(operation, "failed", "Linear did not apply the change."));
 
-  const viewer: LinearApi["Service"]["viewer"] = (token) =>
+  const fetchViewer = (token: string) =>
     call("viewer", (linear) => linear.T3Viewer(), token).pipe(
       Effect.map((data) => ({
         viewer: data.viewer,
@@ -303,20 +309,97 @@ export const make = Effect.gen(function* () {
       })),
     );
 
-  const listIssues: LinearApi["Service"]["listIssues"] = (input) =>
-    call("listIssues", (linear) =>
-      linear.T3Issues({
-        first: input.first,
-        after: input.after ?? null,
-        filter: input.filter,
-        orderBy: input.orderBy,
-      }),
+  // Cache stored-token viewer lookups so involvement-filtered list reads do not pay a serial T3Viewer round trip every time.
+  const viewerCache = yield* Cache.makeWith((key: string) => fetchViewer(key), {
+    capacity: 16,
+    timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(5) : Duration.zero),
+  });
+
+  const viewer: LinearApi["Service"]["viewer"] = (token) =>
+    token !== undefined
+      ? fetchViewer(token)
+      : storedToken("viewer").pipe(Effect.flatMap((key) => Cache.get(viewerCache, key)));
+
+  const fetchIssues = (
+    input: {
+      readonly filter: IssueFilter;
+      readonly first: number;
+      readonly after?: string | undefined;
+      readonly orderBy: "updatedAt" | "createdAt";
+    },
+    token?: string,
+  ) =>
+    call(
+      "listIssues",
+      (linear) =>
+        linear.T3Issues({
+          first: input.first,
+          after: input.after ?? null,
+          filter: input.filter,
+          orderBy: input.orderBy,
+        }),
+      token,
     ).pipe(
       Effect.map((data) => ({
         nodes: data.issues.nodes,
         nextCursor: nextCursor(data.issues.pageInfo),
       })),
     );
+
+  // Coalesce identical first-page listings across tabs/clients for a short window; bypassed on explicit refresh and cleared after writes.
+  class ListIssuesCacheKey implements Equal.Equal {
+    readonly key: string;
+    readonly token: string;
+    readonly input: {
+      readonly filter: IssueFilter;
+      readonly first: number;
+      readonly orderBy: "updatedAt" | "createdAt";
+    };
+    constructor(
+      token: string,
+      input: {
+        readonly filter: IssueFilter;
+        readonly first: number;
+        readonly orderBy: "updatedAt" | "createdAt";
+      },
+    ) {
+      this.token = token;
+      this.input = input;
+      this.key = JSON.stringify([token, input.first, input.orderBy, input.filter]);
+    }
+    [Equal.symbol](that: unknown): boolean {
+      return that instanceof ListIssuesCacheKey && that.key === this.key;
+    }
+    [Hash.symbol](): number {
+      return Hash.string(this.key);
+    }
+  }
+
+  const listIssuesCache = yield* Cache.makeWith(
+    (entry: ListIssuesCacheKey) => fetchIssues(entry.input, entry.token),
+    {
+      capacity: 64,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.seconds(15) : Duration.zero),
+    },
+  );
+
+  const listIssues: LinearApi["Service"]["listIssues"] = (input) => {
+    if (input.after !== undefined) return fetchIssues(input);
+    return storedToken("listIssues").pipe(
+      Effect.flatMap((token) => {
+        const cacheKey = new ListIssuesCacheKey(token, {
+          filter: input.filter,
+          first: input.first,
+          orderBy: input.orderBy,
+        });
+        return input.refresh === true
+          ? Cache.invalidate(listIssuesCache, cacheKey).pipe(
+              Effect.andThen(Cache.get(listIssuesCache, cacheKey)),
+            )
+          : Cache.get(listIssuesCache, cacheKey);
+      }),
+    );
+  };
 
   const getIssue: LinearApi["Service"]["getIssue"] = (identifier, comments) =>
     call("getIssue", (linear) => linear.T3Issue({ id: identifier, comments })).pipe(
@@ -342,8 +425,8 @@ export const make = Effect.gen(function* () {
       ),
     );
 
-  const getTeam: LinearApi["Service"]["getTeam"] = (key) =>
-    call("getTeam", (linear) => linear.T3Team({ key })).pipe(
+  const fetchTeam = (token: string, key: string) =>
+    call("getTeam", (linear) => linear.T3Team({ key }), token).pipe(
       Effect.map((data) => {
         const team = data.teams.nodes[0];
         if (team === undefined) return null;
@@ -370,6 +453,22 @@ export const make = Effect.gen(function* () {
       }),
     );
 
+  const teamCache = yield* Cache.makeWith(
+    (cacheKey: string) => {
+      const [token, teamKey] = JSON.parse(cacheKey) as [string, string];
+      return fetchTeam(token, teamKey);
+    },
+    {
+      capacity: 32,
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.minutes(2) : Duration.zero),
+    },
+  );
+
+  const getTeam: LinearApi["Service"]["getTeam"] = (key) =>
+    storedToken("getTeam").pipe(
+      Effect.flatMap((token) => Cache.get(teamCache, JSON.stringify([token, key]))),
+    );
+
   const createIssue: LinearApi["Service"]["createIssue"] = (input) =>
     call("createIssue", (linear) => linear.T3IssueCreate({ input })).pipe(
       Effect.flatMap(({ issueCreate }) =>
@@ -377,11 +476,13 @@ export const make = Effect.gen(function* () {
           ? Effect.succeed(issueCreate.issue)
           : Effect.fail(fail("createIssue", "failed", "Linear did not create the issue.")),
       ),
+      Effect.tap(() => Cache.invalidateAll(listIssuesCache)),
     );
 
   const updateIssue: LinearApi["Service"]["updateIssue"] = (identifier, input) =>
     call("updateIssue", (linear) => linear.T3IssueUpdate({ id: identifier, input })).pipe(
       Effect.flatMap(({ issueUpdate }) => applied("updateIssue", issueUpdate)),
+      Effect.tap(() => Cache.invalidateAll(listIssuesCache)),
     );
 
   const createComment: LinearApi["Service"]["createComment"] = (input) =>

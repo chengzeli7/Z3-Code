@@ -29,10 +29,10 @@ describe("mobile-nitro i18n (GT v12)", () => {
   });
 
   it("switches to a non-English catalog and resolves both plain and templated messages", async () => {
-    await applyLanguage("de", []);
-    expect(m(msg("Cancel"))).toBe("Abbrechen");
+    await applyLanguage("zh", []);
+    expect(m(msg("Cancel"))).toBe("取消");
     // Second call exercises the plain-string cache path.
-    expect(m(msg("Cancel"))).toBe("Abbrechen");
+    expect(m(msg("Cancel"))).toBe("取消");
     expect(m(msg`#${{ number: 42 }} changes`)).not.toBe("#42 changes");
     await applyLanguage("en", []);
     expect(m(msg("Cancel"))).toBe("Cancel");

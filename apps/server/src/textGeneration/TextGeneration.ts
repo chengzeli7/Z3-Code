@@ -45,6 +45,7 @@ type TextGenerationOp =
   | "generateCommitMessage"
   | "generatePrContent"
   | "generateBranchName"
+  | "generatePromptSuggestion"
   | "generateThreadTitle"
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing";
@@ -174,6 +175,19 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    generatePromptSuggestion: Effect.fn("TextGeneration.generatePromptSuggestion")(
+      function (input) {
+        const { instanceId } = input.modelSelection;
+        return installationGate.execute(
+          instanceId,
+          resolveInstance(registry, "generatePromptSuggestion", instanceId).pipe(
+            Effect.flatMap(
+              (service) => service.generatePromptSuggestion?.(input) ?? Effect.succeed(""),
+            ),
+          ),
+        );
+      },
+    ),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

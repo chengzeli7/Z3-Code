@@ -207,27 +207,25 @@ function EnabledPullRequestThreadLinks({
               : gt`Link to thread`}
         </MenuItem>
       ) : null}
-      {display === "picker" ? (
-        <Dialog open onOpenChange={onPickerOpenChange}>
-          <DialogPopup className="max-w-md" showCloseButton={false}>
-            <DialogTitle className="sr-only">
-              <T>
-                Link{" "}
-                <Select value={term} mr="merge request" cr="change request">
-                  pull request
-                </Select>{" "}
-                to a thread
-              </T>
-            </DialogTitle>
-            <ThreadLinkPicker
-              environmentId={environmentId}
-              pending={pending}
-              isLinked={(candidate) => linking.isLinked(candidate, url)}
-              onSelect={(threadId) => void changeLink(threadId, false)}
-            />
-          </DialogPopup>
-        </Dialog>
-      ) : null}
+      <Dialog open={display === "picker"} onOpenChange={onPickerOpenChange}>
+        <DialogPopup className="max-w-md" showCloseButton={false}>
+          <DialogTitle className="sr-only">
+            <T>
+              Link{" "}
+              <Select value={term} mr="merge request" cr="change request">
+                pull request
+              </Select>{" "}
+              to a thread
+            </T>
+          </DialogTitle>
+          <ThreadLinkPicker
+            environmentId={environmentId}
+            pending={pending}
+            isLinked={(candidate) => linking.isLinked(candidate, url)}
+            onSelect={(threadId) => void changeLink(threadId, false)}
+          />
+        </DialogPopup>
+      </Dialog>
     </>
   );
 }

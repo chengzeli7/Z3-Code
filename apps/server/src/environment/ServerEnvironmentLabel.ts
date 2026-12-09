@@ -9,6 +9,7 @@ import * as ProcessRunner from "../processRunner.ts";
 
 interface ResolveServerEnvironmentLabelInput {
   readonly cwdBaseName: string;
+  readonly labelPath?: string;
 }
 
 const ServerEnvironmentLabelCommandProbe = Schema.Literals([
@@ -205,6 +206,14 @@ export const resolveServerEnvironmentLabel = Effect.fn("resolveServerEnvironment
   const override = yield* labelOverride.pipe(Effect.orElseSucceed(() => Option.none<string>()));
   if (Option.isSome(override)) {
     return override.value;
+  }
+
+  if (input.labelPath !== undefined) {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const override = normalizeLabel(
+      yield* fileSystem.readFileString(input.labelPath).pipe(Effect.orElseSucceed(() => "")),
+    );
+    if (override) return override;
   }
 
   const friendlyHostLabel = yield* resolveFriendlyHostLabel();

@@ -32,6 +32,34 @@ const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
 
+  const MAX_INLINE_QUESTION_CHARS = 1_200;
+
+  const formatQuestionPreview = Effect.fnUntraced(function* (
+    childThreadId: ThreadId,
+    requestId: RuntimeRequestId,
+  ) {
+    const records = yield* projections
+      .getThreadRecords(childThreadId, ["turnItems"])
+      .pipe(Effect.option);
+    if (records._tag === "None") return null;
+    const item = records.value.turnItems.find(
+      (candidate) => candidate.type === "user_input_request" && candidate.requestId === requestId,
+    );
+    if (item?.type !== "user_input_request" || item.questions.length === 0) return null;
+    const lines = item.questions.map((question, index) => {
+      const prefix = item.questions.length > 1 ? `${index + 1}. ` : "";
+      const options =
+        question.options.length > 0
+          ? ` Options: ${question.options.map((option) => option.label).join(" | ")}.`
+          : "";
+      return `${prefix}[${question.header}] ${question.question}${options}`;
+    });
+    const combined = lines.join("\n");
+    return combined.length <= MAX_INLINE_QUESTION_CHARS
+      ? combined
+      : `${combined.slice(0, MAX_INLINE_QUESTION_CHARS - 1)}…`;
+  });
+
   const wakeParent = Effect.fnUntraced(function* (
     task: OrchestrationV2Subagent,
     request: OrchestrationV2RuntimeRequest,
@@ -43,12 +71,14 @@ const make = Effect.gen(function* () {
       request.responseCapability.type === "message"
         ? `Delegated task ${task.id} asked a question and is still working.`
         : `Delegated task ${task.id} is blocked on a question and cannot continue until it is answered.`;
+    const questionPreview = yield* formatQuestionPreview(task.childThreadId, request.id);
+    const previewBlock = questionPreview === null ? "" : `\n\nQuestion:\n${questionPreview}\n\n`;
     yield* engine.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:delegated-task-question:${key}`),
       threadId: task.threadId,
       messageId: MessageId.make(`message:delegated-task-question:${key}`),
-      text: `${situation} Read it with t3_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`,
+      text: `${situation}${previewBlock}${previewBlock === "" ? " " : ""}Read it with t3_pending_request action read, threadId ${task.childThreadId}, and requestId ${request.id}. Answer it with action respond when the answer follows from the task or the user's instructions; otherwise ask the user, then answer it. If it is no longer pending, it was answered or dismissed.`,
       notification: {
         source: { kind: "delegated_task", taskIds: [task.id], childThreadId: task.childThreadId },
         outcome: "updated",

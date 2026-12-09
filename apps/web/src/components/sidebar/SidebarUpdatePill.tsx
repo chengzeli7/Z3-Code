@@ -586,7 +586,7 @@ function SidebarUpdateControl() {
                 </TooltipPopup>
               ) : null}
             </Tooltip>
-            {showReleaseNotesPopover && state ? (
+            {state ? (
               <PopoverPopup
                 align="center"
                 aria-label={gt`Update release notes`}

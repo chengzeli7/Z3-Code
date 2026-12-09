@@ -13,7 +13,6 @@ import {
   deriveThreadRuntime,
 } from "@t3tools/client-runtime/state/thread-execution";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
-import { turnChanges } from "@t3tools/client-runtime/state/thread-repositories";
 import { COMPACT_COMMAND_PATTERN } from "@t3tools/client-runtime/state/context-window";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import {
@@ -56,6 +55,7 @@ import {
   type ScopedThreadRef,
   type ThreadContextRecord,
   type EnvironmentContextRecord,
+  type ComposerContextId,
   type ResponseContextRecord,
   type ThreadId,
   type ThreadLinkedPullRequest,
@@ -77,13 +77,7 @@ import {
   type CodexArtifactTemplate,
 } from "@t3tools/shared/codexArtifactTemplates";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
-import {
-  type ChatMessage,
-  isImageAttachment,
-  type SessionPhase,
-  type Thread,
-  type TurnDiffSummary,
-} from "../types";
+import { type ChatMessage, isImageAttachment, type SessionPhase, type Thread } from "../types";
 import {
   type ComposerFileAttachment,
   type ComposerImageAttachment,
@@ -127,7 +121,7 @@ type ThreadProjection = EnvironmentThread["projection"];
 type ThreadStructureRow = ThreadStructure["visibleTurnItems"][number];
 
 export const LAST_INVOKED_SCRIPT_BY_PROJECT_KEY = "t3code:last-invoked-script-by-project";
-export const MAX_HIDDEN_MOUNTED_TERMINAL_THREADS = 10;
+export const MAX_HIDDEN_MOUNTED_TERMINAL_THREADS = 4;
 
 export const ENVIRONMENT_RECONNECT_WARNING_GRACE_MS = 2_000;
 
@@ -198,7 +192,6 @@ export function shouldOpenProactivePullRequest(
 
 interface ProactivePanelObservation {
   threadKey: string;
-  runningTurnId: RunId | null | undefined;
   targetKey: string | null | undefined;
   userActionTurnId: RunId | null;
   userActionRevision: number;
@@ -213,7 +206,6 @@ export function observeProactivePanelUserChoice(
     sameThread && input.runningTurnId !== null && input.runningTurnId !== previous.userActionTurnId;
   return {
     threadKey: input.threadKey,
-    runningTurnId: sameThread ? previous.runningTurnId : undefined,
     targetKey: sameThread ? previous.targetKey : undefined,
     userActionTurnId: input.runningTurnId ?? (sameThread ? previous.userActionTurnId : null),
     userActionRevision:
@@ -236,41 +228,6 @@ export function shouldRetargetThreadPullRequestPanel(
     surface.repository.toLowerCase() === previousRepository &&
     surface.number === previous.number
   );
-}
-
-export function shouldOpenProactiveTurnDiff(input: {
-  previousRunningTurnId: RunId | null | undefined;
-  runningTurnId: RunId | null;
-  settledTurnId: RunId | null;
-  turnCompleted: boolean;
-}): boolean {
-  return (
-    input.runningTurnId === null &&
-    input.turnCompleted &&
-    input.settledTurnId !== null &&
-    (input.previousRunningTurnId === undefined ||
-      input.settledTurnId === input.previousRunningTurnId)
-  );
-}
-
-export function resolveProactiveTurnDiffAction(input: {
-  checkpoint: Pick<TurnDiffSummary, "status" | "files" | "filesTotal" | "repositories"> | undefined;
-  isGitRepo: boolean | undefined;
-}): "defer" | "ignore" | "open" {
-  // A turn that changed tracked repositories has a diff whatever the thread's own folder is.
-  if (input.checkpoint?.repositories === undefined) {
-    if (input.checkpoint === undefined || input.checkpoint.status === "missing") return "defer";
-    if (input.isGitRepo === undefined) return "defer";
-    if (
-      !input.isGitRepo ||
-      input.checkpoint.status !== "ready" ||
-      input.checkpoint.files.length === 0
-    ) {
-      return "ignore";
-    }
-  }
-  const { totals } = turnChanges(input.checkpoint);
-  return totals.count >= 3 || totals.additions + totals.deletions >= 50 ? "open" : "ignore";
 }
 
 export function codexArtifactTemplatePromptToAppend(
@@ -1420,6 +1377,8 @@ export interface ComposerSendContents {
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
   /** The response the message replies to. `prompt` already leads with its reference. */
   readonly replyTo: ResponseContextRecord | null;
+  /** Optional quoted Guagua background card whose inline reference leads `prompt`. */
+  readonly guaguaCardContextId?: ComposerContextId | null;
 }
 
 /**
@@ -1451,10 +1410,17 @@ export function snapshotComposerSend(contents: ComposerSendContents) {
     environmentContexts: [...contents.environmentContexts],
     replyTo: contents.replyTo,
     messageText,
-    /** What a failed send puts back in the composer: the reply returns above it, not in the text. */
-    draftText: contents.replyTo
-      ? removeInlineContextReference(messageText, contents.replyTo.contextId).prompt.trimStart()
-      : messageText,
+    /** What a failed send puts back in the composer: replies and quoted cards return above it, not in the text. */
+    draftText: (() => {
+      let restored = messageText;
+      if (contents.replyTo) {
+        restored = removeInlineContextReference(restored, contents.replyTo.contextId).prompt;
+      }
+      if (contents.guaguaCardContextId) {
+        restored = removeInlineContextReference(restored, contents.guaguaCardContextId).prompt;
+      }
+      return restored.trimStart();
+    })(),
   };
 }
 

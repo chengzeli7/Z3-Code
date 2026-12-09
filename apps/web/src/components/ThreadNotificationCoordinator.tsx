@@ -8,7 +8,12 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
@@ -25,6 +30,7 @@ import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
+import { isThreadMuted, removeMutedThread } from "../threadMuteStore";
 import {
   hasDesktopNotifications,
   hasNotificationSound,
@@ -75,6 +81,7 @@ export function startThreadNotifications(
     {
       environmentId: EnvironmentId;
       threadId: ThreadId;
+      originScheduledTaskId: ScheduledTaskId | undefined;
       notification: Notification;
       visitedAtMs: number;
     }
@@ -87,6 +94,7 @@ export function startThreadNotifications(
   const trackNotification = (
     environmentId: EnvironmentId,
     thread: EnvironmentThreadShell,
+    originScheduledTaskId: ScheduledTaskId | undefined,
     notification: Notification,
   ) => {
     const tag = threadNotificationTag(environmentId, thread.id);
@@ -94,6 +102,7 @@ export function startThreadNotifications(
     pending.set(tag, {
       environmentId,
       threadId: thread.id,
+      originScheduledTaskId,
       notification,
       visitedAtMs: visitedAtMs(thread),
     });
@@ -109,16 +118,25 @@ export function startThreadNotifications(
     setNotificationBadge(pending.size);
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
-  const openToasts = new Map<string, Array<ToastId>>();
+  const openToasts = new Map<
+    string,
+    {
+      originScheduledTaskId: ScheduledTaskId | undefined;
+      ids: Array<ToastId>;
+    }
+  >();
   const forgetToast = (key: string, toastId: ToastId) => {
-    const remaining = (openToasts.get(key) ?? []).filter((id) => id !== toastId);
-    if (remaining.length === 0) openToasts.delete(key);
-    else openToasts.set(key, remaining);
+    const toasts = openToasts.get(key);
+    if (toasts === undefined) return;
+    toasts.ids = toasts.ids.filter((id) => id !== toastId);
+    if (toasts.ids.length === 0) openToasts.delete(key);
   };
-  const closeToasts = (shouldClose: (key: string) => boolean) => {
-    for (const [key, toastIds] of openToasts) {
-      if (!shouldClose(key)) continue;
-      for (const toastId of toastIds) toastManager.close(toastId);
+  const closeToasts = (
+    shouldClose: (key: string, originScheduledTaskId?: ScheduledTaskId) => boolean,
+  ) => {
+    for (const [key, toasts] of openToasts) {
+      if (!shouldClose(key, toasts.originScheduledTaskId)) continue;
+      for (const toastId of toasts.ids) toastManager.close(toastId);
       openToasts.delete(key);
     }
   };
@@ -136,15 +154,19 @@ export function startThreadNotifications(
   // A notification shown before the tag filter turned on must not stay on screen. While hiding,
   // one whose thread left the live list (archived) cannot be judged, so it closes too.
   const closeHiddenPending = () => {
+    if (pending.size === 0 && openToasts.size === 0) return;
     const hidden = registry.get(environmentThreadShells.hiddenThreadKeysAtom);
     const live = registry.get(environmentThreadShells.anyEnvironmentHidingAtom)
       ? new Set(registry.get(environmentThreadShells.threadRefsAtom).map(threadKey))
       : null;
-    const shouldClose = (key: string) => hidden.has(key) || (live !== null && !live.has(key));
+    const shouldClose = (key: string, originScheduledTaskId?: ScheduledTaskId) => {
+      if (hidden.has(key) || (live !== null && !live.has(key))) return true;
+      return isThreadMuted(parseThreadKey(key), originScheduledTaskId);
+    };
     closeToasts(shouldClose);
     const count = pending.size;
     for (const [tag, entry] of pending) {
-      if (!shouldClose(threadKey(entry))) continue;
+      if (!shouldClose(threadKey(entry), entry.originScheduledTaskId)) continue;
       entry.notification.close();
       pending.delete(tag);
     }
@@ -162,10 +184,11 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ) => {
     const { thread, status } = state;
+    const threadRef = { environmentId, threadId: thread.id };
+    const originScheduledTaskId = state.raw.originScheduledTaskId;
     if (
-      registry
-        .get(environmentThreadShells.hiddenThreadKeysAtom)
-        .has(threadKey({ environmentId, threadId: thread.id }))
+      isThreadMuted(threadRef, originScheduledTaskId) ||
+      registry.get(environmentThreadShells.hiddenThreadKeysAtom).has(threadKey(threadRef))
     )
       return;
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
@@ -183,8 +206,11 @@ export function startThreadNotifications(
                 ? m(msg("Guest request"))
                 : m(msg("Input needed"));
     if (hasNotificationSound(mode)) {
-      void playNotificationSound(kind, () =>
-        hasNotificationSound(getClientSettings().notificationMode),
+      void playNotificationSound(
+        kind,
+        () =>
+          hasNotificationSound(getClientSettings().notificationMode) &&
+          !isThreadMuted(threadRef, originScheduledTaskId),
       );
     }
     if (
@@ -225,7 +251,9 @@ export function startThreadNotifications(
           },
         },
       });
-      openToasts.set(toastKey, [...(openToasts.get(toastKey) ?? []), toastId]);
+      const toasts = openToasts.get(toastKey);
+      if (toasts) toasts.ids.push(toastId);
+      else openToasts.set(toastKey, { originScheduledTaskId, ids: [toastId] });
       return;
     }
     if (
@@ -247,7 +275,7 @@ export function startThreadNotifications(
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && windows,
       });
-      trackNotification(environmentId, thread, notification);
+      trackNotification(environmentId, thread, originScheduledTaskId, notification);
       notification.addEventListener("click", () => {
         notification.close();
         window.focus();
@@ -276,6 +304,9 @@ export function startThreadNotifications(
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
+      if (rawThread.deletedAt !== null) {
+        void removeMutedThread({ environmentId, threadId: rawThread.id });
+      }
       if (
         isShownUnderParent(
           { environmentId, threadId: rawThread.id },
@@ -340,6 +371,10 @@ export function startThreadNotifications(
         archived: state.thread.archivedAt !== null,
         quiet: state.raw.latestRunStopRequested === true,
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
+        muted: isThreadMuted(
+          { environmentId, threadId: state.thread.id },
+          state.raw.originScheduledTaskId,
+        ),
       });
     }
   };
@@ -455,6 +490,7 @@ export function startThreadNotifications(
 
   const onSettings = () => {
     applyMode();
+    closeHiddenPending();
     syncEnvironments();
   };
   const unsubscribeSettings = subscribeClientSettings(onSettings);

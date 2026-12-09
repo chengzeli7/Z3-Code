@@ -11,6 +11,7 @@ import type {
   PullRequestPreview,
   PullRequestCheck,
   PullRequestCheckStatus,
+  PullRequestChecksProgress,
   PullRequestChecksState,
   PullRequestComment,
   PullRequestCommit,
@@ -57,6 +58,7 @@ import {
 } from "./pullRequestListings.graphql.ts";
 import type { PullRequestActionSummary } from "./pullRequestMutations.graphql.ts";
 import type {
+  BaseRefMergeRules,
   CheckContext,
   LabelCandidates,
   PullRequestActivity,
@@ -372,6 +374,7 @@ export interface GitHubPullRequestListItem {
   readonly hasTeamReviewRequest: boolean;
   readonly labels: ReadonlyArray<PullRequestLabel>;
   readonly checksState: PullRequestChecksState | null;
+  readonly checksProgress?: PullRequestChecksProgress | null;
 }
 
 export interface GitHubPullRequestDetail extends GitHubPullRequestListItem {
@@ -638,9 +641,8 @@ const PULL_REQUEST_EVENTS = new Set(["pull_request", "pull_request_target"]);
 
 /**
  * Unfinished runs outrank finished runs of the same check across push/PR workflows. A newer pull
- * request run of a workflow supersedes the older one's cancelled checks, whose names can differ
- * (an unexpanded matrix). Other events can run one commit in different scopes (a branch and a
- * tag, dispatch inputs), so their runs replace nothing.
+ * request run supersedes older runs of the same workflow (including unstarted downstream jobs).
+ * Other events can run one commit in different scopes (branch vs tag, dispatch inputs).
  */
 function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): ReadonlyArray<{
   readonly check: PullRequestCheck;
@@ -649,27 +651,22 @@ function toCheckEntries(raw: ReadonlyArray<CheckFields> | null | undefined): Rea
 }> {
   const lineageOf = (run: WorkflowRunFields) => `${run.workflow.id} ${run.event}`;
   const newestRunNumber = new Map<string, number>();
-  const note = (key: string, runNumber: number) => {
-    if (runNumber > (newestRunNumber.get(key) ?? Number.NEGATIVE_INFINITY)) {
-      newestRunNumber.set(key, runNumber);
-    }
-  };
   for (const check of raw ?? []) {
     const run = check.workflowRun;
-    if (run == null || !PULL_REQUEST_EVENTS.has(run.event)) continue;
-    note(lineageOf(run), run.runNumber);
-    note(`${lineageOf(run)} ${trimmed(check.name) ?? ""}`, run.runNumber);
+    if (run == null || !PULL_REQUEST_EVENTS.has(run.event) || isNamelessCheck(check)) continue;
+    const lineage = lineageOf(run);
+    if (run.runNumber > (newestRunNumber.get(lineage) ?? Number.NEGATIVE_INFINITY)) {
+      newestRunNumber.set(lineage, run.runNumber);
+    }
   }
   return (raw ?? []).flatMap((check) => {
     const name = trimmed(check.name) ?? trimmed(check.context);
     if (name === null) return [];
-    const status = toCheckStatus(check);
     const run = check.workflowRun;
-    if (status === "cancelled" && run != null) {
-      // Branch protection names required checks, so only a newer same-name check replaces one.
-      const replacedBy = check.isRequired === true ? `${lineageOf(run)} ${name}` : lineageOf(run);
-      if (run.runNumber < (newestRunNumber.get(replacedBy) ?? run.runNumber)) return [];
+    if (run != null && run.runNumber < (newestRunNumber.get(lineageOf(run)) ?? run.runNumber)) {
+      return [];
     }
+    const status = toCheckStatus(check);
     return [
       {
         check: {
@@ -906,6 +903,7 @@ function toRow(
   if (!Exit.isSuccess(decodedNode)) return null;
   const node = decodedNode.value;
   const stack = toStackMembership(node);
+  const checksProgress = toChecksProgress(node.commits);
   const reviewRequests = nodesOf(node.reviewRequests).flatMap(
     (request): ReadonlyArray<ReviewRequestFields> => {
       const reviewer = request.requestedReviewer;
@@ -925,6 +923,7 @@ function toRow(
         labels: nodesOf(node.labels),
         statusCheckRollup: rollupStates(node.commits),
       }),
+      ...(checksProgress === null ? {} : { checksProgress }),
       ...(stack === undefined ? {} : { stack }),
     },
     repository: trimmed(node.repository.nameWithOwner),
@@ -940,6 +939,71 @@ function rollupStates(commits: {
     const state = trimmed(commitNode.commit.statusCheckRollup?.state);
     return state === null ? [] : [{ state }];
   });
+}
+
+function toChecksProgress(commits: PullRequestRow["commits"]): PullRequestChecksProgress | null {
+  const contexts = nodesOf(commits)[0]?.commit.statusCheckRollup?.contexts;
+  if (!contexts) return null;
+
+  let passed = 0;
+  let failed = 0;
+  let running = 0;
+
+  for (const entry of contexts.checkRunCountsByState ?? []) {
+    if (entry.count <= 0) continue;
+    switch (entry.state) {
+      case "SUCCESS":
+      case "SKIPPED":
+      case "NEUTRAL":
+      case "COMPLETED":
+        passed += entry.count;
+        break;
+      case "FAILURE":
+      case "TIMED_OUT":
+      case "STARTUP_FAILURE":
+      case "CANCELLED":
+        failed += entry.count;
+        break;
+      case "IN_PROGRESS":
+      case "QUEUED":
+      case "PENDING":
+      case "WAITING":
+      case "ACTION_REQUIRED":
+        running += entry.count;
+        break;
+      case "STALE":
+        break;
+    }
+  }
+
+  for (const entry of contexts.statusContextCountsByState ?? []) {
+    if (entry.count <= 0) continue;
+    switch (entry.state) {
+      case "SUCCESS":
+        passed += entry.count;
+        break;
+      case "FAILURE":
+      case "ERROR":
+        failed += entry.count;
+        break;
+      case "PENDING":
+      case "EXPECTED":
+        running += entry.count;
+        break;
+    }
+  }
+
+  const completed = passed + failed;
+  const total = completed + running;
+  if (total <= 0) return null;
+
+  return {
+    total,
+    completed,
+    passed,
+    failed,
+    running,
+  };
 }
 
 export interface GitHubPullRequestSearchItem extends GitHubPullRequestListItem {
@@ -1088,6 +1152,39 @@ type CoreRequestedReviewer = NonNullable<
   >["nodes"]
 >[number];
 
+function resolveMergeCapabilities(
+  repository: {
+    readonly mergeCommitAllowed: boolean;
+    readonly squashMergeAllowed: boolean;
+    readonly rebaseMergeAllowed: boolean;
+  },
+  baseRef: BaseRefMergeRules | null | undefined,
+): PullRequestMergeCapabilities {
+  let merge = repository.mergeCommitAllowed;
+  let squash = repository.squashMergeAllowed;
+  let rebase = repository.rebaseMergeAllowed;
+  if (baseRef?.refUpdateRule?.requiresLinearHistory === true) {
+    merge = false;
+  }
+  for (const rule of nodesOf(baseRef?.rules)) {
+    if (rule.type === "REQUIRED_LINEAR_HISTORY") {
+      merge = false;
+    }
+    if (
+      rule.type === "PULL_REQUEST" &&
+      rule.parameters?.__typename === "PullRequestParameters" &&
+      rule.parameters.allowedMergeMethods !== null &&
+      rule.parameters.allowedMergeMethods.length > 0
+    ) {
+      const allowed = new Set<string>(rule.parameters.allowedMergeMethods);
+      merge &&= allowed.has("MERGE");
+      squash &&= allowed.has("SQUASH");
+      rebase &&= allowed.has("REBASE");
+    }
+  }
+  return { merge, squash, rebase };
+}
+
 export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullRequestCore | null {
   const repository = result.repository;
   const pr = repository?.pullRequest;
@@ -1147,11 +1244,7 @@ export function toPullRequestCore(result: PullRequestCore.Result): GitHubPullReq
       canTriage: toCanTriage(repository.viewerPermission),
       ...toPullRequestViewerFields(pr),
       canMergeNow: IMMEDIATELY_MERGEABLE.has(pr.mergeStateStatus),
-      mergeCapabilities: {
-        merge: repository.mergeCommitAllowed,
-        squash: repository.squashMergeAllowed,
-        rebase: repository.rebaseMergeAllowed,
-      },
+      mergeCapabilities: resolveMergeCapabilities(repository, pr.baseRef),
       autoMergeAllowed: repository.autoMergeAllowed,
     },
     comparison:
@@ -1818,11 +1911,7 @@ export function toViewerPermissions(
   const repository = result.repository;
   if (repository == null) return null;
   return {
-    mergeCapabilities: {
-      merge: repository.mergeCommitAllowed,
-      squash: repository.squashMergeAllowed,
-      rebase: repository.rebaseMergeAllowed,
-    },
+    mergeCapabilities: resolveMergeCapabilities(repository, repository.pullRequest?.baseRef),
     autoMergeAllowed: repository.autoMergeAllowed,
     canWrite: toCanWrite(repository.viewerPermission),
     canDeleteBranch: toCanWrite(repository.pullRequest?.headRepository?.viewerPermission),

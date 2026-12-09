@@ -12,6 +12,8 @@ import {
   ContextHandoffId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadShellSnapshot,
@@ -26,6 +28,7 @@ import {
   RuntimeRequestId,
   RunAttemptId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type ThreadPullRequestLink,
@@ -45,6 +48,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import { MCP_APP_OUTPUT_KEY } from "@t3tools/shared/mcpApp";
+import {
+  computeActiveTurnSummary,
+  isCountedActiveTurnRun,
+} from "@t3tools/shared/orchestrationV2ContextBoundary";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
@@ -3496,6 +3503,198 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
       );
       for (const id of pendingCardIds) assert.notInclude(visibleIds, id);
     }
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("activeTurnSummary matches the full conversation count across a bounded window", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:active-turn-summary");
+    yield* store.apply({
+      id: EventId.make("event:active-turn-summary:thread"),
+      type: "thread.created",
+      threadId,
+      occurredAt: now,
+      payload: {
+        createdBy: "user",
+        creationSource: "web",
+        id: threadId,
+        projectId: ProjectId.make("project:active-turn-summary"),
+        title: "Active turn summary",
+        providerInstanceId,
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+    });
+
+    const runIdOf = (ordinal: number) => RunId.make(`run:active-turn-summary:${ordinal}`);
+    const turns: ReadonlyArray<{
+      readonly run?: Partial<OrchestrationV2Run>;
+      readonly message?: Partial<OrchestrationV2ConversationMessage>;
+    }> = [
+      { message: { text: "Before clearing" } },
+      { run: { freshContext: true }, message: { text: "/clear" } },
+      ...Array.from({ length: 14 }, () => ({})),
+      { run: { delegatedCompletion: { disposition: "open", nextGeneration: 2, delivery: null } } },
+      {
+        message: {
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Delegated task finished",
+          delegatedCompletion: {
+            parentRunId: runIdOf(17),
+            generation: 1,
+            taskIds: [NodeId.make("node:active-turn-summary:delegated-task")],
+          },
+        },
+      },
+      {
+        message: {
+          createdBy: "agent",
+          creationSource: "server",
+          text: "PR check updated",
+          notification: { source: { kind: "monitor" }, outcome: "updated", summary: "CI passed" },
+        },
+      },
+      { message: { text: "/compact", idleCompaction: "beforeCacheExpires" } },
+      { run: { restartContinuationOfRunId: runIdOf(16) } },
+      {
+        run: { freshContext: true },
+        message: {
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Scheduled prompt in its own context",
+          scheduledTaskId: ScheduledTaskId.make("task:active-turn-summary"),
+        },
+      },
+      { message: { text: "Continue the conversation" } },
+      { run: { status: "running", completedAt: null } },
+      { run: { status: "queued", startedAt: null, completedAt: null } },
+    ];
+
+    for (const [index, turn] of turns.entries()) {
+      const ordinal = index + 1;
+      const runId = runIdOf(ordinal);
+      const messageId = MessageId.make(`message:active-turn-summary:${ordinal}`);
+      const run: OrchestrationV2Run = {
+        id: runId,
+        threadId,
+        ordinal,
+        providerInstanceId,
+        modelSelection,
+        providerThreadId: null,
+        userMessageId: messageId,
+        rootNodeId: null,
+        activeAttemptId: null,
+        status: "completed",
+        requestedAt: now,
+        startedAt: now,
+        completedAt: now,
+        checkpointId: null,
+        contextHandoffId: null,
+        ...turn.run,
+      };
+      const message: OrchestrationV2ConversationMessage = {
+        id: messageId,
+        threadId,
+        runId,
+        nodeId: null,
+        role: "user",
+        createdBy: "user",
+        creationSource: "web",
+        text: `Turn ${ordinal}`,
+        attachments: [],
+        streaming: false,
+        createdAt: now,
+        updatedAt: now,
+        ...turn.message,
+      };
+      const event = { threadId, runId, occurredAt: now };
+      yield* store.apply({
+        ...event,
+        id: EventId.make(`event:${runId}`),
+        type: "run.created",
+        payload: run,
+      });
+      yield* store.apply({
+        ...event,
+        id: EventId.make(`event:${messageId}`),
+        type: "message.updated",
+        payload: message,
+      });
+      const itemId = TurnItemId.make(`item:active-turn-summary:${ordinal}`);
+      yield* store.apply({
+        ...event,
+        id: EventId.make(`event:${itemId}`),
+        type: "turn-item.updated",
+        payload: {
+          id: itemId,
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: ordinal * 1_000_000 + 1,
+          status: run.status === "queued" ? "pending" : "completed",
+          title: null,
+          startedAt: run.startedAt,
+          completedAt: run.startedAt,
+          updatedAt: now,
+          ...(message.notification === undefined
+            ? {
+                type: "user_message" as const,
+                messageId,
+                inputIntent: run.status === "queued" ? "queued_turn" : "turn_start",
+                createdBy: message.createdBy,
+                creationSource: message.creationSource,
+                text: message.text,
+                attachments: message.attachments,
+                ...(message.scheduledTaskId === undefined
+                  ? {}
+                  : { scheduledTaskId: message.scheduledTaskId }),
+                ...(message.idleCompaction === undefined
+                  ? {}
+                  : { idleCompaction: message.idleCompaction }),
+              }
+            : { type: "notification" as const, ...message.notification }),
+        },
+      });
+    }
+
+    const full = yield* store.getThreadSnapshot(threadId);
+    const window = yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+      userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+    });
+    assert.lengthOf(full.projection.runs, 25);
+    const windowRunIds = window.projection.runs.map((run) => run.id);
+    assert.notInclude(windowRunIds, runIdOf(2));
+    assert.notInclude(windowRunIds, runIdOf(3));
+    assert.includeMembers(windowRunIds, [runIdOf(24), runIdOf(25)]);
+    const expected = { count: 17, throughRunOrdinal: 23 };
+    assert.deepEqual(computeActiveTurnSummary(full.projection), expected);
+    assert.deepEqual(window.projection.activeTurnSummary, expected);
+    const liveDelta = window.projection.runs.filter(
+      (run) =>
+        run.ordinal > expected.throughRunOrdinal && isCountedActiveTurnRun(run, window.projection),
+    ).length;
+    assert.equal(expected.count + liveDelta, 18);
   }).pipe(Effect.provide(layerTest)),
 );
 
@@ -7877,6 +8076,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             activityRunStatus: shell?.activityRunStatus ?? null,
             activeRunId: shell?.activeRunId ?? null,
             latestUserMessageAt: shell?.latestUserMessageAt != null,
+            latestConversationMessageAt: shell?.latestConversationMessageAt ?? null,
           }));
         });
         const visible = {
@@ -7884,12 +8084,14 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           activityRunStatus: "running" as const,
           activeRunId: runId,
           latestUserMessageAt: true,
+          latestConversationMessageAt: now,
         };
         const hidden = {
           latestRunId: null,
           activityRunStatus: null,
           activeRunId: null,
           latestUserMessageAt: false,
+          latestConversationMessageAt: null,
         };
         assert.deepStrictEqual(yield* presented, [
           silent ? hidden : visible,
@@ -7966,8 +8168,37 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         assert.deepStrictEqual(
           yield* presented,
           [visible, visible].map((shell) =>
-            silent ? { ...shell, latestUserMessageAt: false } : shell,
+            silent
+              ? { ...shell, latestUserMessageAt: false, latestConversationMessageAt: null }
+              : shell,
           ),
+        );
+
+        const replyAt = DateTime.add(now, { seconds: 1 });
+        const updatedAt = DateTime.add(replyAt, { seconds: 5 });
+        yield* projectionStore.apply({
+          id: EventId.make(`event:projection-shell-silent:${key}:assistant`),
+          type: "message.updated",
+          threadId,
+          occurredAt: updatedAt,
+          payload: {
+            id: MessageId.make(`message:projection-shell-silent:${key}:assistant`),
+            createdBy: "agent",
+            creationSource: "provider",
+            threadId,
+            runId: null,
+            nodeId: null,
+            role: "assistant",
+            text: "Model reply",
+            attachments: [],
+            streaming: false,
+            createdAt: replyAt,
+            updatedAt,
+          },
+        });
+        assert.deepStrictEqual(
+          (yield* presented).map((shell) => shell.latestConversationMessageAt),
+          [replyAt, replyAt],
         );
       }),
   );

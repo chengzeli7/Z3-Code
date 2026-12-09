@@ -19,6 +19,11 @@ export { deriveLocalBranchNameFromRemoteRef, sanitizeNewRefName } from "@t3tools
 
 const isGitCommandError = Schema.is(GitCommandError);
 
+export const WORKTREE_CHANGE_BLOCKED_MESSAGE = msg("Stop the current turn to switch worktrees.");
+export const THREAD_BRANCH_PERMISSION_MESSAGE = msg(
+  "This connection cannot change the thread's branch.",
+);
+
 // A toast clamps to a few lines, so Git failures show their sanitized detail
 // rather than the message's operation and cwd prefix.
 export function toBranchActionErrorMessage(error: unknown): string {
@@ -389,6 +394,10 @@ export function resolveBranchSelectionTarget(input: {
   };
 }
 
+export function isThreadRunningForWorktreeSwitch(runtime: ThreadStructureRuntime | null): boolean {
+  return deriveCanInterruptRunningThread(true, runtime);
+}
+
 export function isWorktreeChangeBlocked(input: {
   runtime: ThreadStructureRuntime | null;
   currentWorktreePath: string | null;
@@ -396,7 +405,7 @@ export function isWorktreeChangeBlocked(input: {
 }): boolean {
   return (
     input.nextWorktreePath !== input.currentWorktreePath &&
-    deriveCanInterruptRunningThread(true, input.runtime)
+    isThreadRunningForWorktreeSwitch(input.runtime)
   );
 }
 

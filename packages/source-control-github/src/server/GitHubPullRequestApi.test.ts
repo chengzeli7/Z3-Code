@@ -20,6 +20,7 @@ import * as GitHubQuota from "./GitHubQuota.ts";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
 import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
 import * as GitHubPullRequestApi from "./GitHubPullRequestApi.ts";
+import * as GitHubPullRequestProvider from "./GitHubPullRequestProvider.ts";
 import { KnownWorkflowRuns, makeChecksRevalidator } from "./gitHubConditionalChecks.ts";
 import * as GitHubAppAccess from "./GitHubAppAccess.ts";
 import * as GitHubAppSignIn from "./GitHubAppSignIn.ts";
@@ -290,7 +291,23 @@ function rows(
           }),
       ...(checks === undefined
         ? {}
-        : { commits: { nodes: [{ commit: { statusCheckRollup: { state: checks } } }] } }),
+        : {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: checks,
+                      contexts: {
+                        checkRunCountsByState: [],
+                        statusContextCountsByState: [],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          }),
       ...rest,
     };
   });
@@ -1860,6 +1877,90 @@ layer("GitHubPullRequestApi.layer", (it) => {
       }),
   );
 
+  it.effect("preserves the actual source fork name in provider detail", () =>
+    Effect.gen(function* () {
+      const answer = coreResponse({
+        state: "MERGED",
+        isCrossRepository: true,
+        headRepository: { nameWithOwner: "contributor/web-fork", viewerPermission: "WRITE" },
+        headRef: { id: "REF" },
+      });
+      mockedExecute.mockReturnValue(Effect.succeed(output(encodeJson(answer))));
+      const provider = yield* GitHubPullRequestProvider.make;
+      const detail = yield* provider.getChangeRequest({
+        cwd: "/w",
+        repository: "acme/web",
+        host: "github.com",
+        number: 7,
+      });
+      expect(detail.headRepositoryNameWithOwner).toBe("contributor/web-fork");
+      expect(detail.viewerPermissions.actions).toContain("delete-branch");
+      expect(queryAt(0)).toContain("headRepository{nameWithOwner viewerPermission}");
+    }),
+  );
+
+  it.effect(
+    "gates base branch merge rules to github.com and surfaces narrowed merge capabilities",
+    () =>
+      Effect.gen(function* () {
+        const answer = coreResponse({
+          baseRef: {
+            compare: { behindBy: 0 },
+            refUpdateRule: null,
+            rules: {
+              nodes: [
+                {
+                  type: "PULL_REQUEST",
+                  parameters: {
+                    __typename: "PullRequestParameters",
+                    allowedMergeMethods: ["SQUASH"],
+                  },
+                },
+                { type: "REQUIRED_LINEAR_HISTORY", parameters: null },
+              ],
+            },
+          },
+        });
+        answer.data.repository.squashMergeAllowed = true;
+        mockedExecute.mockReturnValue(Effect.succeed(output(encodeJson(answer))));
+        const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+        const provider = yield* GitHubPullRequestProvider.make;
+
+        const detail = yield* provider.getChangeRequest({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+        });
+        expect(detail.mergeCapabilities).toEqual({ merge: false, squash: true, rebase: false });
+
+        yield* cli.getViewerAccess({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "github.com",
+          number: 7,
+        });
+        yield* cli.getPullRequestDetail({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "ghe.example.com",
+          number: 7,
+        });
+        yield* cli.getViewerAccess({
+          cwd: "/w",
+          repository: "acme/web",
+          host: "ghe.example.com",
+          number: 7,
+        });
+
+        expect(variablesOf("PullRequestCore").map((v) => v["branchRules"])).toEqual([true, false]);
+        expect(variablesOf("ViewerPermissions").map((v) => v["branchRules"])).toEqual([
+          true,
+          false,
+        ]);
+      }),
+  );
+
   const branchToDelete = (pullRequest: Readonly<Record<string, unknown>> = {}) => ({
     data: {
       repository: {
@@ -2841,6 +2942,80 @@ layer("GitHubPullRequestApi.layer", (it) => {
           expect(mockedExecute).toHaveBeenCalledTimes(4);
         }
       }),
+  );
+
+  it.effect("supersedes an older workflow run across paginated check context pages", () =>
+    Effect.gen(function* () {
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(
+          output(
+            encodeJson(
+              coreResponse({
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        statusCheckRollup: {
+                          contexts: {
+                            nodes: [
+                              checkRun({
+                                name: "Unit Tests (testDebugUnitTest)",
+                                status: "COMPLETED",
+                                conclusion: "FAILURE",
+                                checkSuite: {
+                                  workflowRun: {
+                                    event: "pull_request",
+                                    runNumber: 5866,
+                                    workflow: { id: "W_pr_checks", name: "PR Checks" },
+                                  },
+                                },
+                              }),
+                            ],
+                            pageInfo: { hasNextPage: true, endCursor: "c1" },
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      mockedExecute.mockReturnValueOnce(
+        Effect.succeed(
+          output(
+            checkContextsPage(
+              [
+                checkRun({
+                  name: "Unit Tests (shard 1)",
+                  status: "IN_PROGRESS",
+                  conclusion: null,
+                  checkSuite: {
+                    workflowRun: {
+                      event: "pull_request",
+                      runNumber: 5869,
+                      workflow: { id: "W_pr_checks", name: "PR Checks" },
+                    },
+                  },
+                }),
+              ],
+              null,
+            ),
+          ),
+        ),
+      );
+      const cli = yield* GitHubPullRequestApi.GitHubPullRequestApi;
+      const detail = yield* cli.getPullRequestDetail({
+        ...pullRequestInput,
+        repository: "acme/paginated-rerun-checks",
+      });
+      expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+        ["Unit Tests (shard 1)", "pending"],
+      ]);
+      expect(detail.checksState).toBe("pending");
+    }),
   );
 
   it.effect("pages an oversized patch by file rather than handing back a severed one", () =>

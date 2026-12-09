@@ -16,10 +16,9 @@ interface ChangeRequestProject {
 }
 
 /** The project whose own repository holds the change request, not just one on its host. */
-export function findProjectForChangeRequest<Project extends ChangeRequestProject>(
-  projects: ReadonlyArray<Project>,
-  link: ChangeRequestLink,
-): Project | undefined {
+export function findProjectForChangeRequest<
+  Project extends Pick<ChangeRequestProject, "repositoryIdentity">,
+>(projects: ReadonlyArray<Project>, link: ChangeRequestLink): Project | undefined {
   return projects.find((project) => {
     const identity = project.repositoryIdentity;
     return (

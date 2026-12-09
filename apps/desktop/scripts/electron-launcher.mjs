@@ -13,11 +13,12 @@ const repoRoot = NodePath.resolve(desktopDir, "..", "..");
 const devBundleIdSuffix = NodePath.basename(repoRoot)
   .toLowerCase()
   .replaceAll(/[^a-z0-9]+/g, "");
-const APP_DISPLAY_NAME = isDevelopment ? "T3 Code (Dev)" : "T3 Code (Beta)";
+const APP_DISPLAY_NAME = isDevelopment ? "Z3 Code" : "Z3 Code (Beta)";
+const APP_BUNDLE_ID_BASE = process.env.Z3_DESKTOP_APP_ID?.trim() || "com.chengzeli7.zecode";
 const APP_BUNDLE_ID = isDevelopment
-  ? `com.t3tools.t3code.dev.${devBundleIdSuffix || "local"}`
-  : "com.t3tools.t3code";
-const APP_PROTOCOL_SCHEMES = isDevelopment ? ["t3code-dev"] : ["t3code"];
+  ? `${APP_BUNDLE_ID_BASE}.dev.${devBundleIdSuffix || "local"}`
+  : APP_BUNDLE_ID_BASE;
+const APP_PROTOCOL_SCHEMES = isDevelopment ? ["ze-code-dev"] : ["ze-code"];
 const LAUNCHER_VERSION = 20;
 const developmentMacIconPngPath = NodePath.join(
   repoRoot,
@@ -106,7 +107,7 @@ function shellSingleQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
-function makeDevelopmentEnvironmentScript(environment) {
+export function makeDevelopmentEnvironmentScript(environment) {
   const envEntries = [
     ["VITE_DEV_SERVER_URL", environment.VITE_DEV_SERVER_URL],
     ["T3CODE_PORT", environment.T3CODE_PORT],
@@ -127,7 +128,7 @@ function makeDevelopmentEnvironmentScript(environment) {
   ].join("\n");
 }
 
-function makeDevelopmentLauncherScript({
+export function makeDevelopmentLauncherScript({
   electronBinaryPath,
   mainEntryPath,
   desktopRoot,
@@ -155,7 +156,7 @@ function writeDevelopmentEnvironmentScript() {
   );
 }
 
-function writeDevelopmentLauncherScript(targetBinaryPath, electronBinaryPath) {
+export function writeDevelopmentLauncherScript(targetBinaryPath, electronBinaryPath) {
   const script = makeDevelopmentLauncherScript({
     electronBinaryPath,
     mainEntryPath: NodePath.join(desktopDir, "dist-electron", "main.cjs"),
@@ -268,8 +269,8 @@ function resolveMacBundleInfoPlistStrings(executableName) {
     CFBundleExecutable: executableName,
     CFBundleIconFile: "icon.icns",
     NSScreenCaptureUsageDescription:
-      "T3 Code captures the active window when you use the snapshot shortcut.",
-    NSDocumentsFolderUsageDescription: "T3 Code reads project files you open in the desktop app.",
+      "Z3 Code captures the active window when you use the snapshot shortcut.",
+    NSDocumentsFolderUsageDescription: "Z3 Code reads project files you open in the desktop app.",
   };
 }
 
@@ -331,7 +332,7 @@ function readJson(path) {
   }
 }
 
-function resolveMacLauncherPaths(appBundlePath, displayName = APP_DISPLAY_NAME) {
+export function resolveMacLauncherPaths(appBundlePath, displayName = APP_DISPLAY_NAME) {
   const executableDir = NodePath.posix.join(appBundlePath, "Contents", "MacOS");
   const launcherExecutableName = `${displayName} Launcher`;
   return {
@@ -449,7 +450,7 @@ export function resolveElectronLaunchCommand(args = []) {
   };
 }
 
-function resolveElectronBinaryPath({
+export function resolveElectronBinaryPath({
   ensureRuntime = ensureElectronRuntime,
   createRequire = NodeModule.createRequire,
   moduleUrl = import.meta.url,

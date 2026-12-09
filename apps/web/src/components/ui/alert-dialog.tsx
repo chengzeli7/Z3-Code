@@ -13,11 +13,26 @@ import {
   renderRetainedPopup,
   useDialogActionInitialFocus,
 } from "~/components/ui/dialog";
+import { closeOpenPopups } from "./open-popups";
 
-function AlertDialog<Payload>(props: AlertDialogPrimitive.Root.Props<Payload>) {
+function AlertDialog<Payload>({
+  onOpenChange,
+  ...props
+}: AlertDialogPrimitive.Root.Props<Payload>) {
   return (
     <ControlledOpenContext value={props.open}>
-      <AlertDialogPrimitive.Root {...props} />
+      <AlertDialogPrimitive.Root
+        {...props}
+        onOpenChange={(nextOpen, eventDetails) => {
+          // Base UI's dismiss handler fires on held Esc repeats after a nested popup closes.
+          if (!nextOpen && eventDetails.reason === "escape-key" && eventDetails.event.repeat) {
+            eventDetails.cancel();
+            return;
+          }
+          if (nextOpen) closeOpenPopups();
+          onOpenChange?.(nextOpen, eventDetails);
+        }}
+      />
     </ControlledOpenContext>
   );
 }
@@ -39,7 +54,7 @@ function AlertDialogViewport({ className, ...props }: AlertDialogPrimitive.Viewp
   return (
     <AlertDialogPrimitive.Viewport
       className={cn(
-        "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4",
+        "fixed inset-0 z-50 grid grid-rows-[1fr_auto_1fr] justify-items-center p-4 [-webkit-app-region:no-drag] data-ending-style:pointer-events-none",
         className,
       )}
       data-slot="alert-dialog-viewport"
@@ -121,10 +136,18 @@ function AlertDialogFooter({
   );
 }
 
-function AlertDialogTitle({ className, ...props }: AlertDialogPrimitive.Title.Props) {
+function AlertDialogTitle({
+  className,
+  size = "default",
+  ...props
+}: AlertDialogPrimitive.Title.Props & { size?: "default" | "sm" }) {
   return (
     <AlertDialogPrimitive.Title
-      className={cn("wrap-anywhere shrink-0 font-semibold text-xl leading-snug", className)}
+      className={cn(
+        "wrap-anywhere shrink-0 font-semibold leading-snug",
+        size === "sm" ? "text-sm" : "text-xl",
+        className,
+      )}
       data-slot="alert-dialog-title"
       {...props}
     />

@@ -121,7 +121,21 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface PromptSuggestionGenerationInput {
+  readonly cwd: string;
+  readonly conversation: ReadonlyArray<{
+    readonly role: "user" | "assistant";
+    readonly text: string;
+  }>;
+  readonly modelSelection: ModelSelection;
+  readonly projectId: ProjectId;
+}
+
 export interface ProviderTextGeneration {
+  readonly generatePromptSuggestion?: (
+    input: PromptSuggestionGenerationInput,
+  ) => Effect.Effect<string, TextGenerationError>;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

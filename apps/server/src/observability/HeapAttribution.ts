@@ -8,9 +8,11 @@ import * as Tracer from "effect/Tracer";
 const MB = 1024 * 1024;
 // Smaller growth is noise from concurrent fibers; an attribute on every span would bloat exports.
 const SPAN_GROWTH_ATTRIBUTE_BYTES = 8 * MB;
+const ARM_TRACKING_GROWTH_BYTES = 16 * MB;
 const SPIKE_GROWTH_BYTES = 128 * MB;
-const SPIKE_WINDOW_SAMPLES = 10;
-const SPIKE_COOLDOWN_SAMPLES = 60;
+const SAMPLE_INTERVAL = "2 seconds" as const;
+const SPIKE_WINDOW_SAMPLES = 5;
+const SPIKE_COOLDOWN_SAMPLES = 30;
 const RECENT_SPANS = 32;
 const REPORTED_SPANS = 8;
 
@@ -35,14 +37,17 @@ export const make = (tracer: Tracer.Tracer, heapUsed: () => number = readHeapUse
     const samples: Array<number> = [];
     let cooldown = 0;
     let tick = 0;
+    // Only take per-span heap readings while memory is actively rising; steady-state spans pass through.
+    let trackingArmedUntilTick = 0;
 
     const wrapped = Tracer.make({
       ...(tracer.context === undefined ? {} : { context: tracer.context }),
       span(options) {
         const span = tracer.span(options);
+        if (tick >= trackingArmedUntilTick) return span;
         const startHeap = heapUsed();
         open.set(span, { name: options.name, startHeap, startTick: tick });
-        const end = span.end.bind(span);
+        const originalEnd = span.end;
         span.end = (endTime, exit) => {
           open.delete(span);
           const growthBytes = heapUsed() - startHeap;
@@ -51,23 +56,26 @@ export const make = (tracer: Tracer.Tracer, heapUsed: () => number = readHeapUse
             recent.push({ name: options.name, growthBytes, endTick: tick });
             if (recent.length > RECENT_SPANS) recent.shift();
           }
-          end(endTime, exit);
+          originalEnd.call(span, endTime, exit);
         };
         return span;
       },
     });
 
-    // Untraced: it runs every second and only emits a span when the heap spikes.
+    // Untraced: it runs periodically and only emits a span when the heap spikes.
     const sample = Effect.fnUntraced(function* () {
       const heap = heapUsed();
       tick++;
       samples.push(heap);
       if (samples.length > SPIKE_WINDOW_SAMPLES) samples.shift();
+      const growthBytes = heap - Math.min(...samples);
+      if (growthBytes >= ARM_TRACKING_GROWTH_BYTES) {
+        trackingArmedUntilTick = Math.max(trackingArmedUntilTick, tick + SPIKE_COOLDOWN_SAMPLES);
+      }
       if (cooldown > 0) {
         cooldown--;
         return;
       }
-      const growthBytes = heap - Math.min(...samples);
       if (growthBytes < SPIKE_GROWTH_BYTES) return;
       cooldown = SPIKE_COOLDOWN_SAMPLES;
       const suspects = [
@@ -97,7 +105,7 @@ export const make = (tracer: Tracer.Tracer, heapUsed: () => number = readHeapUse
     });
 
     const run: Effect.Effect<void, never, Scope.Scope> = sample().pipe(
-      Effect.andThen(Effect.sleep("1 second")),
+      Effect.andThen(Effect.sleep(SAMPLE_INTERVAL)),
       Effect.forever,
       Effect.withTracer(wrapped),
       Effect.forkScoped,

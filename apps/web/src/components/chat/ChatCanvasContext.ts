@@ -27,5 +27,7 @@ export const useChatCanvas = () => useContext(ChatCanvasContext);
 
 export const ChatCanvasTimelineContext = createContext<{
   previewEndInset: number | null;
+  /** Canvas-relative left edge of a floating right obstacle (details card or preview mini-player). */
+  rightObstacleLeft: number | null;
   registerTimeline: (element: HTMLElement | null) => void;
 } | null>(null);

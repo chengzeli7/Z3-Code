@@ -26,6 +26,7 @@ import {
   threadActionRequiresOperate,
   type ThreadActionMenuId,
 } from "../components/threadActionMenu.logic";
+import { isThreadMuted, setThreadMuted } from "../threadMuteStore";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -149,6 +150,8 @@ export function useThreadActionMenu(input: {
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
       canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
+      isMuted: isThreadMuted(threadRef, thread.source.originScheduledTaskId),
+      isScheduledTaskThread: thread.source.originScheduledTaskId !== undefined,
       isRegeneratingTitle,
       isRunning: !threadRuntimeCanArchive(thread.runtime),
       hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
@@ -279,6 +282,12 @@ export function useThreadActionMenu(input: {
         }
         case "mark-unread":
           markThreadUnread(threadRef);
+          return;
+        case "mute":
+          await setThreadMuted(threadRef, true, thread.source.originScheduledTaskId);
+          return;
+        case "unmute":
+          await setThreadMuted(threadRef, false, thread.source.originScheduledTaskId);
           return;
         case "move-workspace":
           openThreadWorkspaceDialog(threadRef, "project");

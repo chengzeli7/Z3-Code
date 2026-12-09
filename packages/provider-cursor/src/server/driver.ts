@@ -5,12 +5,14 @@ import {
 } from "@t3tools/contracts";
 import { CursorSettings } from "../settings.ts";
 import type { SDKModel } from "@cursor/sdk";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
+import { makeUnavailableUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { cursorRateModel } from "./accountUsage.ts";
 import { readCursorUsageLimits } from "./usageLimits.ts";
 
@@ -241,10 +243,22 @@ export const CursorDriver: ProviderDriver<
                 snapshot.auth.status === "authenticated"
               ),
             (snapshot) =>
-              readCursorUsageLimits(effectiveConfig, {
-                ...processEnv,
-                CURSOR_API_KEY: apiKey,
-              }).pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits }))),
+              Effect.gen(function* () {
+                const serverSettings = yield* host.settings.get;
+                if (!serverSettings.enableExternalUsageProbes) {
+                  return {
+                    ...snapshot,
+                    usageLimits: makeUnavailableUsageLimits({
+                      checkedAt: DateTime.formatIso(yield* DateTime.now),
+                      reason: "unsupported",
+                    }),
+                  };
+                }
+                return yield* readCursorUsageLimits(effectiveConfig, {
+                  ...processEnv,
+                  CURSOR_API_KEY: apiKey,
+                }).pipe(Effect.map((usageLimits) => ({ ...snapshot, usageLimits })));
+              }),
           ),
         ),
       ),

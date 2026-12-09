@@ -2,6 +2,7 @@ import type * as React from "react";
 import type {
   EnvironmentId,
   PullRequestCheck,
+  PullRequestChecksProgress,
   PullRequestChecksState,
   PullRequestRef,
   ScopedThreadRef,
@@ -143,6 +144,7 @@ function ChecksBody({
 
 export function PullRequestChecksPopover({
   checksState,
+  checksProgress,
   checks,
   stale = false,
   environmentId,
@@ -153,12 +155,13 @@ export function PullRequestChecksPopover({
   render,
 }: {
   checksState: PullRequestChecksState;
+  checksProgress?: PullRequestChecksProgress | undefined;
   checks?: ReadonlyArray<PullRequestCheck>;
   stale?: boolean;
   environmentId?: EnvironmentId;
   reference?: PullRequestRef;
   threadRef?: ScopedThreadRef | null;
-  variant?: "icon" | "count";
+  variant?: "icon" | "count" | "pill";
   className?: string;
   render?: React.ReactElement;
 }) {
@@ -168,35 +171,110 @@ export function PullRequestChecksPopover({
   const countLabel = checks === undefined ? null : pullRequestChecksCountLabel(checks, resolve);
   const summary =
     checks === undefined || stale ? null : summarizePullRequestChecks(checks, resolve);
+  const pillRatio =
+    checksProgress === undefined
+      ? null
+      : `${checksProgress.failed > 0 && checksProgress.running === 0 ? checksProgress.passed : checksProgress.completed}/${checksProgress.total}`;
+  const pillFailedLabel =
+    checksProgress !== undefined && checksProgress.failed > 0
+      ? gt`${{ count: checksProgress.failed }} failed`
+      : null;
+  const pillTooltipLabel =
+    checksProgress === undefined
+      ? presentation.label
+      : checksProgress.running > 0 && checksProgress.currentName
+        ? gt`Running: ${{ name: checksProgress.currentName }} (${{ ratio: pillRatio }})`
+        : pillFailedLabel !== null && checksProgress.currentName
+          ? gt`Failed: ${{ name: checksProgress.currentName }} (${{ ratio: pillRatio }} · ${{ failed: pillFailedLabel }})`
+          : pillFailedLabel !== null
+            ? `${presentation.label} (${pillRatio} · ${pillFailedLabel})`
+            : `${presentation.label} (${pillRatio})`;
+  const pillTrigger = (
+    <PopoverTrigger
+      nativeButton={false}
+      aria-label={gt`Checks: ${{ summary: pillTooltipLabel }}`}
+      render={
+        <span
+          role="button"
+          tabIndex={0}
+          className={cn(
+            "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-2xs leading-none font-medium whitespace-nowrap tabular-nums transition-colors hover:brightness-110 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+            presentation.pillClassName,
+            className,
+          )}
+        />
+      }
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.stopPropagation();
+        }
+      }}
+    >
+      <presentation.Icon
+        aria-hidden
+        className={cn("size-3 shrink-0", presentation.toneClassName)}
+      />
+      {checksProgress !== undefined ? (
+        <>
+          <span>CI {pillRatio}</span>
+          {pillFailedLabel !== null ? (
+            <>
+              <span aria-hidden className="opacity-60">
+                ·
+              </span>
+              <span>{pillFailedLabel}</span>
+            </>
+          ) : null}
+        </>
+      ) : (
+        <>
+          <span>{presentation.shortLabel}</span>
+          {countLabel !== null ? (
+            <span className="opacity-80 tabular-nums">{countLabel}</span>
+          ) : null}
+        </>
+      )}
+    </PopoverTrigger>
+  );
   return (
     <Popover>
-      <PopoverTrigger
-        nativeButton={variant === "count"}
-        aria-label={
-          variant === "count"
-            ? gt`Open checks: ${{ summary: summary ?? presentation.label }}`
-            : gt`Checks: ${{ summary: presentation.label }}`
-        }
-        render={
-          variant === "count" ? (
-            (render ?? <Button variant="ghost" size="sm" className={className} />)
-          ) : (
-            <span
-              role="button"
-              tabIndex={0}
-              className={cn("inline-flex shrink-0 cursor-pointer items-center", className)}
-            />
-          )
-        }
-        onClick={(event) => event.stopPropagation()}
-      >
-        <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
-        {variant === "count" && countLabel !== null ? (
-          <span className="min-w-0 truncate tabular-nums">{countLabel}</span>
-        ) : null}
-      </PopoverTrigger>
+      {variant === "pill" ? (
+        <SharedTooltipTrigger label={pillTooltipLabel} render={pillTrigger} />
+      ) : (
+        <PopoverTrigger
+          nativeButton={variant === "count"}
+          aria-label={
+            variant === "count"
+              ? gt`Open checks: ${{ summary: summary ?? presentation.label }}`
+              : gt`Checks: ${{ summary: presentation.label }}`
+          }
+          render={
+            variant === "count" ? (
+              (render ?? <Button variant="ghost" size="sm" className={className} />)
+            ) : (
+              <span
+                role="button"
+                tabIndex={0}
+                className={cn("inline-flex shrink-0 cursor-pointer items-center", className)}
+              />
+            )
+          }
+          onClick={(event) => event.stopPropagation()}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.stopPropagation();
+            }
+          }}
+        >
+          <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
+          {variant === "count" && countLabel !== null ? (
+            <span className="min-w-0 truncate tabular-nums">{countLabel}</span>
+          ) : null}
+        </PopoverTrigger>
+      )}
       <PopoverPopup
-        align="start"
+        align={variant === "pill" ? "end" : "start"}
         width="md"
         side="bottom"
         onClick={(event) => event.stopPropagation()}

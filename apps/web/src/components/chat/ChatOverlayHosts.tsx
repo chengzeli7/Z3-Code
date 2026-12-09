@@ -2,17 +2,15 @@ import type {
   EnvironmentId,
   MessageId,
   OrchestrationV2ThreadProjection,
-  ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
 import { rewindFileRestore } from "@t3tools/client-runtime/state/thread-repositories";
 import { useAtomValue } from "@effect/atom-react";
 import { T, Var } from "gt-react";
 import { Atom } from "effect/reactivity";
+import { useState } from "react";
 
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useRightPanelStore } from "~/rightPanelStore";
-import { DeviceSetup } from "../device/DeviceSetup";
 import { PullRequestThreadDialog } from "../PullRequestThreadDialog";
 import {
   AlertDialog,
@@ -24,10 +22,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import { Dialog } from "../ui/dialog";
-import { WizardPopup } from "../ui/wizard";
 import { findRevertCheckpoint } from "@t3tools/client-runtime/state/thread-checkpoints";
-import { useDeviceState } from "../../state/device";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
 import { registerThreadOverlay } from "./threadOverlayRetention";
@@ -85,62 +80,30 @@ export function PullRequestThreadDialogHost(props: {
   }) => Promise<void> | void;
 }) {
   const state = useThreadOverlay(pullRequestThreadDialogAtom, props.threadKey);
-  if (state === null) return null;
+  const [retained, setRetained] = useState(state);
+  if (state !== null && retained !== state) {
+    setRetained(state);
+  }
+  const shown = state ?? retained;
+  if (shown === null) return null;
   // A checkout can finish after its dialog was replaced or its route left; ignore it then.
-  const isCurrent = () => appAtomRegistry.get(pullRequestThreadDialogAtom)?.value === state;
+  const isCurrent = () => appAtomRegistry.get(pullRequestThreadDialogAtom)?.value === shown;
   return (
     <PullRequestThreadDialog
-      key={state.key}
-      open
+      key={shown.key}
+      open={state !== null}
       environmentId={props.environmentId}
       threadId={props.threadId}
       cwd={props.cwd}
-      initialReference={state.initialReference}
+      initialReference={shown.initialReference}
       onOpenChange={(open) => {
         if (!open && isCurrent()) closeThreadOverlay(pullRequestThreadDialogAtom);
       }}
+      onOpenChangeComplete={(open) => {
+        if (!open) setRetained(null);
+      }}
       onPrepared={(input) => (isCurrent() ? props.onPrepared(input) : undefined)}
     />
-  );
-}
-
-const deviceSetupDialogAtom = makeThreadOverlayAtom<true>("device-setup-dialog");
-
-export function openDeviceSetupDialog(threadKey: string): void {
-  appAtomRegistry.set(deviceSetupDialogAtom, { threadKey, value: true });
-}
-
-function DeviceSetupDialogContent(props: { readonly threadRef: ScopedThreadRef }) {
-  const { state } = useDeviceState(props.threadRef.environmentId);
-  return (
-    <DeviceSetup
-      environmentId={props.threadRef.environmentId}
-      state={state}
-      onComplete={() => {
-        useRightPanelStore.getState().open(props.threadRef, "device");
-        closeThreadOverlay(deviceSetupDialogAtom);
-      }}
-    />
-  );
-}
-
-export function DeviceSetupDialogHost(props: {
-  readonly threadKey: string | null;
-  readonly threadRef: ScopedThreadRef | null;
-}) {
-  const open = useThreadOverlay(deviceSetupDialogAtom, props.threadKey) !== null;
-  const { threadRef } = props;
-  return (
-    <Dialog
-      open={open}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) closeThreadOverlay(deviceSetupDialogAtom);
-      }}
-    >
-      <WizardPopup>
-        {open && threadRef ? <DeviceSetupDialogContent threadRef={threadRef} /> : null}
-      </WizardPopup>
-    </Dialog>
   );
 }
 

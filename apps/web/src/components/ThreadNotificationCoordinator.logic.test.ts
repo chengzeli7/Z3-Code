@@ -26,7 +26,7 @@ const woke = (at: number): ThreadNotificationObservation => ({
   ...completed(at),
   backgroundWake: true,
 });
-const visible = { archived: false, quiet: false, snoozed: false };
+const visible = { archived: false, quiet: false, snoozed: false, muted: false };
 const snoozed = { ...visible, snoozed: true };
 
 function fakeTimers(): Disposable {
@@ -145,6 +145,35 @@ describe("createThreadNotificationGate", () => {
       ["thread", "completion"],
       ["thread", "completion"],
     ]);
+  });
+
+  it("suppresses both input and completion notifications while muted and does not replay them after unmuting", () => {
+    using _timers = fakeTimers();
+    const { notify, observe } = harness();
+    observe(working);
+    observe(
+      {
+        attention: "approval:req-1",
+        requestId: "req-1",
+        settled: false,
+        completedAt: null,
+        backgroundWake: false,
+      },
+      { ...visible, muted: true },
+    );
+    observe(completed(1), { ...visible, muted: true });
+    observe(woke(2), { ...visible, muted: true });
+    vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
+    expect(notify).not.toHaveBeenCalled();
+
+    // Unmuting does not retroactively replay the completion that landed while muted.
+    observe(completed(2));
+    expect(notify).not.toHaveBeenCalled();
+
+    // Subsequent runs notify normally after unmuting.
+    observe(working);
+    observe(completed(3));
+    expect(notify.mock.calls).toEqual([["thread", "completion"]]);
   });
 });
 

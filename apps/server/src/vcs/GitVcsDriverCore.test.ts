@@ -1011,6 +1011,7 @@ describe("pullCurrentBranch", () => {
             if (options.name === "GitVcsDriver.fetchRemoteForStatus.wait") {
               const attribute = span.attribute.bind(span);
               span.attribute = (key, value) => {
+                assert.notEqual(key, "git.cwd");
                 attribute(key, value);
                 if (key === "statusFetch.joining") Deferred.doneUnsafe(targetEntered, Effect.void);
               };

@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import { subagentHoldsCompletion } from "@t3tools/provider-core/server/subagentProjection";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { cancelledBeforeStart, neverStarted } from "@t3tools/shared/orchestrationV2ContextBoundary";
 import * as DateTime from "effect/DateTime";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 
@@ -304,19 +305,7 @@ export function latestStartedRun(
   );
 }
 
-/** Unstarted runs have no lost work to continue, except prepared continuations carrying a source run. */
-export function neverStarted(
-  run: Pick<OrchestrationV2Run, "startedAt" | "restartContinuationOfRunId">,
-): boolean {
-  return run.startedAt === null && run.restartContinuationOfRunId === undefined;
-}
-
-/** Restart-cancelled unstarted runs supersede nothing; user-stopped unstarted runs do. */
-export function cancelledBeforeStart(
-  run: Pick<OrchestrationV2Run, "status" | "startedAt" | "restartContinuationOfRunId">,
-): boolean {
-  return run.status === "cancelled" && neverStarted(run);
-}
+export { cancelledBeforeStart, neverStarted };
 
 /** A follow-up task's runs: those tagged with it, and the untagged wakes for subagents they started. */
 export function delegatedTaskRuns(

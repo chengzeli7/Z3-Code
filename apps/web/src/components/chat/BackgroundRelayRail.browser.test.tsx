@@ -1,0 +1,1257 @@
+import { EnvironmentId, ThreadId, type WorkflowRunsSnapshot } from "@t3tools/contracts";
+import { userEvent } from "vite-plus/test/browser";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { act, render } from "../../../test/render";
+import { guaguaDraftQuestionPrefix, useGuaguaRailStore } from "../../backgroundRelayStore";
+import {
+  BackgroundRelayRail,
+  formatGuaguaExecutionReceiptMessage,
+  type GuaguaAnswerInput,
+  type GuaguaBringToChatInput,
+} from "./BackgroundRelayRail";
+import { ComposerBannerStack } from "./ComposerBannerStack";
+import { dismissQuotedGuaguaCardAfterSend } from "./guaguaCardQuote";
+import { guaguaCardQuoteBannerItem } from "./GuaguaCardQuotePreview";
+import { m } from "../../i18n/messages";
+import type { GuaguaRelayViewModel } from "./guaguaRelayAdapter";
+
+const ENV_ID = EnvironmentId.make("env-rail-test");
+const CHILD_THREAD_ID = ThreadId.make("thread-child-handoff");
+const ORPHAN_THREAD_ID = ThreadId.make("thread-child-orphan");
+const WORKING_THREAD_ID = ThreadId.make("thread-child-working");
+
+function makeViewModel(): GuaguaRelayViewModel {
+  return {
+    needs: [
+      {
+        kind: "feishu",
+        key: "run-f1:decide-0",
+        code: "F1",
+        runId: "run-f1",
+        questionName: "decide-0",
+        workflow: "guagua-feishu-topic",
+        askedAt: "2026-12-08T01:05:00.000Z",
+        title: "[飞书] Android 原生 · 林舟",
+        body: "full body for F1",
+        choices: [
+          { value: "发稳妥版", description: "发稳妥版", requireReason: false },
+          { value: "发简短版", description: "发简短版", requireReason: false },
+          { value: "edit_send", description: "改后再发", requireReason: true },
+          { value: "暂不回复", description: "忽略", requireReason: false },
+        ],
+        links: [{ label: "打开飞书原文", url: "https://example.feishu.cn/x" }],
+        targetLabel: "飞书 · Android 原生",
+        senderName: "林舟",
+        quote: "1985 已经全绿，麻烦看下合入权限？",
+        summary: "林舟询问 PR #1985 合入权限",
+        steadyDraft: "我看过了，我先帮你点合入。",
+        shortDraft: "收到，我先帮你合。",
+        shadowMode: false,
+        urgency: "P1",
+        steadyChoiceValue: "发稳妥版",
+        shortChoiceValue: "发简短版",
+        editSendChoiceValue: "edit_send",
+        dismissChoiceValue: "暂不回复",
+      },
+      {
+        kind: "pr",
+        key: "run-p1:merge-confirm-0",
+        code: "P1",
+        runId: "run-p1",
+        questionName: "merge-confirm-0",
+        workflow: "guagua-pr-watch",
+        askedAt: "2026-12-08T01:06:00.000Z",
+        title: "[PR] PR #1988 全绿可合",
+        body: "pr body",
+        choices: [
+          { value: "Squash 合并", description: "squash", requireReason: false },
+          { value: "暂不合并", description: "defer", requireReason: false },
+        ],
+        links: [{ label: "打开 PR #1988", url: "https://github.com/acme/demo-app/pull/1988" }],
+        repository: "acme/demo-app",
+        prNumber: 1988,
+        prTitle: "fix(startup): forward-port",
+        prUrl: "https://github.com/acme/demo-app/pull/1988",
+        headSha: "abcdef123456",
+        statusSummary: "CI 16/16 全绿 · AM 已批 · 可安全合入",
+        shadowMode: false,
+      },
+      {
+        kind: "handoff",
+        key: "run-w1:review-handoff",
+        code: "W1",
+        runId: "run-w1",
+        questionName: "review-handoff",
+        workflow: "guagua-handoff",
+        askedAt: "2026-12-08T01:07:00.000Z",
+        title: "[完工] 生图优化真机验通",
+        body: "handoff body",
+        choices: [
+          { value: "已知晓", description: "确认", requireReason: false },
+          { value: "打回重做", description: "打回", requireReason: true },
+        ],
+        links: [],
+        threadId: CHILD_THREAD_ID,
+        taskTitle: "生图优化真机验通",
+        summary: "Pixel 6 双权益路径已验通，待确认是否推送。",
+        changes: ["apps/image/Tier.kt"],
+        needsDecision: "确认是否推送分支",
+        prUrl: null,
+        handoffStatus: "completed",
+        ackChoiceValue: "已知晓",
+        rejectChoiceValue: "打回重做",
+      },
+      {
+        kind: "orphan-child",
+        key: `orphan:${ORPHAN_THREAD_ID}`,
+        threadId: ORPHAN_THREAD_ID,
+        environmentId: ENV_ID,
+        title: "编译失败卡住子线程",
+        state: "stuck",
+        updatedAt: "2026-12-08T01:08:00.000Z",
+        errorDetail: "Gradle exit code 1",
+      },
+    ],
+    working: [
+      {
+        kind: "child-thread",
+        key: `thread-working:${WORKING_THREAD_ID}`,
+        code: "R1",
+        threadId: WORKING_THREAD_ID,
+        environmentId: ENV_ID,
+        title: "排查繁体文案回归",
+        updatedAt: "2026-12-08T01:09:00.000Z",
+      },
+    ],
+    briefs: [
+      {
+        kind: "brief",
+        key: "run-b1:open-brief",
+        code: "B1",
+        runId: "run-b1",
+        questionName: "open-brief",
+        workflow: "guagua-brief-card",
+        askedAt: "2026-12-08T01:40:00.000Z",
+        title: "今日开盘 · 12-08",
+        body: "full brief",
+        choices: [{ value: "已知晓，进入收件箱处理", description: null, requireReason: false }],
+        links: [],
+        summaryLines: ["1 个开放 PR 待盯 · 内存余量 58%"],
+        shadowMode: false,
+        severity: null,
+        component: null,
+        detail: null,
+        hint: null,
+        ackChoiceValue: "已知晓，进入收件箱处理",
+      },
+    ],
+    alerts: [
+      {
+        kind: "alert",
+        key: "run-a1:ack-alert",
+        code: "A1",
+        runId: "run-a1",
+        questionName: "ack-alert",
+        workflow: "guagua-feishu-alert",
+        askedAt: "2026-12-08T01:41:00.000Z",
+        title: "飞书凭证预警",
+        body: "alert body",
+        choices: [{ value: "已知晓", description: null, requireReason: false }],
+        links: [],
+        summaryLines: [],
+        shadowMode: false,
+        severity: "warning",
+        component: "feishu-token",
+        detail: "剩余 18 小时",
+        hint: "请重新登录续期",
+        ackChoiceValue: "已知晓",
+      },
+    ],
+    counts: {
+      needs: 4,
+      workflowNeeds: 3,
+      orphanNeeds: 1,
+      working: 1,
+      brief: 2,
+      alerts: 1,
+      unlistedOpenQuestions: 2,
+      total: 7,
+    },
+  };
+}
+
+function resetGuaguaStore(): Disposable {
+  useGuaguaRailStore.setState({
+    draftsByKey: {},
+    dismissedOrphansByKey: {},
+    pendingByEnv: {},
+    recentReceiptsByEnv: {},
+    activeBannerByEnv: {},
+    quotedCardByThreadKey: {},
+    cardExitCommand: null,
+  });
+  return {
+    [Symbol.dispose]() {
+      useGuaguaRailStore.setState({
+        draftsByKey: {},
+        dismissedOrphansByKey: {},
+        pendingByEnv: {},
+        recentReceiptsByEnv: {},
+        activeBannerByEnv: {},
+        quotedCardByThreadKey: {},
+        cardExitCommand: null,
+      });
+    },
+  };
+}
+
+describe("BackgroundRelayRail", () => {
+  it("aligns header badge with workflowNeeds, persists drafts across tone switches & collapse, guards 800-char limit, separates live merge vs defer, supports multi-line handoff rework and orphan dismiss", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+    const onBringToChat = vi.fn<(input: GuaguaBringToChatInput) => void>();
+    const onOpenThread = vi.fn();
+    const model = makeViewModel();
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={onBringToChat}
+        onOpenThread={onOpenThread}
+      />,
+    );
+
+    // Header badge matches unified actionable needs count (4: 3 workflow cards + 1 stuck thread).
+    const countPill = screen.container.querySelector<HTMLElement>(
+      "[data-background-relay-count-pill]",
+    );
+    expect(countPill?.textContent).toBe("4");
+    expect(countPill?.dataset.hasAction).toBe("true");
+
+    // Unlisted open questions notice renders when snapshot has older open questions outside window.
+    expect(screen.container.querySelector("[data-guagua-unlisted-notice]")).not.toBeNull();
+
+    // Feishu card: primary button stays concise ("Send") across tabs and edits; draft persists.
+    const primaryBtn = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-primary-action="F1"]',
+    )!;
+    expect(primaryBtn.textContent).toBe("Send");
+
+    const draftArea = screen.container.querySelector<HTMLTextAreaElement>(
+      '[data-guagua-draft-input="F1"]',
+    )!;
+    await userEvent.clear(draftArea);
+    await userEvent.type(draftArea, "我先帮你合，顺便找 Sam 加权限");
+    expect(primaryBtn.textContent).toBe("Send");
+    expect(screen.container.querySelector('[data-guagua-final-preview="F1"]')).not.toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Short" }));
+    expect(primaryBtn.textContent).toBe("Send");
+    expect(
+      screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')?.value,
+    ).toBe("收到，我先帮你合。");
+    await userEvent.click(screen.getByRole("button", { name: "Steady" }));
+    expect(
+      screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')?.value,
+    ).toBe("我先帮你合，顺便找 Sam 加权限");
+
+    // Collapse & re-expand preserves persisted draft.
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={onBringToChat}
+        onOpenThread={onOpenThread}
+      />,
+    );
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={onBringToChat}
+        onOpenThread={onOpenThread}
+      />,
+    );
+    expect(
+      screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')?.value,
+    ).toBe("我先帮你合，顺便找 Sam 加权限");
+
+    // Over 800-char limit disables primary submit.
+    await act(() => {
+      useGuaguaRailStore.getState().setDraft(`${ENV_ID}:run-f1:decide-0:steady`, "x".repeat(805));
+    });
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')
+        ?.disabled,
+    ).toBe(true);
+    expect(
+      screen.container.querySelector<HTMLElement>('[data-guagua-draft-count="F1"]')?.textContent,
+    ).toBe("805/800");
+
+    // Non-whitelisted URL disables primary submit and shows inline validation error.
+    await act(() => {
+      useGuaguaRailStore
+        .getState()
+        .setDraft(`${ENV_ID}:run-f1:decide-0:steady`, "看下 https://evil.example.com/phish");
+    });
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')
+        ?.disabled,
+    ).toBe(true);
+    expect(screen.container.querySelector('[data-guagua-draft-error="F1"]')).not.toBeNull();
+
+    // Bring to chat passes rich structured card context without requiring prompt text injection.
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-bring-to-chat="F1"]')!,
+    );
+    expect(onBringToChat).toHaveBeenCalledWith({
+      code: "F1",
+      cardKind: "feishu",
+      title: "林舟询问 PR #1985 合入权限",
+      runId: "run-f1",
+      questionName: "decide-0",
+      targetLabel: "飞书 · Android 原生",
+      summary: "林舟询问 PR #1985 合入权限",
+      quote: "1985 已经全绿，麻烦看下合入权限？",
+      body: "full body for F1",
+      choices: ["发稳妥版", "发简短版", "edit_send", "暂不回复"],
+      shadowMode: false,
+      dismissChoiceValue: "暂不回复",
+    });
+
+    // Restore valid edited draft and submit.
+    await act(() => {
+      useGuaguaRailStore
+        .getState()
+        .setDraft(`${ENV_ID}:run-f1:decide-0:steady`, "我先帮你合，顺便找 Sam 加权限");
+    });
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')!,
+    );
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-f1",
+      name: "decide-0",
+      choice: "edit_send",
+      reason: "我先帮你合，顺便找 Sam 加权限",
+    });
+    // Submitting F1 immediately enters stage-1 fade without blocking P1 below it.
+    expect(
+      screen.container.querySelector<HTMLElement>('[data-guagua-card="F1"]')?.dataset.guaguaLeaving,
+    ).toBe("true");
+    expect(
+      screen.container
+        .querySelector<HTMLElement>('[data-guagua-card="F1"]')
+        ?.closest<HTMLElement>("[data-guagua-exit-wrapper]")?.dataset.guaguaExitPhase,
+    ).toBe("fading");
+
+    // PR card: "暂不合并" submits in 1 click without arming, while "Squash 合并" requires 2-step arming.
+    const prCard = screen.container.querySelector<HTMLElement>('[data-guagua-card="P1"]')!;
+    const deferBtn = Array.from(prCard.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "暂不合并",
+    )!;
+    expect(deferBtn.hasAttribute("data-guagua-action-armed")).toBe(false);
+    await userEvent.click(deferBtn);
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-p1",
+      name: "merge-confirm-0",
+      choice: "暂不合并",
+    });
+
+    const mergeBtn = prCard.querySelector<HTMLButtonElement>("[data-guagua-action-armed]")!;
+    expect(mergeBtn.dataset.guaguaActionArmed).toBe("false");
+    await userEvent.click(mergeBtn);
+    expect(mergeBtn.dataset.guaguaActionArmed).toBe("true");
+    expect(onAnswerQuestion).toHaveBeenCalledTimes(2);
+    await userEvent.click(mergeBtn);
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-p1",
+      name: "merge-confirm-0",
+      choice: "Squash 合并",
+    });
+
+    // Handoff card: multi-line textarea opens and submits reason directly to workflows.answer.
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-reject-toggle="W1"]')!,
+    );
+    const rejectTextarea = screen.container.querySelector<HTMLTextAreaElement>(
+      '[data-guagua-reject-input="W1"]',
+    )!;
+    expect(rejectTextarea.tagName).toBe("TEXTAREA");
+    await userEvent.type(rejectTextarea, "补测暗黑模式");
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-reject-submit="W1"]')!,
+    );
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-w1",
+      name: "review-handoff",
+      choice: "打回重做",
+      reason: "补测暗黑模式",
+    });
+
+    // Orphan child-thread fallback row supports both open & Ignore (dismiss persisted).
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>(
+        `[data-guagua-orphan-open="${ORPHAN_THREAD_ID}"]`,
+      )!,
+    );
+    expect(onOpenThread).toHaveBeenCalledWith(ORPHAN_THREAD_ID, ENV_ID);
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>(
+        `[data-guagua-orphan-dismiss="${ORPHAN_THREAD_ID}"]`,
+      )!,
+    );
+    expect(
+      useGuaguaRailStore.getState().dismissedOrphansByKey[`${ENV_ID}:${ORPHAN_THREAD_ID}`],
+    ).toBe("2026-12-08T01:08:00.000Z");
+
+    // Working tab displays R1 running child thread.
+    await userEvent.click(screen.getByRole("tab", { name: /^In progress/ }));
+    expect(screen.container.querySelector('[data-guagua-working="R1"]')).not.toBeNull();
+
+    // Summary tab displays B1 and collapses health alerts A1 by default until expanded.
+    await userEvent.click(screen.getByRole("tab", { name: /^Summary/ }));
+    expect(screen.container.querySelector('[data-guagua-summary="B1"]')).not.toBeNull();
+    expect(screen.container.querySelector('[data-guagua-summary="A1"]')).toBeNull();
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-alerts-toggle="true"]')!,
+    );
+    expect(screen.container.querySelector('[data-guagua-summary="A1"]')).not.toBeNull();
+  });
+
+  it("guards legacy live Feishu cards without structured draft behind Review in Workflows and supports requireReason on generic cards", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+    const model: GuaguaRelayViewModel = {
+      needs: [
+        {
+          kind: "feishu",
+          key: "run-f-legacy:decide-0",
+          code: "F1",
+          runId: "run-f-legacy",
+          questionName: "decide-0",
+          workflow: "guagua-feishu-topic",
+          askedAt: "2026-12-08T02:00:00.000Z",
+          title: "[飞书] 旧版卡片",
+          body: "Legacy v3 markdown body without structured draft fields",
+          choices: [
+            { value: "发稳妥版", description: "发稳妥版", requireReason: false },
+            { value: "暂不回复", description: "忽略", requireReason: false },
+          ],
+          links: [],
+          targetLabel: "飞书 · 项目群",
+          senderName: "测试",
+          quote: "",
+          summary: "旧版卡片缺少草稿正文",
+          steadyDraft: "",
+          shortDraft: "",
+          shadowMode: false,
+          urgency: "P1",
+          steadyChoiceValue: "发稳妥版",
+          shortChoiceValue: null,
+          editSendChoiceValue: null,
+          dismissChoiceValue: "暂不回复",
+        },
+        {
+          kind: "shadow_exit",
+          key: "run-s1:confirm-exit",
+          code: "S1",
+          runId: "run-s1",
+          questionName: "confirm-exit",
+          workflow: "guagua-shadow-exit",
+          askedAt: "2026-12-08T02:01:00.000Z",
+          title: "切出影子模式审批",
+          body: "请填写审批原因",
+          choices: [
+            { value: "确认切出", description: "切出", requireReason: true },
+            { value: "保持影子", description: "保持", requireReason: false },
+          ],
+          links: [],
+        },
+      ],
+      working: [],
+      briefs: [],
+      alerts: [],
+      counts: {
+        needs: 2,
+        workflowNeeds: 2,
+        orphanNeeds: 0,
+        working: 0,
+        brief: 0,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 2,
+      },
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    // Legacy live Feishu card without draft text hides blind send button and links to native Workflows.
+    expect(screen.container.querySelector('[data-guagua-primary-action="F1"]')).toBeNull();
+    const nativeDetailLink = screen.container.querySelector<HTMLAnchorElement>(
+      '[data-guagua-native-detail="F1"]',
+    );
+    expect(nativeDetailLink).not.toBeNull();
+    // Legacy body is expanded by default and toggles cleanly even when card.links is empty.
+    expect(screen.container.querySelector('[data-guagua-full-body="F1"]')?.textContent).toContain(
+      "Legacy v3 markdown body",
+    );
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-toggle-body="F1"]')!,
+    );
+    expect(screen.container.querySelector('[data-guagua-full-body="F1"]')).toBeNull();
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-toggle-body="F1"]')!,
+    );
+    expect(screen.container.querySelector('[data-guagua-full-body="F1"]')?.textContent).toContain(
+      "Legacy v3 markdown body",
+    );
+
+    // Generic card with requireReason opens inline textarea and submits choice + reason.
+    const genericCard = screen.container.querySelector<HTMLElement>('[data-guagua-card="S1"]')!;
+    const confirmBtn = Array.from(genericCard.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "确认切出",
+    )!;
+    await userEvent.click(confirmBtn);
+    expect(onAnswerQuestion).not.toHaveBeenCalled();
+
+    const reasonBox = screen.container.querySelector<HTMLElement>(
+      '[data-guagua-generic-reason-box="S1"]',
+    )!;
+    const reasonTextarea = reasonBox.querySelector<HTMLTextAreaElement>("textarea")!;
+    await userEvent.type(reasonTextarea, "48h 观察通过");
+    const submitReasonBtn = Array.from(reasonBox.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "确认切出",
+    )!;
+    await userEvent.click(submitReasonBtn);
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-s1",
+      name: "confirm-exit",
+      choice: "确认切出",
+      reason: "48h 观察通过",
+    });
+  });
+
+  it("auto-selects non-empty In progress tab when Needs is 0, closes execution feedback loop on snapshot update, and logs recent actions", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+
+    // 1. Needs = 0, Working = 1 -> defaults directly to "In progress" tab (never stares at empty Needs).
+    const workingOnlyModel: GuaguaRelayViewModel = {
+      needs: [],
+      working: [
+        {
+          kind: "workflow-run",
+          key: "run:run-pr-1988",
+          code: "R1",
+          runId: "run-pr-1988",
+          workflow: "guagua-pr-watch",
+          workflowKind: "pr_watch",
+          title: "PR #1988 · CI 单测失败",
+          subtitle: "单测未通过，正在盯复检 · DEMO-101",
+          detail: "sleep recheck-wait-2",
+          stepKind: "recheck_wait",
+          statusTone: "warning",
+          shadowMode: true,
+          status: "waiting",
+          updatedAt: "2026-12-08T02:00:00.000Z",
+          subjectUrl: "https://github.com/acme/demo-app/pull/1988",
+        },
+      ],
+      briefs: [
+        {
+          kind: "brief",
+          key: "run-b1:open-brief",
+          code: "B1",
+          runId: "run-b1",
+          questionName: "open-brief",
+          workflow: "guagua-brief-card",
+          askedAt: "2026-12-08T01:40:00.000Z",
+          title: "今日开盘 · 12-08",
+          body: "brief body",
+          choices: [{ value: "已知晓，进入收件箱处理", description: null, requireReason: false }],
+          links: [],
+          summaryLines: ["1 个开放 PR 待盯 · 内存余量 64%"],
+          shadowMode: true,
+          severity: null,
+          component: null,
+          detail: null,
+          hint: null,
+          ackChoiceValue: "已知晓，进入收件箱处理",
+        },
+      ],
+      alerts: [],
+      counts: {
+        needs: 0,
+        workflowNeeds: 0,
+        orphanNeeds: 0,
+        working: 1,
+        brief: 1,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 2,
+      },
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={workingOnlyModel}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const workingCard = screen.container.querySelector<HTMLElement>('[data-guagua-working="R1"]');
+    expect(workingCard).not.toBeNull();
+    expect(workingCard?.textContent).toContain("PR #1988 · CI 单测失败");
+    expect(workingCard?.textContent).toContain("Waiting for next recheck");
+    expect(workingCard?.textContent).not.toContain("guagua-pr-watch");
+    expect(workingCard?.textContent).not.toContain("sleep recheck-wait");
+
+    // 2. Switching to Summary and clicking "Mark read & hide" immediately shows dismissed feedback and populates Recent actions.
+    await userEvent.click(screen.getByRole("tab", { name: /^Summary/ }));
+    const ackBtn = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-summary-ack="B1"]',
+    )!;
+    expect(ackBtn.textContent).toBe("Mark read & hide");
+    await userEvent.click(ackBtn);
+
+    const banner = screen.container.querySelector<HTMLElement>("[data-guagua-execution-banner]");
+    expect(banner?.dataset.guaguaExecutionBanner).toBe("done");
+    expect(banner?.textContent).toContain("Dismissed: 今日开盘 · 12-08");
+
+    expect(screen.container.querySelector('[data-guagua-recent-executions="true"]')).not.toBeNull();
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-recent-toggle="true"]')!,
+    );
+    expect(
+      screen.container.querySelector('[data-guagua-recent-item="done"]')?.textContent,
+    ).toContain("Dismissed: 今日开盘 · 12-08");
+
+    // 3. When a new Needs item arrives while user manually picked Summary, Needs tab highlights cleanly.
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={{
+          ...workingOnlyModel,
+          needs: makeViewModel().needs.slice(0, 1),
+          counts: { ...workingOnlyModel.counts, needs: 1, workflowNeeds: 1, total: 3 },
+        }}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+    expect(
+      screen.container.querySelector<HTMLElement>('[data-guagua-tab="needs"]')?.dataset
+        .guaguaTabHighlight,
+    ).toBe("true");
+  });
+
+  it("tracks a Feishu trial decision from pending banner to final receipt when workflowsLive settles and supports Ignore all for stuck threads", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+    const openSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        {
+          runId: "run-f-trial",
+          workflow: "guagua-feishu-topic",
+          version: 5,
+          title: "私聊 · 林舟",
+          status: "waiting",
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          tags: ["bot:guagua"],
+          startedAt: "2026-12-08T02:00:00.000Z",
+          updatedAt: "2026-12-08T02:01:00.000Z",
+          endedAt: null,
+        },
+      ],
+      questions: [
+        {
+          runId: "run-f-trial",
+          name: "decide-0",
+          kind: "danger",
+          askedAt: "2026-12-08T02:01:00.000Z",
+          thread: null,
+          request: {
+            title: "私聊 · 林舟",
+            choices: ["采用稳妥版（影子仅记录）", "暂不回复"],
+            data: {
+              guaguaCardKind: "feishu",
+              summary: "林舟确认发布时间",
+              steadyDraft: "好的，今天下午发。",
+              shadowMode: true,
+            },
+          },
+        },
+      ],
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        snapshot={openSnapshot}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const trialPrimaryBtn = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-primary-action="F1"]',
+    )!;
+    expect(trialPrimaryBtn.textContent).toBe("Send (trial)");
+    await userEvent.click(trialPrimaryBtn);
+    expect(
+      screen.container.querySelector<HTMLElement>("[data-guagua-execution-banner]")?.dataset
+        .guaguaExecutionBanner,
+    ).toBe("pending");
+
+    // Snapshot refresh reports the workflow run completed -> banner turns into explicit trial receipt.
+    const completedSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        {
+          ...openSnapshot.runs[0]!,
+          status: "completed",
+          updatedAt: "2026-12-08T02:01:04.000Z",
+          endedAt: "2026-12-08T02:01:04.000Z",
+        },
+      ],
+      questions: [],
+    };
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        snapshot={completedSnapshot}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const resolvedBanner = screen.container.querySelector<HTMLElement>(
+      "[data-guagua-execution-banner]",
+    );
+    expect(resolvedBanner?.dataset.guaguaExecutionBanner).toBe("shadow");
+    expect(resolvedBanner?.textContent).toContain(
+      "Trial run complete (not sent to Feishu): 林舟确认发布时间",
+    );
+
+    // Batch "Ignore all" clears multiple stuck child threads in one click.
+    const stuckA = ThreadId.make("thread-stuck-a");
+    const stuckB = ThreadId.make("thread-stuck-b");
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={{
+          needs: [
+            {
+              kind: "orphan-child",
+              key: `orphan:${stuckA}`,
+              threadId: stuckA,
+              environmentId: ENV_ID,
+              title: "构建失败任务 A",
+              state: "stuck",
+              updatedAt: "2026-12-08T02:02:00.000Z",
+              errorDetail: "exit 1",
+            },
+            {
+              kind: "orphan-child",
+              key: `orphan:${stuckB}`,
+              threadId: stuckB,
+              environmentId: ENV_ID,
+              title: "构建失败任务 B",
+              state: "stuck",
+              updatedAt: "2026-12-08T02:03:00.000Z",
+              errorDetail: "timeout",
+            },
+          ],
+          working: [],
+          briefs: [],
+          alerts: [],
+          counts: {
+            needs: 2,
+            workflowNeeds: 0,
+            orphanNeeds: 2,
+            working: 0,
+            brief: 0,
+            alerts: 0,
+            unlistedOpenQuestions: 0,
+            total: 2,
+          },
+        }}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>(
+        '[data-guagua-dismiss-all-orphans="true"]',
+      )!,
+    );
+    expect(useGuaguaRailStore.getState().dismissedOrphansByKey[`${ENV_ID}:${stuckA}`]).toBe(
+      "2026-12-08T02:02:00.000Z",
+    );
+    expect(useGuaguaRailStore.getState().dismissedOrphansByKey[`${ENV_ID}:${stuckB}`]).toBe(
+      "2026-12-08T02:03:00.000Z",
+    );
+  });
+
+  it("runs a two-stage fade then height-collapse exit without blocking clicks on sibling cards", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+    const model = makeViewModel();
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const f1Dismiss = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-dismiss="F1"]',
+    )!;
+    await userEvent.click(f1Dismiss);
+
+    const f1Wrapper = screen.container
+      .querySelector<HTMLElement>('[data-guagua-card="F1"]')
+      ?.closest<HTMLElement>("[data-guagua-exit-wrapper]");
+    expect(f1Wrapper?.dataset.guaguaExitPhase).toBe("fading");
+
+    // Clicking a sibling card immediately while F1 is fading is never blocked.
+    const prCard = screen.container.querySelector<HTMLElement>('[data-guagua-card="P1"]')!;
+    const deferBtn = Array.from(prCard.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "暂不合并",
+    )!;
+    await userEvent.click(deferBtn);
+    expect(onAnswerQuestion).toHaveBeenCalledTimes(2);
+
+    // After stage 1 (180ms), F1 transitions to stage 2 (collapsing) and unmounts after stage 2 (220ms).
+    await vi.waitFor(
+      () => {
+        const wrapper = screen.container
+          .querySelector<HTMLElement>('[data-guagua-card="F1"]')
+          ?.closest<HTMLElement>("[data-guagua-exit-wrapper]");
+        expect(wrapper?.dataset.guaguaExitPhase).toBe("collapsing");
+      },
+      { timeout: 600 },
+    );
+    await vi.waitFor(
+      () => {
+        expect(screen.container.querySelector('[data-guagua-card="F1"]')).toBeNull();
+      },
+      { timeout: 800 },
+    );
+
+    // Dismissing the execution receipt banner transitions it into a collapsing state before unmount.
+    const dismissBannerBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Dismiss status"]',
+    )!;
+    await userEvent.click(dismissBannerBtn);
+    expect(screen.container.querySelector("[data-guagua-execution-banner]")).toBeNull();
+    await vi.waitFor(
+      () => {
+        expect(screen.container.querySelector("[data-guagua-execution-banner-state]")).toBeNull();
+      },
+      { timeout: 600 },
+    );
+  });
+
+  it("renders the composer quote banner with info preview popover and one-click dismiss", async () => {
+    const onDismiss = vi.fn();
+    const card: GuaguaBringToChatInput = {
+      code: "F1",
+      cardKind: "feishu",
+      title: "@Alex 发来新消息：请确认 PR 合入",
+      runId: "run-f1",
+      questionName: "decide-0",
+      targetLabel: "飞书 · Android 群",
+      quote: "@Taylor 能帮忙看下吗？",
+      body: "完整上下文：CI 已全绿，等待合入。",
+      choices: ["发稳妥版", "暂不回复"],
+    };
+
+    await using screen = await render(
+      <ComposerBannerStack items={[guaguaCardQuoteBannerItem(card, onDismiss, m)]} />,
+    );
+
+    const banner = screen.container.querySelector<HTMLElement>(
+      '[data-composer-banner-id="guagua-card-quote"]',
+    );
+    expect(banner?.textContent).toContain("Quoted card F1");
+    expect(banner?.textContent).toContain("@Alex 发来新消息：请确认 PR 合入");
+
+    const infoTrigger = screen.container.querySelector<HTMLButtonElement>(
+      '[data-composer-banner-details-trigger="guagua-card-quote"]',
+    )!;
+    await userEvent.click(infoTrigger);
+    await vi.waitFor(() => {
+      const preview = document.querySelector<HTMLElement>('[data-guagua-quote-preview="F1"]');
+      expect(preview).not.toBeNull();
+      expect(preview?.textContent).toContain("完整上下文：CI 已全绿，等待合入。");
+      expect(preview?.textContent).toContain("run-f1:decide-0");
+    });
+
+    const dismissBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove quoted card"]',
+    )!;
+    await userEvent.click(dismissBtn);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-dismisses a quoted card with two-stage exit when front-desk send succeeds and rolls back on answer failure", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async (input) => input.runId === "run-f1",
+    );
+    const onBringToChat = vi.fn<(input: GuaguaBringToChatInput) => void>();
+    const model = makeViewModel();
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={onBringToChat}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-bring-to-chat="F1"]')!,
+    );
+    const quotedF1 = onBringToChat.mock.calls[0]?.[0];
+    expect(quotedF1?.dismissChoiceValue).toBe("暂不回复");
+
+    // Simulate front-desk message send succeeding with quoted F1 -> triggers exit + workflow dismiss.
+    const store = useGuaguaRailStore.getState();
+    const outcome = await dismissQuotedGuaguaCardAfterSend({
+      environmentId: ENV_ID,
+      card: quotedF1!,
+      answerQuestion: onAnswerQuestion,
+      requestCardExit: store.requestCardExit,
+      cancelCardExit: store.cancelCardExit,
+      clearDraftsForQuestion: store.clearDraftsForQuestion,
+      completeSubmissions: store.completeSubmissions,
+      formatReceiptSummary: (kind, title) => formatGuaguaExecutionReceiptMessage(m, kind, title),
+      draftQuestionPrefix: guaguaDraftQuestionPrefix({
+        environmentId: ENV_ID,
+        runId: quotedF1!.runId,
+        questionName: quotedF1!.questionName,
+      }),
+    });
+    expect(outcome).toBe("dismissed");
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-f1",
+      name: "decide-0",
+      choice: "暂不回复",
+    });
+
+    await vi.waitFor(
+      () => {
+        expect(screen.container.querySelector('[data-guagua-card="F1"]')).toBeNull();
+      },
+      { timeout: 800 },
+    );
+    expect(
+      screen.container.querySelector<HTMLElement>("[data-guagua-execution-banner]")?.textContent,
+    ).toContain("Dismissed without sending to Feishu");
+
+    // Bring P1 to chat, where onAnswerQuestion fails -> rollback keeps P1 visible and idle.
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-bring-to-chat="P1"]')!,
+    );
+    const quotedP1 = onBringToChat.mock.calls[1]?.[0];
+    expect(quotedP1?.dismissChoiceValue).toBe("暂不合并");
+    const failedOutcome = await dismissQuotedGuaguaCardAfterSend({
+      environmentId: ENV_ID,
+      card: quotedP1!,
+      answerQuestion: onAnswerQuestion,
+      requestCardExit: store.requestCardExit,
+      cancelCardExit: store.cancelCardExit,
+      clearDraftsForQuestion: store.clearDraftsForQuestion,
+      completeSubmissions: store.completeSubmissions,
+      formatReceiptSummary: (kind, title) => formatGuaguaExecutionReceiptMessage(m, kind, title),
+      draftQuestionPrefix: guaguaDraftQuestionPrefix({
+        environmentId: ENV_ID,
+        runId: quotedP1!.runId,
+        questionName: quotedP1!.questionName,
+      }),
+    });
+    expect(failedOutcome).toBe("failed");
+    const p1Wrapper = screen.container
+      .querySelector<HTMLElement>('[data-guagua-card="P1"]')
+      ?.closest<HTMLElement>("[data-guagua-exit-wrapper]");
+    expect(p1Wrapper?.dataset.guaguaExitPhase).toBe("idle");
+  });
+
+  it("stays on the current Needs or Summary tab after dismissing the last card even when In progress items exist", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+    const full = makeViewModel();
+    const singleNeedWithWorking: GuaguaRelayViewModel = {
+      needs: [full.needs[0]!],
+      working: full.working,
+      briefs: [],
+      alerts: [],
+      counts: {
+        needs: 1,
+        workflowNeeds: 1,
+        orphanNeeds: 0,
+        working: full.working.length,
+        brief: 0,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 1 + full.working.length,
+      },
+    };
+    const emptyNeedsWithWorking: GuaguaRelayViewModel = {
+      ...singleNeedWithWorking,
+      needs: [],
+      counts: {
+        ...singleNeedWithWorking.counts,
+        needs: 0,
+        workflowNeeds: 0,
+        total: full.working.length,
+      },
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={singleNeedWithWorking}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    // Initially landed on Needs without manually clicking any tab.
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="needs"]')?.ariaSelected,
+    ).toBe("true");
+
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-dismiss="F1"]')!,
+    );
+    // Live snapshot clears the last pending card while working items remain active.
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={emptyNeedsWithWorking}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    await vi.waitFor(
+      () => {
+        expect(screen.container.querySelector('[data-guagua-card="F1"]')).toBeNull();
+      },
+      { timeout: 800 },
+    );
+
+    // Must remain on Needs showing its empty state rather than jumping to In progress.
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="needs"]')?.ariaSelected,
+    ).toBe("true");
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="working"]')
+        ?.ariaSelected,
+    ).toBe("false");
+    expect(screen.container.textContent).toContain("All pending decisions are clear.");
+
+    // Same guarantee on the Summary tab when acknowledging the last brief card.
+    const briefOnlyModel: GuaguaRelayViewModel = {
+      needs: [],
+      working: [],
+      briefs: [full.briefs[0]!],
+      alerts: [],
+      counts: {
+        needs: 0,
+        workflowNeeds: 0,
+        orphanNeeds: 0,
+        working: 0,
+        brief: 1,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 1,
+      },
+    };
+    const emptyBriefWithWorking: GuaguaRelayViewModel = {
+      needs: [],
+      working: full.working,
+      briefs: [],
+      alerts: [],
+      counts: {
+        needs: 0,
+        workflowNeeds: 0,
+        orphanNeeds: 0,
+        working: full.working.length,
+        brief: 0,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: full.working.length,
+      },
+    };
+
+    await using briefScreen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={briefOnlyModel}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    expect(
+      briefScreen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="brief"]')
+        ?.ariaSelected,
+    ).toBe("true");
+    await userEvent.click(
+      briefScreen.container.querySelector<HTMLButtonElement>(
+        `[data-guagua-summary-ack="${full.briefs[0]!.code}"]`,
+      )!,
+    );
+    await briefScreen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={emptyBriefWithWorking}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    await vi.waitFor(
+      () => {
+        expect(
+          briefScreen.container.querySelector(`[data-guagua-summary="${full.briefs[0]!.code}"]`),
+        ).toBeNull();
+      },
+      { timeout: 800 },
+    );
+
+    expect(
+      briefScreen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="brief"]')
+        ?.ariaSelected,
+    ).toBe("true");
+    expect(briefScreen.container.textContent).toContain("No morning briefs or alerts right now.");
+  });
+});

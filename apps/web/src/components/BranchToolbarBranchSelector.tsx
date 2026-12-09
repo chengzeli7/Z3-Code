@@ -32,6 +32,7 @@ import {
 
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
+import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { useOpenPrLink } from "../lib/openPullRequestLink";
 import { usePaginatedBranches } from "../state/queries";
@@ -45,6 +46,7 @@ import { vcsEnvironment } from "../state/vcs";
 import { cn } from "../lib/utils";
 import { THREAD_DETAILS_PANEL_ICON_CLASS } from "./chat/threadDetailsPanelStyles";
 import { ThreadDetailsThreadPrRows } from "./chat/ThreadDetailsPrRows";
+import type { PullRequestWorktreeTarget } from "./chat/threadDetailsPrMismatch";
 import { ThreadDetailsIssueRows } from "./chat/ThreadDetailsIssueRows";
 import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
 import { getSourceControlPresentation } from "../sourceControlPresentation";
@@ -54,6 +56,7 @@ import {
   type BranchHold,
   deriveLocalBranchNameFromRemoteRef,
   isBranchHoldCurrent,
+  isThreadRunningForWorktreeSwitch,
   isWorktreeChangeBlocked,
   resolveBranchTriggerLabel,
   resolveBranchToolbarPrBranch,
@@ -66,6 +69,8 @@ import {
   sanitizeNewRefName,
   shouldIncludeBranchPickerItem,
   toBranchActionErrorMessage,
+  THREAD_BRANCH_PERMISSION_MESSAGE,
+  WORKTREE_CHANGE_BLOCKED_MESSAGE,
 } from "./BranchToolbar.logic";
 import {
   ThreadPullRequestBadgeControl,
@@ -103,11 +108,8 @@ interface BranchToolbarBranchSelectorProps {
   onComposerFocusRequest?: () => void;
 }
 
-const WORKTREE_CHANGE_BLOCKED_MESSAGE = msg("Stop the current turn to switch worktrees.");
-
 // Both branch pickers for a draft share the latest selection.
 const latestDraftPicks = new Map<DraftId, { token: symbol; stop: () => void }>();
-
 // Picker checkouts by environment and checkout: null while in flight, then the branch it landed
 // on. Shared because a draft thread mounts two selectors on one checkout, and the switch's own
 // settle reloads refs for both.
@@ -141,7 +143,7 @@ export function BranchToolbarBranchSelector({
     threadEnvironment.updateMetadata,
     "thread metadata update",
   );
-  const updateEmptyThreadMetadata = useAtomCommand(threadEnvironment.updateMetadata, {
+  const updateThreadMetadataQuietly = useAtomCommand(threadEnvironment.updateMetadata, {
     reportFailure: false,
   });
   const switchRef = useAtomCommand(vcsEnvironment.switchRef, {
@@ -231,7 +233,7 @@ export function BranchToolbarBranchSelector({
       });
     }
     if (hasServerThread) {
-      void (automatic ? updateEmptyThreadMetadata : updateThreadMetadata)({
+      void (automatic ? updateThreadMetadataQuietly : updateThreadMetadata)({
         environmentId,
         input: {
           threadId: activeThreadId,
@@ -513,6 +515,82 @@ export function BranchToolbarBranchSelector({
     return resolveConfirmedSelectedRef(listedRef, result._tag === "Success" ? result.value : null);
   };
 
+  const switchThreadToPullRequestWorktree = useStableCallback(
+    async (target: PullRequestWorktreeTarget): Promise<boolean> => {
+      if (!activeThreadId || !activeProjectCwd || !hasServerThread) return false;
+      const warn = (title: string) => {
+        toastManager.add(stackedThreadToast({ type: "warning", title }));
+        return false;
+      };
+      if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+        return warn(messages(THREAD_BRANCH_PERMISSION_MESSAGE));
+      }
+      const isBlocked = (
+        latest: ReturnType<typeof readLatestThreadState>,
+        nextPath: string | null,
+      ) =>
+        isWorktreeChangeBlocked({
+          runtime: latest.runtime,
+          currentWorktreePath: latest.worktreePath,
+          nextWorktreePath: nextPath,
+        });
+
+      let latest = readLatestThreadState();
+      if (isBlocked(latest, target.nextWorktreePath)) {
+        return warn(messages(WORKTREE_CHANGE_BLOCKED_MESSAGE));
+      }
+
+      const isCurrentSelection = beginBranchPick();
+      const confirmed = await readSelectedRef(target.worktreePath, {
+        name: target.branch,
+        current: false,
+        isDefault: false,
+        isRemote: false,
+        worktreePath: target.worktreePath,
+      });
+      if (!isCurrentSelection()) return false;
+      if (!confirmed.worktreePath) {
+        return warn(gt`That worktree is no longer on ${{ branch: target.branch }}.`);
+      }
+
+      latest = readLatestThreadState();
+      const selectionTarget = resolveBranchSelectionTarget({
+        activeProjectCwd,
+        activeProjectCheckoutRoot,
+        activeWorktreePath: latest.worktreePath,
+        refName: confirmed,
+      });
+      if (selectionTarget.staysInActiveCheckout) return true;
+      if (isBlocked(latest, selectionTarget.nextWorktreePath)) {
+        return warn(messages(WORKTREE_CHANGE_BLOCKED_MESSAGE));
+      }
+
+      const result = await updateThreadMetadataQuietly({
+        environmentId,
+        input: {
+          threadId: activeThreadId,
+          branch: target.branch,
+          worktreePath: selectionTarget.nextWorktreePath,
+        },
+      });
+      if (result._tag !== "Success") {
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt`Failed to switch worktree.`,
+            description: toBranchActionErrorMessage(squashAtomCommandFailure(result)),
+          }),
+        );
+        return false;
+      }
+
+      onActiveThreadBranchOverrideChange?.(target.branch);
+      branchStatusQuery.refresh();
+      projectStatusQuery.refresh();
+      return true;
+    },
+  );
+
   const selectBranch = async (listedRef: VcsRef) => {
     if (!canUpdateThreadBranch || !branchCwd || !activeProjectCwd || isBranchActionPending) return;
     const isCurrentPick = beginBranchPick();
@@ -699,7 +777,7 @@ export function BranchToolbarBranchSelector({
   useEffect(() => {
     if (projectCloneDone) refreshStaleRefs();
   }, [projectCloneDone]);
-  // A checkout made outside T3 Code, such as a clone finishing, leaves refs listed before it.
+  // A checkout made outside Z3 Code, such as a clone finishing, leaves refs listed before it.
   const statusBranch = branchStatusQuery.data?.refName ?? null;
   const refreshRefsMissingStatusBranch = useEffectEvent((branch: string | null) => {
     if (branch === null || branchCwd === null) return;
@@ -996,6 +1074,20 @@ export function BranchToolbarBranchSelector({
             project={activeProject}
             branchPr={branchPr}
             branchSourceControlProvider={branchStatusQuery.data?.sourceControlProvider}
+            checkoutContext={
+              hasServerThread && branchCwd !== null && activeProjectCwd !== null
+                ? {
+                    checkoutBranch: branchStatusQuery.data?.refName ?? null,
+                    checkoutCwd: branchCwd,
+                    projectCwd: activeProjectCwd,
+                    projectCheckoutRoot: activeProjectCheckoutRoot,
+                    activeWorktreePath,
+                    canOperateThread,
+                    isWorktreeChangeBlocked: isThreadRunningForWorktreeSwitch(serverSession),
+                    onSwitchToWorktree: switchThreadToPullRequestWorktree,
+                  }
+                : null
+            }
             onActed={() => branchStatusQuery.refresh()}
           />
         ) : null}

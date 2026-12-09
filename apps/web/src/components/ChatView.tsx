@@ -63,6 +63,21 @@ import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
 import { feedbackBannerItem } from "./chat/ComposerFeedback";
 import { freshSessionBannerItem } from "./chat/ComposerFreshSession";
+import { longThreadHandoffBannerItem } from "./chat/LongThreadHandoffBanner";
+import {
+  dismissLongThreadHandoffMilestone,
+  dismissLongThreadHandoffReadyRun,
+  useLongThreadHandoffDismissal,
+} from "./chat/longThreadHandoffDismissStore";
+import {
+  activeTurnsSinceContextBoundary,
+  deriveLongThreadHandoffState,
+  isEligibleForLongThreadHandoff,
+  latestHandoffSummaryRun,
+  LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS,
+  THREAD_HANDOFF_REQUEST_PROMPT,
+} from "@t3tools/client-runtime/state/long-thread-handoff";
+import { openHandoffNewThread } from "../lib/openHandoffNewThread";
 import { heldComposerSendBannerItem } from "./chat/ComposerHeldSendBanner";
 import { armFreshSession, disarmFreshSession, useFreshSessionArmed } from "./chat/freshSessionArms";
 import {
@@ -93,6 +108,7 @@ import {
   type ModelSelection,
   type PreviewAnnotationPayload,
   ProviderInstanceId,
+  type RunId,
   type ServerProvider,
   type OrchestrationV2ProjectedTurnItem,
   type ScopedThreadRef,
@@ -312,6 +328,7 @@ import {
   usePrimaryEnvironment,
 } from "../state/environments";
 import {
+  readAssistantMessageText,
   resolveThreadDetailRef,
   useEnvironmentSupportsServerBrowser,
   useProject,
@@ -323,20 +340,38 @@ import {
   useThreadStatus,
   useThreadHistory,
   useQuietThreadShell,
+  useQuietThreadShells,
   useThreadCheckpointSummaries,
 } from "../state/entities";
+import { guaguaDraftQuestionPrefix, useGuaguaRailStore } from "../backgroundRelayStore";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
+import { ComposerTaskProgress } from "./chat/ComposerTaskProgress";
+import { deriveComposerTaskProgress } from "./chat/ComposerTaskProgress.logic";
 import {
   buildComposerPromptHistoryEntries,
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { DraftStarterChips } from "./chat/DraftStarterChips";
+import { shouldShowDraftStarterChips } from "./chat/draftStarterChips.logic";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
+  BackgroundRelayRail,
+  formatGuaguaExecutionReceiptMessage,
+  type GuaguaAnswerInput,
+  type GuaguaBringToChatInput,
+} from "./chat/BackgroundRelayRail";
+import { dismissQuotedGuaguaCardAfterSend } from "./chat/guaguaCardQuote";
+import { guaguaCardQuoteBannerItem } from "./chat/GuaguaCardQuotePreview";
+import { isBackgroundRelayEnabledForThread } from "./chat/backgroundRelay.logic";
+import {
+  countGuaguaActionableNeeds,
+  summarizeGuaguaRelaySnapshot,
+} from "./chat/guaguaRelayAdapter";
+import {
   BranchRestoreConfirmHost,
-  DeviceSetupDialogHost,
   openBranchRestoreConfirm,
   PullRequestThreadDialogHost,
   RevertConfirmHost,
@@ -440,6 +475,7 @@ import { ThreadNow, ThreadSyncStatus } from "./chat/ThreadNow";
 import { threadRuntimeIsActive, type ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { useDelayedStatus } from "../hooks/useDelayedStatus";
 import { useTimelineFollow } from "./chat/useTimelineFollow";
+import { onOpenThreadTimelineAtEnd } from "./chat/timelineScrollAnchoring";
 import {
   type EnvironmentUnavailableState,
   useSystemComposerBanners,
@@ -794,6 +830,9 @@ export default function ChatView(props: ChatViewProps) {
     return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
+  const hasDraftPrompt = useComposerDraftStore(
+    (store) => (store.getComposerDraft(composerDraftTarget)?.prompt ?? "").trim().length > 0,
+  );
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const composerImagesRef = useRef<ComposerImageAttachment[]>([]);
   const composerFilesRef = useRef<ComposerFileAttachment[]>([]);
@@ -953,7 +992,7 @@ export default function ChatView(props: ChatViewProps) {
       });
     }
   }
-  const nowMinute = useNowMinute();
+  const nowMinute = useNowMinute(draftThread !== null);
   const draftDefaultModelSelection = draftThread
     ? resolveProjectSettings(
         settings,
@@ -1236,6 +1275,10 @@ export default function ChatView(props: ChatViewProps) {
     recovery: activeThreadShell?.limitRecovery,
     snoozedUntil: activeThreadShell?.snoozedUntil,
   });
+  const usageLimitRunId =
+    serverRuntime?.status === "failed" && serverRuntime.lastErrorClass === "usage_limit"
+      ? (serverLatestRun?.runId ?? null)
+      : null;
   const timelineThreadError =
     limitRecoveryRun !== null && visibleThreadError === serverRuntime?.lastError
       ? null
@@ -1311,8 +1354,16 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelControlsInPanel =
     shouldUsePlanSidebarSheet && rightPanelPresent && rightPanelOpen;
   const rightPanelControlsAtRoot = rightPanelPresent && !shouldUsePlanSidebarSheet;
-  const renderedRightPanelSurface = rightPanelPresence.value?.activeSurface ?? null;
-  const renderedRightPanelSurfaces = rightPanelPresence.value?.surfaces ?? [];
+  const rawRenderedRightPanelSurfaces = rightPanelPresence.value?.surfaces ?? [];
+  // Device mirroring panel is globally hidden in the web UI.
+  const renderedRightPanelSurfaces = rawRenderedRightPanelSurfaces.filter(
+    (surface) => surface.kind !== "device",
+  );
+  const rawRenderedRightPanelSurface = rightPanelPresence.value?.activeSurface ?? null;
+  const renderedRightPanelSurface =
+    rawRenderedRightPanelSurface?.kind === "device"
+      ? (renderedRightPanelSurfaces[0] ?? null)
+      : rawRenderedRightPanelSurface;
   const previewMiniPlayerVisible = shouldRenderPreviewMiniPlayer(
     activePreviewMiniPlayer?.source ?? null,
     renderedRightPanelSurface,
@@ -1325,7 +1376,6 @@ export default function ChatView(props: ChatViewProps) {
   const [threadPanelPopoverHandle] = useState(PopoverCreateHandle);
   const [chatCanvasStore] = useState(createChatCanvasStore);
 
-  const latestRunSettled = isLatestRunSettled(activeLatestRun, activeRuntime);
   const activeThreadEnvironmentId = activeThread?.environmentId;
   const activeThreadProjectId = activeThread?.projectId;
   const activeProjectRef =
@@ -1910,6 +1960,17 @@ export default function ChatView(props: ChatViewProps) {
     backgroundSubmissionPending,
     hasWorktreeSetupCard: worktreeSetup !== null,
   });
+  const showDraftStarterChips = shouldShowDraftStarterChips({
+    isDraftHeroState,
+    hasProject: activeProject !== null,
+    isScratchProject: activeProjectIsScratch,
+    isTriageDraft: false,
+    hasDraftContent: hasDraftPrompt || composerHasNonPromptContent,
+  });
+  const onSelectStarterPromptStable = useStableCallback((prompt: string) => {
+    setComposerDraftPrompt(composerDraftTarget, prompt);
+    composerRef.current?.focusAtEnd();
+  });
   const {
     transitionGroupRef: draftHeroTransitionGroupRef,
     composerAnchorRef: draftHeroComposerAnchorRef,
@@ -2063,6 +2124,10 @@ export default function ChatView(props: ChatViewProps) {
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
   const composerMounted = !showProviderSubagentBar;
+  const composerTaskProgress =
+    composerMounted && !isDraftHeroState
+      ? deriveComposerTaskProgress(serverProjection, usageLimitRunId)
+      : null;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
   // Providers can report dated model ids or aliases.
   const providerSubagentModelSlug = selectedProviderEntry
@@ -2267,7 +2332,8 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadRef &&
     activePreviewMiniPlayer &&
     previewMiniPlayerVisible &&
-    (activePreviewMiniPlayer.source.kind === "device" || canOperatePreview)
+    activePreviewMiniPlayer.source.kind !== "device" &&
+    canOperatePreview
       ? activePreviewMiniPlayer
       : null;
   const canvasPreview = useThreadPreviewCanvasSource(activeThreadRef, shownPreviewMiniPlayer);
@@ -2337,10 +2403,6 @@ export default function ChatView(props: ChatViewProps) {
     settingsHydrated: clientSettingsHydrated,
     threadDetailLoading,
     runningTurnId: activeRunningTurnId,
-    latestRun: activeLatestRun,
-    latestRunSettled,
-    turnDiffSummaries,
-    isGitRepo: gitStatusQuery.data?.isRepo,
     linkedPullRequest: linkedThreadPullRequest,
     hasLinkedPullRequestDetail,
     pullRequestsKey: proactivePullRequestsKey,
@@ -2348,7 +2410,6 @@ export default function ChatView(props: ChatViewProps) {
     supportsPullRequests,
     pullRequestsSurfaceAvailable,
     visiblePullRequestCount,
-    onDiffPanelOpen,
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consumes a pending maximize request from the right panel store once the panel can maximize
   useEffect(() => {
@@ -2434,6 +2495,134 @@ export default function ChatView(props: ChatViewProps) {
     return result;
   };
 
+  const isSubagentConversation = activeThreadShell?.lineage.relationshipToParent === "subagent";
+  const hideBackgroundRelayTurns = isBackgroundRelayEnabledForThread({
+    embedded,
+    isServerThread,
+    isSubagentConversation,
+    project: activeProject,
+    thread: {
+      title: activeThreadShell?.title ?? activeThread?.title ?? null,
+      pinnedAt: activeThreadShell?.pinnedAt ?? null,
+    },
+  });
+  const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
+  const [backgroundRelayPopoverOpen, setBackgroundRelayPopoverOpen] = useState(false);
+  const [backgroundRelayLastThreadKey, setBackgroundRelayLastThreadKey] = useState<string | null>(
+    activeThreadKey,
+  );
+  if (backgroundRelayLastThreadKey !== activeThreadKey) {
+    setBackgroundRelayLastThreadKey(activeThreadKey);
+    setBackgroundRelayPopoverOpen(false);
+  }
+  const guaguaWorkflowsLive = useEnvironmentQuery(
+    hideBackgroundRelayTurns && activeThread != null
+      ? serverEnvironment.workflowsLive({ environmentId: activeThread.environmentId, input: {} })
+      : null,
+  );
+  const canAnswerGuaguaWorkflow = useAtomValue(
+    serverEnvironment.answerWorkflowQuestion.permissionAtom(
+      activeThread?.environmentId ?? environmentId,
+    ),
+  );
+  const answerGuaguaWorkflowCommand = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
+    label: "guagua workflow answer",
+    reportFailure: false,
+  });
+  const guaguaThreadShells = useQuietThreadShells({ enabled: hideBackgroundRelayTurns });
+  const guaguaDismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
+  const quotedGuaguaCard = useGuaguaRailStore(
+    (state) => state.quotedCardByThreadKey[routeThreadKey] ?? null,
+  );
+  const guaguaSnapshotSummary = hideBackgroundRelayTurns
+    ? summarizeGuaguaRelaySnapshot(guaguaWorkflowsLive.data)
+    : null;
+  const backgroundRelayActiveCount = hideBackgroundRelayTurns
+    ? countGuaguaActionableNeeds({
+        snapshot: guaguaWorkflowsLive.data,
+        snapshotSummary: guaguaSnapshotSummary,
+        environmentId: activeThread?.environmentId ?? environmentId,
+        activeThreadId: activeThread?.id ?? null,
+        threads: guaguaThreadShells,
+        dismissedOrphans: guaguaDismissedOrphans,
+      })
+    : 0;
+  const coveredBackgroundSenderCutoffs = guaguaSnapshotSummary?.coveredHandoffCutoffByThreadId;
+  const backgroundRelayHasUnread = backgroundRelayActiveCount > 0;
+  const backgroundRelayShortcutLabel =
+    typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌥⌘R" : "Ctrl+Alt+R";
+  const toggleBackgroundRelayInlineCollapsedStable = useStableCallback(() => {
+    setBackgroundRelayCollapsed((value) => !value);
+  });
+  const closeBackgroundRelayPopoverStable = useStableCallback(() => {
+    setBackgroundRelayPopoverOpen(false);
+  });
+  const toggleBackgroundRelayControlStable = useStableCallback(() => {
+    if (threadPanelPresentation === "inline") {
+      setBackgroundRelayCollapsed((value) => !value);
+    } else {
+      setBackgroundRelayPopoverOpen((value) => !value);
+    }
+  });
+  const answerGuaguaQuestionStable = useStableCallback(
+    async (input: GuaguaAnswerInput): Promise<boolean> => {
+      if (!activeThread) return false;
+      const result = await answerGuaguaWorkflowCommand({
+        environmentId: activeThread.environmentId,
+        input: {
+          runId: input.runId,
+          name: input.name,
+          choice: input.choice,
+          ...(input.reason !== undefined && input.reason !== "" ? { reason: input.reason } : {}),
+        },
+      });
+      return result._tag === "Success";
+    },
+  );
+  const bringGuaguaCardToChatStable = useStableCallback((input: GuaguaBringToChatInput) => {
+    useGuaguaRailStore.getState().setQuotedCard(routeThreadKey, input);
+    scheduleComposerFocusStable();
+  });
+  const handleQuotedGuaguaCardSentStable = useStableCallback((card: GuaguaBringToChatInput) => {
+    if (!activeThread) return;
+    const envId = activeThread.environmentId;
+    const store = useGuaguaRailStore.getState();
+    void dismissQuotedGuaguaCardAfterSend({
+      environmentId: envId,
+      card,
+      answerQuestion: answerGuaguaQuestionStable,
+      requestCardExit: store.requestCardExit,
+      cancelCardExit: store.cancelCardExit,
+      clearDraftsForQuestion: store.clearDraftsForQuestion,
+      completeSubmissions: store.completeSubmissions,
+      formatReceiptSummary: (receiptKind, title) =>
+        formatGuaguaExecutionReceiptMessage(messages, receiptKind, title),
+      draftQuestionPrefix: guaguaDraftQuestionPrefix({
+        environmentId: envId,
+        runId: card.runId,
+        questionName: card.questionName,
+      }),
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window keyboard shortcut (Opt+Cmd+R / Ctrl+Alt+R) for toggling the background activity rail
+  useEffect(() => {
+    if (!hideBackgroundRelayTurns) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return;
+      const isMac = /mac/i.test(navigator.platform);
+      const modifierMatch = isMac
+        ? event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey
+        : event.ctrlKey && event.altKey && !event.metaKey && !event.shiftKey;
+      if (!modifierMatch) return;
+      if (event.code !== "KeyR" && event.key.toLowerCase() !== "r") return;
+      event.preventDefault();
+      event.stopPropagation();
+      toggleBackgroundRelayControlStable();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [hideBackgroundRelayTurns, toggleBackgroundRelayControlStable]);
+
   const {
     showScrollToBottom,
     timelineLiveFollowEnabled,
@@ -2462,6 +2651,12 @@ export default function ChatView(props: ChatViewProps) {
     timelineAnchorMessageId,
     setTimelineAnchor,
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes the visible timeline to explicit sidebar opens, including another click on the current thread
+  useLayoutEffect(() => {
+    if (embedded || activeThreadKey !== routeThreadKey) return;
+    return onOpenThreadTimelineAtEnd(routeThreadKey, scrollToEnd);
+  }, [activeThreadKey, embedded, routeThreadKey, scrollToEnd]);
 
   useFocusComposerOnThreadOpen(
     activeThreadRef,
@@ -2901,6 +3096,105 @@ export default function ChatView(props: ChatViewProps) {
   };
   const toggleKeepFullHistoryStable = useStableCallback(toggleKeepFullHistory);
   const armFreshSessionStable = useStableCallback(() => armFreshSession(routeThreadKey));
+  const longThreadHandoffDismissal = useLongThreadHandoffDismissal(
+    isServerThread ? routeThreadKey : null,
+  );
+  const [isRequestingThreadHandoff, setIsRequestingThreadHandoff] = useState(false);
+  const hasQueuedServerRuns =
+    serverProjection?.runs.some((run) => run.status === "queued") ?? false;
+  const threadHandoffSummarizeDisabled =
+    isRequestingThreadHandoff ||
+    !canOperateThread ||
+    !isServerThread ||
+    activeThread === null ||
+    activeProject === null ||
+    isWorking ||
+    isRevertingCheckpoint ||
+    threadDetailLoading ||
+    isPreparingWorktree ||
+    activeEnvironmentUnavailable ||
+    feedbackUploading ||
+    pendingApprovals.length > 0 ||
+    pendingUserInputs.length > 0 ||
+    hasQueuedServerRuns;
+  const longThreadHandoffState =
+    isServerThread && activePendingApproval === null && pendingUserInputs.length === 0
+      ? deriveLongThreadHandoffState({
+          projection: serverProjection,
+          project: activeProject,
+          canOperateThread,
+          dismissedMilestone: longThreadHandoffDismissal.milestone,
+          dismissedReadyRunId: longThreadHandoffDismissal.readyRunId,
+        })
+      : { kind: "none" as const, turnCount: 0 };
+  const handleRequestThreadHandoffSummary = async () => {
+    if (threadHandoffSummarizeDisabled || activeThreadId === null || !activeThread) return;
+    setIsRequestingThreadHandoff(true);
+    const result = await startThreadTurn({
+      environmentId,
+      input: {
+        threadId: activeThreadId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text: THREAD_HANDOFF_REQUEST_PROMPT,
+          attachments: [],
+        },
+        modelSelection:
+          composerRef.current?.getSendContext().selectedModelSelection ??
+          activeThread.modelSelection,
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+      },
+    });
+    setIsRequestingThreadHandoff(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add({
+        type: "error",
+        title: gt`Could not generate handoff summary`,
+        description: thrownErrorMessage(error, messages) ?? gt`Failed to start summary turn.`,
+      });
+    }
+  };
+  const handleRequestThreadHandoffSummaryStable = useStableCallback(
+    handleRequestThreadHandoffSummary,
+  );
+  const handleContinueInNewThreadWithSummary = async (assistantItemId: string, runId: RunId) => {
+    if (!activeThread || !isServerThread) return;
+    const summary = readAssistantMessageText(routeThreadRef, assistantItemId);
+    if (!summary || summary.trim().length === 0) {
+      toastManager.add({
+        type: "error",
+        title: gt`Handoff summary unavailable`,
+        description: gt`Wait for the summary reply to finish loading and try again.`,
+      });
+      return;
+    }
+    const sendContext = composerRef.current?.getSendContext();
+    const opened = await openHandoffNewThread({
+      handleNewThread,
+      sourceThread: activeThread,
+      summary,
+      followUpDraft: sendContext?.prompt,
+      modelSelectionOverride: sendContext?.selectedModelSelection ?? activeThread.modelSelection,
+      runtimeModeOverride: runtimeMode,
+      interactionModeOverride: activeThread.interactionMode,
+    });
+    if (opened !== null) {
+      dismissLongThreadHandoffReadyRun(routeThreadKey, runId);
+    }
+    if (opened?.fellBackToRoot) {
+      toastManager.add({
+        type: "info",
+        title: gt`Opened on project root`,
+        description: gt`The previous thread was settled, so the new draft uses the project root.`,
+      });
+    }
+  };
+  const handleContinueInNewThreadWithSummaryStable = useStableCallback(
+    handleContinueInNewThreadWithSummary,
+  );
   const handleRestoreThreadBranch = () => {
     if (!canWriteSourceControl) return;
     if (gitStatusQuery.data?.hasWorkingTreeChanges) {
@@ -3011,10 +3305,38 @@ export default function ChatView(props: ChatViewProps) {
       freshSessionPending && activePendingApproval === null
         ? [freshSessionBannerItem(() => disarmFreshSession(routeThreadKey), messages)]
         : [];
+    const longThreadHandoffBanner =
+      !freshSessionPending && activePendingApproval === null
+        ? longThreadHandoffBannerItem(
+            {
+              state: longThreadHandoffState,
+              summarizeDisabled: threadHandoffSummarizeDisabled,
+              continueDisabled: !activeThread || !activeProject,
+              onSummarize: () => void handleRequestThreadHandoffSummaryStable(),
+              onContinueInNewThread: (assistantItemId, runId) =>
+                void handleContinueInNewThreadWithSummaryStable(assistantItemId, runId),
+              onDismissOffer: (milestone) =>
+                dismissLongThreadHandoffMilestone(routeThreadKey, milestone),
+              onDismissReady: (runId) => dismissLongThreadHandoffReadyRun(routeThreadKey, runId),
+            },
+            messages,
+          )
+        : null;
+    const longThreadHandoffItems =
+      longThreadHandoffBanner === null ? [] : [longThreadHandoffBanner];
     const heldSendItems = composerSendHeld
       ? [
           heldComposerSendBannerItem(
             { draftTarget: composerDraftTarget, onCancel: cancelHeldSendStable },
+            messages,
+          ),
+        ]
+      : [];
+    const guaguaCardQuoteItems = quotedGuaguaCard
+      ? [
+          guaguaCardQuoteBannerItem(
+            quotedGuaguaCard,
+            () => useGuaguaRailStore.getState().clearQuotedCard(routeThreadKey),
             messages,
           ),
         ]
@@ -3028,9 +3350,11 @@ export default function ChatView(props: ChatViewProps) {
         ...usageLimitsItems,
         ...projectCloneItems,
         ...freshSessionItems,
+        ...longThreadHandoffItems,
         ...heldSendItems,
         ...systemComposerBannerItems,
         ...handoffItems,
+        ...guaguaCardQuoteItems,
       ];
     }
     return [
@@ -3041,9 +3365,11 @@ export default function ChatView(props: ChatViewProps) {
       ...usageLimitsItems,
       ...projectCloneItems,
       ...freshSessionItems,
+      ...longThreadHandoffItems,
       ...heldSendItems,
       ...systemComposerBannerItems,
       ...handoffItems,
+      ...guaguaCardQuoteItems,
       branchMismatchBannerItem(
         {
           mismatchKey: activeBranchMismatchKey,
@@ -3143,6 +3469,38 @@ export default function ChatView(props: ChatViewProps) {
       },
       "thread.copyReference": ({ event }) => {
         if (!event.repeat) copyActiveThreadReference();
+      },
+      "thread.handoff": ({ event }) => {
+        if (event.repeat) return;
+        if (
+          !isServerThread ||
+          serverProjection === null ||
+          !isEligibleForLongThreadHandoff(serverProjection.thread)
+        ) {
+          return false;
+        }
+        const summaryRun = latestHandoffSummaryRun(serverProjection);
+        if (summaryRun?.status === "ready") {
+          void handleContinueInNewThreadWithSummaryStable(
+            summaryRun.assistantItemId,
+            summaryRun.runId,
+          );
+          return;
+        }
+        const turns = activeTurnsSinceContextBoundary(serverProjection);
+        if (turns < LONG_THREAD_HANDOFF_MANUAL_MIN_TURNS) return false;
+        if (threadHandoffSummarizeDisabled || summaryRun?.status === "summarizing") {
+          toastManager.add({
+            type: "info",
+            title: gt`Handoff summary unavailable right now`,
+            description:
+              summaryRun?.status === "summarizing"
+                ? gt`A handoff summary is already being generated.`
+                : gt`Wait for the current reply or pending request to finish.`,
+          });
+          return;
+        }
+        void handleRequestThreadHandoffSummaryStable();
       },
       "chat.find": () => {
         if (!isServerThread || serverConfig?.threadFind !== true || activeThreadKey === null)
@@ -3247,7 +3605,7 @@ export default function ChatView(props: ChatViewProps) {
         : serverConfig === null
           ? gt`Side chats are not ready yet. Try again in a moment.`
           : serverConfig.environment.capabilities.sideChats !== true
-            ? gt`Update this environment's T3 Code server to use side chats.`
+            ? gt`Update this environment's Z3 Code server to use side chats.`
             : sideChatsOffered && !isServerThread
               ? gt`Side chats start after the first message.`
               : sideChat.available &&
@@ -3415,6 +3773,7 @@ export default function ChatView(props: ChatViewProps) {
     handleNewThreadInActiveProject,
     persistThreadSettingsForNextTurn,
     linkCheckoutPullRequest,
+    onQuotedGuaguaCardSent: handleQuotedGuaguaCardSentStable,
   });
 
   const onWorktreeSetupWorkLocally = () => {
@@ -3563,6 +3922,8 @@ export default function ChatView(props: ChatViewProps) {
           timestampFormat={timestampFormat}
           onOpenThread={onOpenRelatedThreadStable}
           onImageExpand={onExpandDraftImage}
+          hideBackgroundRelayTurns={hideBackgroundRelayTurns}
+          coveredBackgroundSenderCutoffs={coveredBackgroundSenderCutoffs}
         />
       </>
     ) : null;
@@ -3785,6 +4146,13 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
+    showBackgroundRelayControl: hideBackgroundRelayTurns,
+    backgroundRelayOpen:
+      threadPanelPresentation === "inline" ? !backgroundRelayCollapsed : backgroundRelayPopoverOpen,
+    backgroundRelayBadgeCount: backgroundRelayActiveCount,
+    backgroundRelayHasUnread,
+    backgroundRelayShortcutLabel,
+    onToggleBackgroundRelay: toggleBackgroundRelayControlStable,
     terminalAvailable: activeProject !== null,
     terminalOpen: terminalUiState.terminalOpen,
     terminalShortcutLabel: shortcutLabelForCommand(keybindings, "terminal.toggle"),
@@ -3842,9 +4210,6 @@ export default function ChatView(props: ChatViewProps) {
       ref={setWorkspaceLayoutElement}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
     >
-      {embedded ? null : (
-        <DeviceSetupDialogHost threadKey={activeThreadKey} threadRef={activeThreadRef} />
-      )}
       {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
       <div
         className={cn(
@@ -4068,6 +4433,9 @@ export default function ChatView(props: ChatViewProps) {
                   hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
+                  hideBackgroundRelayTurns={hideBackgroundRelayTurns}
+                  coveredBackgroundSenderCutoffs={coveredBackgroundSenderCutoffs}
+                  hideMinimap={hideBackgroundRelayTurns}
                   {...(threadHistoryControls === undefined
                     ? {}
                     : { historyControls: threadHistoryControls })}
@@ -4134,6 +4502,9 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {composerTaskProgress !== null && (
+                      <ComposerTaskProgress key={routeThreadKey} progress={composerTaskProgress} />
+                    )}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
@@ -4232,6 +4603,7 @@ export default function ChatView(props: ChatViewProps) {
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
                                 }
+                                hasGuaguaCardQuote={quotedGuaguaCard !== null}
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}
@@ -4413,11 +4785,17 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {isDraftHeroState && composerBannerItems.length > 0 ? (
-                        // Out of flow, like the headline, so a notice never moves the centered composer.
-                        // Short windows keep the notice in flow so it can use the space above.
-                        <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-                          <ComposerBannerStack items={composerBannerItems} detached />
+                      {isDraftHeroState &&
+                      (showDraftStarterChips || composerBannerItems.length > 0) ? (
+                        // Out of flow, like the headline, so notices or starter chips never move the centered composer.
+                        // Short windows keep them in flow so they can use the space above.
+                        <div className="absolute inset-x-0 top-full flex flex-col gap-3 pt-3 [@media(max-height:34rem)]:static">
+                          {showDraftStarterChips ? (
+                            <DraftStarterChips onSelectPrompt={onSelectStarterPromptStable} />
+                          ) : null}
+                          {composerBannerItems.length > 0 ? (
+                            <ComposerBannerStack items={composerBannerItems} detached />
+                          ) : null}
                         </div>
                       ) : null}
                     </div>
@@ -4521,7 +4899,48 @@ export default function ChatView(props: ChatViewProps) {
                     contextWindow: activeContextWindow,
                   }}
                   taskList={detailsTaskList}
+                  belowCard={
+                    hideBackgroundRelayTurns && threadPanelPresentation === "inline" ? (
+                      <BackgroundRelayRail
+                        key={activeThreadKey}
+                        environmentId={activeThread.environmentId}
+                        activeThreadId={activeThread.id}
+                        snapshot={guaguaWorkflowsLive.data}
+                        snapshotSummary={guaguaSnapshotSummary}
+                        timestampFormat={timestampFormat}
+                        mode="inline"
+                        collapsed={backgroundRelayCollapsed}
+                        canAnswer={canAnswerGuaguaWorkflow && isServerThread}
+                        onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
+                        onAnswerQuestion={answerGuaguaQuestionStable}
+                        onBringToChat={bringGuaguaCardToChatStable}
+                        onOpenThread={onOpenRelatedThreadStable}
+                      />
+                    ) : null
+                  }
+                  belowCardExpanded={!backgroundRelayCollapsed}
                 />
+
+                {hideBackgroundRelayTurns &&
+                threadPanelPresentation === "popover" &&
+                backgroundRelayPopoverOpen ? (
+                  <BackgroundRelayRail
+                    key={`${activeThreadKey}:popover`}
+                    environmentId={activeThread.environmentId}
+                    activeThreadId={activeThread.id}
+                    snapshot={guaguaWorkflowsLive.data}
+                    snapshotSummary={guaguaSnapshotSummary}
+                    timestampFormat={timestampFormat}
+                    mode="popover"
+                    collapsed={false}
+                    canAnswer={canAnswerGuaguaWorkflow && isServerThread}
+                    onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
+                    onClosePopover={closeBackgroundRelayPopoverStable}
+                    onAnswerQuestion={answerGuaguaQuestionStable}
+                    onBringToChat={bringGuaguaCardToChatStable}
+                    onOpenThread={onOpenRelatedThreadStable}
+                  />
+                ) : null}
 
                 <PullRequestThreadDialogHost
                   threadKey={activeThreadKey}
@@ -4617,7 +5036,7 @@ export default function ChatView(props: ChatViewProps) {
           filesAvailable={activeProject !== null}
           pullRequestAvailable={pullRequestSurfaceAvailable}
           pullRequestsAvailable={linkedItemsSurfaceAvailable}
-          deviceAvailable={activeThreadRef !== null}
+          deviceAvailable={false}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
         >

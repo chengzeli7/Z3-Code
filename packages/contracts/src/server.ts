@@ -800,6 +800,32 @@ export class ServerPrepareTriageError extends Schema.TaggedError<ServerPrepareTr
   }
 }
 
+/** Z3 Code: the newest T3 Code stable release, compared with the server's own version. */
+export const ServerCheckUpstreamUpdateInput = Schema.Struct({});
+export type ServerCheckUpstreamUpdateInput = typeof ServerCheckUpstreamUpdateInput.Type;
+
+export const ServerCheckUpstreamUpdateResult = Schema.Struct({
+  currentVersion: Schema.String,
+  latestTag: Schema.String,
+  updateAvailable: Schema.Boolean,
+  releaseUrl: Schema.String,
+  publishedAt: Schema.NullOr(Schema.String),
+  /** Chinese Markdown describing the release, or null when none could be produced. */
+  notes: Schema.NullOr(Schema.String),
+  /** The Z3 Code source checkout this server runs from, when it runs from source. */
+  repositoryRoot: Schema.NullOr(Schema.String),
+});
+export type ServerCheckUpstreamUpdateResult = typeof ServerCheckUpstreamUpdateResult.Type;
+
+export class ServerCheckUpstreamUpdateError extends Schema.TaggedError<ServerCheckUpstreamUpdateError>()(
+  "ServerCheckUpstreamUpdateError",
+  { cause: Schema.optional(Schema.Defect()) },
+) {
+  override get message(): string {
+    return "Could not read the latest T3 Code release from GitHub.";
+  }
+}
+
 export const ServerTraceDiagnosticsErrorKind = Schema.Literals([
   "trace-file-not-found",
   "trace-file-read-failed",

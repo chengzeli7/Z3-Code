@@ -13,6 +13,59 @@ import {
 const checkedAt = "2026-07-18T10:00:00.000Z";
 
 describe("codexRateLimitsToLimits", () => {
+  it("lists each available reset credit's expiry, soonest first", () => {
+    const limits = codexRateLimitsToLimits({
+      checkedAt,
+      snapshot: {},
+      resetCredits: {
+        availableCount: 3,
+        credits: [
+          { status: "available", expiresAt: 1_785_000_000 },
+          { status: "redeemed", expiresAt: 1_783_000_000 },
+          { status: "available", expiresAt: 1_784_000_000 },
+          { status: "available", expiresAt: null },
+        ],
+      },
+    });
+
+    expect(limits.resetCredits).toEqual({
+      availableCount: 3,
+      nextExpiresAt: "2026-07-14T03:33:20.000Z",
+      expiries: [
+        { expiresAt: "2026-07-14T03:33:20.000Z" },
+        { expiresAt: "2026-07-25T17:20:00.000Z" },
+      ],
+    });
+  });
+
+  it("shows an Enterprise monthly credit allowance in reads and notifications without a duration", () => {
+    const snapshot = {
+      limitId: "codex",
+      planType: "enterprise_cbp_usage_based",
+      primary: null,
+      secondary: null,
+      individualLimit: { remainingPercent: 99, resetsAt: 1_784_500_000 },
+    };
+    const windows = [
+      {
+        id: "individual",
+        kind: "monthly",
+        label: "Monthly credit limit",
+        usedPercent: 1,
+        resetsAt: "2026-07-19T22:26:40.000Z",
+      },
+    ];
+
+    expect(
+      codexRateLimitsToLimits({
+        checkedAt,
+        snapshot: { limitId: "spark" },
+        rateLimitsByLimitId: { codex: snapshot },
+      }),
+    ).toEqual({ checkedAt, windows });
+    expect(codexRateLimitsToUpdate(snapshot)).toEqual({ windows });
+  });
+
   it("keeps a seat-based workspace with a zero credit cap usable while its plan windows have room", () => {
     const usageLimits = codexRateLimitsToLimits({
       checkedAt,

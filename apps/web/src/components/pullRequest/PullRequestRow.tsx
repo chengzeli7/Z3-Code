@@ -76,7 +76,6 @@ function PullRequestRowImpl({
   selected,
   showProjectTitle,
   showProvider,
-  environmentLabel,
   matchedElsewhere,
   statsKey,
   statsRef,
@@ -92,7 +91,6 @@ function PullRequestRowImpl({
   selected: boolean;
   showProjectTitle: boolean;
   showProvider: boolean;
-  environmentLabel?: string;
   matchedElsewhere?: boolean;
   /** Visibility key for deferred line-count reads. */
   statsKey?: string;
@@ -162,16 +160,6 @@ function PullRequestRowImpl({
               {entry.visibility === "private" ? (
                 <PullRequestPrivateMark className="size-3 text-muted-foreground" />
               ) : null}
-              {entry.checksState === undefined ? null : (
-                <PullRequestChecksPopover
-                  checksState={entry.checksState}
-                  environmentId={entry.environmentId}
-                  reference={{
-                    ...pullRequestPanelReference({ ...entry, host: entry.host.toLowerCase() }),
-                    allowStale: false,
-                  }}
-                />
-              )}
               {entry.reviewDecision === undefined ? null : (
                 <PullRequestReviewDecisionGlyph decision={entry.reviewDecision} />
               )}
@@ -194,6 +182,18 @@ function PullRequestRowImpl({
                   }
                 />
               ) : null}
+              {entry.checksState === undefined ? null : (
+                <PullRequestChecksPopover
+                  variant="pill"
+                  checksState={entry.checksState}
+                  checksProgress={entry.checksProgress}
+                  environmentId={entry.environmentId}
+                  reference={{
+                    ...pullRequestPanelReference({ ...entry, host: entry.host.toLowerCase() }),
+                    allowStale: false,
+                  }}
+                />
+              )}
               <PullRequestChangeBreakdownStat
                 environmentId={entry.environmentId}
                 reference={{
@@ -204,7 +204,7 @@ function PullRequestRowImpl({
                 }}
                 additions={entry.additions}
                 deletions={entry.deletions}
-                className="font-mono"
+                className="min-w-22 justify-end font-mono"
               />
             </>
           }
@@ -245,9 +245,6 @@ function PullRequestRowImpl({
                 labelClassName="sr-only @xs/pr-row-meta:not-sr-only @xs/pr-row-meta:truncate"
               />
               {showProjectTitle ? <span className="truncate">{entry.repository}</span> : null}
-              {environmentLabel ? (
-                <span className="min-w-0 max-w-32 truncate">{environmentLabel}</span>
-              ) : null}
               {entry.labels.length > 0 ? <PullRequestRowLabels labels={entry.labels} /> : null}
             </>
           }

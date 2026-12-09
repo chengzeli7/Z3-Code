@@ -531,15 +531,18 @@ function projectedWorkEntry(
     }
     case "todo_list": {
       // Each todo update is a quiet row where the agent wrote it; it opens to every step.
+      const activeIndex = item.steps.findIndex((step) => step.status === "running");
+      const currentIndex =
+        activeIndex === -1
+          ? item.steps.findIndex((step) => step.status === "pending")
+          : activeIndex;
+      const current = currentIndex === -1 ? undefined : item.steps[currentIndex];
       const done = item.steps.filter((step) => step.status === "completed").length;
-      const current =
-        item.steps.find((step) => step.status === "running") ??
-        item.steps.find((step) => step.status === "pending");
       return {
         ...common,
         label: current
           ? resolve(
-              msg`Tasks ${{ done }}/${{ total: item.steps.length }} · ${{ current: current.text }}`,
+              msg`Step ${{ step: currentIndex + 1 }}/${{ total: item.steps.length }} · ${{ current: current.text }}`,
             )
           : resolve(msg`Tasks ${{ done }}/${{ total: item.steps.length }}`),
       };

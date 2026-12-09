@@ -161,6 +161,7 @@ import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
+import { resolveTimelineAvatarGutterVisible, selectChatAvatarSettings } from "./chatAvatar.logic";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
 
@@ -366,6 +367,9 @@ interface MessagesTimelineProps {
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
+  hideBackgroundRelayTurns?: boolean;
+  coveredBackgroundSenderCutoffs?: ReadonlyMap<ThreadId, number> | undefined;
+  hideMinimap?: boolean;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -471,6 +475,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  hideBackgroundRelayTurns = false,
+  coveredBackgroundSenderCutoffs,
+  hideMinimap = false,
 }: MessagesTimelineProps) {
   const windowsHost =
     useAtomValue(serverEnvironment.configValueAtom(activeThreadEnvironmentId))?.environment.platform
@@ -631,6 +638,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const screenReaderAnnouncements = useClientSettings(
     (settings) => settings.screenReaderAnnouncements,
   );
+  const chatAvatarSettings = useClientSettings(selectChatAvatarSettings);
   const toolCallVisibility =
     findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
   const revealedMessageId = citationRequest?.citation.messageId ?? null;
@@ -750,6 +758,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     worktreeSetup,
     toolCallVisibility,
     revealedMessageId,
+    hideBackgroundRelayTurns,
+    ...(coveredBackgroundSenderCutoffs !== undefined ? { coveredBackgroundSenderCutoffs } : {}),
   });
   const rows = useStableRows(rawRows, listIdentityKey);
   const readAloudSettings = useClientSettings((settings) => settings.readAloud);
@@ -814,8 +824,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   // Run status/timestamps change per stream event; keep them out of shared row context.
   const runs = useStableHandoffRuns(runsProp);
-  const minimapItems = deriveTimelineMinimapItems(rows);
-  const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
+  const minimapItems = hideMinimap ? [] : deriveTimelineMinimapItems(rows);
+  const minimapRowIndices = hideMinimap ? [] : minimapItems.map((item) => item.rowIndex);
   const restoreRowIndex =
     restoringThreadPosition && rememberedPosition?.atEnd === false
       ? rows.findIndex((row) => row.id === rememberedPosition.rowId)
@@ -896,6 +906,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     setFindListReady(true);
   };
   const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
+  const rightObstacleLeft = canvas?.rightObstacleLeft ?? null;
+  const rightObstacleLeftRef = useRef<number | null>(null);
   // Every full-screen viewer reports false when it unmounts, so a row that leaves the list
   // while full screen releases its pin too.
   const onAppFullscreenChange = (rowId: string, fullscreen: boolean) => {
@@ -958,6 +970,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   };
 
   const refreshMinimap = useStableCallback(() => {
+    if (hideMinimap) return;
     const state = listRef.current?.getState?.();
     if (restoringThreadPosition || state?.data !== rows) return;
     if (!state || minimapItems.length === 0) {
@@ -1023,7 +1036,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
 
   const minimapRefreshFrameRef = useRef<number | null>(null);
   const scheduleMinimapRefresh = useStableCallback(() => {
-    if (minimapRefreshFrameRef.current !== null) return;
+    if (hideMinimap || minimapRefreshFrameRef.current !== null) return;
     // LegendList recycles row containers before React commits their positions.
     minimapRefreshFrameRef.current = requestAnimationFrame(() => {
       minimapRefreshFrameRef.current = null;
@@ -1033,8 +1046,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the minimap skips refreshes until the restore commits, and the restore can land without a scroll event
   useLayoutEffect(() => {
-    if (!restoringThreadPosition) scheduleMinimapRefresh();
-  }, [restoringThreadPosition, scheduleMinimapRefresh]);
+    if (!hideMinimap && !restoringThreadPosition) scheduleMinimapRefresh();
+  }, [hideMinimap, restoringThreadPosition, scheduleMinimapRefresh]);
 
   // The measurement the last remember wrote, so a follow release can rewrite
   // it without reading render state from a listener.
@@ -1258,13 +1271,19 @@ const ConversationTimeline = memo(function ConversationTimeline({
 
   const measureTimelineGutter = (viewportElement: HTMLElement) => {
     const lane = viewportElement.querySelector<HTMLElement>("[data-timeline-root]");
-    // ChatCanvas can shift the lane off center, so measure the gutter the minimap sits in.
-    const sideGutter = lane
-      ? lane.getBoundingClientRect().left - viewportElement.getBoundingClientRect().left
-      : 0;
+    const viewportRect = viewportElement.getBoundingClientRect();
+    const laneRect = lane?.getBoundingClientRect();
+    // ChatCanvas can shift the lane off center, so measure both gutters against the viewport.
+    const sideGutter = laneRect ? laneRect.left - viewportRect.left : 0;
     const nextHasPersistentGutter = resolveTimelineMinimapHasPersistentGutter(sideGutter);
     setMinimapHasPersistentGutter((current) =>
       current === nextHasPersistentGutter ? current : nextHasPersistentGutter,
+    );
+    syncTimelineAvatarGutterAttribute(
+      viewportElement,
+      laneRect,
+      viewportRect,
+      rightObstacleLeftRef.current,
     );
     const nextHitStrip = resolveTimelineMinimapHitStrip(sideGutter);
     setMinimapHitStrip((current) =>
@@ -1273,6 +1292,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
         : nextHitStrip,
     );
   };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- updates the outer CSS data attribute when a floating right obstacle opens or closes without triggering row re-renders
+  useLayoutEffect(() => {
+    rightObstacleLeftRef.current = rightObstacleLeft;
+    if (!timelineViewportElement) return;
+    const lane = timelineViewportElement.querySelector<HTMLElement>("[data-timeline-root]");
+    syncTimelineAvatarGutterAttribute(
+      timelineViewportElement,
+      lane?.getBoundingClientRect(),
+      timelineViewportElement.getBoundingClientRect(),
+      rightObstacleLeft,
+    );
+  }, [rightObstacleLeft, timelineViewportElement]);
   // Rows added, removed or rewrapped (chat width) change the content size,
   // which moves the scroll position, the overflow, and the content lane width.
   const handleContentSizeChanged = useStableCallback((laidOutData: unknown) => {
@@ -1366,6 +1397,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
+    chatAvatars: chatAvatarSettings.enabled ? chatAvatarSettings : null,
   };
   const compactionAwaitingRow =
     isCompacting &&
@@ -1631,7 +1663,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
         <div
           ref={observeLaneWidth}
           // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
+          // Message and working rows anchor gutter avatars outside this lane; their inner bodies clip overflow.
+          className={cn(
+            "chat-content-lane",
+            item.kind === "message" || item.kind === "working"
+              ? "relative"
+              : item.kind !== "html-render" && "overflow-x-clip",
+          )}
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
@@ -1777,23 +1815,25 @@ const ConversationTimeline = memo(function ConversationTimeline({
               ListHeaderComponent={listHeader}
               ListFooterComponent={timelineListFooter}
             />
-            <TimelineMinimap
-              items={minimapItems}
-              hasPersistentGutter={minimapHasPersistentGutter}
-              hitStrip={minimapHitStrip}
-              currentIndex={minimapCurrentIndex}
-              atEnd={minimapAtEnd}
-              stripMap={minimapStripMap}
-              onWheel={forwardMinimapWheel}
-              onSelect={(item) => {
-                navigateTimeline();
-                void listRef.current?.scrollToIndex({
-                  index: item.rowIndex,
-                  animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-                  viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
-                });
-              }}
-            />
+            {!hideMinimap ? (
+              <TimelineMinimap
+                items={minimapItems}
+                hasPersistentGutter={minimapHasPersistentGutter}
+                hitStrip={minimapHitStrip}
+                currentIndex={minimapCurrentIndex}
+                atEnd={minimapAtEnd}
+                stripMap={minimapStripMap}
+                onWheel={forwardMinimapWheel}
+                onSelect={(item) => {
+                  navigateTimeline();
+                  void listRef.current?.scrollToIndex({
+                    index: item.rowIndex,
+                    animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+                    viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+                  });
+                }}
+              />
+            ) : null}
           </TooltipScrollDismissArea>
         </TimelineRowActivityCtx>
       </MarkdownFindContext>
@@ -1884,6 +1924,24 @@ function TimelineHistoryDivider({
 
 function isMessageRow(row: MessagesTimelineRow) {
   return row.kind === "message" && row.message.role !== "system";
+}
+
+function syncTimelineAvatarGutterAttribute(
+  viewportElement: HTMLElement,
+  laneRect: DOMRect | undefined,
+  viewportRect: DOMRect,
+  obstacleLeft: number | null,
+) {
+  const leftGutter = laneRect ? laneRect.left - viewportRect.left : 0;
+  const rightLimit =
+    obstacleLeft !== null
+      ? Math.min(viewportRect.right, viewportRect.left + obstacleLeft)
+      : viewportRect.right;
+  const rightGutter = laneRect ? rightLimit - laneRect.right : 0;
+  const nextFit = resolveTimelineAvatarGutterVisible(leftGutter, rightGutter) ? "true" : "false";
+  if (viewportElement.dataset.chatAvatarsFit !== nextFit) {
+    viewportElement.dataset.chatAvatarsFit = nextFit;
+  }
 }
 
 // LegendList recycles a row's container once it leaves the draw buffer, which

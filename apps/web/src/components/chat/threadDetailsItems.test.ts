@@ -1,11 +1,19 @@
+import { DEFAULT_CLIENT_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  isDefaultThreadDetailsSettings,
   moveThreadDetailsBlock,
+  RESET_THREAD_DETAILS_ITEMS,
   resolveThreadDetailsOrder,
   resolveThreadDetailsVisibility,
+  toggleThreadDetailsHiddenUsageSource,
+  toggleThreadDetailsUsageProvider,
 } from "./threadDetailsItems";
 
+const antigravity = ProviderInstanceId.make("antigravity");
+const codex = ProviderInstanceId.make("codex");
+const claude = ProviderInstanceId.make("claudeAgent");
 describe("thread details items", () => {
   it.each([
     { legacy: true, items: { usage: false }, usage: false, context: true },
@@ -57,5 +65,44 @@ describe("thread details items", () => {
       "openIn",
       "environment",
     ]);
+  });
+
+  it("toggles pinned usage providers and tracks default state", () => {
+    expect(DEFAULT_CLIENT_SETTINGS.threadDetailsUsageProviders).toEqual([antigravity, codex]);
+    expect(isDefaultThreadDetailsSettings(DEFAULT_CLIENT_SETTINGS)).toBe(true);
+
+    const withClaude = toggleThreadDetailsUsageProvider([antigravity, codex], claude, true);
+    expect(withClaude).toEqual([antigravity, codex, claude]);
+    expect(toggleThreadDetailsUsageProvider(withClaude, claude, true)).toEqual(withClaude);
+    expect(
+      isDefaultThreadDetailsSettings({
+        ...DEFAULT_CLIENT_SETTINGS,
+        threadDetailsUsageProviders: withClaude,
+      }),
+    ).toBe(false);
+
+    const withoutCodex = toggleThreadDetailsUsageProvider(withClaude, codex, false);
+    expect(withoutCodex).toEqual([antigravity, claude]);
+
+    const hiddenCustom = toggleThreadDetailsHiddenUsageSource(
+      [],
+      '["http-custom-router","custom"]',
+      false,
+    );
+    expect(hiddenCustom).toEqual(['["http-custom-router","custom"]']);
+    expect(
+      toggleThreadDetailsHiddenUsageSource(hiddenCustom, '["http-custom-router","custom"]', false),
+    ).toEqual(hiddenCustom);
+    expect(
+      isDefaultThreadDetailsSettings({
+        ...DEFAULT_CLIENT_SETTINGS,
+        threadDetailsHiddenUsageSources: hiddenCustom,
+      }),
+    ).toBe(false);
+    expect(
+      toggleThreadDetailsHiddenUsageSource(hiddenCustom, '["http-custom-router","custom"]', true),
+    ).toEqual([]);
+
+    expect(isDefaultThreadDetailsSettings(RESET_THREAD_DETAILS_ITEMS)).toBe(true);
   });
 });

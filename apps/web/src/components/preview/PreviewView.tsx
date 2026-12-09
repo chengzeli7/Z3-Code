@@ -7,7 +7,10 @@ import type {
   DesktopPreviewAnnotationVoiceConfig,
   DesktopPreviewRecordingArtifact,
   DesktopPreviewScreenshotArtifact,
+  DiscoveredLocalServer,
 } from "@t3tools/contracts";
+import { boundConfiguredLocalServerUrls } from "~/portDiscoveryState";
+import { watchDiscoveredServer, watchManualLocalServer } from "./openDiscoveredPort";
 import { previewStreamDownloadUrl } from "@t3tools/client-runtime/preview/server-browser-stream";
 import {
   isAtomCommandInterrupted,
@@ -284,17 +287,22 @@ export function PreviewView({
   );
 
   /** Resolves to the profile of the tab that loaded the URL, or null when nothing opened. */
-  const navigateToResolvedUrl = async (resolvedUrl: string) => {
+  const navigateToResolvedUrl = async (
+    resolvedUrl: string,
+    onOpened?: (openedTabId: string) => void,
+  ) => {
     if (isServerTab && serverSurfaceRef.current) {
       if (serverInputDisabled) return null;
       serverSurfaceRef.current.navigate(resolvedUrl);
       rememberPreviewUrl(threadRef, resolvedUrl);
+      if (tabId) onOpened?.(tabId);
       return activeProfileId;
     }
     if (runtimeTabId && previewBridge) {
       await previewBridge.navigate(runtimeTabId, resolvedUrl);
       rememberPreviewUrl(threadRef, resolvedUrl);
       focusPreviewPage(runtimeTabId);
+      if (tabId) onOpened?.(tabId);
       return activeProfileId;
     }
     const result = await openPreviewSession({ openPreview: open, threadRef, url: resolvedUrl });
@@ -308,6 +316,7 @@ export function PreviewView({
         });
       }
     }
+    if (result._tag === "Success") onOpened?.(result.value.tabId);
     return result._tag === "Success"
       ? (result.value.profileId ?? DEFAULT_BROWSER_PROFILE_ID)
       : null;
@@ -320,7 +329,10 @@ export function PreviewView({
   const handleSubmitUrl = async (next: string) => {
     try {
       const resolved = resolveAddressBarInput(next, resolveSearchUrlTemplate(getClientSettings()));
-      if (isHistoryProfile(await navigateToResolvedUrl(resolved))) {
+      const profile = await navigateToResolvedUrl(resolved, (openedTabId) =>
+        watchManualLocalServer(threadRef, openedTabId, resolved),
+      );
+      if (isHistoryProfile(profile)) {
         recordVisitForThread(threadRef, resolved);
       }
     } catch (error) {
@@ -334,13 +346,26 @@ export function PreviewView({
     }
   };
 
-  const handleOpenServerUrl = async (next: string) => {
+  const handleOpenServerUrl = async (next: string, server?: DiscoveredLocalServer) => {
     try {
       const resolved =
         isServerTab || !previewBridge
           ? normalizePreviewUrl(next)
           : resolveDiscoveredServerUrl(threadRef.environmentId, next);
-      if (isHistoryProfile(await navigateToResolvedUrl(resolved))) {
+      const profile = await navigateToResolvedUrl(
+        resolved,
+        server === undefined
+          ? (openedTabId) => watchManualLocalServer(threadRef, openedTabId, next, resolved)
+          : (openedTabId) =>
+              watchDiscoveredServer(
+                threadRef,
+                server,
+                openedTabId,
+                resolved,
+                boundConfiguredLocalServerUrls(configuredUrls),
+              ),
+      );
+      if (isHistoryProfile(profile)) {
         recordVisitForThread(threadRef, next);
       }
     } catch (error) {
@@ -1106,7 +1131,7 @@ export function PreviewView({
           ) : (
             <div className="flex h-full items-center justify-center p-8 text-center">
               <p className="max-w-sm text-sm text-muted-foreground">
-                <T>This tab is open in the T3 Code desktop app.</T>
+                <T>This tab is open in the Z3 Code desktop app.</T>
               </p>
             </div>
           )
@@ -1118,7 +1143,7 @@ export function PreviewView({
             configuredUrls={configuredUrls}
             recentEntries={recentHistoryEntries}
             onRemoveRecent={(url) => removeUrlForThread(threadRef, url)}
-            onOpenUrl={(next) => void handleOpenServerUrl(next)}
+            onOpenUrl={(next, server) => void handleOpenServerUrl(next, server)}
           />
         ) : null}
         {snapshot && desktopOverlay ? (

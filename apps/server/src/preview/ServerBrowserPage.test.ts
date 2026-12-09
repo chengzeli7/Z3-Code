@@ -217,6 +217,18 @@ describe("server browser element refs", () => {
     expect(await page.locator("button").textContent()).toBe("replacement");
   });
 
+  it("delivers mixed-case text literally to a focused terminal textarea", async () => {
+    await page.setContent(
+      `<textarea aria-label="Terminal" data-input="" oninput="this.dataset.input += event.data"></textarea>`,
+    );
+    const terminal = page.getByRole("textbox", { name: "Terminal" });
+    const text = "printf MiXeD_Case-123";
+    await terminal.focus();
+    await ServerBrowserPage.type(page, { text });
+    expect(await terminal.inputValue()).toBe(text);
+    expect(await terminal.getAttribute("data-input")).toBe(text);
+  });
+
   it("targets iframe input refs and preserves the parent form", async () => {
     await page.setContent(
       '<input aria-label="parent"><iframe srcdoc="<input aria-label=child>"></iframe>',

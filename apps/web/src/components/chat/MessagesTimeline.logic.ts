@@ -9,7 +9,10 @@ import {
   worktreeSetupAgentStarted,
   worktreeSetupSettledTurn,
 } from "@t3tools/client-runtime/worktree-setup";
-import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import {
+  isBackgroundInboundMessage,
+  resolveUserMessagePresentation,
+} from "@t3tools/client-runtime/user-message";
 import {
   isLiveSubagentTurnItem,
   waitingOnSubagentsLabel,
@@ -599,6 +602,9 @@ type MessagesTimelineRowContent =
       createdAt: string | null;
       /** A running compaction owns the working row, so its divider appears only once it ends. */
       compacting?: true;
+      /** Anchors the model brand avatar while thinking/working before the first visible reply arrives. */
+      showAssistantAvatar?: boolean;
+      runId?: RunId | null;
     }
   | {
       kind: "thinking";
@@ -658,7 +664,7 @@ type MessagesTimelineRowContent =
       label: string;
       tokenCounts: ReturnType<typeof contextCompactionTokenCounts>;
       active: boolean;
-      /** Replaces "Context compacted" when T3 Code compacted without being asked. */
+      /** Replaces "Context compacted" when Z3 Code compacted without being asked. */
       title?: string;
       /** The compaction finished, so `title` names it. */
       compacted?: true;
@@ -683,6 +689,8 @@ type MessagesTimelineRowContent =
       groupedWithPrevious?: boolean;
       /** Set when the message above is a steer too, so the label shows once. */
       continuesSteer?: boolean;
+      /** Anchors the model brand avatar once per assistant turn at the start of its visible body. */
+      showAssistantAvatar?: boolean;
     }
   | {
       kind: "assistant-meta";
@@ -1249,7 +1257,7 @@ function deriveFoldRetainedAssistantEntryIds(
 ): ReadonlySet<string> {
   // Cards and events that never fold are still work in the response they sit in.
   const { groupsByRunId } = groupTimelineEntriesByTurn(
-    timelineEntries,
+    repositionDisplacedSteerEntries(timelineEntries),
     (entry, runlessKey, responseKey) =>
       timelineEntryFoldRunId(entry, runlessKey) ??
       (entry.kind === "work" || entry.kind === "message" ? null : responseKey),
@@ -1690,6 +1698,45 @@ function runningSubagentsAtRunTail(entries: ReadonlyArray<TimelineEntry>, runId:
   return running;
 }
 
+function repositionDisplacedSteerEntries(
+  entries: ReadonlyArray<TimelineEntry>,
+): ReadonlyArray<TimelineEntry> {
+  let result: TimelineEntry[] | null = null;
+  const readEntries = (): ReadonlyArray<TimelineEntry> => result ?? entries;
+
+  for (let index = 1; index < entries.length; index += 1) {
+    const current = readEntries()[index];
+    if (!current || current.kind !== "message" || !timelineEntryIsSteer(current)) continue;
+    const runId = current.message.runId;
+    if (runId === null) continue;
+    const steerMs = Date.parse(current.createdAt);
+    if (!Number.isFinite(steerMs)) continue;
+    const steerAttemptId = current.attempt?.id ?? null;
+
+    let targetIndex = index;
+    let sawDisplacedAssistant = false;
+    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+      const candidate = readEntries()[cursor]!;
+      if (timelineEntryStartsResponse(candidate)) break;
+      if (timelineEntryRunId(candidate) !== runId) break;
+      if ((candidate.attempt?.id ?? null) !== steerAttemptId) break;
+      const candidateMs = Date.parse(candidate.createdAt);
+      if (!Number.isFinite(candidateMs) || candidateMs <= steerMs) break;
+      if (candidate.kind === "message" && candidate.message.role === "assistant") {
+        sawDisplacedAssistant = true;
+      }
+      targetIndex = cursor;
+    }
+
+    if (!sawDisplacedAssistant || targetIndex === index) continue;
+    if (result === null) result = [...entries];
+    const [moved] = result.splice(index, 1);
+    result.splice(targetIndex, 0, moved!);
+  }
+
+  return result ?? entries;
+}
+
 function timelineRowEntries(
   input: Pick<
     MessagesTimelineRowsInput,
@@ -1703,7 +1750,9 @@ function timelineRowEntries(
   >,
 ) {
   const visibility = input.toolCallVisibility ?? "showAll";
-  const entries = withoutSupersededBlankReplies(input.timelineEntries);
+  const entries = withoutSupersededBlankReplies(
+    repositionDisplacedSteerEntries(input.timelineEntries),
+  );
   let shown = entries;
   if (visibility === "zen") {
     const answering = input.isWorking && input.latestRun?.turnEnded !== true;
@@ -1777,8 +1826,122 @@ function deriveTimelineTurnFolds(
   });
 }
 
+function entryRunIdForBackgroundFilter(entry: TimelineEntry): RunId | null {
+  if (entry.kind === "message") return entry.message.runId ?? null;
+  if (entry.kind === "event") return entry.projectedItem.item.runId ?? null;
+  return timelineEntryRunId(entry);
+}
+
+/**
+ * Strips background/subthread inbound segments (trigger message + that segment's work/assistant
+ * rows before any subsequent human steer in the same run) from the main human conversation stream
+ * when routed to the right-side background relay rail. Once a human message appears in a run, the
+ * human message and all following entries in that run stay visible and keep `isWorking` active.
+ */
+function isCoveredBackgroundRelayMessage(
+  message: {
+    readonly senderThreadId?: ThreadId | undefined;
+    readonly linkedSender?: { readonly threadId: ThreadId } | undefined;
+    readonly createdAt: string;
+  },
+  coveredSenderCutoffs?: ReadonlyMap<ThreadId, number>,
+): boolean {
+  if (coveredSenderCutoffs === undefined) return true;
+  if (coveredSenderCutoffs.size === 0) return false;
+  const senderId = message.senderThreadId ?? message.linkedSender?.threadId;
+  if (senderId === undefined) return false;
+  const cutoffMs = coveredSenderCutoffs.get(senderId);
+  if (cutoffMs === undefined) return false;
+  const createdMs = Date.parse(message.createdAt);
+  // Fail-open on unparseable message timestamps so receipts are never silently swallowed.
+  if (!Number.isFinite(createdMs)) return false;
+  return createdMs <= cutoffMs;
+}
+
+function stripBackgroundRelayTimelineEntries(
+  timelineEntries: ReadonlyArray<TimelineEntry>,
+  coveredSenderCutoffs?: ReadonlyMap<ThreadId, number>,
+): {
+  readonly entries: ReadonlyArray<TimelineEntry>;
+  readonly activeBackgroundRunIds: ReadonlySet<RunId>;
+} {
+  let hasBackgroundEntries = false;
+  let hasHumanMessage = false;
+  for (const entry of timelineEntries) {
+    if (entry.kind !== "message" || entry.message.role !== "user") continue;
+    if (
+      isBackgroundInboundMessage(entry.message) &&
+      isCoveredBackgroundRelayMessage(entry.message, coveredSenderCutoffs)
+    ) {
+      hasBackgroundEntries = true;
+    } else if (resolveUserMessagePresentation(entry.message).attribution === null) {
+      hasHumanMessage = true;
+    }
+  }
+  if (!hasBackgroundEntries || !hasHumanMessage) {
+    return { entries: timelineEntries, activeBackgroundRunIds: new Set() };
+  }
+
+  const runOwnerByRunId = new Map<RunId, "background" | "human">();
+  let runlessOwner: "background" | "human" = "human";
+  const filtered: TimelineEntry[] = [];
+  for (const entry of timelineEntries) {
+    if (entry.kind === "message" && entry.message.role === "user") {
+      if (
+        isBackgroundInboundMessage(entry.message) &&
+        isCoveredBackgroundRelayMessage(entry.message, coveredSenderCutoffs)
+      ) {
+        const runId = entry.message.runId;
+        if (runId !== null) {
+          if (runOwnerByRunId.get(runId) !== "human") {
+            runOwnerByRunId.set(runId, "background");
+          }
+        } else {
+          runlessOwner = "background";
+        }
+        continue;
+      }
+      const runId = entry.message.runId;
+      const tookOverBackgroundRun =
+        runId !== null
+          ? runOwnerByRunId.get(runId) === "background"
+          : runlessOwner === "background";
+      if (runId !== null) {
+        runOwnerByRunId.set(runId, "human");
+      } else {
+        runlessOwner = "human";
+      }
+      // Once the preceding background trigger in this run is stripped, the first human steer
+      // becomes the visible turn start so the working indicator and reply anchor directly below it.
+      filtered.push(
+        tookOverBackgroundRun && entry.message.inputIntent === "steer"
+          ? { ...entry, message: { ...entry.message, inputIntent: "turn_start" as const } }
+          : entry,
+      );
+      continue;
+    }
+    const runId = entryRunIdForBackgroundFilter(entry);
+    if (runId !== null) {
+      if (runOwnerByRunId.get(runId) === "background") {
+        continue;
+      }
+    } else if (runlessOwner === "background") {
+      continue;
+    }
+    filtered.push(entry);
+  }
+
+  const activeBackgroundRunIds = new Set<RunId>();
+  for (const [runId, owner] of runOwnerByRunId) {
+    if (owner === "background") {
+      activeBackgroundRunIds.add(runId);
+    }
+  }
+  return { entries: filtered, activeBackgroundRunIds };
+}
+
 export function deriveMessagesTimelineRows(
-  input: {
+  rawInput: {
     timelineEntries: ReadonlyArray<TimelineEntry>;
     pendingApprovalRequestIds?: ReadonlySet<RuntimeRequestId>;
     latestRun?: TimelineLatestRun | null;
@@ -1798,9 +1961,49 @@ export function deriveMessagesTimelineRows(
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
+    /** Route background/subthread inbound turns to the right rail instead of the main chat. */
+    hideBackgroundRelayTurns?: boolean;
+    /** When provided, only hide background inbound messages from sender threads with createdAt <= cutoffMs. */
+    coveredBackgroundSenderCutoffs?: ReadonlyMap<ThreadId, number> | undefined;
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
+  const normalizedEntries = repositionDisplacedSteerEntries(rawInput.timelineEntries);
+  const stripped = rawInput.hideBackgroundRelayTurns
+    ? stripBackgroundRelayTimelineEntries(
+        normalizedEntries,
+        rawInput.coveredBackgroundSenderCutoffs,
+      )
+    : null;
+  const activeBackgroundRunIds = stripped?.activeBackgroundRunIds;
+  const runningIsBackground =
+    activeBackgroundRunIds !== undefined &&
+    rawInput.runningRunId != null &&
+    activeBackgroundRunIds.has(rawInput.runningRunId);
+  const latestIsBackground =
+    activeBackgroundRunIds !== undefined &&
+    rawInput.latestRun != null &&
+    activeBackgroundRunIds.has(rawInput.latestRun.runId);
+  const input: typeof rawInput =
+    stripped === null || stripped.entries === rawInput.timelineEntries
+      ? normalizedEntries === rawInput.timelineEntries
+        ? rawInput
+        : { ...rawInput, timelineEntries: normalizedEntries }
+      : {
+          ...rawInput,
+          timelineEntries: stripped.entries,
+          isWorking: runningIsBackground || latestIsBackground ? false : rawInput.isWorking,
+          ...(runningIsBackground
+            ? { runningRunId: null }
+            : rawInput.runningRunId !== undefined
+              ? { runningRunId: rawInput.runningRunId }
+              : {}),
+          ...(latestIsBackground
+            ? { latestRun: null }
+            : rawInput.latestRun !== undefined
+              ? { latestRun: rawInput.latestRun }
+              : {}),
+        };
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
@@ -2667,9 +2870,31 @@ export function deriveMessagesTimelineRows(
   const result = attachTrailingToolGroupsToAssistant(
     attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
   );
-  return result.map((row, index) => {
+  const seenAssistantAvatarRunIds = new Set<RunId>();
+  let seenUnrunAssistantAvatar = false;
+  const annotated = result.map((row, index) => {
     if (timelineRowIsWorkLog(row) && timelineRowIsWorkLog(result[index + 1])) {
       return { ...row, continuesWorkLog: true };
+    }
+    if (row.kind === "message" && row.message.role === "assistant") {
+      const hiddenEmpty =
+        row.suppressEmptyResponse === true &&
+        !row.message.streaming &&
+        row.message.text.trim().length === 0;
+      if (hiddenEmpty) return row;
+      const runId = row.message.runId;
+      if (runId !== null) {
+        if (seenAssistantAvatarRunIds.has(runId)) return row;
+        seenAssistantAvatarRunIds.add(runId);
+        return { ...row, showAssistantAvatar: true };
+      }
+      if (seenUnrunAssistantAvatar) return row;
+      seenUnrunAssistantAvatar = true;
+      return { ...row, showAssistantAvatar: true };
+    }
+    if (row.kind === "message" && row.message.role === "user") {
+      seenAssistantAvatarRunIds.clear();
+      seenUnrunAssistantAvatar = false;
     }
     if (!timelineRowIsOwnUserMessage(row)) return row;
     const previous = result[index - 1];
@@ -2680,6 +2905,55 @@ export function deriveMessagesTimelineRows(
     if (!groupedWithNext && !groupedWithPrevious) return row;
     return { ...row, groupedWithNext, groupedWithPrevious, continuesSteer };
   });
+
+  const workingIndex = setupOwnsWorkingSlot
+    ? -1
+    : annotated.findIndex((row) => row.kind === "working" && row.compacting !== true);
+  if (workingIndex < 0) {
+    return annotated;
+  }
+
+  let turnStart = 0;
+  for (let index = workingIndex - 1; index >= 0; index -= 1) {
+    const candidate = annotated[index];
+    if (candidate?.kind === "message" && candidate.message.role === "user") {
+      turnStart = index + 1;
+      break;
+    }
+  }
+  let turnEnd = annotated.length;
+  for (let index = workingIndex + 1; index < annotated.length; index += 1) {
+    const candidate = annotated[index];
+    if (candidate?.kind === "message" && candidate.message.role === "user") {
+      turnEnd = index;
+      break;
+    }
+  }
+  let hasAssistantAvatarInWorkingTurn = false;
+  for (let index = turnStart; index < turnEnd; index += 1) {
+    const candidate = annotated[index];
+    if (
+      candidate?.kind === "message" &&
+      candidate.message.role === "assistant" &&
+      candidate.showAssistantAvatar === true
+    ) {
+      hasAssistantAvatarInWorkingTurn = true;
+      break;
+    }
+  }
+  if (hasAssistantAvatarInWorkingTurn) {
+    return annotated;
+  }
+
+  return annotated.map((row, index) =>
+    index === workingIndex && row.kind === "working"
+      ? {
+          ...row,
+          showAssistantAvatar: true,
+          runId: input.latestRun?.runId ?? null,
+        }
+      : row,
+  );
 }
 
 function timelineRowIsOwnUserMessage(
@@ -3014,10 +3288,15 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
   if (a.kind !== b.kind || a.id !== b.id || a.continuesWorkLog !== b.continuesWorkLog) return false;
 
   switch (a.kind) {
-    case "working":
+    case "working": {
+      const bw = b as typeof a;
       return (
-        a.createdAt === (b as typeof a).createdAt && a.compacting === (b as typeof a).compacting
+        a.createdAt === bw.createdAt &&
+        a.compacting === bw.compacting &&
+        a.showAssistantAvatar === bw.showAssistantAvatar &&
+        a.runId === bw.runId
       );
+    }
     case "thinking": {
       const bt = b as typeof a;
       return (
@@ -3160,7 +3439,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.revertTurnCount === bm.revertTurnCount &&
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
-        a.continuesSteer === bm.continuesSteer
+        a.continuesSteer === bm.continuesSteer &&
+        a.showAssistantAvatar === bm.showAssistantAvatar
       );
     }
   }

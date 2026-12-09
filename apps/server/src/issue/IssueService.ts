@@ -959,7 +959,7 @@ const make = Effect.gen(function* () {
         if (found === null) {
           return yield* new IssueOperationError({
             operation: "resolveUrl",
-            detail: `No project in T3 Code is on ${link.host}. Add any ${link.host} project to read its issues.`,
+            detail: `No project in Z3 Code is on ${link.host}. Add any ${link.host} project to read its issues.`,
           });
         }
         return found.resolved;
@@ -1034,14 +1034,14 @@ const make = Effect.gen(function* () {
           return { ...found.resolved, issue: toDetail(found.served, read.success) };
         }
       }
-      return yield* (
+      const error =
         failure ??
         new IssueOperationError({
           operation: "resolveUrl",
           reason: "not-found",
           detail: "This issue URL does not belong to the connected workspace.",
-        })
-      );
+        });
+      return yield* error;
     },
   );
 

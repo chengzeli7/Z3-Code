@@ -3565,6 +3565,588 @@ describe("live subagents after their parent turn settles", () => {
       subagents: [{ item: { id: "done" } }, { item: { id: "live" } }],
     });
   });
+
+  it("anchors showAssistantAvatar once per assistant turn and never on work folds", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: (
+          [
+            {
+              ...base("u1", 0),
+              status: "completed",
+              type: "user_message",
+              messageId: MessageId.make("u1"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              text: "Check status",
+              attachments: [],
+            },
+            {
+              ...base("a1-first", 1),
+              status: "completed",
+              type: "assistant_message",
+              messageId: MessageId.make("a1-first"),
+              text: "Checking now.",
+              streaming: false,
+            },
+            {
+              ...base("cmd1", 2),
+              status: "completed",
+              type: "command_execution",
+              input: "pwd",
+              output: "/repo",
+              exitCode: 0,
+            },
+            {
+              ...base("a1-final", 3),
+              status: "completed",
+              type: "assistant_message",
+              messageId: MessageId.make("a1-final"),
+              text: "All green.",
+              streaming: false,
+            },
+          ] satisfies OrchestrationV2TurnItem[]
+        ).map(projected),
+        optimisticMessages: [],
+      }),
+      latestRun: {
+        runId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: DateTime.formatIso(at(3)),
+      },
+      expandedRunIds: new Set([runId]),
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const first = rows.find((row) => row.id === "a1-first");
+    const second = rows.find((row) => row.id === "a1-final");
+    expect(first?.kind === "message" && first.showAssistantAvatar).toBe(true);
+    expect(second?.kind === "message" && second.showAssistantAvatar).toBeUndefined();
+  });
+
+  it("shows showAssistantAvatar again after an intervening user message in the same run", () => {
+    const steerRunId = RunId.make("run-avatar-steer");
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: (
+          [
+            {
+              ...base("u1", 0),
+              runId: steerRunId,
+              status: "completed",
+              type: "user_message",
+              messageId: MessageId.make("u1"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              text: "First question",
+              attachments: [],
+            },
+            {
+              ...base("a1", 1),
+              runId: steerRunId,
+              status: "completed",
+              type: "assistant_message",
+              messageId: MessageId.make("a1"),
+              text: "First answer",
+              streaming: false,
+            },
+            {
+              ...base("u2-steer", 2),
+              runId: steerRunId,
+              status: "completed",
+              type: "user_message",
+              messageId: MessageId.make("u2-steer"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "steer",
+              text: "Mid-run follow-up",
+              attachments: [],
+            },
+            {
+              ...base("a2-after-steer", 3),
+              runId: steerRunId,
+              status: "completed",
+              type: "assistant_message",
+              messageId: MessageId.make("a2-after-steer"),
+              text: "Follow-up answer",
+              streaming: false,
+            },
+          ] satisfies OrchestrationV2TurnItem[]
+        ).map(projected),
+        optimisticMessages: [],
+      }),
+      latestRun: {
+        runId: steerRunId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: DateTime.formatIso(at(3)),
+      },
+      expandedRunIds: new Set([steerRunId]),
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const first = rows.find((row) => row.id === "a1");
+    const afterSteer = rows.find((row) => row.id === "a2-after-steer");
+    expect(first?.kind === "message" && first.showAssistantAvatar).toBe(true);
+    expect(afterSteer?.kind === "message" && afterSteer.showAssistantAvatar).toBe(true);
+  });
+
+  it("shows showAssistantAvatar on the working row while thinking, then hands off once reply text starts", () => {
+    const thinkingRunId = RunId.make("run-avatar-thinking");
+
+    const thinkingRows = deriveMessagesTimelineRows({
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: (
+          [
+            {
+              ...base("u1", 0),
+              runId: thinkingRunId,
+              status: "completed",
+              type: "user_message",
+              messageId: MessageId.make("u1"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              text: "Fix it",
+              attachments: [],
+            },
+          ] satisfies OrchestrationV2TurnItem[]
+        ).map(projected),
+        optimisticMessages: [],
+      }),
+      latestRun: {
+        runId: thinkingRunId,
+        status: "running",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: null,
+      },
+      expandedRunIds: new Set([thinkingRunId]),
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const workingWhileThinking = thinkingRows.find((row) => row.kind === "working");
+    expect(
+      workingWhileThinking?.kind === "working" && workingWhileThinking.showAssistantAvatar,
+    ).toBe(true);
+
+    const streamingRows = deriveMessagesTimelineRows({
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: (
+          [
+            {
+              ...base("u1", 0),
+              runId: thinkingRunId,
+              status: "completed",
+              type: "user_message",
+              messageId: MessageId.make("u1"),
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              text: "Fix it",
+              attachments: [],
+            },
+            {
+              ...base("a1-streaming", 1),
+              runId: thinkingRunId,
+              status: "running",
+              type: "assistant_message",
+              messageId: MessageId.make("a1-streaming"),
+              text: "Working on it",
+              streaming: true,
+            },
+          ] satisfies OrchestrationV2TurnItem[]
+        ).map(projected),
+        optimisticMessages: [],
+      }),
+      latestRun: {
+        runId: thinkingRunId,
+        status: "running",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: null,
+      },
+      expandedRunIds: new Set([thinkingRunId]),
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const workingWhileStreaming = streamingRows.find((row) => row.kind === "working");
+    const streamingMessage = streamingRows.find((row) => row.id === "a1-streaming");
+    expect(
+      workingWhileStreaming?.kind === "working" && workingWhileStreaming.showAssistantAvatar,
+    ).toBeFalsy();
+    expect(streamingMessage?.kind === "message" && streamingMessage.showAssistantAvatar).toBe(true);
+  });
+
+  it("hides background inbound turns and their live thinking row from main chat when routed to the rail", () => {
+    const humanRunId = RunId.make("run-human");
+    const bgRunId = RunId.make("run-bg-relay");
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: (
+        [
+          {
+            ...base("u-human", 0),
+            runId: humanRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-human"),
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "turn_start",
+            text: "Keep the main stream clean.",
+            attachments: [],
+          },
+          {
+            ...base("a-human", 1),
+            runId: humanRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-human"),
+            text: "Done.",
+            streaming: false,
+          },
+          {
+            ...base("u-bg", 2),
+            runId: bgRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-bg"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread-child"),
+            inputIntent: "queued_turn",
+            text: "Child build green.",
+            attachments: [],
+          },
+          {
+            ...base("a-bg", 3),
+            runId: bgRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-bg"),
+            text: "Logged child build.",
+            streaming: false,
+          },
+        ] satisfies OrchestrationV2TurnItem[]
+      ).map(projected),
+      optimisticMessages: [],
+    });
+
+    const filteredRows = deriveMessagesTimelineRows({
+      timelineEntries: entries,
+      latestRun: {
+        runId: bgRunId,
+        status: "running",
+        startedAt: DateTime.formatIso(at(2)),
+        completedAt: null,
+      },
+      runningRunId: bgRunId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+    });
+
+    expect(filteredRows.map((row) => row.id)).toEqual(["u-human", "a-human"]);
+
+    // Threads with no human messages (e.g. a subagent thread) keep their full conversation.
+    const subagentOnlyEntries = entries.slice(2);
+    const subagentRows = deriveMessagesTimelineRows({
+      timelineEntries: subagentOnlyEntries,
+      latestRun: null,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+    });
+    expect(subagentRows.map((row) => row.id)).toEqual(["u-bg", "a-bg"]);
+  });
+
+  it("keeps human steer, live working row, and assistant reply visible when steering mid-run into a background relay run", () => {
+    const sharedRunId = RunId.make("run-bg-then-human-steer");
+    const liveEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: (
+        [
+          {
+            ...base("u-bg-start", 0),
+            runId: sharedRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-bg-start"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread-child"),
+            inputIntent: "queued_turn",
+            text: "PR #1976 CI 全部通过。",
+            attachments: [],
+          },
+          {
+            ...base("a-bg-ack", 1),
+            runId: sharedRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-bg-ack"),
+            text: "总管已记录 PR #1976 终态。",
+            streaming: false,
+          },
+          {
+            ...base("u-human-steer", 2),
+            runId: sharedRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-human-steer"),
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "steer",
+            text: "顺便帮我看下今天发版安排",
+            attachments: [],
+          },
+        ] satisfies OrchestrationV2TurnItem[]
+      ).map(projected),
+      optimisticMessages: [],
+    });
+
+    const runningRows = deriveMessagesTimelineRows({
+      timelineEntries: liveEntries,
+      latestRun: {
+        runId: sharedRunId,
+        status: "running",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: null,
+      },
+      runningRunId: sharedRunId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+    });
+
+    expect(runningRows.map((row) => row.id)).toEqual([
+      "u-human-steer",
+      "working-indicator-row",
+      "live-activity-row",
+    ]);
+
+    const completedEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: (
+        [
+          {
+            ...base("u-bg-start", 0),
+            runId: sharedRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-bg-start"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread-child"),
+            inputIntent: "queued_turn",
+            text: "PR #1976 CI 全部通过。",
+            attachments: [],
+          },
+          {
+            ...base("a-bg-ack", 1),
+            runId: sharedRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-bg-ack"),
+            text: "总管已记录 PR #1976 终态。",
+            streaming: false,
+          },
+          {
+            ...base("u-human-steer", 2),
+            runId: sharedRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-human-steer"),
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "steer",
+            text: "顺便帮我看下今天发版安排",
+            attachments: [],
+          },
+          {
+            ...base("a-human-reply", 3),
+            runId: sharedRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-human-reply"),
+            text: "今天发版窗口在 21:00。",
+            streaming: false,
+          },
+        ] satisfies OrchestrationV2TurnItem[]
+      ).map(projected),
+      optimisticMessages: [],
+    });
+
+    const completedRows = deriveMessagesTimelineRows({
+      timelineEntries: completedEntries,
+      latestRun: {
+        runId: sharedRunId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(0)),
+        completedAt: DateTime.formatIso(at(3)),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+    });
+
+    expect(completedRows.map((row) => row.id)).toEqual(["u-human-steer", "a-human-reply"]);
+  });
+
+  it("hides only background inbound turns with createdAt <= cutoffMs and keeps post-cutoff legacy receipts and unparseable timestamps visible", () => {
+    const humanRunId = RunId.make("run-human-main");
+    const coveredBeforeRunId = RunId.make("run-bg-covered-before");
+    const coveredAfterRunId = RunId.make("run-bg-covered-after");
+    const legacyRunId = RunId.make("run-bg-legacy");
+    const coveredSender = ThreadId.make("thread-child-covered");
+    const legacySender = ThreadId.make("thread-child-legacy");
+
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: (
+        [
+          {
+            ...base("u-human", 0),
+            runId: humanRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-human"),
+            createdBy: "user",
+            creationSource: "web",
+            inputIntent: "turn_start",
+            text: "Start front desk.",
+            attachments: [],
+          },
+          {
+            ...base("a-human", 1),
+            runId: humanRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-human"),
+            text: "Ready.",
+            streaming: false,
+          },
+          {
+            ...base("u-covered-old", 2),
+            runId: coveredBeforeRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-covered-old"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: coveredSender,
+            inputIntent: "queued_turn",
+            text: "Duplicate handoff ping before cutoff.",
+            attachments: [],
+          },
+          {
+            ...base("a-covered-old", 3),
+            runId: coveredBeforeRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-covered-old"),
+            text: "Acknowledged duplicate.",
+            streaming: false,
+          },
+          {
+            ...base("u-covered-new", 4),
+            runId: coveredAfterRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-covered-new"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: coveredSender,
+            inputIntent: "queued_turn",
+            text: "Follow-up legacy receipt arriving AFTER the handoff card.",
+            attachments: [],
+          },
+          {
+            ...base("a-covered-new", 5),
+            runId: coveredAfterRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-covered-new"),
+            text: "Processed follow-up receipt.",
+            streaming: false,
+          },
+          {
+            ...base("u-legacy", 6),
+            runId: legacyRunId,
+            status: "completed",
+            type: "user_message",
+            messageId: MessageId.make("u-legacy"),
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: legacySender,
+            inputIntent: "queued_turn",
+            text: "Legacy t3_thread_send receipt without workflow card.",
+            attachments: [],
+          },
+          {
+            ...base("a-legacy", 7),
+            runId: legacyRunId,
+            status: "completed",
+            type: "assistant_message",
+            messageId: MessageId.make("a-legacy"),
+            text: "Received legacy receipt.",
+            streaming: false,
+          },
+        ] satisfies OrchestrationV2TurnItem[]
+      ).map(projected),
+      optimisticMessages: [],
+    });
+
+    // Cutoff sits at second 3: u-covered-old (second 2 <= 3) is stripped, while
+    // u-covered-new (second 4 > 3) from the SAME child thread stays visible!
+    const cutoffMs = Date.parse(DateTime.formatIso(at(3)));
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: entries,
+      latestRun: {
+        runId: legacyRunId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(6)),
+        completedAt: DateTime.formatIso(at(7)),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+      coveredBackgroundSenderCutoffs: new Map([[coveredSender, cutoffMs]]),
+    });
+
+    expect(rows.map((row) => row.id)).toEqual([
+      "u-human",
+      "a-human",
+      "u-covered-new",
+      "a-covered-new",
+      "u-legacy",
+      "a-legacy",
+    ]);
+
+    // Fail-open when a message timestamp is unparseable (never silently swallowed).
+    const unparseableEntries = entries.map((entry) =>
+      entry.kind === "message" && entry.id === "u-covered-old"
+        ? { ...entry, message: { ...entry.message, createdAt: "not-a-timestamp" } }
+        : entry,
+    );
+    const failOpenRows = deriveMessagesTimelineRows({
+      timelineEntries: unparseableEntries,
+      latestRun: null,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      hideBackgroundRelayTurns: true,
+      coveredBackgroundSenderCutoffs: new Map([[coveredSender, cutoffMs]]),
+    });
+    expect(failOpenRows.some((row) => row.id === "u-covered-old")).toBe(true);
+  });
 });
 
 it("keeps compacted reasoning entries visible in work groups when textOmitted is set", () => {
@@ -3765,4 +4347,140 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
       expect(legacyCollapsed.some((row) => row.kind === "turn-fold")).toBe(false);
     },
   );
+});
+
+describe("displaced mid-turn steer chronological restoration", () => {
+  const runId = RunId.make("run-displaced-steer");
+  const otherRunId = RunId.make("run-next-turn");
+  const at = (second: number) => new Date(Date.UTC(2026, 11, 8, 6, 3, second)).toISOString();
+
+  const makeMessage = (
+    id: string,
+    role: "user" | "assistant",
+    second: number,
+    options?: {
+      readonly runId?: RunId;
+      readonly inputIntent?: "turn_start" | "steer" | "promoted_queued_to_steer";
+      readonly phase?: "final_answer" | "commentary";
+    },
+  ): TimelineEntry => ({
+    kind: "message",
+    id,
+    createdAt: at(second),
+    ...(role === "assistant" && options?.phase
+      ? {
+          projectedItem: {
+            position: second,
+            visibility: "local",
+            sourceThreadId: ThreadId.make("thread-displaced-steer"),
+            sourceItemId: TurnItemId.make(`item:${id}`),
+            item: {
+              id: TurnItemId.make(`item:${id}`),
+              type: "assistant_message",
+              runId: options.runId ?? runId,
+              phase: options.phase,
+              text: id,
+              streaming: false,
+            },
+          } as never,
+        }
+      : {}),
+    message: {
+      id: MessageId.make(id),
+      role,
+      text: id,
+      runId: options?.runId ?? runId,
+      ...(options?.inputIntent ? { inputIntent: options.inputIntent } : {}),
+      createdAt: at(second),
+      updatedAt: at(second),
+      streaming: false,
+    },
+  });
+
+  const makeWork = (id: string, second: number, workRunId = runId): TimelineEntry => ({
+    kind: "work",
+    id,
+    createdAt: at(second),
+    entry: {
+      id,
+      createdAt: at(second),
+      runId: workRunId,
+      label: id,
+      tone: "tool",
+      itemType: "command_execution",
+      toolLifecycleStatus: "completed",
+    },
+  });
+
+  it("restores a single steer displaced after an assistant reply back to its chronological position in the same run", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 8, { inputIntent: "turn_start" }),
+        makeWork("work-before-steer", 20),
+        makeWork("work-after-steer", 40),
+        // Assistant started at +70s, AFTER the user sent steer at +30s, but moveTurnItemToEnd
+        // persisted the steer after the assistant reply.
+        makeMessage("assistant-combined", "assistant", 70, { phase: "final_answer" }),
+        makeMessage("user-b-steer", "user", 30, { inputIntent: "steer" }),
+        makeMessage("assistant-tail", "assistant", 86),
+      ],
+      latestRun: {
+        runId,
+        status: "completed",
+        startedAt: at(8),
+        completedAt: at(87),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    const ids = rows.map((row) => row.id);
+    expect(ids.indexOf("user-b-steer")).toBeGreaterThan(ids.indexOf("user-a"));
+    expect(ids.indexOf("user-b-steer")).toBeLessThan(ids.indexOf("assistant-combined"));
+    expect(ids.indexOf("assistant-combined")).toBeLessThan(ids.indexOf("assistant-tail"));
+    expect(ids).toContain(`turn-fold:${runId}:steer:user-b-steer`);
+  });
+
+  it("preserves relative order of multiple consecutive displaced steers and never crosses run boundaries", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start" }),
+        makeWork("work-mid", 25),
+        makeMessage("assistant-reply", "assistant", 60),
+        makeMessage("steer-1", "user", 10, { inputIntent: "steer" }),
+        makeMessage("steer-2", "user", 15, { inputIntent: "steer" }),
+        makeMessage("steer-3", "user", 20, { inputIntent: "promoted_queued_to_steer" }),
+        // A later turn with a normal post-reply steer stays intact.
+        makeMessage("user-next", "user", 100, { runId: otherRunId, inputIntent: "turn_start" }),
+        makeMessage("assistant-next-1", "assistant", 110, {
+          runId: otherRunId,
+          phase: "final_answer",
+        }),
+        makeMessage("steer-next-late", "user", 120, { runId: otherRunId, inputIntent: "steer" }),
+        makeMessage("assistant-next-2", "assistant", 130, { runId: otherRunId }),
+      ],
+      latestRun: {
+        runId: otherRunId,
+        status: "completed",
+        startedAt: at(100),
+        completedAt: at(131),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    expect(rows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "steer-1",
+      "steer-2",
+      "steer-3",
+      "assistant-reply",
+      "user-next",
+      "assistant-next-1",
+      "steer-next-late",
+      "assistant-next-2",
+    ]);
+  });
 });

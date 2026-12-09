@@ -334,7 +334,7 @@ describe("EnvironmentLinker", () => {
     );
   });
 
-  it.effect.each([{ managedTunnelsEnabled: true }])(
+  it.effect.each([{ managedTunnelsEnabled: true }, { managedTunnelsEnabled: false }])(
     "finishes a failed unlink teardown before a new link: %o",
     ({ managedTunnelsEnabled }) => {
       const touched: Array<string> = [];
@@ -349,11 +349,11 @@ describe("EnvironmentLinker", () => {
           });
         });
         expect((yield* link.pipe(Effect.flip))._tag).toBe("ManagedEndpointDeprovisioningFailed");
-        expect(touched).toEqual(["force-deprovision"]);
+        expect(touched).toEqual(["deprovision"]);
 
         tornDown = true;
         yield* link;
-        expect(touched).toEqual(["force-deprovision", "force-deprovision", "upsert"]);
+        expect(touched).toEqual(["deprovision", "deprovision", "upsert"]);
       }).pipe(
         Effect.provide(
           layerTest({
@@ -371,12 +371,7 @@ describe("EnvironmentLinker", () => {
                 generation: 1,
                 tunnelReleasedAt: null,
               }),
-            deprovision: (input) =>
-              Effect.sync(
-                () =>
-                  touched.push(input.forceDisconnect ? "force-deprovision" : "deprovision") > 0 &&
-                  tornDown,
-              ),
+            deprovision: () => Effect.sync(() => touched.push("deprovision") > 0 && tornDown),
             upsert: () => Effect.sync(() => void touched.push("upsert")),
           }),
         ),

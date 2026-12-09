@@ -99,22 +99,14 @@ import {
   useVcsInitAction,
   useVcsPullAction,
 } from "../state/sourceControlActions";
-import { useQuietThreadProjection, useQuietThreadShell } from "~/state/entities";
+import { useProject, useQuietThreadProjection, useQuietThreadShell } from "~/state/entities";
 import { useProjectClone } from "~/state/projectClones";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { useEnvironmentQuery } from "~/state/query";
 import { useFilesystemReadAccess } from "~/state/filesystem";
 import { reviewEnvironment } from "~/state/review";
-import {
-  branchChangesStatusRevision,
-  revisionedQuery,
-} from "@t3tools/client-runtime/state/revisionedQuery";
-import {
-  selectThreadBranchBaseRef,
-  useDiffPanelSessionStore,
-  useDiffPanelStore,
-} from "~/diffPanelStore";
-import { useClientSettings } from "~/hooks/useSettings";
+import { revisionedQuery } from "@t3tools/client-runtime/state/revisionedQuery";
+import { selectThreadBranchBaseRef, useDiffPanelStore } from "~/diffPanelStore";
 import { serverEnvironment } from "~/state/server";
 import { sourceControlEnvironment } from "~/state/sourceControl";
 import { threadEnvironment } from "~/state/threads";
@@ -130,6 +122,7 @@ import {
   THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS,
   THREAD_DETAILS_PANEL_SPLIT_SEPARATOR_CLASS,
 } from "./chat/threadDetailsPanelStyles";
+import { resolveThreadPullRequestCheckoutMismatch } from "./chat/threadDetailsPrMismatch";
 import { getSourceControlPresentation, sourceControlIcon } from "~/sourceControlPresentation";
 import {
   isSourceControlProviderOffered,
@@ -160,6 +153,7 @@ interface GitActionsViewProps {
   compact?: boolean;
   showActions?: boolean;
   showChanges?: boolean;
+  changesCheckoutBranch?: string | null;
   onOpenChanges?: () => void;
   workspaceMutationId?: string | null;
 }
@@ -1007,6 +1001,7 @@ function CheckoutGitActionsControl({
   branchFollower,
   quietUntilWork = false,
   changesBaseRef = null,
+  changesCheckoutBranch = null,
   compact = false,
   showActions = true,
   showChanges = true,
@@ -1065,13 +1060,20 @@ function CheckoutGitActionsControl({
   const isRepo = gitStatus?.isRepo ?? true;
   const hasPrimaryRemote = gitStatus?.hasPrimaryRemote ?? false;
   const gitStatusForActions = gitStatus;
-  const ignoreWhitespaceSetting = useClientSettings((settings) => settings.diffIgnoreWhitespace);
-  const ignoreWhitespace =
-    useDiffPanelSessionStore((state) => state.ignoreWhitespace) ?? ignoreWhitespaceSetting;
   const { canReadFiles } = useFilesystemReadAccess(activeEnvironmentId, messages);
-  // Same input and workspace revision as the Diff panel's branch query, so both read one
-  // cached result, under the same status detail.
-  const changesStatusRevision = branchChangesStatusRevision(gitStatusForActions) ?? null;
+  // Keep full line totals (including whitespace) so the sidebar matches PR and git stats.
+  // Status totals are this reader's own revision because edits, pulls and resets outside
+  // a turn leave the mutation id as is.
+  const changesStatusRevision = gitStatusForActions
+    ? JSON.stringify([
+        gitStatusForActions.refName,
+        gitStatusForActions.workingTree.insertions,
+        gitStatusForActions.workingTree.deletions,
+        gitStatusForActions.branchChanges?.baseRef,
+        gitStatusForActions.branchChanges?.insertions,
+        gitStatusForActions.branchChanges?.deletions,
+      ])
+    : null;
   const changesPreview = useEnvironmentQuery(
     showChanges &&
       isRepo &&
@@ -1085,7 +1087,7 @@ function CheckoutGitActionsControl({
             input: {
               cwd: gitCwd,
               ...(changesBaseRef ? { baseRef: changesBaseRef } : {}),
-              ignoreWhitespace,
+              ignoreWhitespace: false,
               metadataOnly: true,
               sourceKind: "branch-range",
             },
@@ -1101,10 +1103,15 @@ function CheckoutGitActionsControl({
   );
   const changesTotals = resolvedChangesTotals ?? { insertions: 0, deletions: 0 };
   const changesBreakdown = resolvedChangesTotals?.breakdown ?? null;
+  const comparisonRef = resolvedChangesTotals?.baseRef ?? null;
   const changesBaseLabel = resolvedChangesTotals
-    ? resolvedChangesTotals.baseRef === null
-      ? gt`Uncommitted`
-      : gt`vs ${{ ref: resolvedChangesTotals.baseRef }}`
+    ? changesCheckoutBranch
+      ? comparisonRef === null
+        ? gt`Uncommitted on ${{ branch: changesCheckoutBranch }}`
+        : gt`${{ branch: changesCheckoutBranch }} vs ${{ ref: comparisonRef }}`
+      : comparisonRef === null
+        ? gt`Uncommitted`
+        : gt`vs ${{ ref: comparisonRef }}`
     : null;
 
   const commitFilesStatusQuery = useEnvironmentQuery(
@@ -2136,6 +2143,11 @@ export default function ThreadGitActionsControl({
   );
   const activeServerThread =
     activeServerThreadShell ?? activeServerThreadProjection?.projection.thread ?? null;
+  const activeProject = useProject(
+    activeServerThread && activeEnvironmentId !== null
+      ? scopeProjectRef(activeEnvironmentId, activeServerThread.projectId)
+      : null,
+  );
   const isLocalDraftThread = activeDraftThread !== null && activeServerThread === null;
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const changesBaseRef = useDiffPanelStore((state) =>
@@ -2148,6 +2160,11 @@ export default function ThreadGitActionsControl({
       ? vcsEnvironment.status({ environmentId: activeEnvironmentId, input: { cwd: gitCwd } })
       : null,
   );
+  const prCheckoutMismatch = resolveThreadPullRequestCheckoutMismatch({
+    checkoutBranch: gitStatus?.refName ?? null,
+    links: activeServerThread?.pullRequests ?? [],
+    project: activeProject,
+  });
   const isGitActionRunning = useSourceControlActionRunning(
     sourceControlScope,
     RUNNING_SOURCE_CONTROL_ACTIONS,
@@ -2249,6 +2266,7 @@ export default function ThreadGitActionsControl({
       }}
       quietUntilWork={draftId !== undefined || activeServerThreadShell?.latestRun === null}
       changesBaseRef={changesBaseRef}
+      changesCheckoutBranch={prCheckoutMismatch?.checkoutBranch ?? null}
     />
   );
 }

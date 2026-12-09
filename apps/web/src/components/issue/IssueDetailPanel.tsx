@@ -1,4 +1,5 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { issueEventSentence, issueWriteAccess } from "@t3tools/client-runtime/issue-presentation";
 import { createIssueCommentPager } from "@t3tools/client-runtime/state/issues";
 import {
@@ -28,10 +29,15 @@ import type {
   PullRequestRef,
   ScopedThreadRef,
 } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import {
   CheckIcon,
   ChevronDownIcon,
+  CopyIcon,
   ExternalLinkIcon,
+  MessageSquareIcon,
+  PlayIcon,
+  SignalIcon,
   TagIcon,
   UserPlusIcon,
   UsersIcon,
@@ -42,9 +48,12 @@ import { flushSync } from "react-dom";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { preloadPullRequestDetailPanel } from "~/components/chat/rightPanelSurfacePreload";
+import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
+import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { m } from "~/i18n/messages";
 import { issueEnvironment, refreshIssueLists } from "~/state/issues";
-import { useProjects } from "~/state/entities";
+import { useProjects, useVisibleThreadShells } from "~/state/entities";
+import { buildThreadRouteParams } from "~/threadRoutes";
 import { useEnvironmentQuery } from "~/state/query";
 import { useDebouncedValue } from "~/state/queries";
 import { useOpenLink } from "~/browser/useOpenLink";
@@ -60,6 +69,7 @@ import { cn } from "~/lib/utils";
 import { LRUCache } from "~/lib/lruCache";
 import { PullRequestMetaRow, PullRequestSection } from "../pullRequest/PullRequestSummaryTab";
 import { holdScrollTop } from "../pullRequest/holdLinkedNodeInView";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { PullRequestCandidatePicker } from "../pullRequest/PullRequestCandidatePicker";
 import { PullRequestCommentBody } from "../pullRequest/PullRequestCommentBody";
@@ -84,7 +94,17 @@ import { IssueThreadLinks } from "./IssueThreadLinks";
 import { WorkflowRunsAbout } from "../workflows/WorkflowRunsAbout";
 import { ReactionBar } from "../pullRequest/PullRequestReactions";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
-import { issueTrackerPresentation, issueStatePresentation } from "./issuePresentation";
+import {
+  IssuePriorityGlyph,
+  issuePriorityLabel,
+  issueStatePresentation,
+  issueTrackerPresentation,
+} from "./issuePresentation";
+import {
+  buildLinearIssueThreadPrompt,
+  indexThreadsByIssue,
+  issueThreadLookupKey,
+} from "./issuesSearch.logic";
 
 function IssueReactionBar({
   reactions,
@@ -475,6 +495,10 @@ export function IssueDetailPanel({
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const setState = useAtomCommand(issueEnvironment.setState, { reportFailure: false });
   const openLink = useOpenLink(threadRef);
+  const navigate = useNavigate();
+  const newThread = useNewThreadHandler();
+  const visibleThreads = useVisibleThreadShells(threadRef === null);
+  const { copyToClipboard, isCopied } = useCopyToClipboard({ timeout: 1500 });
   const [editing, setEditing] = useState<"title" | "body" | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [saving, setSaving] = useState(false);
@@ -536,6 +560,41 @@ export function IssueDetailPanel({
   const otherStates = access.states;
   const tracker = issueTrackerPresentation(detail.tracker);
   const currentState = issueStatePresentation(detail.state);
+  const linkedThread =
+    threadRef === null
+      ? (indexThreadsByIssue(visibleThreads).get(
+          issueThreadLookupKey({
+            environmentId,
+            tracker: detail.tracker,
+            host: detail.host,
+            scope: detail.scope,
+            key: detail.key,
+          }),
+        ) ?? null)
+      : null;
+
+  const handleWorkOnIssue = () => {
+    if (linkedThread !== null) {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams({
+          environmentId: linkedThread.primaryThread.environmentId,
+          threadId: linkedThread.primaryThread.threadId,
+        }),
+      });
+      return;
+    }
+    void newThread(scopeProjectRef(environmentId, reference.projectId), {
+      prompt: buildLinearIssueThreadPrompt(detail),
+    }).then((opened) => {
+      if (opened !== null) return;
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not start a thread")),
+        description: m(msg("Open the project first or try again.")),
+      });
+    });
+  };
 
   const host = reference.host === undefined ? {} : { host: reference.host };
   const openEventSource = (source: IssueEventReference) => {
@@ -695,7 +754,7 @@ export function IssueDetailPanel({
               {detail.scope}
             </span>
             <InlineButton
-              className={cn("shrink-0 font-medium", currentState.toneClassName)}
+              className={cn("shrink-0 font-mono font-medium", currentState.toneClassName)}
               aria-label={gt`Open ${{ issue: detail.displayKey }} on ${{ provider: tracker.providerName }}`}
               render={<a href={detail.url} target="_blank" rel="noopener noreferrer" />}
               onClick={(event) => {
@@ -706,7 +765,39 @@ export function IssueDetailPanel({
               {detail.displayKey}
               <ExternalLinkIcon aria-hidden className="size-2.5" />
             </InlineButton>
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  size="icon-micro"
+                  variant="ghost-muted"
+                  aria-label={
+                    isCopied
+                      ? gt`Copied ${{ key: detail.displayKey }}`
+                      : gt`Copy key ${{ key: detail.displayKey }}`
+                  }
+                  onClick={() => copyToClipboard(detail.displayKey, undefined)}
+                >
+                  {isCopied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+                </Button>
+              }
+              label={isCopied ? gt`Copied` : gt`Copy ${{ key: detail.displayKey }}`}
+            />
             <span className="flex-1" />
+            {threadRef === null ? (
+              <Button size="xs" variant="secondary" onClick={handleWorkOnIssue}>
+                {linkedThread !== null ? (
+                  <>
+                    <MessageSquareIcon aria-hidden />
+                    <T>Open thread</T>
+                  </>
+                ) : (
+                  <>
+                    <PlayIcon aria-hidden />
+                    <T>Start thread</T>
+                  </>
+                )}
+              </Button>
+            ) : null}
             {stateControl}
             <IssueThreadLinks
               key={`${environmentId}:${detail.url}`}
@@ -828,6 +919,14 @@ export function IssueDetailPanel({
           />
 
           <div className="mt-4 space-y-2">
+            {detail.priority !== undefined ? (
+              <PullRequestMetaRow icon={<SignalIcon className="size-3.5" />} label={gt`Priority`}>
+                <span className="inline-flex items-center gap-1.5 text-foreground">
+                  <IssuePriorityGlyph priority={detail.priority} />
+                  <span>{issuePriorityLabel(detail.priority, messages)}</span>
+                </span>
+              </PullRequestMetaRow>
+            ) : null}
             <PullRequestMetaRow icon={<TagIcon className="size-3.5" />} label={gt`Labels`}>
               <span className="flex min-w-0 flex-wrap items-center gap-1">
                 {detail.labels.length === 0 ? (

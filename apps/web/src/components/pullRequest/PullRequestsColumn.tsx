@@ -1,12 +1,13 @@
-import type { PullRequestInvolvement, PullRequestListState } from "@t3tools/contracts";
+import type { PullRequestListState } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { Plug2Icon, SearchIcon } from "lucide-react";
+import { SearchIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   WorkspaceBreadcrumb,
   WorkspaceBreadcrumbItem,
@@ -15,9 +16,33 @@ import {
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
-import { PullRequestCompactFilterMenu } from "./PullRequestCompactFilterMenu";
-import type { PullRequestFilterOption } from "./PullRequestListFilters";
-import { INVOLVEMENT_TABS, resolveFilterOptions, STATE_TABS } from "./pullRequestListOptions";
+import { STATE_TABS } from "./pullRequestListOptions";
+
+function PullRequestStateSegmentedControl({
+  state,
+  onState,
+}: {
+  state: PullRequestListState;
+  onState: (state: PullRequestListState) => void;
+}) {
+  const gt = useGT();
+  const resolve = useMessages();
+  return (
+    <ToggleGroup
+      aria-label={gt`Filter by state`}
+      value={[state]}
+      onValueChange={([next]) => {
+        if (next === "open" || next === "merged" || next === "all") onState(next);
+      }}
+    >
+      {STATE_TABS.map((option) => (
+        <Toggle key={option.value} value={option.value}>
+          {resolve(option.label)}
+        </Toggle>
+      ))}
+    </ToggleGroup>
+  );
+}
 
 function ExpandableSearch({
   searchInput,
@@ -81,17 +106,9 @@ export function PullRequestsColumn({
   refreshing,
   onRefresh,
   searchValue,
-  involvement,
   state,
-  host,
-  hostMenuOptions,
-  onInvolvement,
   onState,
-  onHost,
   searchInput,
-  sortMenu,
-  filtersMenu,
-  savedViewsMenu,
   rightPanelControl,
   titlebarControls,
   rightPanelOpen,
@@ -102,17 +119,9 @@ export function PullRequestsColumn({
   refreshing: boolean;
   onRefresh: () => void;
   searchValue: string;
-  involvement: PullRequestInvolvement;
   state: PullRequestListState;
-  host: string | undefined;
-  hostMenuOptions: ReadonlyArray<PullRequestFilterOption<string>>;
-  onInvolvement: (involvement: PullRequestInvolvement) => void;
   onState: (state: PullRequestListState) => void;
-  onHost: (host: string | undefined) => void;
   searchInput: ReactNode;
-  sortMenu: ReactNode;
-  filtersMenu: ReactNode;
-  savedViewsMenu: ReactNode;
   rightPanelControl: ReactNode;
   titlebarControls: ReactNode;
   rightPanelOpen: boolean;
@@ -121,7 +130,6 @@ export function PullRequestsColumn({
   scrollRef: RefObject<HTMLDivElement | null>;
 }) {
   const gt = useGT();
-  const resolve = useMessages();
   const contentArea = workspaceAreaProps("pull-requests", 1, gt`Pull requests`);
   const markerRef = useRef<HTMLDivElement | null>(null);
   const [condensed, setCondensed] = useState(false);
@@ -196,28 +204,8 @@ export function PullRequestsColumn({
               </h1>
             </WorkspaceBreadcrumbItem>
             {searchExpanded ? null : <WorkspaceBreadcrumbSeparator />}
-            <WorkspaceBreadcrumbItem className="shrink gap-1.5">
-              <PullRequestCompactFilterMenu
-                label={gt`Filter by state`}
-                value={state}
-                options={resolveFilterOptions(STATE_TABS, resolve)}
-                onChange={onState}
-                className="shrink-0"
-              />
-              <PullRequestCompactFilterMenu
-                label={gt`Filter by involvement`}
-                value={involvement}
-                options={resolveFilterOptions(INVOLVEMENT_TABS, resolve)}
-                onChange={onInvolvement}
-              />
-              {hostMenuOptions.length > 2 ? (
-                <PullRequestCompactFilterMenu
-                  label={gt`Filter by host`}
-                  value={host ?? ""}
-                  options={hostMenuOptions}
-                  onChange={(next) => onHost(next === "" ? undefined : next)}
-                />
-              ) : null}
+            <WorkspaceBreadcrumbItem className="shrink-0">
+              <PullRequestStateSegmentedControl state={state} onState={onState} />
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
         ) : (
@@ -254,22 +242,10 @@ export function PullRequestsColumn({
         <WorkspacePageContainer width="expanded" className="min-h-full gap-4">
           <div className="flex flex-col gap-3">
             <div ref={inFlowSearchRef} className="flex flex-wrap items-center gap-2">
-              <div className="min-w-0 basis-full @lg/pr-list:basis-0 @lg/pr-list:flex-1">
-                {searchInput}
+              <div className="shrink-0">
+                <PullRequestStateSegmentedControl state={state} onState={onState} />
               </div>
-              {sortMenu}
-              {filtersMenu}
-              {savedViewsMenu}
-              <PullRequestCompactFilterMenu
-                label={gt`Filter by provider`}
-                outlined
-                iconOnly={host !== undefined}
-                triggerIcon={<Plug2Icon aria-hidden className="size-4" />}
-                triggerLabel={gt({ context: "all providers" })`All`}
-                value={host ?? ""}
-                options={hostMenuOptions}
-                onChange={(next) => onHost(next === "" ? undefined : next)}
-              />
+              <div className="min-w-40 flex-1">{searchInput}</div>
               {!condensed ? (
                 <PullRequestRefreshControl refreshing={refreshing} onRefresh={onRefresh} />
               ) : null}

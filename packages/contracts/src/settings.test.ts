@@ -320,6 +320,18 @@ describe("server model preferences", () => {
   });
 });
 
+describe("privacy and external tool defaults", () => {
+  it("disables provider update checks, external usage probes, and external session scanning by default", () => {
+    const decoded = decodeServerSettings({});
+    expect(DEFAULT_SERVER_SETTINGS.enableProviderUpdateChecks).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.enableExternalUsageProbes).toBe(false);
+    expect(DEFAULT_SERVER_SETTINGS.enableExternalSessionScanning).toBe(false);
+    expect(decoded.enableProviderUpdateChecks).toBe(false);
+    expect(decoded.enableExternalUsageProbes).toBe(false);
+    expect(decoded.enableExternalSessionScanning).toBe(false);
+  });
+});
+
 it.each(["chatgpt", "openai"])(
   "disables retired %s read aloud without resetting other preferences",
   (provider) => {

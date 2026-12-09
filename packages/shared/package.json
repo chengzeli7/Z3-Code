@@ -508,6 +508,10 @@
       "types": "./src/orchestrationV2BoundedSnapshot.ts",
       "import": "./src/orchestrationV2BoundedSnapshot.ts"
     },
+    "./orchestrationV2ContextBoundary": {
+      "types": "./src/orchestrationV2ContextBoundary.ts",
+      "import": "./src/orchestrationV2ContextBoundary.ts"
+    },
     "./orchestrationV2DedupedBodies": {
       "types": "./src/orchestrationV2DedupedBodies.ts",
       "import": "./src/orchestrationV2DedupedBodies.ts"

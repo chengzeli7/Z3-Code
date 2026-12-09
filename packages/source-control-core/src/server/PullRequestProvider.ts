@@ -10,6 +10,7 @@ import type {
   PullRequestReferenceSigil,
   PullRequestBaseComparison,
   PullRequestCapabilities,
+  PullRequestChecksProgress,
   PullRequestChecksState,
   PullRequestCheck,
   PullRequestChecks,
@@ -109,6 +110,7 @@ export interface ProviderChangeRequest {
   readonly labels: ReadonlyArray<PullRequestLabel>;
   readonly reviewDecision?: PullRequestReviewDecision | null | undefined;
   readonly checksState?: PullRequestChecksState | null | undefined;
+  readonly checksProgress?: PullRequestChecksProgress | null | undefined;
   /** Absent where the host has no private change requests or names no visibility. */
   readonly visibility?: PullRequestVisibility;
 }

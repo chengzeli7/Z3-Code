@@ -1962,6 +1962,16 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverPrepareTriage,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
+    checkUpstreamUpdate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:check-upstream-update",
+      tag: WS_METHODS.serverCheckUpstreamUpdate,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    previewGitConfigImport: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:preview-git-config-import",
+      tag: WS_METHODS.serverPreviewGitConfigImport,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
     databaseStorage,
     databaseCompactionRecommendations,
     reclaimDatabaseSpace: createEnvironmentRpcCommand(runtime, {

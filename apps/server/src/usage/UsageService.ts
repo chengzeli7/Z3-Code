@@ -33,6 +33,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import { HttpClient, HttpClientResponse } from "effect/http";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { formatMalformedUsageWarning } from "@t3tools/shared/usageFormat";
@@ -47,6 +48,7 @@ import type {
   TranscriptUsageFormat,
   UsageRecord,
 } from "@t3tools/provider-core/server/usage";
+import { matchesOwnedTranscriptPath, readOwnedUsageSessionIds } from "./ownedUsageSessions.ts";
 import { grokUsageFormat } from "./grokTranscriptUsage.ts";
 import {
   canonicalModelFilter,
@@ -57,12 +59,7 @@ import {
   UsageAggregator,
   type PreAggregatedFileRollup,
 } from "./usageAggregation.ts";
-import {
-  createOverrideRateTable,
-  isUnlistedModel,
-  parseRateTable,
-  type RateTable,
-} from "./usagePricing.ts";
+import { createOverrideRateTable, parseRateTable, type RateTable } from "./usagePricing.ts";
 import { piLaunchSessionDir } from "@t3tools/provider-pi/server/usage";
 import {
   DESKTOP_HOST_SCOPE_ENV,
@@ -131,6 +128,7 @@ interface TranscriptSource {
   readonly volumeId: string;
   readonly physicalSourceId?: string;
   readonly fileName?: string;
+  readonly ownedSessionIds?: ReadonlySet<string>;
 }
 
 const RatesCacheFile = Schema.Struct({
@@ -312,6 +310,7 @@ export const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* ServerSettings.ServerSettingsService;
+  const sql = yield* Effect.serviceOption(SqlClient.SqlClient);
   const httpClient = yield* HttpClient.HttpClient;
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
@@ -644,24 +643,6 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  // Rates are kept for RATES_TTL_MS, so a model released after the table was fetched would stay unpriced
-  // that long. A scan that meets a model the table does not list refetches early: once per model against
-  // a fresh table, with loadRates keeping RATES_REFRESH_FLOOR_MS between attempts.
-  const checkedUnlistedModels = new Set<string>();
-  const refreshForUnlistedModels = Effect.fn("UsageService.refreshForUnlistedModels")(function* (
-    models: ReadonlySet<string>,
-  ) {
-    const unlisted = [...models].filter(
-      (model) => !checkedUnlistedModels.has(model) && isUnlistedModel(rates, model),
-    );
-    if (unlisted.length === 0) return;
-    yield* ensureRates(true);
-    const now = yield* Clock.currentTimeMillis;
-    // A failed fetch leaves the models unchecked, so a later scan tries again.
-    if (ratesFetchedAtMs === null || now - ratesFetchedAtMs >= RATES_REFRESH_FLOOR_MS) return;
-    for (const model of unlisted) checkedUnlistedModels.add(model);
-  });
-
   const refreshRates = ensureRates(true).pipe(
     Effect.map(pricing),
     Effect.withSpan("UsageService.refreshRates"),
@@ -748,12 +729,20 @@ export const make = Effect.gen(function* () {
     settings: ServerSettingsValue,
     retentionCutoffMs: number,
     awaitRefresh: boolean,
+    ownedSessionsByProvider: ReadonlyMap<UsageProviderKind, ReadonlySet<string>>,
   ) {
     const dirs: Array<TranscriptSource> = [];
     const pending: Array<ScannedDir> = [];
     const seen = new Set<string>();
+    const resolvedBaseDir = path.resolve(config.baseDir);
+    const needsOwnership = (dir: string) =>
+      !settings.enableExternalSessionScanning &&
+      !isWithinDirectory(path.resolve(dir), resolvedBaseDir);
     const sources = yield* Effect.forEach(transcriptReaders, ({ driver, reader }) =>
       Effect.gen(function* () {
+        if (!settings.enableExternalSessionScanning && reader.provider === "muse") {
+          return { provider: reader.provider, format: reader.format, directories: [] };
+        }
         const directories = yield* Effect.forEach(
           yield* usageInstances(driver, settings),
           (instance) => reader.directories(instance, { awaitRefresh }),
@@ -766,37 +755,50 @@ export const make = Effect.gen(function* () {
       }),
     );
     // The retired ACP driver still has transcripts on disk. Honor existing usage grants.
-    const grokDirectories = yield* Effect.forEach(
-      Object.values(settings.providerInstances).filter(
-        (instance) =>
-          instance.driver === "grok" &&
-          instance.usageAccess === "allowed" &&
-          grokInstanceEnabled(instance),
-      ),
-      (instance) =>
-        Effect.gen(function* () {
-          const environment = yield* mergeProviderInstanceEnvironment(
-            instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
-            hostEnvironment,
-          );
-          const home = yield* HostProcess.HomeDirectory;
-          return {
-            dir: path.resolve(
-              expandHomePath(environment.GROK_HOME?.trim() || path.join(home, ".grok"), home),
-              "sessions",
-            ),
-            fileName: "updates.jsonl",
-          };
-        }),
-    );
+    const grokDirectories = settings.enableExternalSessionScanning
+      ? yield* Effect.forEach(
+          Object.values(settings.providerInstances).filter(
+            (instance) =>
+              instance.driver === "grok" &&
+              instance.usageAccess === "allowed" &&
+              grokInstanceEnabled(instance),
+          ),
+          (instance) =>
+            Effect.gen(function* () {
+              const environment = yield* mergeProviderInstanceEnvironment(
+                instance.environment?.filter(({ name }) => name.toUpperCase() === "GROK_HOME"),
+                hostEnvironment,
+              );
+              const home = yield* HostProcess.HomeDirectory;
+              return {
+                dir: path.resolve(
+                  expandHomePath(environment.GROK_HOME?.trim() || path.join(home, ".grok"), home),
+                  "sessions",
+                ),
+                fileName: "updates.jsonl",
+              };
+            }),
+        )
+      : [];
     sources.push({ provider: "grok", format: grokUsageFormat, directories: grokDirectories });
     for (const { provider, format, directories } of sources) {
+      const owned = ownedSessionsByProvider.get(provider);
+      const hasOwnedSessions = owned !== undefined && owned.size > 0;
       for (const { dir: directory, fileName, refreshing } of directories) {
+        const externalDirectory = needsOwnership(directory);
+        if (externalDirectory && !hasOwnedSessions) continue;
         if (refreshing) {
           const key = `${provider}\0${directory}`;
           if (seen.has(key)) continue;
           seen.add(key);
-          pending.push({ provider, dir: directory, volumeId: "", files: [], refreshing });
+          pending.push({
+            provider,
+            dir: directory,
+            volumeId: "",
+            files: [],
+            refreshing,
+            ...(externalDirectory && owned !== undefined ? { ownedSessionIds: owned } : {}),
+          });
           continue;
         }
         const sourceKey = provider + "\0" + directory;
@@ -804,6 +806,9 @@ export const make = Effect.gen(function* () {
         const dir = yield* fileSystem
           .realPath(directory)
           .pipe(Effect.orElseSucceed(() => previous?.dir ?? directory));
+        const ownedOnly = externalDirectory || needsOwnership(dir);
+        if (ownedOnly && !hasOwnedSessions) continue;
+        const ownedSessionIds = ownedOnly ? owned : undefined;
         const currentVolumeId = yield* Effect.promise(() => readDirectoryVolumeId(dir));
         const needsHistoryCheck =
           previous?.dir === dir &&
@@ -820,7 +825,13 @@ export const make = Effect.gen(function* () {
                 entry.mtimeMs >= retentionCutoffMs &&
                 (entry.records.length + entry.tailRecords.length > 0 ||
                   entry.malformedRecords.length > 0) &&
-                isWithinDirectory(filePath, dir),
+                isWithinDirectory(filePath, dir) &&
+                (ownedSessionIds === undefined ||
+                  matchesOwnedTranscriptPath(
+                    provider,
+                    path.relative(dir, filePath),
+                    ownedSessionIds,
+                  )),
             );
         const volumeId =
           previous?.dir === dir && (hasRetainedHistory || !currentVolumeId)
@@ -841,6 +852,7 @@ export const make = Effect.gen(function* () {
           volumeId,
           ...(sourceId === undefined ? {} : { physicalSourceId: sourceId }),
           ...(fileName === undefined ? {} : { fileName }),
+          ...(ownedSessionIds === undefined ? {} : { ownedSessionIds }),
         });
       }
     }
@@ -1364,6 +1376,7 @@ export const make = Effect.gen(function* () {
     readonly files: readonly ScannedFile[] | null;
     /** Every transcript path the walk listed, in walk order, whatever its mtime. */
     readonly walked?: readonly string[];
+    readonly ownedSessionIds?: ReadonlySet<string>;
     readonly refreshing?: true;
   }
 
@@ -1372,25 +1385,36 @@ export const make = Effect.gen(function* () {
     windowStartMs: number,
     fromMemory: boolean,
   ) {
-    const { provider, format, dir, volumeId, physicalSourceId, fileName } = source;
+    const { provider, format, dir, volumeId, physicalSourceId, fileName, ownedSessionIds } = source;
     const identity = {
       provider,
       dir,
       volumeId,
       ...(physicalSourceId === undefined ? {} : { physicalSourceId }),
+      ...(ownedSessionIds === undefined ? {} : { ownedSessionIds }),
     };
     const exists = yield* fileSystem
       .exists(dir)
       .pipe(Effect.catchCause(() => Effect.succeed(false)));
     if (!exists) {
-      cover(source, windowStartMs);
-      recordFullScan(source, windowStartMs, yield* Clock.currentTimeMillis);
+      if (ownedSessionIds === undefined) {
+        cover(source, windowStartMs);
+        recordFullScan(source, windowStartMs, yield* Clock.currentTimeMillis);
+      }
       return { ...identity, files: null } satisfies ScannedDir;
     }
     // scanSummary aggregates the saved files, as it does for a deleted directory.
     if (fromMemory) return { ...identity, files: [] } satisfies ScannedDir;
     const { files, walked, failedPaths } = yield* Effect.promise(() =>
-      listTranscriptFiles(dir, windowStartMs, fileName === undefined ? undefined : { fileName }),
+      listTranscriptFiles(dir, windowStartMs, {
+        ...(fileName === undefined ? {} : { fileName }),
+        ...(ownedSessionIds === undefined
+          ? {}
+          : {
+              includeFile: (relativePath) =>
+                matchesOwnedTranscriptPath(provider, relativePath, ownedSessionIds),
+            }),
+      }),
     );
     const read = yield* Effect.forEach(
       files,
@@ -1436,7 +1460,7 @@ export const make = Effect.gen(function* () {
       if (!livePaths.has(originalPath) && deleteFileCache(originalPath)) cacheDirty = true;
     }
     const unread = failedPaths + read.filter((file) => file.failed).length;
-    if (unread === 0) {
+    if (unread === 0 && ownedSessionIds === undefined) {
       cover(source, windowStartMs);
       recordFullScan(source, windowStartMs, yield* Clock.currentTimeMillis);
     }
@@ -1481,8 +1505,14 @@ export const make = Effect.gen(function* () {
 
     const scans = Effect.forEach(
       scanReaders,
-      ({ driver, reader }) =>
-        usageInstances(driver, settings).pipe(
+      ({ driver, reader }) => {
+        if (reader.provider === "opencode" && !settings.enableExternalSessionScanning) {
+          return Effect.succeed<ReadonlyArray<ScannedDir>>([]);
+        }
+        if (reader.provider === "cursor" && !settings.enableExternalUsageProbes) {
+          return Effect.succeed<ReadonlyArray<ScannedDir>>([]);
+        }
+        return usageInstances(driver, settings).pipe(
           Effect.flatMap((instances) =>
             reader.scan({
               instances,
@@ -1516,7 +1546,8 @@ export const make = Effect.gen(function* () {
             ),
           ),
           Effect.provideContext(readerContext),
-        ),
+        );
+      },
       { concurrency: "unbounded" },
     );
 
@@ -1737,9 +1768,16 @@ export const make = Effect.gen(function* () {
 
     const awaitRefresh = input.awaitRefresh === true;
     const collect = Effect.gen(function* () {
-      const resolved = yield* resolveTranscriptDirs(settings, retentionCutoffMs, awaitRefresh).pipe(
-        Effect.provideContext(readerContext),
-      );
+      const ownedSessionsByProvider =
+        !settings.enableExternalSessionScanning && Option.isSome(sql)
+          ? yield* readOwnedUsageSessionIds(sql.value)
+          : new Map<UsageProviderKind, ReadonlySet<string>>();
+      const resolved = yield* resolveTranscriptDirs(
+        settings,
+        retentionCutoffMs,
+        awaitRefresh,
+        ownedSessionsByProvider,
+      ).pipe(Effect.provideContext(readerContext));
       // A window no complete scan has read would show partial totals, so every directory must cover it.
       // Saved files are keyed by path, so two providers reading one directory keep only one parse.
       const fromMemory =
@@ -1747,11 +1785,13 @@ export const make = Effect.gen(function* () {
         resolved.dirs.length > 0 &&
         new Set(resolved.dirs.map((source) => source.dir)).size === resolved.dirs.length &&
         resolved.dirs.every(
-          (source) => (coveredSince.get(coverageKey(source)) ?? Infinity) <= windowStartMs,
+          (source) =>
+            source.ownedSessionIds === undefined &&
+            (coveredSince.get(coverageKey(source)) ?? Infinity) <= windowStartMs,
         );
       const [, collected] = yield* Effect.all(
         [
-          fromMemory ? loadSavedRates : provisional ? ensureRates(false) : Effect.void,
+          loadSavedRates,
           collectDirs(
             resolved,
             windowStartMs,
@@ -1773,7 +1813,7 @@ export const make = Effect.gen(function* () {
       };
     });
     const [{ scannedDirs, effectiveScannedAtMs, fromMemory }] = yield* Effect.all(
-      [collect, provisional ? Effect.void : ensureRates(false)],
+      [collect, loadSavedRates],
       { concurrency: 2 },
     );
 
@@ -1802,71 +1842,79 @@ export const make = Effect.gen(function* () {
       readonly preFiltered: boolean;
     }
 
-    const filesByDir: DirFileEntry[][] = scannedDirs.map(({ provider, dir, files }) => {
-      const retainedFiles: ScannedFile[] = [...(files ?? [])];
-      if (transcriptFormats.has(provider)) {
-        const livePaths = new Set(retainedFiles.map((file) => file.path));
-        const isRetained = withinDir(dir);
-        for (const [filePath, entry] of fileCache) {
-          if (
-            entry.provider !== provider ||
-            entry.mtimeMs < retainedSinceMs ||
-            livePaths.has(filePath) ||
-            !isRetained(filePath)
-          )
-            continue;
-          retainedFiles.push({
-            path: filePath,
-            records:
-              entry.tailRecords.length === 0
-                ? entry.records
-                : [...entry.records, ...entry.tailRecords],
-            malformedRecords: entry.malformedRecords,
-            cached: entry,
-          });
+    const filesByDir: DirFileEntry[][] = scannedDirs.map(
+      ({ provider, dir, files, ownedSessionIds }) => {
+        const retainedFiles: ScannedFile[] = [...(files ?? [])];
+        if (transcriptFormats.has(provider)) {
+          const livePaths = new Set(retainedFiles.map((file) => file.path));
+          const isRetained = withinDir(dir);
+          for (const [filePath, entry] of fileCache) {
+            if (
+              entry.provider !== provider ||
+              entry.mtimeMs < retainedSinceMs ||
+              livePaths.has(filePath) ||
+              !isRetained(filePath) ||
+              (ownedSessionIds !== undefined &&
+                !matchesOwnedTranscriptPath(
+                  provider,
+                  path.relative(dir, filePath),
+                  ownedSessionIds,
+                ))
+            )
+              continue;
+            retainedFiles.push({
+              path: filePath,
+              records:
+                entry.tailRecords.length === 0
+                  ? entry.records
+                  : [...entry.records, ...entry.tailRecords],
+              malformedRecords: entry.malformedRecords,
+              cached: entry,
+            });
+          }
         }
-      }
-      const kept: DirFileEntry[] = [];
-      for (const file of retainedFiles) {
-        if (isDaily && file.cached !== undefined) {
-          const meta = getFileMeta(file.cached);
-          if (
-            !meta.hasDedupeKey &&
-            (meta.maxTimestampMs < windowStartMs || meta.minTimestampMs > windowEndMs)
-          ) {
-            const malformed =
-              file.malformedRecords.length === 0 ? [] : file.malformedRecords.filter(inWindow);
-            if (malformed.length > 0) {
-              kept.push({
-                path: file.path,
-                records: [],
-                malformedRecords: malformed,
-                preFiltered: true,
-              });
+        const kept: DirFileEntry[] = [];
+        for (const file of retainedFiles) {
+          if (isDaily && file.cached !== undefined) {
+            const meta = getFileMeta(file.cached);
+            if (
+              !meta.hasDedupeKey &&
+              (meta.maxTimestampMs < windowStartMs || meta.minTimestampMs > windowEndMs)
+            ) {
+              const malformed =
+                file.malformedRecords.length === 0 ? [] : file.malformedRecords.filter(inWindow);
+              if (malformed.length > 0) {
+                kept.push({
+                  path: file.path,
+                  records: [],
+                  malformedRecords: malformed,
+                  preFiltered: true,
+                });
+              }
+              continue;
             }
-            continue;
+            if (isIsolatedCachedFile(file.cached)) {
+              kept.push({ ...file, preFiltered: false });
+              continue;
+            }
           }
-          if (isIsolatedCachedFile(file.cached)) {
-            kept.push({ ...file, preFiltered: false });
-            continue;
+          // A keyed copy outside the window still claims its key, so a later copy is not counted.
+          const records = file.records.filter(
+            (record) => record.dedupeKey !== null || inWindow(record.timestampMs),
+          );
+          const malformedRecords =
+            file.malformedRecords.length === 0 ? [] : file.malformedRecords.filter(inWindow);
+          if (records.length > 0 || malformedRecords.length > 0) {
+            kept.push({ ...file, records, malformedRecords, preFiltered: true });
           }
         }
-        // A keyed copy outside the window still claims its key, so a later copy is not counted.
-        const records = file.records.filter(
-          (record) => record.dedupeKey !== null || inWindow(record.timestampMs),
-        );
-        const malformedRecords =
-          file.malformedRecords.length === 0 ? [] : file.malformedRecords.filter(inWindow);
-        if (records.length > 0 || malformedRecords.length > 0) {
-          kept.push({ ...file, records, malformedRecords, preFiltered: true });
-        }
-      }
-      return kept;
-    });
+        return kept;
+      },
+    );
     // Usage two transcripts share counts in the first one, so saved files take the order an exact
     // scan reads them in: walked files in walk order, then the directory's deleted files.
-    for (const { provider, dir, walked } of fromMemory ? [] : scannedDirs) {
-      if (walked === undefined) continue;
+    for (const { provider, dir, walked, ownedSessionIds } of fromMemory ? [] : scannedDirs) {
+      if (walked === undefined || ownedSessionIds !== undefined) continue;
       const within = withinDir(dir);
       const saved = [...fileCache.keys()];
       const members = new Set(
@@ -1924,11 +1972,10 @@ export const make = Effect.gen(function* () {
         for (const record of file.records) addRateModel(record.model, record.rateModel);
       }
     }
-    // Capture fileCacheVersion before refreshForUnlistedModels or resolveServiceTiers can yield
+    // Capture fileCacheVersion before resolveServiceTiers can yield
     // to concurrent scans that replace collected file snapshots.
     let scanFileCacheVersion = fileCacheVersion;
-    // A saved answer prices with saved rates and the full scan after it refetches.
-    if (!fromMemory) yield* refreshForUnlistedModels(rateModels);
+    void fromMemory;
 
     // Snapshot rates and pricing metadata together before resolveServiceTiers can yield to a concurrent refresh.
     const scanRates = rates;

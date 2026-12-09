@@ -3,16 +3,21 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentId,
   ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
   ThreadId,
+  UsageLimitSourceId,
   type AuthSessionState,
   type ScopedThreadRef,
+  type ServerProvider,
   type ThreadPullRequestLink,
   type VcsRef,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
+import "~/index.css";
 
 const SCRATCH_ROOT = "/home/user/.t3/scratch";
 
@@ -171,12 +176,14 @@ vi.mock(import("~/state/vcs"), async (importOriginal) => {
 });
 
 import { render } from "../../../test/render";
+import { __setClientSettingsForTests, getClientSettings } from "../../hooks/useSettings";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { PopoverCreateHandle } from "../ui/popover";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { resolveChatCanvasLayout } from "./chatCanvasLayout";
 import { ThreadDetailsPanel } from "./ThreadDetailsPanel";
+import type { ThreadDetailsUsageInput } from "./ThreadDetailsUsage";
 
 const threadRef: ScopedThreadRef = {
   environmentId: EnvironmentId.make("environment"),
@@ -257,6 +264,7 @@ function Panel({
   offersWorkspaceModes = false,
   forceNewWorktree = false,
   onMachines = false,
+  usage = {} as never,
   withScripts = false,
 }: {
   fixture: ReturnType<typeof setup>;
@@ -268,6 +276,7 @@ function Panel({
   offersWorkspaceModes?: boolean;
   forceNewWorktree?: boolean;
   onMachines?: boolean;
+  usage?: ThreadDetailsUsageInput;
   withScripts?: boolean;
 }) {
   const noop = () => {};
@@ -325,7 +334,7 @@ function Panel({
         onAddProjectScript={scriptResult}
         onUpdateProjectScript={scriptResult}
         onDeleteProjectScript={scriptResult}
-        usage={{} as never}
+        usage={usage}
         taskList={null}
       />
     </ChatCanvasContext>
@@ -383,4 +392,281 @@ it("updates the draft base branch instead of checking out a previous worktree wh
     worktreePath: null,
     envMode: "worktree",
   });
+});
+
+it("hides empty inline details in drafts and started threads, and reveals linked pull requests", async () => {
+  using cleanup = new DisposableStack();
+  const settings = getClientSettings();
+  cleanup.defer(() => __setClientSettingsForTests(settings));
+  __setClientSettingsForTests({
+    ...settings,
+    threadDetailsItems: { environment: false },
+  });
+  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: `${SCRATCH_ROOT}/thread` });
+  await using screen = await render(<Panel fixture={fixture} draftEnvMode="local" />);
+  const details = page.getByRole("region", { name: "Thread details", includeHidden: true });
+  await expect.element(details).not.toBeVisible();
+
+  await screen.rerender(<Panel fixture={fixture} />);
+  await expect.element(details).not.toBeVisible();
+
+  using linkedFixture = setup({
+    workspaceRoot: SCRATCH_ROOT,
+    folder: `${SCRATCH_ROOT}/thread`,
+    pullRequests: [
+      {
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 27513,
+        url: "https://github.com/pingdotgg/t3code/pull/27513",
+        source: "manual",
+        linkedAt: "2026-10-30T00:00:00.000Z",
+        snapshot: null,
+        stack: null,
+      },
+    ],
+  });
+  await screen.rerender(<Panel key="linked" fixture={linkedFixture} />);
+  await expect.element(details.getByText("#27513")).toBeVisible();
+});
+
+it("shows Current checkout where no worktree can come from, even when New worktree is the default", async () => {
+  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: SCRATCH_ROOT });
+  await using _screen = await render(<Panel fixture={fixture} draftEnvMode="worktree" />);
+  await expect.element(page.getByLabelText("Run context: Current checkout")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Run context/ })).not.toBeInTheDocument();
+});
+
+it("shows pinned Antigravity and Codex usage limits together and lets the context menu unpin one", async () => {
+  using cleanup = new DisposableStack();
+  const settings = getClientSettings();
+  cleanup.defer(() => __setClientSettingsForTests(settings));
+  const antigravityId = ProviderInstanceId.make("antigravity");
+  const codexId = ProviderInstanceId.make("codex");
+  __setClientSettingsForTests({
+    ...settings,
+    threadDetailsItems: { usage: true },
+    threadDetailsUsageProviders: [antigravityId, codexId],
+  });
+
+  const checkedAt = "2026-10-30T11:59:00.000Z";
+  const providers: ServerProvider[] = [
+    {
+      instanceId: antigravityId,
+      driver: ProviderDriverKind.make("antigravity"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt,
+      models: [],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt,
+        windows: [
+          {
+            id: "3p-5h",
+            kind: "session",
+            label: "Claude & GPT (shared) · 5-hour",
+            usedPercent: 23,
+          },
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude & GPT (shared) · Weekly",
+            usedPercent: 95,
+          },
+        ],
+      },
+    },
+    {
+      instanceId: codexId,
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt,
+      models: [],
+      slashCommands: [],
+      skills: [],
+      usageLimits: {
+        checkedAt,
+        windows: [
+          { id: "primary", kind: "session", label: "Session", usedPercent: 12 },
+          { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 36 },
+        ],
+      },
+    },
+  ];
+  const usage: ThreadDetailsUsageInput = {
+    providerInstanceId: codexId,
+    model: "gpt-6.2-sol",
+    providers,
+    sources: [],
+    contextWindow: null,
+  };
+
+  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: `${SCRATCH_ROOT}/thread` });
+  await using _screen = await render(<Panel fixture={fixture} usage={usage} />);
+
+  const usageRegion = page.getByRole("region", { name: "Usage limits" });
+  await expect.element(usageRegion.getByText("Antigravity")).toBeVisible();
+  await expect.element(usageRegion.getByText("Codex")).toBeVisible();
+  await expect.element(usageRegion.getByText("Claude/GPT · 5-hour")).toBeVisible();
+  await expect.element(usageRegion.getByText("Claude/GPT · Weekly")).toBeVisible();
+  await expect
+    .element(
+      usageRegion.getByRole("link", {
+        name: "Antigravity · Claude & GPT (shared) · 5-hour: 77% left",
+      }),
+    )
+    .toBeVisible();
+  await expect
+    .element(
+      usageRegion.getByRole("link", {
+        name: "Codex · Weekly: 64% left",
+      }),
+    )
+    .toBeVisible();
+
+  await userEvent.click(usageRegion.getByText("Antigravity"), { button: "right" });
+  const pinnedTrigger = page.getByRole("menuitem", { name: "Pinned usage limits" });
+  await expect.element(pinnedTrigger).toBeVisible();
+  await userEvent.hover(pinnedTrigger);
+  const antigravityToggle = page.getByRole("menuitemcheckbox", { name: "Antigravity" });
+  await expect.element(antigravityToggle).toBeVisible();
+  await antigravityToggle.click();
+
+  await expect.element(usageRegion.getByText("Claude/GPT · 5-hour")).not.toBeInTheDocument();
+  await expect.element(usageRegion.getByText("Codex")).not.toBeInTheDocument();
+  await expect.element(usageRegion.getByRole("link", { name: "Weekly: 64% left" })).toBeVisible();
+});
+
+it("shows standalone HTTP quota sources as their own group in second place by default and lets the menu hide them", async () => {
+  using cleanup = new DisposableStack();
+  const settings = getClientSettings();
+  cleanup.defer(() => __setClientSettingsForTests(settings));
+  const codexId = ProviderInstanceId.make("codex");
+  const antigravityId = ProviderInstanceId.make("antigravity");
+  __setClientSettingsForTests({
+    ...settings,
+    threadDetailsItems: { usage: true },
+    threadDetailsUsageProviders: [codexId, antigravityId],
+    threadDetailsHiddenUsageSources: [],
+  });
+
+  const checkedAt = "2026-10-30T11:59:00.000Z";
+  const usage: ThreadDetailsUsageInput = {
+    providerInstanceId: codexId,
+    model: "gpt-6.2-sol",
+    providers: [
+      {
+        instanceId: codexId,
+        driver: ProviderDriverKind.make("codex"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt,
+        models: [],
+        slashCommands: [],
+        skills: [],
+        usageLimits: {
+          checkedAt,
+          windows: [{ id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 36 }],
+        },
+      },
+      {
+        instanceId: antigravityId,
+        driver: ProviderDriverKind.make("antigravity"),
+        enabled: true,
+        installed: true,
+        version: null,
+        status: "ready",
+        auth: { status: "authenticated" },
+        checkedAt,
+        models: [],
+        slashCommands: [],
+        skills: [],
+        usageLimits: {
+          checkedAt,
+          windows: [{ id: "gemini-five-hour", kind: "session", label: "5-hour", usedPercent: 18 }],
+        },
+      },
+    ],
+    sources: [
+      {
+        id: UsageLimitSourceId.make("http-custom-router"),
+        kind: "http",
+        label: "Custom Router",
+        checkedAt,
+        accounts: [],
+        quotaAccounts: [
+          {
+            id: "custom-router",
+            label: "Custom Router",
+            windows: [
+              { id: "daily", kind: "other", label: "今日 $12/$200", usedPercent: 6 },
+              { id: "weekly", kind: "weekly", label: "本周 $45/$1000", usedPercent: 5 },
+            ],
+          },
+        ],
+      },
+    ],
+    contextWindow: null,
+  };
+
+  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: `${SCRATCH_ROOT}/thread` });
+  await using _screen = await render(<Panel fixture={fixture} usage={usage} />);
+
+  const usageRegion = page.getByRole("region", { name: "Usage limits" });
+  const codexLabel = usageRegion.getByText("Codex");
+  const customLabel = usageRegion.getByText("Custom Router");
+  const antigravityLabel = usageRegion.getByText("Antigravity");
+  await expect.element(codexLabel).toBeVisible();
+  await expect.element(customLabel).toBeVisible();
+  await expect.element(antigravityLabel).toBeVisible();
+  expect(
+    codexLabel.element().compareDocumentPosition(customLabel.element()) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    customLabel.element().compareDocumentPosition(antigravityLabel.element()) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await expect
+    .element(
+      usageRegion.getByRole("link", {
+        name: "Custom Router · 今日 $12/$200: 94% left",
+      }),
+    )
+    .toBeVisible();
+  await expect
+    .element(
+      usageRegion.getByRole("link", {
+        name: "Custom Router · 本周 $45/$1000: 95% left",
+      }),
+    )
+    .toBeVisible();
+
+  await userEvent.click(customLabel, { button: "right" });
+  const pinnedTrigger = page.getByRole("menuitem", { name: "Pinned usage limits" });
+  await expect.element(pinnedTrigger).toBeVisible();
+  await userEvent.hover(pinnedTrigger);
+  const customToggle = page.getByRole("menuitemcheckbox", { name: "Custom Router" });
+  await expect.element(customToggle).toBeVisible();
+  await customToggle.click();
+
+  await expect.element(usageRegion.getByText("Custom Router")).not.toBeInTheDocument();
+  await expect
+    .element(usageRegion.getByRole("link", { name: "Codex · Weekly: 64% left" }))
+    .toBeVisible();
+  await expect
+    .element(usageRegion.getByRole("link", { name: "Antigravity · 5-hour: 82% left" }))
+    .toBeVisible();
 });

@@ -42,6 +42,7 @@ import {
 import type { PullRequestExpectedHost } from "./PullRequestListFilters";
 import type { PullRequestListPreferences, PullRequestListSort } from "./pullRequestListPreferences";
 import {
+  isZeCodePullRequestRepository,
   pullRequestProjectQueries,
   type PullRequestHostAvailability,
 } from "./pullRequestProjectAssignment.logic";
@@ -98,9 +99,12 @@ export function usePullRequestScope(
   const environmentLabels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
-  const scopedProjectId = resolveProjectScope(search.projectId, projects, projectsKnown);
-  const scopedProject = findScopedProject(projects, scopedEnvironmentId, scopedProjectId);
-  const scopedProjects = pullRequestFilterProjects(projects, environmentLabels, scopedProject);
+  const listProjects = projects.filter((project) =>
+    isZeCodePullRequestRepository(project.repositoryIdentity?.canonicalKey),
+  );
+  const scopedProjectId = resolveProjectScope(search.projectId, listProjects, projectsKnown);
+  const scopedProject = findScopedProject(listProjects, scopedEnvironmentId, scopedProjectId);
+  const scopedProjects = pullRequestFilterProjects(listProjects, environmentLabels, scopedProject);
 
   const selectedHost = search.selectedHost ?? search.host;
   // A named server still connecting is kept named rather than falling back: falling back while it
@@ -128,7 +132,7 @@ export function usePullRequestScope(
       : findScopedProject(projects, selectedEnvironmentId, linkedProjectId ?? scopedProjectId);
   const queryEnvironmentIds = resolveQueryEnvironmentIds(
     environmentIds,
-    projects,
+    listProjects,
     scopedProject,
     scopedProjectId,
     projectsKnown,
@@ -144,9 +148,22 @@ export function usePullRequestScope(
     readonly environmentId: EnvironmentId;
     readonly projectIds?: ReadonlyArray<ProjectId>;
   }> => {
-    const plain = queryEnvironmentIds.map((environmentId) => ({ environmentId }));
-    if (!projectsKnown || scopedProjectId !== undefined) return plain;
-    return pullRequestProjectQueries(projects, queryEnvironmentIds, availability, unreachable);
+    if (scopedProjectId !== undefined) {
+      return queryEnvironmentIds.flatMap((environmentId) =>
+        listProjects.some(
+          (project) => project.id === scopedProjectId && project.environmentId === environmentId,
+        )
+          ? [{ environmentId }]
+          : [],
+      );
+    }
+    return pullRequestProjectQueries(
+      listProjects,
+      queryEnvironmentIds,
+      availability,
+      unreachable,
+      true,
+    );
   };
   const environmentQueries = queriesFor(hostAvailability);
   // What the page reads once a refresh forgets host reads; refresh must refetch these too.
@@ -335,7 +352,9 @@ export function usePullRequestDisplayGroups({
   const displayGroups = (() => {
     const enriched = groups.map((group) => {
       const overridden = applyPullRequestOverrides(
-        group.entries.map((entry) => withDiffStat(entry, statsByRow)),
+        group.entries
+          .filter((entry) => isZeCodePullRequestRepository(entry.repository))
+          .map((entry) => withDiffStat(entry, statsByRow)),
         overrides,
         pullRequestEntryKey,
         state,

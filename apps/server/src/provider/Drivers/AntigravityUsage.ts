@@ -44,6 +44,7 @@ export class AntigravityUsage extends Context.Service<
       /** Configured instances that are off or not allowed; their T3-managed profiles stay unread. */
       readonly unreadInstanceIds: ReadonlyArray<ProviderInstanceId>;
       readonly windowStartMs: number;
+      readonly includeExternalDataRoots?: boolean;
       readonly fromMemory?: boolean;
       readonly maxStaleMs?: number;
     }) => Effect.Effect<ReadonlyArray<ProviderUsageScan>, UsageReadError>;
@@ -211,6 +212,7 @@ const make = Effect.gen(function* () {
     instances,
     unreadInstanceIds,
     windowStartMs,
+    includeExternalDataRoots = false,
     fromMemory = false,
     maxStaleMs,
   }) {
@@ -218,7 +220,9 @@ const make = Effect.gen(function* () {
     if (instances.length === 0) return [];
     yield* ensureLoaded;
     const roots: Array<string> = [];
-    for (const instance of instances) roots.push(...(yield* dataRoots(instance.environment)));
+    if (includeExternalDataRoots) {
+      for (const instance of instances) roots.push(...(yield* dataRoots(instance.environment)));
+    }
     for (const { instanceId } of instances) {
       roots.push(path.join(yield* profileDirectory(instanceId), "antigravity-acp"));
     }
@@ -324,6 +328,7 @@ export const antigravityUsageReader: ProviderUsageReader<AntigravitySettings, An
           instances,
           unreadInstanceIds,
           windowStartMs,
+          includeExternalDataRoots: settings.enableExternalSessionScanning,
           ...(fromMemory === undefined ? {} : { fromMemory }),
           ...(maxStaleMs === undefined ? {} : { maxStaleMs }),
         }),

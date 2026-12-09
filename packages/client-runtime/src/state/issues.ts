@@ -1,4 +1,6 @@
 import {
+  IssueDetail,
+  IssueListResult,
   WS_METHODS,
   type EnvironmentId,
   type IssueAssigneeCandidate,
@@ -6,11 +8,9 @@ import {
   type IssueComment,
   type IssueCommentAudience,
   type IssueCommentsPage,
-  type IssueDetail,
   type IssueLabelCandidate,
   type IssueListEntry,
   type IssueListInput,
-  type IssueListResult,
   type IssueRef,
   type IssueCandidatesInput,
 } from "@t3tools/contracts";
@@ -20,6 +20,7 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
+import { persistQuery, type QueryPersistence } from "./queryPersistence.ts";
 import {
   type AtomCommandResult,
   createAtomCommandScheduler,
@@ -233,6 +234,27 @@ export function createIssueCommentPager<E>(
 
 type IssueListRefreshMode = "manual" | "background";
 
+function shouldPersistIssueListCacheKey(cacheKey: string): boolean {
+  try {
+    const [, input] = JSON.parse(cacheKey) as [string, IssueListInput];
+    return !input.query && !input.cursors;
+  } catch {
+    return false;
+  }
+}
+
+function createIssueListPersistence(): QueryPersistence<IssueListResult> {
+  const base = persistQuery(IssueListResult);
+  return {
+    load: (environmentId, key) =>
+      shouldPersistIssueListCacheKey(key) ? base.load(environmentId, key) : Effect.succeedNone,
+    save: (environmentId, key, value) =>
+      shouldPersistIssueListCacheKey(key) ? base.save(environmentId, key, value) : Effect.void,
+  };
+}
+
+const ISSUE_CACHE_IDLE_TTL_MS = 15 * 60_000;
+
 /**
  * Every read goes to a tracker API over the environment, so results are reused for a short while
  * and refreshed explicitly. Mutations run serially per environment: changes to one issue are
@@ -242,6 +264,8 @@ type IssueListRefreshMode = "manual" | "background";
 export function createIssueEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
 ) {
+  const detailPersistence = persistQuery(IssueDetail);
+  const listPersistence = createIssueListPersistence();
   const commandScheduler = createAtomCommandScheduler();
   const serialPerEnvironment = {
     mode: "serial",
@@ -279,7 +303,9 @@ export function createIssueEnvironmentAtoms<R, E>(
   type DetailRequest = ReturnType<typeof request<typeof WS_METHODS.issuesDetail>>;
   const detail = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:issues:detail",
+    persistence: detailPersistence,
     staleTimeMs: 30_000,
+    idleTtlMs: ISSUE_CACHE_IDLE_TTL_MS,
     execute: Effect.fnUntraced(function* (
       input: IssueRef,
     ): Effect.fn.Return<
@@ -310,7 +336,9 @@ export function createIssueEnvironmentAtoms<R, E>(
   type ListRequest = ReturnType<typeof request<typeof WS_METHODS.issuesList>>;
   const listQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:issues:list",
+    persistence: listPersistence,
     staleTimeMs: 30_000,
+    idleTtlMs: ISSUE_CACHE_IDLE_TTL_MS,
     execute: Effect.fnUntraced(function* (
       input: IssueListInput,
     ): Effect.fn.Return<
@@ -434,12 +462,19 @@ export interface IssueListTarget {
 export interface MergedIssueList {
   /** One answer per environment that has one, in target order. */
   readonly answers: ReadonlyArray<readonly [EnvironmentId, IssueListResult]>;
+  /** Exact target paired with each settled answer so partial multi-env arrivals stay aligned. */
+  readonly targetAnswers?: ReadonlyArray<readonly [IssueListTarget, IssueListResult]>;
   /** The first environment that failed outright; the others may still have answered. */
   readonly error: string | null;
   readonly isPending: boolean;
 }
 
-const NO_ISSUE_LISTS: MergedIssueList = { answers: [], error: null, isPending: false };
+const NO_ISSUE_LISTS: MergedIssueList = {
+  answers: [],
+  targetAnswers: [],
+  error: null,
+  isPending: false,
+};
 
 function refreshFailed<Target, A, E>(
   registry: AtomRegistry.AtomRegistry,
@@ -479,6 +514,7 @@ export function createMergedIssueListAtoms<E>(
   const family = Atom.family((key: string) =>
     Atom.make((get): MergedIssueList => {
       const answers: Array<readonly [EnvironmentId, IssueListResult]> = [];
+      const targetAnswers: Array<readonly [IssueListTarget, IssueListResult]> = [];
       let error: string | null = null;
       let isPending = false;
       for (const target of JSON.parse(key) as ReadonlyArray<IssueListTarget>) {
@@ -486,9 +522,12 @@ export function createMergedIssueListAtoms<E>(
         isPending ||= result.waiting;
         if (result._tag === "Failure" && error === null) error = formatError(result.cause);
         const value = Option.getOrNull(AsyncResult.value(result));
-        if (value !== null) answers.push([target.environmentId, value]);
+        if (value !== null) {
+          answers.push([target.environmentId, value]);
+          targetAnswers.push([target, value]);
+        }
       }
-      return { answers, error, isPending };
+      return { answers, targetAnswers, error, isPending };
     }).pipe(Atom.withLabel(`issues:merged-list:${key}`)),
   );
   const refresh = (

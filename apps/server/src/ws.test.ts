@@ -42,6 +42,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   RunId,
+  UsageLimitSourceId,
   WS_METHODS,
   WsRpcGroup,
   WsServerRefreshProvidersRpc,
@@ -70,7 +71,6 @@ import {
   type OrchestrationProjectShell,
   type ProviderOptionDescriptor,
   type ServerProvider,
-  UsageLimitSourceId,
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import {
@@ -210,6 +210,8 @@ import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ProjectFaviconResolver from "./project/ProjectFaviconResolver.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
+import * as UpstreamUpdates from "./zecode/UpstreamUpdates.ts";
+import * as GitConfigImport from "./zecode/GitConfigImport.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
@@ -1611,6 +1613,8 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(WorkspacePaths.WorkspacePaths)({}),
   Layer.mock(TraceDiagnostics.TraceDiagnostics)({}),
   Layer.mock(TriageService.TriageService)({}),
+  Layer.mock(UpstreamUpdates.UpstreamUpdates)({}),
+  Layer.mock(GitConfigImport.GitConfigImport)({}),
   Layer.mock(TextGenerators.TextGenerators)({}),
   Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),
   Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),
@@ -2122,6 +2126,183 @@ it.effect.each([
       yield* acknowledge;
       yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
       if (direct) yield* Deferred.await(directStopped);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.fresh(layerConfigSources),
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "projects standalone HTTP quota sources for mobile subscribers without changing desktop",
+  () =>
+    Effect.gen(function* () {
+      const checkedAt = "2026-10-30T11:59:00.000Z";
+      const initialSource: UsageLimitSourceSnapshot = {
+        id: UsageLimitSourceId.make("http-custom-router"),
+        kind: "http",
+        label: "Custom Router",
+        checkedAt,
+        accounts: [],
+        quotaAccounts: [
+          {
+            id: "custom-router",
+            label: "Custom Router",
+            windows: [
+              { id: "daily", kind: "other", label: "今日 $12/$200", usedPercent: 6 },
+              { id: "weekly", kind: "weekly", label: "本周 $45/$1000", usedPercent: 5 },
+            ],
+          },
+        ],
+      };
+      const updatedSource: UsageLimitSourceSnapshot = {
+        ...initialSource,
+        checkedAt: "2026-10-30T12:05:00.000Z",
+        quotaAccounts: [
+          {
+            id: "custom-router",
+            label: "Custom Router",
+            windows: [
+              { id: "daily", kind: "other", label: "今日 $20/$200", usedPercent: 10 },
+              { id: "weekly", kind: "weekly", label: "本周 $53/$1000", usedPercent: 5 },
+            ],
+          },
+        ],
+      };
+
+      const collectUsageEvents = (surface: "mobile" | "desktop") =>
+        Effect.gen(function* () {
+          const keybindings = yield* Keybindings.Keybindings;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const responses = yield* Queue.unbounded<ServerConfigStreamEvent>();
+          const configRpcServices = Layer.mergeAll(
+            layerUnusedConfigRpcServices,
+            Layer.mock(ExternalLauncher.ExternalLauncher)({
+              resolveAvailableEditors: () => Effect.succeed([]),
+              resolveSettledAvailableEditors: () => Effect.succeed([]),
+              resolveFileManagerRevealKind: () => Effect.succeed("file-explorer"),
+              resolveSettledFileManagerRevealKind: () => Effect.succeed("file-explorer"),
+            }),
+            Layer.mock(ProviderRegistry.ProviderRegistry)({
+              getProviders: Effect.succeed([]),
+              streamChanges: Stream.never,
+            }),
+            Layer.mock(UsageLimitSources.UsageLimitSources)({
+              streamChanges: Stream.make([initialSource], [updatedSource]),
+            }),
+            Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({
+              resolveTargets: () => Effect.succeed([]),
+              resolveSettledTargets: () => Effect.succeed([]),
+            }),
+            Layer.mock(DirectEndpoints.DirectEndpoints)({
+              resolveAvailable: () => Effect.succeed([]),
+              resolve: () => Effect.succeed([]),
+            }),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              scratchRoot: Effect.succeedNone,
+              namedProjectsRoot: process.cwd(),
+            }),
+            Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getDescriptor: Effect.succeed({
+                environmentId: EnvironmentId.make("usage-test"),
+                label: "Usage test",
+                platform: { os: "linux", arch: "x64" },
+                serverVersion: "0.0.0",
+                capabilities: { repositoryIdentity: false, usageLimitSources: true },
+              }),
+            }),
+            Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+              getDescriptor: () =>
+                Effect.succeed({
+                  policy: "loopback-browser",
+                  bootstrapMethods: [],
+                  sessionMethods: ["browser-session-cookie"],
+                  sessionCookieName: "usage-test-session",
+                }),
+            }),
+            Layer.succeed(Keybindings.Keybindings, keybindings),
+            Layer.succeed(ServerSettings.ServerSettingsService, settings),
+          );
+          const server = yield* RpcServer.makeNoSerialization(
+            RpcGroup.make(WsSubscribeServerConfigRpc),
+            {
+              ...WS_RPC_SERVER_OPTIONS,
+              onFromServer: (response) =>
+                response._tag === "Chunk"
+                  ? Effect.forEach(response.values, (event) => Queue.offer(responses, event), {
+                      discard: true,
+                    })
+                  : Effect.void,
+            },
+          ).pipe(
+            Effect.provide(
+              layerWsRpc(
+                {
+                  sessionId: AuthSessionId.make(`usage-${surface}`),
+                  subject: `usage-${surface}`,
+                  method: "browser-session-cookie",
+                  scopes: [],
+                },
+                { surface },
+                yield* ServerBrowser.ServerBrowser,
+                () => Effect.void,
+                { secretReferences: true, httpUsageLimitSources: true },
+              ).pipe(Layer.provide(configRpcServices)),
+            ),
+          );
+          const requestId = RpcMessage.RequestId(`usage-${surface}`);
+          const acknowledge = server.write(0, { _tag: "Ack", requestId });
+          yield* server.write(0, {
+            _tag: "Request",
+            id: requestId,
+            tag: WS_METHODS.subscribeServerConfig,
+            payload: { usageLimitSources: true, omitKeybindings: true },
+            headers: Headers.empty,
+          });
+
+          const received: Array<ReadonlyArray<UsageLimitSourceSnapshot>> = [];
+          while (received.length < 2) {
+            const event = yield* Queue.take(responses);
+            if (event.type === "usageLimitSourcesUpdated") {
+              received.push(event.payload.sources);
+            }
+            yield* acknowledge;
+          }
+          yield* server.write(0, { _tag: "Interrupt", requestId, interruptors: [] });
+          return received;
+        });
+
+      const [mobileInitial, mobileUpdated] = yield* collectUsageEvents("mobile");
+      assert.deepEqual(mobileInitial, [
+        {
+          id: UsageLimitSourceId.make("http-custom-router"),
+          kind: "cliproxy",
+          label: "Custom Router",
+          checkedAt,
+          accounts: [
+            {
+              id: "Custom Router",
+              driver: ProviderDriverKind.make("opencode"),
+              usageLimits: {
+                checkedAt,
+                windows: initialSource.quotaAccounts![0]!.windows,
+              },
+            },
+          ],
+        },
+      ]);
+      assert.equal(mobileUpdated?.[0]?.kind, "cliproxy");
+      assert.equal(mobileUpdated?.[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent, 10);
+      assert.isUndefined(mobileUpdated?.[0]?.quotaAccounts);
+
+      const [desktopInitial, desktopUpdated] = yield* collectUsageEvents("desktop");
+      assert.deepEqual(desktopInitial, [initialSource]);
+      assert.deepEqual(desktopUpdated, [updatedSource]);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(

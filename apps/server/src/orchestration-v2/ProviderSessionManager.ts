@@ -1,8 +1,10 @@
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
+  isDelegatedAppThread,
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
@@ -17,7 +19,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderSessionId,
-  type RunId,
+  RunId,
   ThreadId,
   type OrchestrationV2TurnItem,
   type ProviderThreadId,
@@ -36,6 +38,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -58,6 +61,7 @@ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ServerConfig from "../config.ts";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
   type McpProviderSessionTools,
@@ -71,6 +75,7 @@ import {
 } from "../mcp/mcpEnvironmentReferences.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
@@ -127,6 +132,9 @@ type ProviderRetryItem = ProviderErrorItem & {
 };
 /** Suggestions outlive their sessions, so keep only the most recently updated threads. */
 const MAX_PROMPT_SUGGESTIONS = 256;
+const promptSuggestionCacheSchema = Schema.fromJsonString(
+  Schema.Array(Schema.Tuple([ThreadId, Schema.Struct({ runId: RunId, text: Schema.String })])),
+);
 const WORKING_RUN_STATUSES: ReadonlySet<string> = new Set([
   "preparing",
   "starting",
@@ -340,6 +348,7 @@ export interface ProviderSessionManagerV2Shape {
   /** The thread's latest predicted next prompt, then each replacement. */
   readonly subscribePromptSuggestion: (
     threadId: ThreadId,
+    generateIfMissing?: boolean,
   ) => Stream.Stream<OrchestrationV2PromptSuggestion>;
 }
 
@@ -486,6 +495,7 @@ export const layerWithOptions = (
   | CommandOutputHub.CommandOutputHub
   | EventSink.EventSinkV2
   | FileSystem.FileSystem
+  | Path.Path
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | McpSessionRegistry.McpSessionRegistry
@@ -534,9 +544,52 @@ export const layerWithOptions = (
       });
       const eventSink = yield* EventSink.EventSinkV2;
       const commandOutput = yield* CommandOutputHub.CommandOutputHub;
+      const path = yield* Path.Path;
+      const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
+      const promptSuggestionFile = Option.match(config, {
+        onNone: () => null,
+        onSome: ({ stateDir }) => path.join(stateDir, "prompt-suggestions.json"),
+      });
+      const savedPromptSuggestions =
+        promptSuggestionFile === null
+          ? []
+          : yield* fileSystem.readFileString(promptSuggestionFile).pipe(
+              Effect.flatMap(Schema.decodeEffect(promptSuggestionCacheSchema)),
+              Effect.orElseSucceed(() => []),
+            );
       const promptSuggestionStore = yield* SubscriptionRef.make<
         ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
-      >(new Map());
+      >(new Map(savedPromptSuggestions.slice(-MAX_PROMPT_SUGGESTIONS)));
+      const promptSuggestionWrites = yield* Semaphore.make(1);
+      const savePromptSuggestion = Effect.fn("ProviderSessionManagerV2.savePromptSuggestion")(
+        function* (
+          threadId: ThreadId,
+          suggestion: NonNullable<OrchestrationV2PromptSuggestion>,
+          onlyIfMissing = false,
+        ) {
+          const current = yield* SubscriptionRef.get(promptSuggestionStore);
+          if (onlyIfMissing && current.get(threadId)?.runId === suggestion.runId) return;
+          const next = new Map(current);
+          next.delete(threadId);
+          next.set(threadId, suggestion);
+          for (const key of next.keys()) {
+            if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
+            next.delete(key);
+          }
+          if (promptSuggestionFile !== null) {
+            yield* Schema.encodeEffect(promptSuggestionCacheSchema)(Array.from(next)).pipe(
+              Effect.flatMap((contents) =>
+                writeFileStringAtomically({ filePath: promptSuggestionFile, contents }),
+              ),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.ignore({ log: true }),
+            );
+          }
+          yield* SubscriptionRef.set(promptSuggestionStore, next);
+        },
+        promptSuggestionWrites.withPermits(1),
+      );
       const idAllocator = yield* IdAllocator.IdAllocatorV2;
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
@@ -558,6 +611,75 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.promptSuggestionsEnabled),
             Effect.orElseSucceed(() => false),
           );
+      const textGeneration = yield* Effect.serviceOption(TextGeneration);
+      const generatingPromptSuggestions = new Set<ThreadId>();
+      const promptSuggestionGenerationSlots = yield* Semaphore.make(2);
+      const latestSuggestionRuns = (threadId: ThreadId) =>
+        projectionStore.getThreadRecords(threadId, ["runs"], { latestRunLimit: 3 });
+      const generateMissingPromptSuggestion = Effect.fn(
+        "ProviderSessionManagerV2.generateMissingPromptSuggestion",
+      )(
+        function* (threadId: ThreadId) {
+          const generate = Option.getOrUndefined(textGeneration)?.generatePromptSuggestion;
+          if (!generate || Option.isNone(config) || !(yield* promptSuggestionsEnabled)) return;
+          if (generatingPromptSuggestions.has(threadId)) return;
+          yield* Effect.acquireUseRelease(
+            Effect.sync(() => generatingPromptSuggestions.add(threadId)),
+            () =>
+              Effect.gen(function* () {
+                const thread = yield* projectionStore.findThread(threadId);
+                if (thread === null || thread.deletedAt !== null || isDelegatedAppThread(thread))
+                  return;
+                const { runs } = yield* latestSuggestionRuns(threadId);
+                const latest = runs.at(-1);
+                const cached = (yield* SubscriptionRef.get(promptSuggestionStore)).get(threadId);
+                if (latest?.status !== "completed" || cached?.runId === latest.id) return;
+                const { messages } = yield* projectionStore.getThreadRecords(
+                  threadId,
+                  ["messages"],
+                  {
+                    messageRoles: ["user", "assistant"],
+                    messageRunIds: runs.map((run) => run.id),
+                  },
+                );
+                const conversation = messages
+                  .filter(
+                    (message) =>
+                      !message.streaming && !message.workflowScript && !message.delegatedCompletion,
+                  )
+                  .slice(-6)
+                  .flatMap(({ role, text }) =>
+                    role === "system" || !text.trim()
+                      ? []
+                      : [{ role, text: text.trim().slice(0, 1800) }],
+                  );
+                if (!conversation.some(({ role }) => role === "user")) return;
+                const suggestion = yield* generate({
+                  cwd: config.value.cwd,
+                  conversation,
+                  modelSelection: latest.modelSelection,
+                  projectId: thread.projectId,
+                }).pipe(Effect.timeoutOption("25 seconds"));
+                if (Option.isNone(suggestion)) return;
+                const newest = (yield* latestSuggestionRuns(threadId)).runs.at(-1);
+                if (newest?.id !== latest.id || !(yield* promptSuggestionsEnabled)) return;
+                yield* savePromptSuggestion(
+                  threadId,
+                  { runId: latest.id, text: suggestion.value },
+                  true,
+                );
+              }).pipe(promptSuggestionGenerationSlots.withPermits(1)),
+            () =>
+              Effect.sync(() => {
+                generatingPromptSuggestions.delete(threadId);
+              }),
+          );
+        },
+        Effect.catch((cause) =>
+          Effect.logDebug("Could not generate a prompt suggestion", { cause }),
+        ),
+      );
+
       // Read per turn, so the feedback instruction follows the setting without a restart.
       const agentFeedbackMode = Option.isNone(serverSettings)
         ? Effect.succeed("off" as const)
@@ -3420,18 +3542,9 @@ export const layerWithOptions = (
               );
             }
             if (nativeEvent.type === "prompt_suggestion.updated") {
-              return SubscriptionRef.update(promptSuggestionStore, (current) => {
-                const next = new Map(current);
-                next.delete(nativeEvent.threadId);
-                next.set(nativeEvent.threadId, {
-                  runId: nativeEvent.runId,
-                  text: nativeEvent.text,
-                });
-                for (const threadId of next.keys()) {
-                  if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
-                  next.delete(threadId);
-                }
-                return next;
+              return savePromptSuggestion(nativeEvent.threadId, {
+                runId: nativeEvent.runId,
+                text: nativeEvent.text,
               });
             }
             const tracked = retryStalls.track(nativeEvent);
@@ -4209,9 +4322,12 @@ export const layerWithOptions = (
             return new Map(current).set(key, { ...entry, loadedProviderThreadKeyByThread });
           }),
         // Stored suggestions can outlive a deleted thread, so check the thread before serving one.
-        subscribePromptSuggestion: (threadId) =>
-          SubscriptionRef.changes(promptSuggestionStore).pipe(
-            Stream.map((suggestions) => suggestions.get(threadId) ?? null),
+        subscribePromptSuggestion: (threadId, generateIfMissing = false) => {
+          const updates = SubscriptionRef.changes(promptSuggestionStore).pipe(
+            Stream.map((suggestions) => {
+              const suggestion = suggestions.get(threadId);
+              return suggestion?.text ? suggestion : null;
+            }),
             Stream.changes,
             Stream.mapEffect((suggestion) =>
               suggestion === null
@@ -4222,7 +4338,14 @@ export const layerWithOptions = (
                   ),
             ),
             Stream.changes,
-          ),
+          );
+          return generateIfMissing
+            ? Stream.merge(
+                updates,
+                Stream.fromEffect(generateMissingPromptSuggestion(threadId)).pipe(Stream.drain),
+              )
+            : updates;
+        },
       } satisfies ProviderSessionManagerV2Shape);
     }),
   );

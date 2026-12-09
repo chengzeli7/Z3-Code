@@ -80,3 +80,38 @@ it("starting without a project moves focus to the newly mounted No project trigg
     expect(document.activeElement).toBe(trigger);
   });
 });
+
+it("renders three starter prompt chips on an empty project draft and fills the composer on click", async () => {
+  using _environment = installFakeEnvironment([]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+
+  const emptyDraft = DraftId.make("draft-starter-chips-empty");
+  useComposerDraftStore
+    .getState()
+    .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), emptyDraft);
+
+  const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${emptyDraft}`] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+
+  const archChip = page.getByRole("button", { name: "Map out project architecture" });
+  const branchChip = page.getByRole("button", { name: "Investigate & fix on a branch" });
+  const diffChip = page.getByRole("button", { name: "Review current diff & PR checks" });
+  await expect.element(archChip).toBeVisible();
+  await expect.element(branchChip).toBeVisible();
+  await expect.element(diffChip).toBeVisible();
+
+  await userEvent.click(archChip);
+
+  await vi.waitFor(() => {
+    const prompt = useComposerDraftStore.getState().getComposerDraft(emptyDraft)?.prompt ?? "";
+    expect(prompt).toContain("core architecture");
+  });
+  await expect.element(archChip).not.toBeInTheDocument();
+});

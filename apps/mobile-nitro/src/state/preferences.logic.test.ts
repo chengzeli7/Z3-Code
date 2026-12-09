@@ -45,7 +45,7 @@ describe("decodePreferences", () => {
 
   it("round-trips what it writes", () => {
     const preferences = {
-      language: "de",
+      language: "zh",
       theme: "light",
       lightThemeId: "grove",
       darkThemeId: "material-you",

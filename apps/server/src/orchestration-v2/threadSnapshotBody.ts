@@ -20,10 +20,9 @@ const encodeJson = (schema: Schema.Top): Encode =>
 
 const encodeSnapshot = encodeJson(OrchestrationV2ThreadDetailSnapshot);
 const encodeProjectionField = new Map<string, Encode>(
-  Object.entries(OrchestrationV2ThreadProjection.fields).map(([key, schema]) => [
-    key,
-    encodeJson(schema),
-  ]),
+  Object.entries(OrchestrationV2ThreadProjection.fields).flatMap(([key, schema]) =>
+    Schema.isSchema(schema) ? [[key, encodeJson(schema)] as const] : [],
+  ),
 );
 const encodeRowsWithoutItem = encodeJson(
   Schema.Array(OrchestrationV2ProjectedTurnItem.mapFields(({ item: _item, ...fields }) => fields)),

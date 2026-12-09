@@ -11,6 +11,7 @@ import {
   decodePullRequestStacksJson,
   LenientPullRequestList,
   reviewThreadConversation,
+  toLabelCandidates,
   toPullRequestActivityPage,
   toPullRequestCore,
   toPullRequestRows,
@@ -21,6 +22,7 @@ import {
 } from "./gitHubPullRequestJson.ts";
 import { PullRequestWatchFingerprint } from "./pullRequestBatches.graphql.ts";
 import {
+  LabelCandidates,
   PullRequestActivity,
   PullRequestCore,
   ReviewerCandidates,
@@ -38,6 +40,8 @@ const through =
     const mapped = map(decoded.success);
     return mapped === null ? Result.fail("not found") : Result.succeed(mapped);
   };
+
+const decodeLabelCandidatesJson = through(LabelCandidates.result, toLabelCandidates);
 
 const user = (login: string, fields: Record<string, unknown> = {}) => ({
   __typename: "User",
@@ -236,7 +240,23 @@ function listJson(entries: ReadonlyArray<Record<string, unknown>>): string {
                   }),
               ...(checks === undefined
                 ? {}
-                : { commits: { nodes: [{ commit: { statusCheckRollup: { state: checks } } }] } }),
+                : {
+                    commits: {
+                      nodes: [
+                        {
+                          commit: {
+                            statusCheckRollup: {
+                              state: checks,
+                              contexts: {
+                                checkRunCountsByState: [],
+                                statusContextCountsByState: [],
+                              },
+                            },
+                          },
+                        },
+                      ],
+                    },
+                  }),
               ...entry,
             }),
           ),
@@ -301,6 +321,73 @@ describe("pull request list decoding", () => {
     );
     expect(batch.items).toHaveLength(1);
     expect(batch.rawCount).toBe(2);
+  });
+
+  it("summarizes checksProgress counts from statusCheckRollup aggregate state counts", () => {
+    const batch = expectSuccess(
+      decodePullRequestListJson(
+        listJson([
+          {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: "PENDING",
+                      contexts: {
+                        checkRunCountsByState: [
+                          { state: "SUCCESS", count: 11 },
+                          { state: "SKIPPED", count: 1 },
+                          { state: "IN_PROGRESS", count: 2 },
+                          { state: "QUEUED", count: 1 },
+                        ],
+                        statusContextCountsByState: [],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+          {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    statusCheckRollup: {
+                      state: "FAILURE",
+                      contexts: {
+                        checkRunCountsByState: [
+                          { state: "SUCCESS", count: 13 },
+                          { state: "FAILURE", count: 1 },
+                        ],
+                        statusContextCountsByState: [{ state: "SUCCESS", count: 1 }],
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        ]),
+      ),
+    );
+    expect(batch.items.map((item) => item.checksProgress)).toEqual([
+      {
+        total: 15,
+        completed: 12,
+        passed: 12,
+        failed: 0,
+        running: 3,
+      },
+      {
+        total: 15,
+        completed: 15,
+        passed: 14,
+        failed: 1,
+        running: 0,
+      },
+    ]);
   });
 });
 
@@ -524,6 +611,180 @@ describe("pull request detail decoding", () => {
     expect(detail.checksState).toBe("pending");
   });
 
+  it("reads a merged pull request's merge commit and who merged it", () => {
+    expect(
+      detailOf([], {
+        state: "MERGED",
+        mergedAt: "2026-07-05T00:00:00Z",
+        mergeCommit: { oid: "3b2f958603a51d8c42c4ede02eee7b8cb310b2d9" },
+        mergedBy: {
+          __typename: "User",
+          login: "octocat",
+          avatarUrl: "https://avatars.githubusercontent.com/u/1",
+          name: "Octo Cat",
+        },
+      }),
+    ).toMatchObject({
+      state: "merged",
+      mergeCommitSha: "3b2f958603a51d8c42c4ede02eee7b8cb310b2d9",
+      mergedBy: { login: "octocat", name: "Octo Cat" },
+    });
+  });
+
+  it("reads an auto-merge request and strategy, and its null as off", () => {
+    expect(detailOf([], { autoMergeRequest: { mergeMethod: "SQUASH" } })).toMatchObject({
+      autoMergeEnabled: true,
+      autoMergeMethod: "squash",
+    });
+    expect(detailOf([], { autoMergeRequest: null }).autoMergeEnabled).toBe(false);
+  });
+
+  it("reads the newest merge queue removal, and none where the queue was not asked about", () => {
+    const removal = {
+      __typename: "RemovedFromMergeQueueEvent",
+      id: "RMQE_1",
+      createdAt: "2026-07-05T00:00:00Z",
+      reason: "Required status checks failed",
+    };
+    expect(detailOf([], { mergeQueueRemovals: { nodes: [removal] } }).mergeQueueRemoval).toEqual({
+      id: "RMQE_1",
+      removedAt: "2026-07-05T00:00:00Z",
+      reason: "Required status checks failed",
+    });
+    expect(detailOf([], { mergeQueueRemovals: { nodes: [] } }).mergeQueueRemoval).toBeUndefined();
+    expect(detailOf([]).mergeQueueRemoval).toBeUndefined();
+  });
+
+  it("narrows repository merge capabilities by base branch rulesets and linear history rules", () => {
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: null,
+          rules: {
+            nodes: [
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: ["SQUASH"],
+                },
+              },
+              { type: "REQUIRED_LINEAR_HISTORY", parameters: null },
+            ],
+          },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: false });
+
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: null,
+          rules: {
+            nodes: [
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: ["SQUASH", "REBASE"],
+                },
+              },
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: ["MERGE", "SQUASH"],
+                },
+              },
+            ],
+          },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: false });
+
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: null,
+          rules: {
+            nodes: [{ type: "REQUIRED_LINEAR_HISTORY", parameters: null }],
+          },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: true });
+
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: { requiresLinearHistory: true },
+          rules: { nodes: [] },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: true });
+
+    expect(
+      detailOf([], {
+        baseRef: {
+          compare: null,
+          refUpdateRule: { requiresLinearHistory: false },
+          rules: {
+            nodes: [
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: null,
+                },
+              },
+              {
+                type: "PULL_REQUEST",
+                parameters: {
+                  __typename: "PullRequestParameters",
+                  allowedMergeMethods: [],
+                },
+              },
+              {
+                type: "REQUIRED_STATUS_CHECKS",
+                parameters: { __typename: "RequiredStatusChecksParameters" },
+              },
+              { type: "NON_FAST_FORWARD", parameters: null },
+            ],
+          },
+        },
+      }).viewerAccess.mergeCapabilities,
+    ).toEqual({ merge: true, squash: true, rebase: true });
+  });
+
+  it("shows a re-running check once, as the run that is happening now", () => {
+    const detail = detailOf([
+      inWorkflow({
+        name: "Prepare PR size config",
+        workflowName: "PR Size",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: "2026-08-11T16:06:20Z",
+        completedAt: "2026-08-11T16:06:25Z",
+      }),
+      inWorkflow({
+        name: "Prepare PR size config",
+        workflowName: "PR Size",
+        status: "IN_PROGRESS",
+        conclusion: null,
+        startedAt: "2026-08-11T17:01:04Z",
+        completedAt: "0001-01-01T00:00:00Z",
+      }),
+    ]);
+
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+      ["Prepare PR size config", "pending"],
+    ]);
+    expect(detail.checksState).toBe("pending");
+  });
+
   it("keeps a check pending while another run of it on the same commit is still going", () => {
     const finished = {
       name: "check",
@@ -597,34 +858,244 @@ describe("pull request detail decoding", () => {
     ]);
   });
 
-  it.each([["a pull request run", "pull_request", "pull_request", "FAILURE", false, "failure"]])(
-    "keeps an older run's check when the newer run is %s",
-    (_label, olderEvent, newerEvent, conclusion, isRequired, status) => {
-      const detail = detailOf([
+  it("drops stale downstream failures from an older run while a newer run of the same workflow is in progress", () => {
+    const run1 = {
+      workflowName: "PR Checks",
+      workflowId: "W_kwDOR-G3684QhEjQ",
+      event: "pull_request",
+      runNumber: 5866,
+      status: "COMPLETED",
+      startedAt: "2026-12-08T10:00:00Z",
+      completedAt: "2026-12-08T10:10:00Z",
+    };
+    const run2 = {
+      workflowName: "PR Checks",
+      workflowId: "W_kwDOR-G3684QhEjQ",
+      event: "pull_request",
+      runNumber: 5869,
+      status: "IN_PROGRESS",
+      conclusion: null,
+      startedAt: "2026-12-08T10:20:00Z",
+      completedAt: "0001-01-01T00:00:00Z",
+    };
+    const shards = [1, 2, 3, 4, 5, 6];
+    const detail = detailOf([
+      ...shards.map((shard) =>
         inWorkflow({
-          name: "test (packages/shared)",
-          workflowName: "CI",
-          event: olderEvent,
-          runNumber: 41,
-          conclusion,
-          isRequired,
+          ...run1,
+          name: `Unit Tests (shard ${shard})`,
+          conclusion: shard === 5 ? "FAILURE" : "SUCCESS",
         }),
-        inWorkflow({
-          name: "test (apps/server)",
-          workflowName: "CI",
-          event: newerEvent,
-          runNumber: 42,
-          conclusion: "SUCCESS",
-        }),
-      ]);
+      ),
+      inWorkflow({
+        ...run1,
+        name: "Unit Tests (testDebugUnitTest)",
+        conclusion: "FAILURE",
+        isRequired: true,
+      }),
+      ...shards.map((shard) => inWorkflow({ ...run2, name: `Unit Tests (shard ${shard})` })),
+    ]);
 
-      expect(detail.checks.map((check) => [check.name, check.status])).toContainEqual([
-        "test (packages/shared)",
-        status,
-      ]);
-      expect(detail.checksState).toBe("failing");
-    },
-  );
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual(
+      shards.map((shard) => [`Unit Tests (shard ${shard})`, "pending"]),
+    );
+    expect(detail.checks.filter((check) => check.status === "failure")).toHaveLength(0);
+    expect(detail.checksState).toBe("pending");
+  });
+
+  it("keeps failures from independent workflows and non-matching events when another workflow reruns", () => {
+    const detail = detailOf([
+      inWorkflow({
+        name: "Unit Tests (testDebugUnitTest)",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        event: "pull_request",
+        runNumber: 5866,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "Unit Tests (shard 1)",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        event: "pull_request",
+        runNumber: 5869,
+        status: "IN_PROGRESS",
+        conclusion: null,
+      }),
+      inWorkflow({
+        name: "lint",
+        workflowName: "Android Lint",
+        workflowId: "W_android_lint",
+        event: "pull_request",
+        runNumber: 12,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "analyze",
+        workflowName: "CodeQL",
+        workflowId: "W_codeql",
+        event: "pull_request",
+        runNumber: 8,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "push-only-job",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        event: "push",
+        runNumber: 5865,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "push-newer-job",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        event: "push",
+        runNumber: 5870,
+        conclusion: "SUCCESS",
+      }),
+    ]);
+
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+      ["lint", "failure"],
+      ["analyze", "failure"],
+      ["push-only-job", "failure"],
+      ["Unit Tests (shard 1)", "pending"],
+      ["push-newer-job", "success"],
+    ]);
+    expect(detail.checksState).toBe("failing");
+  });
+
+  it("preserves passed jobs and updates rerun jobs within the same workflow run", () => {
+    const sameRun = {
+      workflowName: "PR Checks",
+      workflowId: "W_pr_checks",
+      event: "pull_request",
+      runNumber: 5866,
+    };
+    const rerunning = detailOf([
+      inWorkflow({
+        ...sameRun,
+        name: "Build (assembleDebug)",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: "2026-12-08T10:00:00Z",
+        completedAt: "2026-12-08T10:05:00Z",
+      }),
+      inWorkflow({
+        ...sameRun,
+        name: "Unit Tests (shard 5)",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        startedAt: "2026-12-08T10:00:00Z",
+        completedAt: "2026-12-08T10:06:00Z",
+      }),
+      inWorkflow({
+        ...sameRun,
+        name: "Unit Tests (shard 5)",
+        status: "IN_PROGRESS",
+        conclusion: null,
+        startedAt: "2026-12-08T10:15:00Z",
+        completedAt: "0001-01-01T00:00:00Z",
+      }),
+    ]);
+
+    expect(rerunning.checks.map((check) => [check.name, check.status])).toEqual([
+      ["Build (assembleDebug)", "success"],
+      ["Unit Tests (shard 5)", "pending"],
+    ]);
+    expect(rerunning.checksState).toBe("pending");
+
+    const passed = detailOf([
+      inWorkflow({
+        ...sameRun,
+        name: "Build (assembleDebug)",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: "2026-12-08T10:00:00Z",
+        completedAt: "2026-12-08T10:05:00Z",
+      }),
+      inWorkflow({
+        ...sameRun,
+        name: "Unit Tests (shard 5)",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        startedAt: "2026-12-08T10:00:00Z",
+        completedAt: "2026-12-08T10:06:00Z",
+      }),
+      inWorkflow({
+        ...sameRun,
+        name: "Unit Tests (shard 5)",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: "2026-12-08T10:15:00Z",
+        completedAt: "2026-12-08T10:20:00Z",
+      }),
+    ]);
+
+    expect(passed.checks.map((check) => [check.name, check.status])).toEqual([
+      ["Build (assembleDebug)", "success"],
+      ["Unit Tests (shard 5)", "success"],
+    ]);
+    expect(passed.checksState).toBe("passing");
+  });
+
+  it("keeps name-based deduplication for third-party check runs and commit status contexts", () => {
+    const detail = detailOf([
+      inWorkflow({
+        name: "Unit Tests (testDebugUnitTest)",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        runNumber: 1,
+        conclusion: "FAILURE",
+      }),
+      inWorkflow({
+        name: "Unit Tests (shard 1)",
+        workflowName: "PR Checks",
+        workflowId: "W_pr_checks",
+        runNumber: 2,
+        conclusion: "SUCCESS",
+      }),
+      check({
+        name: "codecov/patch",
+        status: "COMPLETED",
+        conclusion: "FAILURE",
+        completedAt: "2026-12-08T10:00:00Z",
+      }),
+      check({
+        name: "codecov/patch",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        completedAt: "2026-12-08T10:10:00Z",
+      }),
+      check({
+        __typename: "StatusContext",
+        context: "ci/external",
+        state: "FAILURE",
+        createdAt: "2026-12-08T10:00:00Z",
+      }),
+      check({
+        __typename: "StatusContext",
+        context: "ci/external",
+        state: "SUCCESS",
+        createdAt: "2026-12-08T10:10:00Z",
+      }),
+      check({
+        __typename: "StatusContext",
+        context: "deploy/preview",
+        state: "PENDING",
+        createdAt: "2026-12-08T10:12:00Z",
+      }),
+    ]);
+
+    expect(detail.checks.map((check) => [check.name, check.status])).toEqual([
+      ["Unit Tests (shard 1)", "success"],
+      ["codecov/patch", "success"],
+      ["ci/external", "success"],
+      ["deploy/preview", "pending"],
+    ]);
+    expect(detail.checksState).toBe("pending");
+  });
 
   it("merges reviews with comments in time order and keeps a bodyless approval", () => {
     const detail = expectSuccess(activity(JSON.parse(detailJson) as Record<string, unknown>));
@@ -791,6 +1262,90 @@ describe("viewer permission decoding", () => {
       didAuthor: false,
       canDeleteBranch: false,
     });
+  });
+
+  it("reads silence as permission, but not as authorship", () => {
+    expect(
+      expectSuccess(
+        decodeViewerPermissionsJson(viewerJson({ viewerPermission: "READ", pullRequest: null })),
+      ),
+    ).toEqual({
+      mergeCapabilities: { merge: true, squash: false, rebase: true },
+      autoMergeAllowed: true,
+      canWrite: false,
+      canTriage: false,
+      canUpdate: true,
+      didAuthor: false,
+      canDeleteBranch: false,
+    });
+  });
+
+  it("applies base branch merge restrictions in lightweight permission reads too", () => {
+    expect(
+      expectSuccess(
+        decodeViewerPermissionsJson(
+          viewerJson({
+            mergeCommitAllowed: true,
+            squashMergeAllowed: true,
+            rebaseMergeAllowed: true,
+            viewerPermission: "WRITE",
+            pullRequest: {
+              viewerCanUpdate: true,
+              viewerDidAuthor: false,
+              headRepository: null,
+              baseRef: {
+                refUpdateRule: { requiresLinearHistory: true },
+                rules: {
+                  nodes: [
+                    {
+                      type: "PULL_REQUEST",
+                      parameters: {
+                        __typename: "PullRequestParameters",
+                        allowedMergeMethods: ["MERGE", "SQUASH"],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          }),
+        ),
+      ).mergeCapabilities,
+    ).toEqual({ merge: false, squash: true, rebase: false });
+  });
+});
+
+describe("label candidate decoding", () => {
+  const labelsJson = (input: {
+    readonly defined: ReadonlyArray<Record<string, unknown>>;
+    readonly applied?: ReadonlyArray<string>;
+    readonly hasNextPage?: boolean;
+  }) =>
+    JSON.stringify({
+      data: {
+        repository: {
+          labels: {
+            pageInfo: { hasNextPage: input.hasNextPage ?? false },
+            nodes: input.defined,
+          },
+          pullRequest: { labels: { nodes: (input.applied ?? []).map((name) => ({ name })) } },
+        },
+      },
+    });
+
+  it("keeps a worn label the repository no longer defines, so it can be taken off", () => {
+    const list = expectSuccess(
+      decodeLabelCandidatesJson(
+        labelsJson({
+          defined: [{ name: "bug", color: "d73a4a", description: null }],
+          applied: ["legacy"],
+        }),
+      ),
+    );
+    expect(list.candidates.map((label) => [label.name, label.isApplied])).toEqual([
+      ["legacy", true],
+      ["bug", false],
+    ]);
   });
 });
 

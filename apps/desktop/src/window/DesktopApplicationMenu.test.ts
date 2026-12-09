@@ -38,7 +38,7 @@ const environmentInput = {
 
 const layerElectronApp = Layer.succeed(ElectronApp.ElectronApp, {
   metadata: Effect.die("unexpected metadata read"),
-  name: Effect.succeed("T3 Code"),
+  name: Effect.succeed("Z3 Code"),
   systemLocale: Effect.succeed("en-US"),
   preferredSystemLanguages: Effect.succeed(["en-US"]),
   whenReady: Effect.void,
@@ -62,6 +62,7 @@ const layerElectronApp = Layer.succeed(ElectronApp.ElectronApp, {
 
 interface MenuServices {
   readonly checkResult?: DesktopUpdateCheckResult;
+  readonly disabledReason?: string;
   readonly shownMessageBox?: Deferred.Deferred<Electron.MessageBoxOptions>;
 }
 
@@ -76,14 +77,14 @@ const layerElectronDialog = ({ shownMessageBox }: MenuServices) =>
     showErrorBox: () => Effect.void,
   } satisfies ElectronDialog.ElectronDialog["Service"]);
 
-const layerDesktopUpdates = ({ checkResult }: MenuServices) =>
+const layerDesktopUpdates = ({ checkResult, disabledReason }: MenuServices) =>
   Layer.succeed(DesktopUpdates.DesktopUpdates, {
     getState: Effect.die("unexpected getState"),
     isActionActive: Effect.succeed(false),
     isInstallActive: Effect.succeed(false),
     subscribe: Effect.die("unexpected subscribe"),
     emitState: Effect.void,
-    disabledReason: Effect.succeedNone,
+    disabledReason: Effect.succeed(Option.fromNullishOr(disabledReason)),
     configure: Effect.void,
     setChannel: () => Effect.die("unexpected setChannel"),
     check: () => (checkResult ? Effect.succeed(checkResult) : Effect.die("unexpected check")),
@@ -159,16 +160,18 @@ const configureMenu = (
     ),
   );
 
-const checkForUpdatesFromMacMenu = (state: Partial<DesktopUpdateState>) =>
+const checkForUpdatesFromMacMenu = (state: Partial<DesktopUpdateState>, disabledReason?: string) =>
   Effect.gen(function* () {
     const applicationMenuTemplate =
       yield* Deferred.make<readonly Electron.MenuItemConstructorOptions[]>();
     const shownMessageBox = yield* Deferred.make<Electron.MessageBoxOptions>();
+    const selectedAction = yield* Deferred.make<string>();
     yield* configureMenu(
-      yield* Deferred.make<string>(),
+      selectedAction,
       applicationMenuTemplate,
       { platform: "darwin" },
       {
+        ...(disabledReason === undefined ? {} : { disabledReason }),
         checkResult: {
           checked: true,
           state: {
@@ -201,6 +204,13 @@ const checkForUpdatesFromMacMenu = (state: Partial<DesktopUpdateState>) =>
       {} as KeyboardEvent,
     );
     const dialog = yield* Deferred.poll(shownMessageBox);
+    const action = yield* Deferred.poll(selectedAction);
+    return { dialog, action };
+  });
+
+const checkForNativeUpdateDialog = (state: Partial<DesktopUpdateState>) =>
+  Effect.gen(function* () {
+    const { dialog } = yield* checkForUpdatesFromMacMenu(state);
     if (Option.isNone(dialog)) {
       throw new Error("Check for Updates... finished without showing any dialog.");
     }
@@ -373,11 +383,22 @@ describe("DesktopApplicationMenu", () => {
   );
   it.effect("tells the user which update the menu check found", () =>
     Effect.gen(function* () {
-      const dialog = yield* checkForUpdatesFromMacMenu({
+      const dialog = yield* checkForNativeUpdateDialog({
         status: "available",
         availableVersion: "0.1.7",
       });
       assert.include(`${dialog.title ?? ""} ${dialog.message} ${dialog.detail ?? ""}`, "0.1.7");
+    }),
+  );
+
+  it.effect("shows the up-to-date dialog when the build has no update feed", () =>
+    Effect.gen(function* () {
+      const { dialog, action } = yield* checkForUpdatesFromMacMenu(
+        {},
+        DesktopUpdates.NO_UPDATE_FEED_REASON,
+      );
+      assert.isTrue(Option.isNone(dialog));
+      assert.equal(yield* Option.getOrThrow(action), "show-up-to-date");
     }),
   );
 });

@@ -1,87 +1,83 @@
-import { useAtom, useAtomValue } from "@effect/atom-react";
-import {
-  applyIssueContinuations,
-  groupIssues,
-  holdIssuePages,
-  issueCursorsForHost,
-  issueMoreFailureForHost,
-  issueFilterScopes,
-  issueTrackerKey,
-  createIssuePageRereader,
-  type HeldIssuePage,
-} from "@t3tools/client-runtime/issue-list";
+import { useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
 import { issueTrackerDetailText } from "@t3tools/client-runtime/state/issue-trackers";
 import { issueEntryKey } from "@t3tools/client-runtime/state/issues";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
-  IssueInvolvement,
   IssueListCursors,
-  IssueListInput,
-  IssueListSort,
-  IssueListState,
   IssueTrackerKind,
-  IssueTrackerSummary,
   ProjectId,
 } from "@t3tools/contracts";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import {
-  ArrowDownUpIcon,
-  AtSignIcon,
-  CalendarArrowDownIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleCheckIcon,
-  ClockIcon,
+  CircleDashedIcon,
+  CircleDotIcon,
+  FlameIcon,
   LayersIcon,
-  PenLineIcon,
-  Plug2Icon,
-  UserCheckIcon,
-  UsersIcon,
+  MessageSquareIcon,
+  PlusIcon,
+  XIcon,
 } from "lucide-react";
-import { Atom } from "effect/reactivity";
-import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import {
-  Fragment,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 
-import { RefreshIcon } from "~/components/ui/refresh-icon";
+import { useOpenLink } from "~/browser/useOpenLink";
+import { LinearIcon } from "~/components/Icons";
 import { IssueDetailPanel } from "~/components/issue/IssueDetailPanel";
 import { IssueRow, type IssueRowTarget } from "~/components/issue/IssueRow";
+import {
+  normalizeIssueListState,
+  normalizeIssueListWho,
+  writeIssueListPreferences,
+  type IssueListPreferences,
+  type LinearMyIssuesScope,
+} from "~/components/issue/issueListPreferences";
+import {
+  applyLinearQuickFilters,
+  buildLinearIssueThreadPrompt,
+  EMPTY_LINEAR_QUICK_FILTERS,
+  hasActiveLinearQuickFilters,
+  indexThreadsByIssue,
+  isLinearHighPriority,
+  isLinearIssueStarted,
+  issueThreadLookupKey,
+  linearIssueListTargets,
+  mergeLinearIssueAnswers,
+  resolveLinearPageViewState,
+  selectLinearEnvironmentIds,
+  stepLinearSelectionIndex,
+  type IssueLinkedThreadSummary,
+  type LinearContinuationTarget,
+  type LinearQuickFilters,
+} from "~/components/issue/issuesSearch.logic";
+import { LinearCreateIssueDialog } from "~/components/issue/LinearCreateIssueDialog";
 import {
   issuePanelReference,
   useIssueIntentPrefetch,
 } from "~/components/issue/useIssueIntentPrefetch";
-import {
-  issueListPreferences,
-  writeIssueListPreferences,
-  type IssueListPreferences,
-} from "~/components/issue/issueListPreferences";
-import { IssueGlyph, issueTrackerPresentation } from "~/components/issue/issuePresentation";
 import { PullRequestDetailPanel } from "~/components/pullRequest/PullRequestDetailPanel";
+import { GhostBar } from "~/components/pullRequest/PullRequestGhosts";
+import { PullRequestSearchInput } from "~/components/pullRequest/PullRequestListFilters";
 import { PullRequestMarkdownPanelContext } from "~/components/pullRequest/PullRequestMarkdown";
-import { PullRequestListGhost } from "~/components/pullRequest/PullRequestGhosts";
-import {
-  PullRequestFilterOptionIcon,
-  pullRequestProjectKey,
-  PullRequestSearchInput,
-  type PullRequestFilterOption,
-} from "~/components/pullRequest/PullRequestListFilters";
-import { m, type MessageResolver, type Unresolved } from "~/i18n/messages";
-import { resolveFilterOptions } from "../pullRequest/pullRequestListOptions";
-import { IssueFiltersMenu } from "./IssueListFilterPickers";
-import { issueFilterProjects, issueListTargets, issueProjectKeys } from "./issuesSearch.logic";
-import { ISSUE_SAVED_VIEWS } from "./issueSavedViews";
-import { SavedViewsMenu } from "~/components/SavedViewsMenu";
-import { PullRequestCompactFilterMenu } from "../pullRequest/PullRequestCompactFilterMenu";
 import { PullRequestsUnavailableState } from "~/components/pullRequest/PullRequestsUnavailableState";
 import { RightPanelTabs, type RightPanelTabsHandle } from "~/components/RightPanelTabs";
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
+import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "~/components/chat/composerFocusRedirect";
 import { PanelLayoutControls } from "~/components/chat/PanelLayoutControls";
 import { Button } from "~/components/ui/button";
 import {
@@ -92,14 +88,21 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "~/components/ui/empty";
-import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "~/components/ui/menu";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
+import { RefreshIcon } from "~/components/ui/refresh-icon";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { SidebarInset } from "~/components/ui/sidebar";
+import { Spinner } from "~/components/ui/spinner";
+import { toastManager } from "~/components/ui/toast";
+import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { isElectron } from "~/env";
+import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
+import { m } from "~/i18n/messages";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "~/keybindings";
-import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
 import { isTerminalFocused } from "~/lib/terminalFocus";
+import { cn } from "~/lib/utils";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { usePanelAnimationSettings, usePanelPresence } from "~/panelAnimations";
 import {
@@ -111,14 +114,14 @@ import {
   type PullRequestSurface,
   type RightPanelSurface,
 } from "~/rightPanelStore";
-import { useAtomCommand } from "~/state/use-atom-command";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { useProjects } from "~/state/entities";
+import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
+import { useVisibleThreadShells } from "~/state/entities";
 import { useEnvironments, useIssuesSupported } from "~/state/environments";
 import { issueEnvironment, useIssueList } from "~/state/issues";
 import { useDebouncedValue } from "~/state/queries";
 import { primaryServerKeybindingsAtom } from "~/state/server";
-import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "~/components/chat/composerFocusRedirect";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
 
 export interface IssuesSearch extends IssueListPreferences {
   readonly selectedEnvironmentId?: EnvironmentId | undefined;
@@ -130,32 +133,30 @@ export interface IssuesSearch extends IssueListPreferences {
   readonly key?: string | undefined;
 }
 
-const STATE_TABS = [
-  { value: "open", label: msg({ context: "issue state" })`Open`, Icon: IssueGlyph.issue },
-  { value: "closed", label: msg({ context: "issue state" })`Closed`, Icon: CircleCheckIcon },
-  { value: "all", label: msg({ context: "issue filter" })`All`, Icon: LayersIcon },
-] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<IssueListState>>>;
+const SCOPE_TABS = [
+  { value: "assigned", label: msg({ context: "linear my issues tab" })`Assigned` },
+  { value: "authored", label: msg({ context: "linear my issues tab" })`Created` },
+  { value: "all", label: msg({ context: "linear my issues tab" })`All mine` },
+] as const satisfies ReadonlyArray<{
+  readonly value: LinearMyIssuesScope;
+  readonly label: string | Msg;
+}>;
 
-const INVOLVEMENT_TABS = [
-  { value: "all", label: msg({ context: "issue filter" })`Everyone`, Icon: UsersIcon },
-  { value: "assigned", label: msg("Assigned to me"), Icon: UserCheckIcon },
-  { value: "authored", label: msg("Opened by me"), Icon: PenLineIcon },
-  { value: "mentioned", label: msg("Mentioning me"), Icon: AtSignIcon },
-] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<IssueInvolvement>>>;
+const FIND_BLOCKER_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [aria-modal="true"], dialog[open], [data-keybinding-capture]';
+const EDITABLE_TARGET_SELECTOR =
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"]';
 
-const SORT_OPTIONS = [
-  { value: "updated", label: msg("Recently updated"), Icon: ClockIcon },
-  {
-    value: "created",
-    label: msg({ context: "sort order" })`Newest`,
-    Icon: CalendarArrowDownIcon,
-  },
-] as const satisfies ReadonlyArray<Unresolved<PullRequestFilterOption<IssueListSort>>>;
-
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 100;
 const EMPTY_SET: ReadonlySet<string> = new Set();
+const EMPTY_ENV_SET: ReadonlySet<EnvironmentId> = new Set();
 const EMPTY_RECORD = {} as const;
 const EMPTY_MAP = new Map<string, string>();
+const EMPTY_EXTRA_PAGES: ReadonlyMap<
+  string,
+  { readonly entries: ReadonlyArray<EnvironmentIssueEntry>; readonly nextCursors: IssueListCursors }
+> = new Map();
+const GHOST_TITLE_WIDTHS = ["w-2/5", "w-3/5", "w-1/2", "w-2/3", "w-1/3", "w-1/2", "w-3/5"];
 
 function getShortcutContext() {
   return {
@@ -169,43 +170,203 @@ function getShortcutContext() {
   };
 }
 
-function hostOptionsFor(
-  trackers: ReadonlyArray<IssueTrackerSummary>,
-  chosen: string | undefined,
-  resolve: MessageResolver,
+function rowIdentifier(
+  entry: Pick<EnvironmentIssueEntry, "environmentId" | "projectId" | "host" | "scope" | "key">,
 ) {
-  const hosts = new Map<string, IssueTrackerSummary>();
-  const ordered = [...trackers].sort((a, b) =>
-    issueTrackerKey(a).localeCompare(issueTrackerKey(b)),
+  return `${entry.environmentId}:${issueEntryKey(entry)}`;
+}
+
+interface ExtraPagesState {
+  readonly scopeKey: string;
+  readonly pages: ReadonlyMap<
+    string,
+    {
+      readonly entries: ReadonlyArray<EnvironmentIssueEntry>;
+      readonly nextCursors: IssueListCursors;
+    }
+  >;
+  readonly error: string | null;
+}
+
+function LinearListGhost({ rows = 7 }: { rows?: number }) {
+  const gt = useGT();
+  return (
+    <div
+      role="status"
+      aria-label={gt`Loading Linear issues`}
+      className="motion-safe:animate-skeleton space-y-3"
+    >
+      <div className="flex items-center gap-2 px-2 py-1">
+        <GhostBar className="size-3.5 rounded-full" />
+        <GhostBar className="w-16" />
+        <GhostBar className="w-5" />
+      </div>
+      <div className="space-y-0.5">
+        {Array.from({ length: rows }, (_, index) => (
+          <div key={index} className="flex h-9 items-center gap-2.5 rounded-md px-2.5">
+            <GhostBar className="size-3.5 shrink-0 rounded-xs" />
+            <GhostBar className="w-16 shrink-0" />
+            <GhostBar className="size-3.5 shrink-0 rounded-full" />
+            <GhostBar
+              className={cn("h-3.5", GHOST_TITLE_WIDTHS[index % GHOST_TITLE_WIDTHS.length])}
+            />
+            <span className="flex-1" />
+            <GhostBar className="hidden w-14 sm:block" />
+            <GhostBar className="w-10 shrink-0" />
+          </div>
+        ))}
+      </div>
+    </div>
   );
-  for (const tracker of ordered) {
-    const existing = hosts.get(tracker.host);
-    if (existing === undefined || (!existing.configured && tracker.configured))
-      hosts.set(tracker.host, tracker);
-  }
-  return [
-    { value: "", label: resolve(msg({ context: "issue filter" })`All`), Icon: Plug2Icon },
-    // A remembered host no project is on any more stays listed, so the filter can be taken off.
-    ...(chosen !== undefined && !hosts.has(chosen)
-      ? [{ value: chosen, label: chosen, Icon: Plug2Icon }]
-      : []),
-    ...[...hosts.values()].map((tracker) => ({
-      value: tracker.host,
-      label:
-        hosts.size > 1 && issueTrackerPresentation(tracker.tracker).providerName === tracker.host
-          ? tracker.host
-          : `${issueTrackerPresentation(tracker.tracker).providerName} (${tracker.host})`,
-      Icon: issueTrackerPresentation(tracker.tracker).Icon,
-      ...(tracker.configured
-        ? {}
-        : {
-            unavailable:
-              tracker.detail === null
-                ? resolve(msg("Unavailable"))
-                : issueTrackerDetailText(tracker.detail, resolve),
-          }),
-    })),
-  ];
+}
+
+function QuickFilterPill({
+  active,
+  icon,
+  label,
+  count,
+  onClick,
+}: {
+  active: boolean;
+  icon?: ReactNode;
+  label: string;
+  count?: number | undefined;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset",
+        active
+          ? "border-border bg-accent text-foreground"
+          : "border-border/60 bg-transparent text-muted-foreground hover:border-border hover:bg-accent/50 hover:text-foreground",
+      )}
+    >
+      {icon}
+      <span>{label}</span>
+      {count !== undefined ? (
+        <span
+          className={cn("tabular-nums", active ? "text-foreground/75" : "text-muted-foreground/70")}
+        >
+          {count}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
+function LinearIssueSection({
+  title,
+  count,
+  totalCount,
+  icon,
+  expanded,
+  onToggle,
+  loading = false,
+  emptyText,
+  rows,
+  selectedRowKey,
+  showScope,
+  showProject,
+  threadsByIssue,
+  onSelect,
+  onIntent,
+  onWorkOnIssue,
+  onOpenExternal,
+  moreError,
+  hasMore,
+  loadingMore,
+  onLoadMore,
+}: {
+  title: string;
+  count: number | null;
+  totalCount?: number | null;
+  icon: ReactNode;
+  expanded: boolean;
+  onToggle: () => void;
+  loading?: boolean;
+  emptyText?: string | undefined;
+  rows: ReadonlyArray<EnvironmentIssueEntry>;
+  selectedRowKey: string | null;
+  showScope: boolean;
+  showProject: boolean;
+  threadsByIssue: ReadonlyMap<string, IssueLinkedThreadSummary>;
+  onSelect: (entry: IssueRowTarget) => void;
+  onIntent: (entry: IssueRowTarget | null) => void;
+  onWorkOnIssue: (entry: EnvironmentIssueEntry, linked: IssueLinkedThreadSummary | null) => void;
+  onOpenExternal: (url: string, event: MouseEvent<HTMLElement>) => void;
+  moreError?: string | null;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
+}) {
+  const showFraction =
+    count !== null && totalCount !== undefined && totalCount !== null && totalCount !== count;
+  return (
+    <section className="flex flex-col gap-1">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        className="flex w-full cursor-pointer items-center gap-1.5 border-b border-border/40 px-2 pb-1.5 pt-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset"
+      >
+        {expanded ? (
+          <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/70" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/70" />
+        )}
+        <span className="inline-flex shrink-0 items-center">{icon}</span>
+        <span className="truncate">{title}</span>
+        {count !== null ? (
+          <span className="ml-0.5 text-xs font-normal text-muted-foreground/75 tabular-nums">
+            {showFraction ? `${count} / ${totalCount}` : count}
+          </span>
+        ) : null}
+      </button>
+      {expanded ? (
+        <div className="flex flex-col gap-0.5">
+          {loading && rows.length === 0 ? (
+            <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+              <Spinner aria-hidden />
+              <T>Loading…</T>
+            </div>
+          ) : null}
+          {!loading && rows.length === 0 && emptyText ? (
+            <p className="px-3 py-2 text-xs text-muted-foreground">{emptyText}</p>
+          ) : null}
+          {rows.map((row) => {
+            const key = rowIdentifier(row);
+            return (
+              <IssueRow
+                key={key}
+                rowKey={key}
+                entry={row}
+                selected={key === selectedRowKey}
+                showScope={showScope}
+                showProject={showProject}
+                linkedThread={threadsByIssue.get(issueThreadLookupKey(row)) ?? null}
+                onSelect={onSelect}
+                onIntent={onIntent}
+                onWorkOnIssue={onWorkOnIssue}
+                onOpenExternal={onOpenExternal}
+              />
+            );
+          })}
+          {moreError ? <p className="px-3 py-1 text-xs text-destructive">{moreError}</p> : null}
+          {hasMore && onLoadMore ? (
+            <div className="px-1 pt-1">
+              <Button size="sm" variant="ghost-muted" disabled={loadingMore} onClick={onLoadMore}>
+                {loadingMore ? <T>Loading…</T> : moreError ? <T>Retry</T> : <T>Load more</T>}
+              </Button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
 }
 
 export function IssuesPage() {
@@ -213,169 +374,248 @@ export function IssuesPage() {
   const resolve = useMessages();
   const navigate = useNavigate({ from: "/issues" });
   const search = useSearch({ from: "/_chat/issues" });
-  const { environments } = useEnvironments();
-  const projects = useProjects();
+  const who = normalizeIssueListWho(search.who);
+  const environmentsState = useEnvironments();
+  const { environments } = environmentsState;
   const issuesSupported = useIssuesSupported();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const visibleThreads = useVisibleThreadShells();
+  const newThread = useNewThreadHandler();
+  const openLink = useOpenLink(null);
 
   const capableEnvironments = environments.filter(
     (environment) => environment.serverConfig?.environment.capabilities.issues === true,
   );
-  const environmentLabels = new Map(environments.map((e) => [e.environmentId, e.label] as const));
-  const filterProjects = issueFilterProjects(
-    projects.filter((project) =>
-      capableEnvironments.some((e) => e.environmentId === project.environmentId),
-    ),
-    environmentLabels,
-  );
-  const hiddenProjects = issueProjectKeys(search.hideProjects);
+  const capableEnvironmentIds = capableEnvironments.map((environment) => environment.environmentId);
 
-  const debouncedQuery = useDebouncedValue(search.q ?? "", 300);
-  const listInput: IssueListInput = {
-    state: search.status,
-    involvement: search.who,
+  const [knownLinearEnvs, setKnownLinearEnvs] = useState<ReadonlySet<EnvironmentId>>(EMPTY_ENV_SET);
+  const [knownNonLinearEnvs, setKnownNonLinearEnvs] =
+    useState<ReadonlySet<EnvironmentId>>(EMPTY_ENV_SET);
+  const [quickFilters, setQuickFilters] = useState<LinearQuickFilters>(EMPTY_LINEAR_QUICK_FILTERS);
+  const [keyboardRowKey, setKeyboardRowKey] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const queriedEnvironmentIds = selectLinearEnvironmentIds(
+    capableEnvironmentIds,
+    knownLinearEnvs,
+    knownNonLinearEnvs,
+  );
+
+  const debouncedQuery = useDebouncedValue(search.q ?? "", 250);
+  const [activeExpanded, setActiveExpanded] = useState(true);
+  const [backlogExpanded, setBacklogExpanded] = useState(true);
+  const [completedExpanded, setCompletedExpanded] = useState(false);
+
+  // Lock every query to `linear.app` + personal involvement so the server skips all GitHub repos.
+  const openTargets = linearIssueListTargets(queriedEnvironmentIds, {
+    who,
+    state: "open",
+    query: debouncedQuery,
     limit: PAGE_SIZE,
-    ...(search.host ? { host: search.host } : {}),
-    ...(debouncedQuery ? { query: debouncedQuery } : {}),
-    ...(search.label?.length ? { labels: search.label } : {}),
-    ...(search.assignee ? { assignee: search.assignee } : {}),
-    ...(search.order ? { sort: search.order } : {}),
-  };
-  const everyProjectHidden =
-    filterProjects.length > 0 &&
-    filterProjects.every((project) => hiddenProjects.has(pullRequestProjectKey(project)));
-  const targets = everyProjectHidden
-    ? []
-    : issueListTargets(
-        capableEnvironments.map((e) => e.environmentId),
-        filterProjects,
-        search.hideProjects,
-        listInput,
-      );
-  const list = useIssueList(targets);
-  // Refreshing a list still loading would cancel it and start over, losing the scopes already read.
+  });
+  // Completed issues stay collapsed by default and load lazily on first expand.
+  const closedTargets = completedExpanded
+    ? linearIssueListTargets(queriedEnvironmentIds, {
+        who,
+        state: "closed",
+        query: debouncedQuery,
+        limit: PAGE_SIZE,
+      })
+    : [];
+
+  const openList = useIssueList(openTargets);
+  const closedList = useIssueList(closedTargets);
+
+  const openScopeKey = JSON.stringify(openTargets);
+  const closedScopeKey = JSON.stringify(closedTargets);
+
   useLiveRefresh(
     () => {
-      if (!list.isPending) list.reload();
+      if (!openList.isPending) openList.reload();
+      if (completedExpanded && !closedList.isPending) closedList.reload();
     },
-    { key: JSON.stringify(targets) },
+    { key: `${openScopeKey}:${completedExpanded ? closedScopeKey : ""}` },
   );
 
-  const [pagesAtom] = useState(() =>
-    Atom.make<ReadonlyMap<EnvironmentId, HeldIssuePage>>(new Map()),
-  );
-  const [pages, setPages] = useAtom(pagesAtom);
-  const listKey = JSON.stringify(targets);
-  const held = holdIssuePages(list.answers, pages, listKey);
-  const activeListKey = useRef<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tracks which listing is mounted when a continuation settles.
-  useLayoutEffect(() => {
-    activeListKey.current = listKey;
-    return () => {
-      activeListKey.current = null;
-    };
-  }, [listKey]);
-  const loadPage = useAtomCommand(issueEnvironment.listPage, { reportFailure: false });
-  const readPage = async (environmentId: EnvironmentId, cursors: IssueListCursors) => {
-    const input = targets.find((target) => target.environmentId === environmentId)?.input;
-    if (!input) return { failure: m(msg("The next page failed.")) };
-    const result = await loadPage({ environmentId, input: { ...input, cursors } });
-    if (result._tag !== "Failure") return result.value;
-    const failure = squashAtomCommandFailure(result);
-    return {
-      failure: failure instanceof Error ? failure.message : m(msg("The next page failed.")),
-    };
-  };
-  const [rereadPages] = useState(createIssuePageRereader);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- A refreshed first page reads the pages "Load more" had reached again from the server, so they show what changed.
-  useEffect(() => {
-    rereadPages(held, readPage, (environmentId, next) =>
-      setPages((current) => new Map(current).set(environmentId, next)),
-    );
+  const [openExtra, setOpenExtra] = useState<ExtraPagesState>({
+    scopeKey: openScopeKey,
+    pages: EMPTY_EXTRA_PAGES,
+    error: null,
   });
-  const [loadingMore, setLoadingMore] = useState<string | null>(null);
-  // One tracker group's button carries on that tracker's scopes only.
-  const loadMore = async (environmentId: EnvironmentId, host: string) => {
-    const page = held.get(environmentId);
-    const cursors = page ? issueCursorsForHost(page.nextCursors, host) : {};
-    if (!page || page.rereading || Object.keys(cursors).length === 0 || loadingMore !== null)
-      return;
-    setLoadingMore(`${environmentId} ${host}`);
-    const result = await readPage(environmentId, cursors);
-    setLoadingMore(null);
-    if (activeListKey.current !== listKey) return;
-    setPages((current) =>
-      applyIssueContinuations(current, list.readAnswers(), listKey, [
-        { environmentId, page, result, cursors },
-      ]),
+  const [closedExtra, setClosedExtra] = useState<ExtraPagesState>({
+    scopeKey: closedScopeKey,
+    pages: EMPTY_EXTRA_PAGES,
+    error: null,
+  });
+  const [loadingMoreSection, setLoadingMoreSection] = useState<"open" | "closed" | null>(null);
+
+  const activeOpenExtra = openExtra.scopeKey === openScopeKey ? openExtra : null;
+  const activeClosedExtra = closedExtra.scopeKey === closedScopeKey ? closedExtra : null;
+
+  const activeScopeRef = useRef({ open: openScopeKey, closed: closedScopeKey });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tracks the mounted scope keys when Load more settles.
+  useLayoutEffect(() => {
+    activeScopeRef.current = { open: openScopeKey, closed: closedScopeKey };
+  }, [openScopeKey, closedScopeKey]);
+
+  const loadPage = useAtomCommand(issueEnvironment.listPage, { reportFailure: false });
+  const loadMoreFor = async (
+    section: "open" | "closed",
+    continuations: ReadonlyArray<LinearContinuationTarget>,
+    scopeKey: string,
+  ) => {
+    if (continuations.length === 0 || loadingMoreSection !== null) return;
+    setLoadingMoreSection(section);
+    const results = await Promise.all(
+      continuations.map(async (continuation) => {
+        const result = await loadPage({
+          environmentId: continuation.environmentId,
+          input: { ...continuation.input, cursors: continuation.cursors },
+        });
+        return { continuation, result };
+      }),
     );
+    setLoadingMoreSection(null);
+    if (activeScopeRef.current[section] !== scopeKey) return;
+
+    const setExtra = section === "open" ? setOpenExtra : setClosedExtra;
+    setExtra((current) => {
+      const basePages = current.scopeKey === scopeKey ? current.pages : EMPTY_EXTRA_PAGES;
+      const nextPages = new Map(basePages);
+      let firstError: string | null = null;
+      for (const { continuation, result } of results) {
+        if (result._tag === "Failure") {
+          const failure = squashAtomCommandFailure(result);
+          if (firstError === null) {
+            firstError =
+              failure instanceof Error ? failure.message : m(msg("The next page failed."));
+          }
+          continue;
+        }
+        const previous = nextPages.get(continuation.key);
+        const arrived = result.value.entries.map((entry) => ({
+          ...entry,
+          environmentId: continuation.environmentId,
+        }));
+        nextPages.set(continuation.key, {
+          entries: previous ? [...previous.entries, ...arrived] : arrived,
+          nextCursors: result.value.nextCursors,
+        });
+      }
+      return { scopeKey, pages: nextPages, error: firstError };
+    });
   };
 
-  // Rows grouped per tracker account, so a tracker that cannot be read says so where its rows
-  // would be, and each tracker's rows carry on from their own cursors.
-  // The server names every tracker so the menu can switch hosts, but reads only the chosen one.
-  const chosenHost = search.host?.toLowerCase();
-  // A server older than `excludeProjectIds` still answers for hidden projects.
-  const shown =
-    chosenHost || hiddenProjects.size > 0
-      ? new Map(
-          [...held].map(([environmentId, page]) => [
-            environmentId,
-            {
-              ...page,
-              entries: page.entries.filter(
-                (entry) =>
-                  !hiddenProjects.has(
-                    pullRequestProjectKey({ environmentId, id: entry.projectId }),
-                  ),
-              ),
-              errors: page.errors.filter(
-                (error) =>
-                  !hiddenProjects.has(
-                    pullRequestProjectKey({ environmentId, id: error.projectId }),
-                  ),
-              ),
-              answer: {
-                ...page.answer,
-                scopes: page.answer.scopes?.filter(
-                  (scope) =>
-                    !hiddenProjects.has(
-                      pullRequestProjectKey({ environmentId, id: scope.projectId }),
-                    ),
-                ),
-                trackers: chosenHost
-                  ? page.answer.trackers.filter(
-                      (tracker) => tracker.host.toLowerCase() === chosenHost,
-                    )
-                  : page.answer.trackers,
-              },
-            },
-          ]),
-        )
-      : held;
-  const groups = groupIssues(shown, debouncedQuery, projects, search.order ?? "updated");
-  const filterScopes = issueFilterScopes(
-    shown,
-    projects.filter((project) => !hiddenProjects.has(pullRequestProjectKey(project))),
+  const openMerged = mergeLinearIssueAnswers(
+    openTargets,
+    openList.answers,
+    activeOpenExtra?.pages ?? EMPTY_EXTRA_PAGES,
+    debouncedQuery,
+    openList.targetAnswers,
+  );
+  const closedMerged = mergeLinearIssueAnswers(
+    closedTargets,
+    closedList.answers,
+    activeClosedExtra?.pages ?? EMPTY_EXTRA_PAGES,
+    debouncedQuery,
+    closedList.targetAnswers,
   );
 
-  const hostOptions = hostOptionsFor(
-    [...held.values()].flatMap((page) => page.answer.trackers),
-    search.host,
-    resolve,
+  // Record which environments actually host Linear once a settled answer arrives, so subsequent
+  // tab switches, searches, and lazy Completed loads skip non-Linear remote machines.
+  if (!openList.isPending) {
+    let linearChanged = false;
+    for (const id of openMerged.linearEnvironmentIds) {
+      if (!knownLinearEnvs.has(id)) {
+        linearChanged = true;
+        break;
+      }
+    }
+    let nonLinearChanged = false;
+    for (const id of openMerged.nonLinearEnvironmentIds) {
+      if (!knownNonLinearEnvs.has(id) && !knownLinearEnvs.has(id)) {
+        nonLinearChanged = true;
+        break;
+      }
+    }
+    if (linearChanged) {
+      const nextLinear = new Set(knownLinearEnvs);
+      for (const id of openMerged.linearEnvironmentIds) nextLinear.add(id);
+      setKnownLinearEnvs(nextLinear);
+    }
+    if (nonLinearChanged) {
+      const nextNonLinear = new Set(knownNonLinearEnvs);
+      for (const id of openMerged.nonLinearEnvironmentIds) {
+        if (!openMerged.linearEnvironmentIds.has(id) && !knownLinearEnvs.has(id)) {
+          nextNonLinear.add(id);
+        }
+      }
+      setKnownNonLinearEnvs(nextNonLinear);
+    }
+  }
+
+  const linearTracker = openMerged.tracker ?? closedMerged.tracker;
+  const viewState = resolveLinearPageViewState({
+    issuesSupported,
+    environmentsReady: environmentsState.isReady,
+    linearTracker,
+    isPending: openList.isPending,
+    answersCount: openList.answers.length,
+    error: openList.error,
+  });
+
+  const threadsByIssue = indexThreadsByIssue(visibleThreads);
+
+  const rawActiveRows = openMerged.active;
+  const rawBacklogRows = openMerged.backlog;
+  const rawCompletedRows = closedMerged.completed;
+  const rawOpenRows = [...rawActiveRows, ...rawBacklogRows];
+  const rawAllRows = [...rawOpenRows, ...rawCompletedRows];
+
+  const availableScopes = [...new Set(rawAllRows.map((row) => row.scope))].sort((a, b) =>
+    a.localeCompare(b),
   );
+  const effectiveQuickFilters: LinearQuickFilters =
+    quickFilters.scope !== null &&
+    !availableScopes.some((scope) => scope.toLowerCase() === quickFilters.scope!.toLowerCase())
+      ? { ...quickFilters, scope: null }
+      : quickFilters;
+  const filtersActive = hasActiveLinearQuickFilters(effectiveQuickFilters);
+
+  const activeRows = applyLinearQuickFilters(rawActiveRows, effectiveQuickFilters, threadsByIssue);
+  const backlogRows = applyLinearQuickFilters(
+    rawBacklogRows,
+    effectiveQuickFilters,
+    threadsByIssue,
+  );
+  const completedRows = applyLinearQuickFilters(
+    rawCompletedRows,
+    effectiveQuickFilters,
+    threadsByIssue,
+  );
+  const visibleNavRows = [
+    ...(activeExpanded ? activeRows : []),
+    ...(backlogExpanded ? backlogRows : []),
+    ...(completedExpanded ? completedRows : []),
+  ];
+
+  const startedCount = rawOpenRows.filter(isLinearIssueStarted).length;
+  const highPriorityCount = rawOpenRows.filter((row) => isLinearHighPriority(row.priority)).length;
+  const linkedCount = rawAllRows.filter((row) =>
+    threadsByIssue.has(issueThreadLookupKey(row)),
+  ).length;
+  const showScope = availableScopes.length > 1;
+  const showProject = new Set(rawAllRows.map((row) => row.projectTitle)).size > 1;
+  const linearScopes = openMerged.scopes.length > 0 ? openMerged.scopes : closedMerged.scopes;
 
   const updateSearch = (patch: { [Key in keyof IssuesSearch]?: IssuesSearch[Key] | undefined }) => {
     const merged = { ...search, ...patch };
+    const nextWho = normalizeIssueListWho(merged.who);
+    const nextStatus = normalizeIssueListState(merged.status);
     const next: IssuesSearch = {
-      who: merged.who ?? search.who,
-      status: merged.status ?? search.status,
-      ...(merged.hideProjects?.length ? { hideProjects: merged.hideProjects } : {}),
-      ...(merged.host ? { host: merged.host } : {}),
+      who: nextWho,
+      status: nextStatus,
       q: merged.q || undefined,
-      ...(merged.label?.length ? { label: merged.label } : {}),
-      ...(merged.assignee ? { assignee: merged.assignee } : {}),
-      ...(merged.order ? { order: merged.order } : {}),
       ...(merged.selectedEnvironmentId
         ? { selectedEnvironmentId: merged.selectedEnvironmentId }
         : {}),
@@ -385,9 +625,10 @@ export function IssuesPage() {
       ...(merged.scope ? { scope: merged.scope } : {}),
       ...(merged.key ? { key: merged.key } : {}),
     };
-    writeIssueListPreferences(issueListPreferences(next));
-    void navigate({ search: next });
+    writeIssueListPreferences({ who: nextWho, status: nextStatus });
+    void navigate({ search: next, replace: true });
   };
+
   const clearedSelection = {
     selectedEnvironmentId: undefined,
     selectedProjectId: undefined,
@@ -397,7 +638,10 @@ export function IssuesPage() {
     key: undefined,
   } as const;
 
-  // One shared panel for the page, with a fixed sentinel ref, as the pull-request page does.
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const listContainerRef = useRef<HTMLDivElement | null>(null);
+
+  // One shared right panel for the page, with a fixed sentinel ref, as the pull-request page does.
   const rightPanelRef = capableEnvironments.length === 0 ? null : ISSUES_PANEL_REF;
   const rightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, rightPanelRef),
@@ -426,19 +670,24 @@ export function IssuesPage() {
 
   const panelListEntry =
     renderedSurface?.kind === "issue"
-      ? (groups
-          .flatMap((group) => group.rows)
-          .find(
-            (row) =>
-              row.environmentId === panelEnvironmentId &&
-              issueEntryKey(row) ===
-                issueEntryKey({
-                  ...renderedSurface,
-                  host: renderedSurface.host ?? row.host,
-                  projectId: renderedSurface.projectId as ProjectId,
-                }),
-          ) ?? null)
+      ? (rawAllRows.find(
+          (row) =>
+            row.environmentId === panelEnvironmentId &&
+            issueEntryKey(row) ===
+              issueEntryKey({
+                ...renderedSurface,
+                host: renderedSurface.host ?? row.host,
+                projectId: renderedSurface.projectId as ProjectId,
+              }),
+        ) ?? null)
       : null;
+  const panelRowKey =
+    rightPanelState.isOpen && panelListEntry !== null ? rowIdentifier(panelListEntry) : null;
+  const activeRowKey =
+    panelRowKey ??
+    (keyboardRowKey !== null && visibleNavRows.some((row) => rowIdentifier(row) === keyboardRowKey)
+      ? keyboardRowKey
+      : null);
 
   const selectSurfaceInUrl = (surface: RightPanelSurface | null) =>
     updateSearch(
@@ -455,16 +704,14 @@ export function IssuesPage() {
     );
 
   const prefetchEntry = useIssueIntentPrefetch((target) =>
-    groups.some((group) =>
-      group.rows.some(
-        (row) =>
-          row.environmentId === target.environmentId &&
-          issueEntryKey(row) === issueEntryKey(target),
-      ),
+    rawAllRows.some(
+      (row) =>
+        row.environmentId === target.environmentId && issueEntryKey(row) === issueEntryKey(target),
     ),
   );
   const selectEntry = (entry: Omit<IssueRowTarget, "host"> & { readonly host?: string }) => {
     if (rightPanelRef === null) return;
+    setKeyboardRowKey(null);
     useRightPanelStore.getState().openIssue(rightPanelRef, entry);
     updateSearch({
       selectedEnvironmentId: entry.environmentId,
@@ -476,15 +723,44 @@ export function IssuesPage() {
     });
   };
 
+  const handleWorkOnIssue = (
+    entry: EnvironmentIssueEntry,
+    linked: IssueLinkedThreadSummary | null,
+  ) => {
+    if (linked !== null) {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams({
+          environmentId: linked.primaryThread.environmentId,
+          threadId: linked.primaryThread.threadId,
+        }),
+      });
+      return;
+    }
+    void newThread(scopeProjectRef(entry.environmentId, entry.projectId), {
+      prompt: buildLinearIssueThreadPrompt(entry),
+    }).then((opened) => {
+      if (opened !== null) return;
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not start a thread")),
+        description: m(msg("Open the project first or try again.")),
+      });
+    });
+  };
+
+  const handleOpenExternal = (url: string, event: MouseEvent<HTMLElement>) => {
+    void openLink(url, { event }).catch(console.error);
+  };
+
   // A link into the page names an issue before any row was pressed.
   const urlNamedIssueRef = useRef(false);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors the URL-linked issue into the right panel store, hiding it when history clears the selection
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Mirrors the URL-linked issue into the right panel store, hiding it when history clears the selection.
   useEffect(() => {
     const wasNamed = urlNamedIssueRef.current;
     urlNamedIssueRef.current = false;
     if (rightPanelRef === null) return;
     if (!search.tracker || !search.scope || !search.key || !search.selectedProjectId) {
-      // Back past the first selection: hide the issue, keeping its tab and any open pull request.
       const store = useRightPanelStore.getState();
       const active = selectActiveRightPanelSurface(store.byThreadKey, rightPanelRef);
       if (wasNamed && active?.kind === "issue") store.close(rightPanelRef);
@@ -533,6 +809,108 @@ export function IssuesPage() {
     selectSurfaceInUrl(panelSurface);
   };
 
+  const refreshing = openList.isPending || (completedExpanded && closedList.isPending);
+  const handleRefresh = () => {
+    // Re-probe all capable environments on explicit refresh in case Linear was just bound.
+    setKnownNonLinearEnvs(EMPTY_ENV_SET);
+    setOpenExtra({ scopeKey: openScopeKey, pages: EMPTY_EXTRA_PAGES, error: null });
+    openList.refresh();
+    if (completedExpanded) {
+      setClosedExtra({ scopeKey: closedScopeKey, pages: EMPTY_EXTRA_PAGES, error: null });
+      closedList.refresh();
+    }
+  };
+
+  const scrollRowIntoView = (rowKey: string) => {
+    const target = listContainerRef.current?.querySelector<HTMLElement>(
+      `[data-issue-row-key="${CSS.escape(rowKey)}"]`,
+    );
+    target?.scrollIntoView({ block: "nearest" });
+  };
+
+  const onPageKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || isCommandPaletteOpen()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(FIND_BLOCKER_SELECTOR)) return;
+
+    const lower = event.key.toLowerCase();
+    if (lower === "f" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      const input = searchContainerRef.current?.querySelector("input");
+      input?.focus();
+      input?.select();
+      return;
+    }
+
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (target?.closest(EDITABLE_TARGET_SELECTOR)) return;
+
+    const livePanelOpen =
+      rightPanelRef !== null &&
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelRef).isOpen;
+
+    if (event.key === "Escape") {
+      if (livePanelOpen && rightPanelRef !== null) {
+        event.preventDefault();
+        setKeyboardRowKey(null);
+        useRightPanelStore.getState().close(rightPanelRef);
+        updateSearch(clearedSelection);
+      } else if (keyboardRowKey !== null) {
+        event.preventDefault();
+        setKeyboardRowKey(null);
+      }
+      return;
+    }
+
+    if (viewState !== "ready") return;
+
+    if (lower === "r" && !event.shiftKey && !event.repeat) {
+      if (!refreshing) {
+        event.preventDefault();
+        handleRefresh();
+      }
+      return;
+    }
+
+    if (
+      (lower === "j" || event.key === "ArrowDown" || lower === "k" || event.key === "ArrowUp") &&
+      !event.shiftKey &&
+      visibleNavRows.length > 0
+    ) {
+      event.preventDefault();
+      const direction: 1 | -1 = lower === "j" || event.key === "ArrowDown" ? 1 : -1;
+      const currentIndex =
+        activeRowKey === null
+          ? -1
+          : visibleNavRows.findIndex((row) => rowIdentifier(row) === activeRowKey);
+      const nextIndex = stepLinearSelectionIndex(visibleNavRows.length, currentIndex, direction);
+      const nextRow = visibleNavRows[nextIndex];
+      if (!nextRow) return;
+      const nextKey = rowIdentifier(nextRow);
+      prefetchEntry(nextRow);
+      scrollRowIntoView(nextKey);
+      if (livePanelOpen) {
+        selectEntry(nextRow);
+      } else {
+        setKeyboardRowKey(nextKey);
+      }
+      return;
+    }
+
+    if (event.key === "Enter" && !event.shiftKey && activeRowKey !== null) {
+      const targetRow = visibleNavRows.find((row) => rowIdentifier(row) === activeRowKey);
+      if (targetRow && !livePanelOpen) {
+        event.preventDefault();
+        selectEntry(targetRow);
+      }
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to Linear keyboard navigation, refresh, and Cmd/Ctrl+F shortcuts.
+  useEffect(() => {
+    window.addEventListener("keydown", onPageKeyDown);
+    return () => window.removeEventListener("keydown", onPageKeyDown);
+  }, []);
+
   const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
   const onRightPanelKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || isCommandPaletteOpen() || panelSurface === null) return;
@@ -550,168 +928,198 @@ export function IssuesPage() {
       if (!rightPanelTabsRef.current?.closeSelectedTabs()) closeSurfaces([panelSurface]);
     } else toggleRightPanel();
   });
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to the document right panel shortcut
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to the document right panel shortcut.
   useEffect(() => {
     document.addEventListener("keydown", onRightPanelKeyDown);
     return () => document.removeEventListener("keydown", onRightPanelKeyDown);
   }, []);
 
-  // Every writable scope the workspace has, for the composer.
+  const completedCount = closedList.answers.length > 0 ? completedRows.length : null;
+  const completedTotalCount = closedList.answers.length > 0 ? rawCompletedRows.length : null;
+  const canCreate =
+    viewState === "ready" &&
+    linearScopes.length > 0 &&
+    linearTracker?.capabilities?.create !== false;
 
-  const showTracker = groups.length > 1;
-  const noneAnswered = list.answers.length === 0;
-
-  const listBody: ReactNode = !issuesSupported ? (
-    <PullRequestsUnavailableState
-      title={gt`Issues unavailable`}
-      error={gt`Update this environment's T3 Code server to browse issues.`}
-    />
-  ) : noneAnswered && list.isPending ? (
-    <PullRequestListGhost />
-  ) : noneAnswered && list.error ? (
-    <PullRequestsUnavailableState
-      error={list.error}
-      onRetry={list.retry}
-      refreshing={list.isPending}
-    />
-  ) : everyProjectHidden ? (
-    <Empty>
-      <EmptyMedia variant="icon">
-        <IssueGlyph.issue />
-      </EmptyMedia>
-      <EmptyHeader>
-        <EmptyTitle>
-          <T>Every project is hidden</T>
-        </EmptyTitle>
-      </EmptyHeader>
-      <EmptyContent>
-        <Button variant="outline" onClick={() => updateSearch({ hideProjects: undefined })}>
-          <T>Show all projects</T>
-        </Button>
-      </EmptyContent>
-    </Empty>
-  ) : groups.length === 0 ? (
-    <Empty>
-      <EmptyMedia variant="icon">
-        <IssueGlyph.issue />
-      </EmptyMedia>
-      <EmptyHeader>
-        <EmptyTitle>
-          <T>No trackers to read</T>
-        </EmptyTitle>
-        <EmptyDescription>
-          <T>Add a project whose remote is on a supported tracker.</T>
-        </EmptyDescription>
-      </EmptyHeader>
-    </Empty>
-  ) : (
-    <div className="flex flex-col gap-6">
-      {list.error ? (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
-          <span>
-            <T>
-              <Var>{list.error}</Var> Showing the issues that loaded.
-            </T>
-          </span>
-          <Button size="xs" variant="outline" onClick={list.retry}>
-            <T>Retry</T>
+  const listBody: ReactNode =
+    viewState === "unsupported" ? (
+      <PullRequestsUnavailableState
+        title={gt`Linear unavailable`}
+        error={gt`Update this environment's Z3 Code server to browse Linear issues.`}
+      />
+    ) : viewState === "loading" ? (
+      <LinearListGhost />
+    ) : viewState === "error" ? (
+      <PullRequestsUnavailableState
+        error={openList.error ?? gt`Linear cannot be read right now.`}
+        onRetry={openList.retry}
+        refreshing={openList.isPending}
+      />
+    ) : viewState === "no-team" ? (
+      <Empty>
+        <EmptyMedia variant="icon">
+          <LinearIcon />
+        </EmptyMedia>
+        <EmptyHeader>
+          <EmptyTitle>
+            <T>No Linear team connected</T>
+          </EmptyTitle>
+          <EmptyDescription>
+            <T>Connect Linear and bind a team to a project in Settings.</T>
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button
+            variant="outline"
+            onClick={() => void navigate({ to: "/settings/source-control" })}
+          >
+            <T>Open settings</T>
           </Button>
-        </div>
-      ) : null}
-      {groups.map((group) => {
-        const presentation = issueTrackerPresentation(group.tracker.tracker);
-        const showScope = new Set(group.rows.map((row) => row.scope.toLowerCase())).size > 1;
-        return (
-          <section key={issueTrackerKey(group.tracker)} className="flex flex-col gap-1">
-            <h2 className="flex min-w-0 items-center gap-1.5 whitespace-nowrap px-3 text-xs font-medium text-muted-foreground">
-              <presentation.Icon aria-hidden className="size-3.5 shrink-0" />
-              <span className="shrink-0">{presentation.providerName}</span>
-              <span className="min-w-0 truncate font-normal">
-                {presentation.providerName.toLowerCase() !== group.tracker.host
-                  ? `· ${group.tracker.host} `
-                  : null}
-                ·{" "}
-                {gt`${plural(
-                  { count: group.tracker.projectCount },
-                  {
-                    one: part`${{ count: group.tracker.projectCount }} project`,
-                    other: part`${{ count: group.tracker.projectCount }} projects`,
-                  },
-                )}`}
-              </span>
-            </h2>
-            {!group.tracker.configured ? (
-              <p className="px-3 text-sm text-muted-foreground">
-                {group.tracker.detail === null
-                  ? gt`This tracker cannot be read right now.`
-                  : issueTrackerDetailText(group.tracker.detail, resolve)}
-              </p>
-            ) : null}
-            {group.errors.map((error) => (
-              <p
-                key={`${error.environmentId}:${error.projectTitle}`}
-                className="px-3 text-xs text-destructive"
-              >
-                {error.projectTitle}: {error.message}
-              </p>
-            ))}
-            {group.tracker.configured && group.rows.length === 0 && group.errors.length === 0 ? (
-              <p className="px-3 text-sm text-muted-foreground">
-                {debouncedQuery ? (
-                  <T>Nothing matches that.</T>
-                ) : (
-                  <T>No issues under these filters.</T>
-                )}
-              </p>
-            ) : null}
-            {group.rows.map((row) => {
-              return (
-                <IssueRow
-                  key={`${row.environmentId}:${issueEntryKey(row)}`}
-                  entry={row}
-                  selected={row === panelListEntry}
-                  showScope={showScope}
-                  showTracker={showTracker}
-                  {...(capableEnvironments.length > 1 && environmentLabels.has(row.environmentId)
-                    ? { environmentLabel: environmentLabels.get(row.environmentId) }
-                    : {})}
-                  onSelect={selectEntry}
-                  onIntent={prefetchEntry}
-                />
-              );
-            })}
-            {group.more.map((environmentId) => {
-              const page = held.get(environmentId);
-              const moreFailure = page ? issueMoreFailureForHost(page, group.tracker.host) : null;
-              return (
-                <Fragment key={environmentId}>
-                  {moreFailure === null ? null : (
-                    <p className="px-3 text-xs text-destructive">{moreFailure}</p>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="ghost-muted"
-                    className="self-start"
-                    disabled={loadingMore !== null}
-                    onClick={() => void loadMore(environmentId, group.tracker.host)}
-                  >
-                    {loadingMore === `${environmentId} ${group.tracker.host}` ? (
-                      <T>Loading…</T>
-                    ) : moreFailure === null ? (
-                      <T>Load more</T>
-                    ) : (
-                      <T>Retry</T>
-                    )}
-                  </Button>
-                </Fragment>
-              );
-            })}
-          </section>
-        );
-      })}
-    </div>
-  );
+        </EmptyContent>
+      </Empty>
+    ) : viewState === "unconfigured" ? (
+      <Empty>
+        <EmptyMedia variant="icon">
+          <LinearIcon />
+        </EmptyMedia>
+        <EmptyHeader>
+          <EmptyTitle>
+            <T>Linear not connected</T>
+          </EmptyTitle>
+          <EmptyDescription>
+            {linearTracker?.detail == null
+              ? gt`Connect your Linear account in Settings to view and track issues here.`
+              : issueTrackerDetailText(linearTracker.detail, resolve)}
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button
+            variant="outline"
+            onClick={() => void navigate({ to: "/settings/source-control" })}
+          >
+            <T>Open settings</T>
+          </Button>
+        </EmptyContent>
+      </Empty>
+    ) : (
+      <div ref={listContainerRef} className="flex flex-col gap-5">
+        {openList.error ? (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
+            <span>
+              <T>
+                <Var>{openList.error}</Var> Showing the issues that loaded.
+              </T>
+            </span>
+            <Button size="xs" variant="outline" onClick={openList.retry}>
+              <T>Retry</T>
+            </Button>
+          </div>
+        ) : null}
+        {openMerged.errors.map((error) => (
+          <p
+            key={`${error.environmentId}:${error.projectTitle}:${error.message}`}
+            className="px-3 text-xs text-destructive"
+          >
+            {error.projectTitle}: {error.message}
+          </p>
+        ))}
+        {filtersActive &&
+        activeRows.length === 0 &&
+        backlogRows.length === 0 &&
+        (!completedExpanded || completedRows.length === 0) ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+            <span>
+              <T>No issues match the active filters.</T>
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => setQuickFilters(EMPTY_LINEAR_QUICK_FILTERS)}
+            >
+              <T>Clear filters</T>
+            </Button>
+          </div>
+        ) : null}
+        <LinearIssueSection
+          title={gt({ context: "linear issue group" })`Active`}
+          count={activeRows.length}
+          totalCount={filtersActive ? rawActiveRows.length : null}
+          icon={<CircleDotIcon aria-hidden className="size-3.5 text-linear-progress" />}
+          expanded={activeExpanded}
+          onToggle={() => setActiveExpanded((value) => !value)}
+          rows={activeRows}
+          emptyText={
+            debouncedQuery || filtersActive
+              ? gt`Nothing matches that.`
+              : gt`No active issues in this view.`
+          }
+          selectedRowKey={activeRowKey}
+          showScope={showScope}
+          showProject={showProject}
+          threadsByIssue={threadsByIssue}
+          onSelect={selectEntry}
+          onIntent={prefetchEntry}
+          onWorkOnIssue={handleWorkOnIssue}
+          onOpenExternal={handleOpenExternal}
+          moreError={backlogRows.length === 0 ? (activeOpenExtra?.error ?? null) : null}
+          hasMore={backlogRows.length === 0 && openMerged.continuations.length > 0}
+          loadingMore={loadingMoreSection === "open"}
+          onLoadMore={() => void loadMoreFor("open", openMerged.continuations, openScopeKey)}
+        />
+        {backlogRows.length > 0 ? (
+          <LinearIssueSection
+            title={gt({ context: "linear issue group" })`Backlog`}
+            count={backlogRows.length}
+            totalCount={filtersActive ? rawBacklogRows.length : null}
+            icon={<CircleDashedIcon aria-hidden className="size-3.5 text-muted-foreground/80" />}
+            expanded={backlogExpanded}
+            onToggle={() => setBacklogExpanded((value) => !value)}
+            rows={backlogRows}
+            selectedRowKey={activeRowKey}
+            showScope={showScope}
+            showProject={showProject}
+            threadsByIssue={threadsByIssue}
+            onSelect={selectEntry}
+            onIntent={prefetchEntry}
+            onWorkOnIssue={handleWorkOnIssue}
+            onOpenExternal={handleOpenExternal}
+            moreError={activeOpenExtra?.error ?? null}
+            hasMore={openMerged.continuations.length > 0}
+            loadingMore={loadingMoreSection === "open"}
+            onLoadMore={() => void loadMoreFor("open", openMerged.continuations, openScopeKey)}
+          />
+        ) : null}
+        <LinearIssueSection
+          title={gt({ context: "linear issue group" })`Completed`}
+          count={completedCount}
+          totalCount={filtersActive ? completedTotalCount : null}
+          icon={<CircleCheckIcon aria-hidden className="size-3.5 text-linear-done" />}
+          expanded={completedExpanded}
+          onToggle={() => setCompletedExpanded((value) => !value)}
+          loading={completedExpanded && closedList.isPending}
+          emptyText={
+            closedList.error
+              ? closedList.error
+              : debouncedQuery || filtersActive
+                ? gt`Nothing matches that.`
+                : gt`No completed issues.`
+          }
+          rows={completedRows}
+          selectedRowKey={activeRowKey}
+          showScope={showScope}
+          showProject={showProject}
+          threadsByIssue={threadsByIssue}
+          onSelect={selectEntry}
+          onIntent={prefetchEntry}
+          onWorkOnIssue={handleWorkOnIssue}
+          onOpenExternal={handleOpenExternal}
+          moreError={activeClosedExtra?.error ?? null}
+          hasMore={closedMerged.continuations.length > 0}
+          loadingMore={loadingMoreSection === "closed"}
+          onLoadMore={() => void loadMoreFor("closed", closedMerged.continuations, closedScopeKey)}
+        />
+      </div>
+    );
 
   return (
     <SidebarInset
@@ -725,18 +1133,34 @@ export function IssuesPage() {
             reserveNativeControls={!rightPanelState.isOpen}
             className="relative bg-background"
           >
-            <WorkspaceBreadcrumb ariaLabel={gt`Issues breadcrumb`}>
+            <WorkspaceBreadcrumb ariaLabel={gt`Linear breadcrumb`}>
               <WorkspaceBreadcrumbItem current>
-                <h1 className="truncate">
-                  <T context="page title, list of issues">Issues</T>
+                <h1 className="flex min-w-0 items-center gap-2 truncate">
+                  <LinearIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                  {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product brand name */}
+                  <span className="truncate">Linear</span>
                 </h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
+            {viewState === "ready" && refreshing ? (
+              <span className="ml-2 inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                <Spinner aria-hidden />
+                <span className="hidden sm:inline">
+                  <T>Syncing…</T>
+                </span>
+              </span>
+            ) : null}
             <div className="min-w-0 flex-1" />
             <div
               className="flex items-center gap-1 [-webkit-app-region:no-drag]"
               data-workspace-titlebar-controls
             >
+              {canCreate ? (
+                <Button size="xs" variant="outline" onClick={() => setCreateOpen(true)}>
+                  <PlusIcon aria-hidden />
+                  <T>New issue</T>
+                </Button>
+              ) : null}
               <PanelLayoutControls
                 showTerminalControl={false}
                 showThreadPanelControl={false}
@@ -758,82 +1182,161 @@ export function IssuesPage() {
           </WorkspacePageHeader>
 
           <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-            <WorkspacePageContainer width="expanded" className="min-h-full gap-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="min-w-0 basis-full @lg/issue-list:min-w-48 @lg/issue-list:basis-0 @lg/issue-list:flex-1">
-                  <PullRequestSearchInput
-                    value={search.q ?? ""}
-                    label={gt`Search issues`}
-                    placeholder={gt`Search issues`}
-                    busy={
-                      (search.q ?? "") !== debouncedQuery ||
-                      (debouncedQuery.length > 0 && list.isPending)
+            <WorkspacePageContainer width="expanded" className="min-h-full gap-3.5">
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="shrink-0">
+                    <ToggleGroup
+                      aria-label={gt`Filter Linear issues`}
+                      value={[who]}
+                      onValueChange={([next]) => {
+                        if (next === "assigned" || next === "authored" || next === "all") {
+                          updateSearch({ who: next });
+                        }
+                      }}
+                    >
+                      {SCOPE_TABS.map((option) => (
+                        <Toggle key={option.value} value={option.value}>
+                          {resolve(option.label)}
+                        </Toggle>
+                      ))}
+                    </ToggleGroup>
+                  </div>
+                  <div ref={searchContainerRef} className="min-w-40 flex-1">
+                    <PullRequestSearchInput
+                      value={search.q ?? ""}
+                      label={gt`Search Linear issues`}
+                      placeholder={gt`Search Linear issues`}
+                      busy={
+                        (search.q ?? "") !== debouncedQuery ||
+                        (debouncedQuery.length > 0 && refreshing)
+                      }
+                      onChange={(q) => updateSearch({ q: q || undefined })}
+                      onSubmit={(q) => updateSearch({ q: q || undefined })}
+                    />
+                  </div>
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size="icon"
+                        variant="outline"
+                        aria-label={gt`Refresh Linear issues`}
+                        onClick={handleRefresh}
+                        disabled={refreshing}
+                      >
+                        <RefreshIcon size="md" refreshing={refreshing} />
+                      </Button>
                     }
-                    onChange={(q) => updateSearch({ q: q || undefined })}
-                    onSubmit={(q) => updateSearch({ q: q || undefined })}
+                    label={gt`Refresh (R)`}
                   />
                 </div>
-                <PullRequestCompactFilterMenu
-                  label={gt`Sort issues`}
-                  triggerIcon={<ArrowDownUpIcon aria-hidden className="size-4" />}
-                  triggerLabel={gt({ context: "verb, button that sorts a list" })`Sort`}
-                  outlined
-                  value={search.order ?? "updated"}
-                  options={resolveFilterOptions(SORT_OPTIONS, resolve)}
-                  onChange={(order) =>
-                    updateSearch({ order: order === "created" ? "created" : undefined })
-                  }
-                />
-                <IssueFiltersMenu
-                  state={search.status}
-                  stateOptions={resolveFilterOptions(STATE_TABS, resolve)}
-                  onState={(status) => updateSearch({ status })}
-                  involvement={search.who}
-                  involvementOptions={resolveFilterOptions(INVOLVEMENT_TABS, resolve)}
-                  onInvolvement={(who) => updateSearch({ who })}
-                  scopes={filterScopes}
-                  labels={search.label ?? []}
-                  onLabels={(label) => updateSearch({ label })}
-                  assignee={search.assignee}
-                  onAssignee={(assignee) => updateSearch({ assignee })}
-                  projects={filterProjects}
-                  hiddenProjects={hiddenProjects}
-                  onHiddenProjects={(hideProjects) => updateSearch({ hideProjects })}
-                />
-                <SavedViewsMenu
-                  kind={ISSUE_SAVED_VIEWS}
-                  preferences={search}
-                  onApply={(view) =>
-                    // Explicit clears replace the old list scope; the selected issue stays open.
-                    updateSearch({
-                      who: view.who,
-                      status: view.status,
-                      hideProjects: view.hideProjects,
-                      host: view.host,
-                      q: view.q,
-                      label: view.label,
-                      assignee: view.assignee,
-                      order: view.order,
-                    })
-                  }
-                />
-                {hostOptions.length > 1 ? (
-                  <FilterMenu
-                    label={gt`Filter by tracker`}
-                    value={search.host ?? ""}
-                    options={hostOptions}
-                    onChange={(host) => updateSearch({ host: host || undefined })}
-                  />
+
+                {viewState === "ready" ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <QuickFilterPill
+                      active={effectiveQuickFilters.onlyStarted}
+                      icon={<CircleDotIcon aria-hidden className="size-3 text-linear-progress" />}
+                      label={gt({ context: "linear quick filter" })`In progress`}
+                      count={startedCount}
+                      onClick={() =>
+                        setQuickFilters((current) => ({
+                          ...current,
+                          onlyStarted: !current.onlyStarted,
+                        }))
+                      }
+                    />
+                    <QuickFilterPill
+                      active={effectiveQuickFilters.highPriorityOnly}
+                      icon={<FlameIcon aria-hidden className="size-3 text-linear-triage" />}
+                      label={gt({ context: "linear quick filter" })`Urgent & High`}
+                      count={highPriorityCount}
+                      onClick={() =>
+                        setQuickFilters((current) => ({
+                          ...current,
+                          highPriorityOnly: !current.highPriorityOnly,
+                        }))
+                      }
+                    />
+                    {linkedCount > 0 ? (
+                      <QuickFilterPill
+                        active={effectiveQuickFilters.linkedOnly}
+                        icon={<MessageSquareIcon aria-hidden className="size-3 text-info" />}
+                        label={gt({ context: "linear quick filter" })`Has thread`}
+                        count={linkedCount}
+                        onClick={() =>
+                          setQuickFilters((current) => ({
+                            ...current,
+                            linkedOnly: !current.linkedOnly,
+                          }))
+                        }
+                      />
+                    ) : null}
+                    {availableScopes.length > 1 ? (
+                      <Menu>
+                        <MenuTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label={gt`Filter by Linear team`}
+                              className={cn(
+                                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset",
+                                effectiveQuickFilters.scope !== null
+                                  ? "border-border bg-accent text-foreground"
+                                  : "border-border/60 bg-transparent text-muted-foreground hover:border-border hover:bg-accent/50 hover:text-foreground",
+                              )}
+                            />
+                          }
+                        >
+                          <LayersIcon aria-hidden className="size-3" />
+                          <span>
+                            {effectiveQuickFilters.scope !== null
+                              ? effectiveQuickFilters.scope
+                              : gt({ context: "linear team filter" })`All teams`}
+                          </span>
+                          <ChevronDownIcon aria-hidden className="size-3 opacity-70" />
+                        </MenuTrigger>
+                        <MenuPopup align="start">
+                          <MenuItem
+                            onClick={() =>
+                              setQuickFilters((current) => ({ ...current, scope: null }))
+                            }
+                          >
+                            <T context="linear team filter">All teams</T>
+                          </MenuItem>
+                          {availableScopes.map((scope) => (
+                            <MenuItem
+                              key={scope}
+                              onClick={() => setQuickFilters((current) => ({ ...current, scope }))}
+                            >
+                              {scope}
+                            </MenuItem>
+                          ))}
+                        </MenuPopup>
+                      </Menu>
+                    ) : null}
+                    {filtersActive ? (
+                      <Button
+                        size="micro"
+                        variant="ghost-muted"
+                        onClick={() => setQuickFilters(EMPTY_LINEAR_QUICK_FILTERS)}
+                      >
+                        <XIcon aria-hidden />
+                        <T>Clear</T>
+                      </Button>
+                    ) : null}
+                    <span className="ml-auto hidden text-xs text-muted-foreground/75 tabular-nums sm:inline">
+                      {filtersActive
+                        ? gt`${{ shown: activeRows.length + backlogRows.length }} of ${{ total: rawOpenRows.length }} open`
+                        : gt`${plural(
+                            { count: rawOpenRows.length },
+                            {
+                              one: part`${{ count: rawOpenRows.length }} open`,
+                              other: part`${{ count: rawOpenRows.length }} open`,
+                            },
+                          )}`}
+                    </span>
+                  </div>
                 ) : null}
-                <Button
-                  size="icon"
-                  variant="outline"
-                  aria-label={gt`Refresh issues`}
-                  onClick={list.refresh}
-                  disabled={list.isPending}
-                >
-                  <RefreshIcon size="md" refreshing={list.isPending} />
-                </Button>
               </div>
               {listBody}
             </WorkspacePageContainer>
@@ -952,45 +1455,14 @@ export function IssuesPage() {
           </RightPanelTabs>
         ) : null}
       </div>
-    </SidebarInset>
-  );
-}
 
-function FilterMenu<Value extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: Value;
-  options: ReadonlyArray<PullRequestFilterOption<Value>>;
-  onChange: (value: Value) => void;
-}) {
-  const current = options.find((option) => option.value === value) ?? options[0];
-  if (!current) return null;
-  return (
-    <Menu>
-      <MenuTrigger aria-label={`${label}: ${current.label}`} render={<Button variant="outline" />}>
-        <PullRequestFilterOptionIcon option={current} />
-        <span className="truncate">{current.label}</span>
-      </MenuTrigger>
-      <MenuPopup align="start">
-        <MenuRadioGroup value={value} onValueChange={(next) => onChange(next as Value)}>
-          {options.map((option) => (
-            <MenuRadioItem
-              key={option.value}
-              value={option.value}
-              disabled={option.unavailable !== undefined}
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <PullRequestFilterOptionIcon option={option} />
-                <span className="min-w-0 flex-1 truncate">{option.label}</span>
-              </span>
-            </MenuRadioItem>
-          ))}
-        </MenuRadioGroup>
-      </MenuPopup>
-    </Menu>
+      <LinearCreateIssueDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        scopes={linearScopes}
+        defaultScope={effectiveQuickFilters.scope}
+        onCreated={(created) => selectEntry(created)}
+      />
+    </SidebarInset>
   );
 }

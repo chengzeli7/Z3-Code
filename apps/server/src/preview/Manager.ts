@@ -66,6 +66,8 @@ export class PreviewManager extends Context.Service<
       handler: (snapshots: ReadonlyArray<PreviewSessionSnapshot>) => Effect.Effect<void>,
     ) => Effect.Effect<void, never, Scope.Scope>;
     readonly list: (input: PreviewListInput) => Effect.Effect<PreviewListResult>;
+    /** Threads that have at least one open tab. */
+    readonly threadIds: Effect.Effect<ReadonlyArray<string>>;
     readonly events: Stream.Stream<PreviewEvent>;
     readonly subscribeEvents: Effect.Effect<PubSub.Subscription<PreviewEvent>, never, Scope.Scope>;
   }
@@ -507,6 +509,11 @@ export const make = Effect.gen(function* PreviewManagerMake() {
     close,
     registerBeforeClose,
     list,
+    threadIds: SynchronizedRef.get(stateRef).pipe(
+      Effect.map((state) => [
+        ...new Set(Array.from(state.sessions.values(), (session) => session.threadId)),
+      ]),
+    ),
     events,
     subscribeEvents: PubSub.subscribe(eventsPubSub),
   });

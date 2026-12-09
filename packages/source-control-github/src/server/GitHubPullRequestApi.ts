@@ -1646,6 +1646,7 @@ export const make = Effect.gen(function* () {
           required: asksRequired(input.host),
           requestedReviewers,
           mergeQueue: input.host.toLowerCase() === "github.com",
+          branchRules: input.host.toLowerCase() === "github.com",
         })
         .pipe(toleratingMissingPullRef(decodePullRequestCore));
     return SourceControlRateLimit.Interactive.pipe(
@@ -2565,7 +2566,12 @@ export const make = Effect.gen(function* () {
       const { owner, name } = parseRepositorySelector(input.repository);
       const operation = "getViewerAccess";
       return client
-        .ViewerPermissions({ owner, name, number: input.number })
+        .ViewerPermissions({
+          owner,
+          name,
+          number: input.number,
+          branchRules: input.host.toLowerCase() === "github.com",
+        })
         .pipe(
           graphql({ ...input, operation }),
           Effect.map(toViewerPermissions),
