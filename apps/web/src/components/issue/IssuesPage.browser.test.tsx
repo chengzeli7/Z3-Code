@@ -3,10 +3,12 @@ import {
   EnvironmentId,
   IssueTrackerKind,
   ProjectId,
+  ThreadId,
   type IssueListEntry,
   type IssueListInput,
   type IssueListResult,
 } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -27,6 +29,8 @@ const selectedIssue = {
 
 const state = vi.hoisted(() => ({
   navigate: vi.fn(),
+  newThread: vi.fn(async () => ({ draftId: "draft-1", threadId: "thread-new" })),
+  refresh: vi.fn(),
   loadPage:
     vi.fn<
       (request: { input: IssueListInput }) => Promise<AsyncResult.AsyncResult<IssueListResult>>
@@ -35,16 +39,38 @@ const state = vi.hoisted(() => ({
   detailReads: [] as Array<string>,
   requestedTargets: [] as Array<ReadonlyArray<{ environmentId: string; input: IssueListInput }>>,
   search: null as Record<string, string> | null,
+  environments: [
+    {
+      environmentId: "env-1",
+      label: "Z3 Code",
+      serverConfig: { environment: { capabilities: { issues: true } } },
+    },
+  ] as Array<{
+    environmentId: string;
+    label: string;
+    serverConfig: { environment: { capabilities: { issues: boolean } } };
+  }>,
+  visibleThreads: [] as ReadonlyArray<EnvironmentThreadShell>,
 }));
 
 const environmentId = EnvironmentId.make("env-1");
+const remoteEnvironmentId = EnvironmentId.make("env-air");
 const openAnswers = Atom.make<ReadonlyArray<readonly [EnvironmentId, IssueListResult]>>([]);
 const closedAnswers = Atom.make<ReadonlyArray<readonly [EnvironmentId, IssueListResult]>>([]);
+const openPending = Atom.make(false);
 
 vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
   useNavigate: (() => state.navigate) as never,
   useSearch: (() => state.search ?? selectedIssue) as never,
+}));
+vi.mock(import("~/hooks/useHandleNewThread"), async (original) => ({
+  ...(await original()),
+  useNewThreadHandler: (() => state.newThread) as never,
+}));
+vi.mock(import("~/state/entities"), async (original) => ({
+  ...(await original()),
+  useVisibleThreadShells: () => state.visibleThreads,
 }));
 vi.mock(import("~/state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
@@ -56,13 +82,8 @@ vi.mock(import("~/state/server"), async (original) => {
 vi.mock(import("~/state/environments"), async (original) => ({
   ...(await original()),
   useEnvironments: (() => ({
-    environments: [
-      {
-        environmentId: "env-1",
-        label: "Z3 Code",
-        serverConfig: { environment: { capabilities: { issues: true } } },
-      },
-    ],
+    isReady: true,
+    environments: state.environments,
   })) as never,
   useIssuesSupported: () => true,
 }));
@@ -84,13 +105,14 @@ vi.mock(import("~/state/issues"), async (original) => {
       const isClosed = targets.some((target) => target.input.state === "closed");
       const currentOpen = useAtomValue(openAnswers);
       const currentClosed = useAtomValue(closedAnswers);
+      const isOpenPending = useAtomValue(openPending);
       return {
         answers: targets.length === 0 ? [] : isClosed ? currentClosed : currentOpen,
         readAnswers: () =>
           targets.length === 0 ? [] : state.registry.get(isClosed ? closedAnswers : openAnswers),
-        isPending: false,
+        isPending: targets.length === 0 ? false : isClosed ? false : isOpenPending,
         error: null,
-        refresh: () => {},
+        refresh: state.refresh,
         reload: () => {},
         retry: () => {},
       };
@@ -117,11 +139,24 @@ import { IssuesPage } from "./IssuesPage";
 
 function setup() {
   state.navigate.mockReset();
+  state.newThread.mockClear();
+  state.refresh.mockReset();
   state.loadPage.mockReset();
   state.detailReads = [];
   state.requestedTargets = [];
   state.search = null;
+  state.visibleThreads = [];
+  state.environments = [
+    {
+      environmentId: "env-1",
+      label: "Z3 Code",
+      serverConfig: { environment: { capabilities: { issues: true } } },
+    },
+  ];
   const registry = AtomRegistry.make();
+  registry.set(openAnswers, []);
+  registry.set(closedAnswers, []);
+  registry.set(openPending, false);
   state.registry = registry;
   useRightPanelStore.setState({ byThreadKey: {}, userActionRevisionByThreadKey: {} });
   return { registry, [Symbol.dispose]: () => registry.dispose() };
@@ -178,6 +213,25 @@ function linearResult(entries: ReadonlyArray<IssueListEntry>): IssueListResult {
     ],
     errors: [],
     entries,
+    nextCursors: {},
+  };
+}
+
+function githubOnlyResult(): IssueListResult {
+  return {
+    viewers: {},
+    trackers: [
+      {
+        tracker: IssueTrackerKind.make("github"),
+        host: "github.com",
+        projectCount: 2,
+        configured: true,
+        capabilities: null,
+        detail: null,
+      },
+    ],
+    errors: [],
+    entries: [],
     nextCursors: {},
   };
 }
@@ -286,6 +340,156 @@ describe("IssuesPage (Linear)", () => {
       .element() as HTMLInputElement;
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true }));
     expect(document.activeElement).toBe(searchInput);
+  });
+
+  it("keeps loading skeleton instead of flashing No Linear team connected when a non-Linear environment answers first", async () => {
+    using setupState = setup();
+    state.environments = [
+      {
+        environmentId: remoteEnvironmentId,
+        label: "MacBook Air",
+        serverConfig: { environment: { capabilities: { issues: true } } },
+      },
+      {
+        environmentId,
+        label: "MacBook Pro",
+        serverConfig: { environment: { capabilities: { issues: true } } },
+      },
+    ];
+    setupState.registry.set(openPending, true);
+    setupState.registry.set(openAnswers, [[remoteEnvironmentId, githubOnlyResult()]]);
+    state.search = { who: "assigned", status: "open" };
+
+    await using screen = await render(
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>,
+    );
+
+    expect(screen.getByRole("status", { name: "Loading Linear issues" }).element()).toBeTruthy();
+    expect(screen.container.textContent).not.toContain("No Linear team connected");
+
+    await act(() => {
+      setupState.registry.set(openAnswers, [
+        [remoteEnvironmentId, githubOnlyResult()],
+        [environmentId, linearResult([linearEntry({ key: "APP-77", title: "Ready from local" })])],
+      ]);
+      setupState.registry.set(openPending, false);
+    });
+
+    await expect.element(screen.getByRole("button", { name: /Ready from local/ })).toBeVisible();
+    expect(screen.container.textContent).not.toContain("No Linear team connected");
+  });
+
+  it("renders cached issues immediately with a subtle syncing state while background revalidation is pending", async () => {
+    using setupState = setup();
+    setupState.registry.set(openPending, true);
+    setupState.registry.set(openAnswers, [
+      [environmentId, linearResult([linearEntry({ key: "APP-88", title: "Cached issue" })])],
+    ]);
+    state.search = { who: "assigned", status: "open" };
+
+    await using screen = await render(
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>,
+    );
+
+    await expect.element(screen.getByRole("button", { name: /Cached issue/ })).toBeVisible();
+    expect(screen.container.textContent).toContain("Syncing…");
+    expect(screen.container.textContent).not.toContain("No Linear team connected");
+  });
+
+  it("supports quick filters, keyboard navigation, and launching or opening a linked thread", async () => {
+    using setupState = setup();
+    state.visibleThreads = [
+      {
+        environmentId,
+        id: ThreadId.make("thread-existing"),
+        title: "Work on APP-1",
+        archivedAt: null,
+        updatedAt: "2026-10-05T00:00:00.000Z",
+        issues: [
+          {
+            projectId: ProjectId.make("project-1"),
+            tracker: IssueTrackerKind.make("linear"),
+            host: "linear.app",
+            scope: "APP",
+            key: "APP-1",
+            url: "https://linear.app/acme/issue/APP-1",
+            displayKey: "APP-1",
+            title: "Urgent started issue",
+            source: "manual",
+          },
+        ],
+      } as unknown as EnvironmentThreadShell,
+    ];
+    setupState.registry.set(openAnswers, [
+      [
+        environmentId,
+        linearResult([
+          linearEntry({
+            key: "APP-1",
+            title: "Urgent started issue",
+            priority: 1,
+            state: { category: "open", name: "In Progress", workflowType: "started" },
+          }),
+          linearEntry({
+            key: "APP-2",
+            title: "Low todo issue",
+            priority: 4,
+            state: { category: "open", name: "Todo", workflowType: "unstarted" },
+          }),
+        ]),
+      ],
+    ]);
+    state.search = { who: "assigned", status: "open" };
+
+    await using screen = await render(
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>,
+    );
+
+    // Quick filter: Urgent & High hides the low-priority row.
+    const urgentFilter = screen.getByRole("button", { name: /Urgent & High/ });
+    await userEvent.click(urgentFilter);
+    await expect
+      .element(screen.getByRole("button", { name: /Urgent started issue/ }))
+      .toBeVisible();
+    expect(screen.container.textContent).not.toContain("Low todo issue");
+
+    // Clear quick filter restores both rows.
+    await userEvent.click(screen.getByRole("button", { name: "Clear" }));
+    await expect.element(screen.getByRole("button", { name: /Low todo issue/ })).toBeVisible();
+
+    // Keyboard J highlights first row, Enter opens its detail panel, R refreshes.
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "j", bubbles: true }));
+    await expect
+      .element(screen.getByRole("button", { name: /Urgent started issue/ }))
+      .toHaveAttribute("aria-current", "true");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ISSUES_PANEL_REF)
+        .isOpen,
+    ).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ISSUES_PANEL_REF)
+        .isOpen,
+    ).toBe(false);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "r", bubbles: true }));
+    expect(state.refresh).toHaveBeenCalledTimes(1);
+
+    // Clicking Start thread on unlinked APP-2 launches a new draft thread seeded with the issue.
+    await userEvent.click(screen.getByRole("button", { name: "Start a thread for APP-2" }));
+    expect(state.newThread).toHaveBeenCalledTimes(1);
+    expect(state.newThread).toHaveBeenCalledWith(
+      { environmentId: "env-1", projectId: "project-1" },
+      expect.objectContaining({
+        prompt: expect.stringContaining("APP-2: Low todo issue"),
+      }),
+    );
   });
 
   it("hides the issue panel when Back clears the selection and reopens it on Forward", async () => {

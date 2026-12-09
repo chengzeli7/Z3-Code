@@ -467,4 +467,47 @@ describe("LinearIssueTracker", () => {
       ]);
     }),
   );
+
+  it.effect(
+    "caches first-page listings briefly, bypasses on refresh, and invalidates after writes",
+    () =>
+      Effect.gen(function* () {
+        let listCalls = 0;
+        const connected = fakeLinear({
+          T3Issues: () => {
+            listCalls += 1;
+            return {
+              issues: {
+                nodes: [issue(`ENG-${listCalls}`)],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            };
+          },
+          T3Issue: (variables) => ({ issue: bareDetail(String(variables.id)) }),
+          T3IssueUpdate: () => ({ issueUpdate: { success: true } }),
+        });
+        const live = yield* connected.tracker;
+        const query = {
+          ...target,
+          state: "open" as const,
+          involvement: "all" as const,
+          limit: 50,
+          sort: "updated" as const,
+        };
+
+        const first = yield* live.listIssues(query);
+        const cached = yield* live.listIssues(query);
+        expect(listCalls).toBe(1);
+        expect(cached.items.map((item) => item.key)).toEqual(first.items.map((item) => item.key));
+
+        const refreshed = yield* live.listIssues({ ...query, refresh: true });
+        expect(listCalls).toBe(2);
+        expect(refreshed.items.map((item) => item.key)).toEqual(["ENG-2"]);
+
+        yield* live.update({ ...target, key: "ENG-2", title: "Updated" });
+        const afterWrite = yield* live.listIssues(query);
+        expect(listCalls).toBe(3);
+        expect(afterWrite.items.map((item) => item.key)).toEqual(["ENG-3"]);
+      }),
+  );
 });

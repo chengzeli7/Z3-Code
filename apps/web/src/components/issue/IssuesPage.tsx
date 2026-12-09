@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
 import { issueTrackerDetailText } from "@t3tools/client-runtime/state/issue-trackers";
 import { issueEntryKey } from "@t3tools/client-runtime/state/issues";
@@ -16,17 +17,24 @@ import {
   CircleCheckIcon,
   CircleDashedIcon,
   CircleDotIcon,
+  FlameIcon,
+  LayersIcon,
+  MessageSquareIcon,
+  PlusIcon,
+  XIcon,
 } from "lucide-react";
-import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
+import { msg, part, plural, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import {
   useEffect,
   useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 
+import { useOpenLink } from "~/browser/useOpenLink";
 import { LinearIcon } from "~/components/Icons";
 import { IssueDetailPanel } from "~/components/issue/IssueDetailPanel";
 import { IssueRow, type IssueRowTarget } from "~/components/issue/IssueRow";
@@ -38,16 +46,30 @@ import {
   type LinearMyIssuesScope,
 } from "~/components/issue/issueListPreferences";
 import {
+  applyLinearQuickFilters,
+  buildLinearIssueThreadPrompt,
+  EMPTY_LINEAR_QUICK_FILTERS,
+  hasActiveLinearQuickFilters,
+  indexThreadsByIssue,
+  isLinearHighPriority,
+  isLinearIssueStarted,
+  issueThreadLookupKey,
   linearIssueListTargets,
   mergeLinearIssueAnswers,
+  resolveLinearPageViewState,
+  selectLinearEnvironmentIds,
+  stepLinearSelectionIndex,
+  type IssueLinkedThreadSummary,
   type LinearContinuationTarget,
+  type LinearQuickFilters,
 } from "~/components/issue/issuesSearch.logic";
+import { LinearCreateIssueDialog } from "~/components/issue/LinearCreateIssueDialog";
 import {
   issuePanelReference,
   useIssueIntentPrefetch,
 } from "~/components/issue/useIssueIntentPrefetch";
 import { PullRequestDetailPanel } from "~/components/pullRequest/PullRequestDetailPanel";
-import { PullRequestListGhost } from "~/components/pullRequest/PullRequestGhosts";
+import { GhostBar } from "~/components/pullRequest/PullRequestGhosts";
 import { PullRequestSearchInput } from "~/components/pullRequest/PullRequestListFilters";
 import { PullRequestMarkdownPanelContext } from "~/components/pullRequest/PullRequestMarkdown";
 import { PullRequestsUnavailableState } from "~/components/pullRequest/PullRequestsUnavailableState";
@@ -66,16 +88,21 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "~/components/ui/empty";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { SidebarInset } from "~/components/ui/sidebar";
 import { Spinner } from "~/components/ui/spinner";
+import { toastManager } from "~/components/ui/toast";
 import { Toggle, ToggleGroup } from "~/components/ui/toggle-group";
 import { isCommandPaletteOpen } from "~/commandPaletteBus";
 import { isElectron } from "~/env";
+import { useNewThreadHandler } from "~/hooks/useHandleNewThread";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { m } from "~/i18n/messages";
 import { resolveShortcutCommand, shortcutLabelForCommand } from "~/keybindings";
 import { isTerminalFocused } from "~/lib/terminalFocus";
+import { cn } from "~/lib/utils";
 import { workspaceAreaProps } from "~/lib/workspaceFocus";
 import { usePanelAnimationSettings, usePanelPresence } from "~/panelAnimations";
 import {
@@ -88,11 +115,13 @@ import {
   type RightPanelSurface,
 } from "~/rightPanelStore";
 import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanelShortcuts";
+import { useVisibleThreadShells } from "~/state/entities";
 import { useEnvironments, useIssuesSupported } from "~/state/environments";
 import { issueEnvironment, useIssueList } from "~/state/issues";
 import { useDebouncedValue } from "~/state/queries";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
+import { buildThreadRouteParams } from "~/threadRoutes";
 
 export interface IssuesSearch extends IssueListPreferences {
   readonly selectedEnvironmentId?: EnvironmentId | undefined;
@@ -115,15 +144,19 @@ const SCOPE_TABS = [
 
 const FIND_BLOCKER_SELECTOR =
   '[role="dialog"], [role="alertdialog"], [role="menu"], [aria-modal="true"], dialog[open], [data-keybinding-capture]';
+const EDITABLE_TARGET_SELECTOR =
+  'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"]';
 
 const PAGE_SIZE = 100;
 const EMPTY_SET: ReadonlySet<string> = new Set();
+const EMPTY_ENV_SET: ReadonlySet<EnvironmentId> = new Set();
 const EMPTY_RECORD = {} as const;
 const EMPTY_MAP = new Map<string, string>();
 const EMPTY_EXTRA_PAGES: ReadonlyMap<
   string,
   { readonly entries: ReadonlyArray<EnvironmentIssueEntry>; readonly nextCursors: IssueListCursors }
 > = new Map();
+const GHOST_TITLE_WIDTHS = ["w-2/5", "w-3/5", "w-1/2", "w-2/3", "w-1/3", "w-1/2", "w-3/5"];
 
 function getShortcutContext() {
   return {
@@ -135,6 +168,12 @@ function getShortcutContext() {
     isWeb: !isElectron,
     isDesktop: isElectron,
   };
+}
+
+function rowIdentifier(
+  entry: Pick<EnvironmentIssueEntry, "environmentId" | "projectId" | "host" | "scope" | "key">,
+) {
+  return `${entry.environmentId}:${issueEntryKey(entry)}`;
 }
 
 interface ExtraPagesState {
@@ -149,19 +188,94 @@ interface ExtraPagesState {
   readonly error: string | null;
 }
 
+function LinearListGhost({ rows = 7 }: { rows?: number }) {
+  const gt = useGT();
+  return (
+    <div
+      role="status"
+      aria-label={gt`Loading Linear issues`}
+      className="motion-safe:animate-skeleton space-y-3"
+    >
+      <div className="flex items-center gap-2 px-2 py-1">
+        <GhostBar className="size-3.5 rounded-full" />
+        <GhostBar className="w-16" />
+        <GhostBar className="w-5" />
+      </div>
+      <div className="space-y-0.5">
+        {Array.from({ length: rows }, (_, index) => (
+          <div key={index} className="flex h-9 items-center gap-2.5 rounded-md px-2.5">
+            <GhostBar className="size-3.5 shrink-0 rounded-xs" />
+            <GhostBar className="w-16 shrink-0" />
+            <GhostBar className="size-3.5 shrink-0 rounded-full" />
+            <GhostBar
+              className={cn("h-3.5", GHOST_TITLE_WIDTHS[index % GHOST_TITLE_WIDTHS.length])}
+            />
+            <span className="flex-1" />
+            <GhostBar className="hidden w-14 sm:block" />
+            <GhostBar className="w-10 shrink-0" />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function QuickFilterPill({
+  active,
+  icon,
+  label,
+  count,
+  onClick,
+}: {
+  active: boolean;
+  icon?: ReactNode;
+  label: string;
+  count?: number | undefined;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={active}
+      onClick={onClick}
+      className={cn(
+        "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset",
+        active
+          ? "border-border bg-accent text-foreground"
+          : "border-border/60 bg-transparent text-muted-foreground hover:border-border hover:bg-accent/50 hover:text-foreground",
+      )}
+    >
+      {icon}
+      <span>{label}</span>
+      {count !== undefined ? (
+        <span
+          className={cn("tabular-nums", active ? "text-foreground/75" : "text-muted-foreground/70")}
+        >
+          {count}
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
 function LinearIssueSection({
   title,
   count,
+  totalCount,
   icon,
   expanded,
   onToggle,
   loading = false,
   emptyText,
   rows,
-  selectedEntry,
+  selectedRowKey,
   showScope,
+  showProject,
+  threadsByIssue,
   onSelect,
   onIntent,
+  onWorkOnIssue,
+  onOpenExternal,
   moreError,
   hasMore,
   loadingMore,
@@ -169,28 +283,35 @@ function LinearIssueSection({
 }: {
   title: string;
   count: number | null;
+  totalCount?: number | null;
   icon: ReactNode;
   expanded: boolean;
   onToggle: () => void;
   loading?: boolean;
   emptyText?: string | undefined;
   rows: ReadonlyArray<EnvironmentIssueEntry>;
-  selectedEntry: EnvironmentIssueEntry | null;
+  selectedRowKey: string | null;
   showScope: boolean;
+  showProject: boolean;
+  threadsByIssue: ReadonlyMap<string, IssueLinkedThreadSummary>;
   onSelect: (entry: IssueRowTarget) => void;
   onIntent: (entry: IssueRowTarget | null) => void;
+  onWorkOnIssue: (entry: EnvironmentIssueEntry, linked: IssueLinkedThreadSummary | null) => void;
+  onOpenExternal: (url: string, event: MouseEvent<HTMLElement>) => void;
   moreError?: string | null;
   hasMore?: boolean;
   loadingMore?: boolean;
   onLoadMore?: () => void;
 }) {
+  const showFraction =
+    count !== null && totalCount !== undefined && totalCount !== null && totalCount !== count;
   return (
-    <section className="flex flex-col gap-0.5">
+    <section className="flex flex-col gap-1">
       <button
         type="button"
         aria-expanded={expanded}
         onClick={onToggle}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset"
+        className="flex w-full cursor-pointer items-center gap-1.5 border-b border-border/40 px-2 pb-1.5 pt-1 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset"
       >
         {expanded ? (
           <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/70" />
@@ -200,8 +321,8 @@ function LinearIssueSection({
         <span className="inline-flex shrink-0 items-center">{icon}</span>
         <span className="truncate">{title}</span>
         {count !== null ? (
-          <span className="ml-0.5 text-xs font-normal text-muted-foreground/70 tabular-nums">
-            {count}
+          <span className="ml-0.5 text-xs font-normal text-muted-foreground/75 tabular-nums">
+            {showFraction ? `${count} / ${totalCount}` : count}
           </span>
         ) : null}
       </button>
@@ -216,16 +337,24 @@ function LinearIssueSection({
           {!loading && rows.length === 0 && emptyText ? (
             <p className="px-3 py-2 text-xs text-muted-foreground">{emptyText}</p>
           ) : null}
-          {rows.map((row) => (
-            <IssueRow
-              key={`${row.environmentId}:${issueEntryKey(row)}`}
-              entry={row}
-              selected={row === selectedEntry}
-              showScope={showScope}
-              onSelect={onSelect}
-              onIntent={onIntent}
-            />
-          ))}
+          {rows.map((row) => {
+            const key = rowIdentifier(row);
+            return (
+              <IssueRow
+                key={key}
+                rowKey={key}
+                entry={row}
+                selected={key === selectedRowKey}
+                showScope={showScope}
+                showProject={showProject}
+                linkedThread={threadsByIssue.get(issueThreadLookupKey(row)) ?? null}
+                onSelect={onSelect}
+                onIntent={onIntent}
+                onWorkOnIssue={onWorkOnIssue}
+                onOpenExternal={onOpenExternal}
+              />
+            );
+          })}
           {moreError ? <p className="px-3 py-1 text-xs text-destructive">{moreError}</p> : null}
           {hasMore && onLoadMore ? (
             <div className="px-1 pt-1">
@@ -246,14 +375,31 @@ export function IssuesPage() {
   const navigate = useNavigate({ from: "/issues" });
   const search = useSearch({ from: "/_chat/issues" });
   const who = normalizeIssueListWho(search.who);
-  const { environments } = useEnvironments();
+  const environmentsState = useEnvironments();
+  const { environments } = environmentsState;
   const issuesSupported = useIssuesSupported();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const visibleThreads = useVisibleThreadShells();
+  const newThread = useNewThreadHandler();
+  const openLink = useOpenLink(null);
 
   const capableEnvironments = environments.filter(
     (environment) => environment.serverConfig?.environment.capabilities.issues === true,
   );
   const capableEnvironmentIds = capableEnvironments.map((environment) => environment.environmentId);
+
+  const [knownLinearEnvs, setKnownLinearEnvs] = useState<ReadonlySet<EnvironmentId>>(EMPTY_ENV_SET);
+  const [knownNonLinearEnvs, setKnownNonLinearEnvs] =
+    useState<ReadonlySet<EnvironmentId>>(EMPTY_ENV_SET);
+  const [quickFilters, setQuickFilters] = useState<LinearQuickFilters>(EMPTY_LINEAR_QUICK_FILTERS);
+  const [keyboardRowKey, setKeyboardRowKey] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+
+  const queriedEnvironmentIds = selectLinearEnvironmentIds(
+    capableEnvironmentIds,
+    knownLinearEnvs,
+    knownNonLinearEnvs,
+  );
 
   const debouncedQuery = useDebouncedValue(search.q ?? "", 250);
   const [activeExpanded, setActiveExpanded] = useState(true);
@@ -261,7 +407,7 @@ export function IssuesPage() {
   const [completedExpanded, setCompletedExpanded] = useState(false);
 
   // Lock every query to `linear.app` + personal involvement so the server skips all GitHub repos.
-  const openTargets = linearIssueListTargets(capableEnvironmentIds, {
+  const openTargets = linearIssueListTargets(queriedEnvironmentIds, {
     who,
     state: "open",
     query: debouncedQuery,
@@ -269,7 +415,7 @@ export function IssuesPage() {
   });
   // Completed issues stay collapsed by default and load lazily on first expand.
   const closedTargets = completedExpanded
-    ? linearIssueListTargets(capableEnvironmentIds, {
+    ? linearIssueListTargets(queriedEnvironmentIds, {
         who,
         state: "closed",
         query: debouncedQuery,
@@ -365,20 +511,102 @@ export function IssuesPage() {
     openList.answers,
     activeOpenExtra?.pages ?? EMPTY_EXTRA_PAGES,
     debouncedQuery,
+    openList.targetAnswers,
   );
   const closedMerged = mergeLinearIssueAnswers(
     closedTargets,
     closedList.answers,
     activeClosedExtra?.pages ?? EMPTY_EXTRA_PAGES,
     debouncedQuery,
+    closedList.targetAnswers,
   );
 
+  // Record which environments actually host Linear once a settled answer arrives, so subsequent
+  // tab switches, searches, and lazy Completed loads skip non-Linear remote machines.
+  if (!openList.isPending) {
+    let linearChanged = false;
+    for (const id of openMerged.linearEnvironmentIds) {
+      if (!knownLinearEnvs.has(id)) {
+        linearChanged = true;
+        break;
+      }
+    }
+    let nonLinearChanged = false;
+    for (const id of openMerged.nonLinearEnvironmentIds) {
+      if (!knownNonLinearEnvs.has(id) && !knownLinearEnvs.has(id)) {
+        nonLinearChanged = true;
+        break;
+      }
+    }
+    if (linearChanged) {
+      const nextLinear = new Set(knownLinearEnvs);
+      for (const id of openMerged.linearEnvironmentIds) nextLinear.add(id);
+      setKnownLinearEnvs(nextLinear);
+    }
+    if (nonLinearChanged) {
+      const nextNonLinear = new Set(knownNonLinearEnvs);
+      for (const id of openMerged.nonLinearEnvironmentIds) {
+        if (!openMerged.linearEnvironmentIds.has(id) && !knownLinearEnvs.has(id)) {
+          nextNonLinear.add(id);
+        }
+      }
+      setKnownNonLinearEnvs(nextNonLinear);
+    }
+  }
+
   const linearTracker = openMerged.tracker ?? closedMerged.tracker;
-  const activeRows = openMerged.active;
-  const backlogRows = openMerged.backlog;
-  const completedRows = closedMerged.completed;
-  const allRows = [...activeRows, ...backlogRows, ...completedRows];
-  const showScope = new Set(allRows.map((row) => row.scope.toLowerCase())).size > 1;
+  const viewState = resolveLinearPageViewState({
+    issuesSupported,
+    environmentsReady: environmentsState.isReady,
+    linearTracker,
+    isPending: openList.isPending,
+    answersCount: openList.answers.length,
+    error: openList.error,
+  });
+
+  const threadsByIssue = indexThreadsByIssue(visibleThreads);
+
+  const rawActiveRows = openMerged.active;
+  const rawBacklogRows = openMerged.backlog;
+  const rawCompletedRows = closedMerged.completed;
+  const rawOpenRows = [...rawActiveRows, ...rawBacklogRows];
+  const rawAllRows = [...rawOpenRows, ...rawCompletedRows];
+
+  const availableScopes = [...new Set(rawAllRows.map((row) => row.scope))].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  const effectiveQuickFilters: LinearQuickFilters =
+    quickFilters.scope !== null &&
+    !availableScopes.some((scope) => scope.toLowerCase() === quickFilters.scope!.toLowerCase())
+      ? { ...quickFilters, scope: null }
+      : quickFilters;
+  const filtersActive = hasActiveLinearQuickFilters(effectiveQuickFilters);
+
+  const activeRows = applyLinearQuickFilters(rawActiveRows, effectiveQuickFilters, threadsByIssue);
+  const backlogRows = applyLinearQuickFilters(
+    rawBacklogRows,
+    effectiveQuickFilters,
+    threadsByIssue,
+  );
+  const completedRows = applyLinearQuickFilters(
+    rawCompletedRows,
+    effectiveQuickFilters,
+    threadsByIssue,
+  );
+  const visibleNavRows = [
+    ...(activeExpanded ? activeRows : []),
+    ...(backlogExpanded ? backlogRows : []),
+    ...(completedExpanded ? completedRows : []),
+  ];
+
+  const startedCount = rawOpenRows.filter(isLinearIssueStarted).length;
+  const highPriorityCount = rawOpenRows.filter((row) => isLinearHighPriority(row.priority)).length;
+  const linkedCount = rawAllRows.filter((row) =>
+    threadsByIssue.has(issueThreadLookupKey(row)),
+  ).length;
+  const showScope = availableScopes.length > 1;
+  const showProject = new Set(rawAllRows.map((row) => row.projectTitle)).size > 1;
+  const linearScopes = openMerged.scopes.length > 0 ? openMerged.scopes : closedMerged.scopes;
 
   const updateSearch = (patch: { [Key in keyof IssuesSearch]?: IssuesSearch[Key] | undefined }) => {
     const merged = { ...search, ...patch };
@@ -411,21 +639,7 @@ export function IssuesPage() {
   } as const;
 
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
-  const onFindKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (event.defaultPrevented || isCommandPaletteOpen()) return;
-    if (event.key.toLowerCase() !== "f" || !(event.metaKey || event.ctrlKey)) return;
-    if (event.altKey || event.shiftKey) return;
-    if (event.target instanceof Element && event.target.closest(FIND_BLOCKER_SELECTOR)) return;
-    event.preventDefault();
-    const input = searchContainerRef.current?.querySelector("input");
-    input?.focus();
-    input?.select();
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to Cmd/Ctrl+F to focus the Linear search input.
-  useEffect(() => {
-    window.addEventListener("keydown", onFindKeyDown);
-    return () => window.removeEventListener("keydown", onFindKeyDown);
-  }, []);
+  const listContainerRef = useRef<HTMLDivElement | null>(null);
 
   // One shared right panel for the page, with a fixed sentinel ref, as the pull-request page does.
   const rightPanelRef = capableEnvironments.length === 0 ? null : ISSUES_PANEL_REF;
@@ -456,7 +670,7 @@ export function IssuesPage() {
 
   const panelListEntry =
     renderedSurface?.kind === "issue"
-      ? (allRows.find(
+      ? (rawAllRows.find(
           (row) =>
             row.environmentId === panelEnvironmentId &&
             issueEntryKey(row) ===
@@ -467,6 +681,13 @@ export function IssuesPage() {
               }),
         ) ?? null)
       : null;
+  const panelRowKey =
+    rightPanelState.isOpen && panelListEntry !== null ? rowIdentifier(panelListEntry) : null;
+  const activeRowKey =
+    panelRowKey ??
+    (keyboardRowKey !== null && visibleNavRows.some((row) => rowIdentifier(row) === keyboardRowKey)
+      ? keyboardRowKey
+      : null);
 
   const selectSurfaceInUrl = (surface: RightPanelSurface | null) =>
     updateSearch(
@@ -483,13 +704,14 @@ export function IssuesPage() {
     );
 
   const prefetchEntry = useIssueIntentPrefetch((target) =>
-    allRows.some(
+    rawAllRows.some(
       (row) =>
         row.environmentId === target.environmentId && issueEntryKey(row) === issueEntryKey(target),
     ),
   );
   const selectEntry = (entry: Omit<IssueRowTarget, "host"> & { readonly host?: string }) => {
     if (rightPanelRef === null) return;
+    setKeyboardRowKey(null);
     useRightPanelStore.getState().openIssue(rightPanelRef, entry);
     updateSearch({
       selectedEnvironmentId: entry.environmentId,
@@ -499,6 +721,36 @@ export function IssuesPage() {
       scope: entry.scope,
       key: entry.key,
     });
+  };
+
+  const handleWorkOnIssue = (
+    entry: EnvironmentIssueEntry,
+    linked: IssueLinkedThreadSummary | null,
+  ) => {
+    if (linked !== null) {
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams({
+          environmentId: linked.primaryThread.environmentId,
+          threadId: linked.primaryThread.threadId,
+        }),
+      });
+      return;
+    }
+    void newThread(scopeProjectRef(entry.environmentId, entry.projectId), {
+      prompt: buildLinearIssueThreadPrompt(entry),
+    }).then((opened) => {
+      if (opened !== null) return;
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not start a thread")),
+        description: m(msg("Open the project first or try again.")),
+      });
+    });
+  };
+
+  const handleOpenExternal = (url: string, event: MouseEvent<HTMLElement>) => {
+    void openLink(url, { event }).catch(console.error);
   };
 
   // A link into the page names an issue before any row was pressed.
@@ -557,6 +809,108 @@ export function IssuesPage() {
     selectSurfaceInUrl(panelSurface);
   };
 
+  const refreshing = openList.isPending || (completedExpanded && closedList.isPending);
+  const handleRefresh = () => {
+    // Re-probe all capable environments on explicit refresh in case Linear was just bound.
+    setKnownNonLinearEnvs(EMPTY_ENV_SET);
+    setOpenExtra({ scopeKey: openScopeKey, pages: EMPTY_EXTRA_PAGES, error: null });
+    openList.refresh();
+    if (completedExpanded) {
+      setClosedExtra({ scopeKey: closedScopeKey, pages: EMPTY_EXTRA_PAGES, error: null });
+      closedList.refresh();
+    }
+  };
+
+  const scrollRowIntoView = (rowKey: string) => {
+    const target = listContainerRef.current?.querySelector<HTMLElement>(
+      `[data-issue-row-key="${CSS.escape(rowKey)}"]`,
+    );
+    target?.scrollIntoView({ block: "nearest" });
+  };
+
+  const onPageKeyDown = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || isCommandPaletteOpen()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(FIND_BLOCKER_SELECTOR)) return;
+
+    const lower = event.key.toLowerCase();
+    if (lower === "f" && (event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
+      event.preventDefault();
+      const input = searchContainerRef.current?.querySelector("input");
+      input?.focus();
+      input?.select();
+      return;
+    }
+
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (target?.closest(EDITABLE_TARGET_SELECTOR)) return;
+
+    const livePanelOpen =
+      rightPanelRef !== null &&
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, rightPanelRef).isOpen;
+
+    if (event.key === "Escape") {
+      if (livePanelOpen && rightPanelRef !== null) {
+        event.preventDefault();
+        setKeyboardRowKey(null);
+        useRightPanelStore.getState().close(rightPanelRef);
+        updateSearch(clearedSelection);
+      } else if (keyboardRowKey !== null) {
+        event.preventDefault();
+        setKeyboardRowKey(null);
+      }
+      return;
+    }
+
+    if (viewState !== "ready") return;
+
+    if (lower === "r" && !event.shiftKey && !event.repeat) {
+      if (!refreshing) {
+        event.preventDefault();
+        handleRefresh();
+      }
+      return;
+    }
+
+    if (
+      (lower === "j" || event.key === "ArrowDown" || lower === "k" || event.key === "ArrowUp") &&
+      !event.shiftKey &&
+      visibleNavRows.length > 0
+    ) {
+      event.preventDefault();
+      const direction: 1 | -1 = lower === "j" || event.key === "ArrowDown" ? 1 : -1;
+      const currentIndex =
+        activeRowKey === null
+          ? -1
+          : visibleNavRows.findIndex((row) => rowIdentifier(row) === activeRowKey);
+      const nextIndex = stepLinearSelectionIndex(visibleNavRows.length, currentIndex, direction);
+      const nextRow = visibleNavRows[nextIndex];
+      if (!nextRow) return;
+      const nextKey = rowIdentifier(nextRow);
+      prefetchEntry(nextRow);
+      scrollRowIntoView(nextKey);
+      if (livePanelOpen) {
+        selectEntry(nextRow);
+      } else {
+        setKeyboardRowKey(nextKey);
+      }
+      return;
+    }
+
+    if (event.key === "Enter" && !event.shiftKey && activeRowKey !== null) {
+      const targetRow = visibleNavRows.find((row) => rowIdentifier(row) === activeRowKey);
+      if (targetRow && !livePanelOpen) {
+        event.preventDefault();
+        selectEntry(targetRow);
+      }
+    }
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to Linear keyboard navigation, refresh, and Cmd/Ctrl+F shortcuts.
+  useEffect(() => {
+    window.addEventListener("keydown", onPageKeyDown);
+    return () => window.removeEventListener("keydown", onPageKeyDown);
+  }, []);
+
   const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
   const onRightPanelKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || isCommandPaletteOpen() || panelSurface === null) return;
@@ -580,155 +934,192 @@ export function IssuesPage() {
     return () => document.removeEventListener("keydown", onRightPanelKeyDown);
   }, []);
 
-  const refreshing = openList.isPending || (completedExpanded && closedList.isPending);
-  const handleRefresh = () => {
-    setOpenExtra({ scopeKey: openScopeKey, pages: EMPTY_EXTRA_PAGES, error: null });
-    openList.refresh();
-    if (completedExpanded) {
-      setClosedExtra({ scopeKey: closedScopeKey, pages: EMPTY_EXTRA_PAGES, error: null });
-      closedList.refresh();
-    }
-  };
-
-  const noneAnswered = openList.answers.length === 0;
   const completedCount = closedList.answers.length > 0 ? completedRows.length : null;
+  const completedTotalCount = closedList.answers.length > 0 ? rawCompletedRows.length : null;
+  const canCreate =
+    viewState === "ready" &&
+    linearScopes.length > 0 &&
+    linearTracker?.capabilities?.create !== false;
 
-  const listBody: ReactNode = !issuesSupported ? (
-    <PullRequestsUnavailableState
-      title={gt`Linear unavailable`}
-      error={gt`Update this environment's Z3 Code server to browse Linear issues.`}
-    />
-  ) : noneAnswered && openList.isPending ? (
-    <PullRequestListGhost />
-  ) : noneAnswered && openList.error ? (
-    <PullRequestsUnavailableState
-      error={openList.error}
-      onRetry={openList.retry}
-      refreshing={openList.isPending}
-    />
-  ) : linearTracker === null ? (
-    <Empty>
-      <EmptyMedia variant="icon">
-        <LinearIcon />
-      </EmptyMedia>
-      <EmptyHeader>
-        <EmptyTitle>
-          <T>No Linear team connected</T>
-        </EmptyTitle>
-        <EmptyDescription>
-          <T>Connect Linear and bind a team to a project in Settings.</T>
-        </EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent>
-        <Button variant="outline" onClick={() => void navigate({ to: "/settings/source-control" })}>
-          <T>Open settings</T>
-        </Button>
-      </EmptyContent>
-    </Empty>
-  ) : !linearTracker.configured ? (
-    <Empty>
-      <EmptyMedia variant="icon">
-        <LinearIcon />
-      </EmptyMedia>
-      <EmptyHeader>
-        <EmptyTitle>
-          <T>Linear unavailable</T>
-        </EmptyTitle>
-        <EmptyDescription>
-          {linearTracker.detail === null
-            ? gt`Linear cannot be read right now.`
-            : issueTrackerDetailText(linearTracker.detail, resolve)}
-        </EmptyDescription>
-      </EmptyHeader>
-      <EmptyContent>
-        <Button variant="outline" onClick={() => void navigate({ to: "/settings/source-control" })}>
-          <T>Open settings</T>
-        </Button>
-      </EmptyContent>
-    </Empty>
-  ) : (
-    <div className="flex flex-col gap-5">
-      {openList.error ? (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
-          <span>
-            <T>
-              <Var>{openList.error}</Var> Showing the issues that loaded.
-            </T>
-          </span>
-          <Button size="xs" variant="outline" onClick={openList.retry}>
-            <T>Retry</T>
-          </Button>
-        </div>
-      ) : null}
-      {openMerged.errors.map((error) => (
-        <p
-          key={`${error.environmentId}:${error.projectTitle}:${error.message}`}
-          className="px-3 text-xs text-destructive"
-        >
-          {error.projectTitle}: {error.message}
-        </p>
-      ))}
-      <LinearIssueSection
-        title={gt({ context: "linear issue group" })`Active`}
-        count={activeRows.length}
-        icon={<CircleDotIcon aria-hidden className="size-3.5 text-linear-progress" />}
-        expanded={activeExpanded}
-        onToggle={() => setActiveExpanded((value) => !value)}
-        rows={activeRows}
-        emptyText={debouncedQuery ? gt`Nothing matches that.` : gt`No active issues in this view.`}
-        selectedEntry={panelListEntry}
-        showScope={showScope}
-        onSelect={selectEntry}
-        onIntent={prefetchEntry}
-        moreError={backlogRows.length === 0 ? (activeOpenExtra?.error ?? null) : null}
-        hasMore={backlogRows.length === 0 && openMerged.continuations.length > 0}
-        loadingMore={loadingMoreSection === "open"}
-        onLoadMore={() => void loadMoreFor("open", openMerged.continuations, openScopeKey)}
+  const listBody: ReactNode =
+    viewState === "unsupported" ? (
+      <PullRequestsUnavailableState
+        title={gt`Linear unavailable`}
+        error={gt`Update this environment's Z3 Code server to browse Linear issues.`}
       />
-      {backlogRows.length > 0 ? (
+    ) : viewState === "loading" ? (
+      <LinearListGhost />
+    ) : viewState === "error" ? (
+      <PullRequestsUnavailableState
+        error={openList.error ?? gt`Linear cannot be read right now.`}
+        onRetry={openList.retry}
+        refreshing={openList.isPending}
+      />
+    ) : viewState === "no-team" ? (
+      <Empty>
+        <EmptyMedia variant="icon">
+          <LinearIcon />
+        </EmptyMedia>
+        <EmptyHeader>
+          <EmptyTitle>
+            <T>No Linear team connected</T>
+          </EmptyTitle>
+          <EmptyDescription>
+            <T>Connect Linear and bind a team to a project in Settings.</T>
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button
+            variant="outline"
+            onClick={() => void navigate({ to: "/settings/source-control" })}
+          >
+            <T>Open settings</T>
+          </Button>
+        </EmptyContent>
+      </Empty>
+    ) : viewState === "unconfigured" ? (
+      <Empty>
+        <EmptyMedia variant="icon">
+          <LinearIcon />
+        </EmptyMedia>
+        <EmptyHeader>
+          <EmptyTitle>
+            <T>Linear unavailable</T>
+          </EmptyTitle>
+          <EmptyDescription>
+            {linearTracker?.detail == null
+              ? gt`Linear cannot be read right now.`
+              : issueTrackerDetailText(linearTracker.detail, resolve)}
+          </EmptyDescription>
+        </EmptyHeader>
+        <EmptyContent>
+          <Button
+            variant="outline"
+            onClick={() => void navigate({ to: "/settings/source-control" })}
+          >
+            <T>Open settings</T>
+          </Button>
+        </EmptyContent>
+      </Empty>
+    ) : (
+      <div ref={listContainerRef} className="flex flex-col gap-5">
+        {openList.error ? (
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
+            <span>
+              <T>
+                <Var>{openList.error}</Var> Showing the issues that loaded.
+              </T>
+            </span>
+            <Button size="xs" variant="outline" onClick={openList.retry}>
+              <T>Retry</T>
+            </Button>
+          </div>
+        ) : null}
+        {openMerged.errors.map((error) => (
+          <p
+            key={`${error.environmentId}:${error.projectTitle}:${error.message}`}
+            className="px-3 text-xs text-destructive"
+          >
+            {error.projectTitle}: {error.message}
+          </p>
+        ))}
+        {filtersActive &&
+        activeRows.length === 0 &&
+        backlogRows.length === 0 &&
+        (!completedExpanded || completedRows.length === 0) ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+            <span>
+              <T>No issues match the active filters.</T>
+            </span>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => setQuickFilters(EMPTY_LINEAR_QUICK_FILTERS)}
+            >
+              <T>Clear filters</T>
+            </Button>
+          </div>
+        ) : null}
         <LinearIssueSection
-          title={gt({ context: "linear issue group" })`Backlog`}
-          count={backlogRows.length}
-          icon={<CircleDashedIcon aria-hidden className="size-3.5 text-muted-foreground/80" />}
-          expanded={backlogExpanded}
-          onToggle={() => setBacklogExpanded((value) => !value)}
-          rows={backlogRows}
-          selectedEntry={panelListEntry}
+          title={gt({ context: "linear issue group" })`Active`}
+          count={activeRows.length}
+          totalCount={filtersActive ? rawActiveRows.length : null}
+          icon={<CircleDotIcon aria-hidden className="size-3.5 text-linear-progress" />}
+          expanded={activeExpanded}
+          onToggle={() => setActiveExpanded((value) => !value)}
+          rows={activeRows}
+          emptyText={
+            debouncedQuery || filtersActive
+              ? gt`Nothing matches that.`
+              : gt`No active issues in this view.`
+          }
+          selectedRowKey={activeRowKey}
           showScope={showScope}
+          showProject={showProject}
+          threadsByIssue={threadsByIssue}
           onSelect={selectEntry}
           onIntent={prefetchEntry}
-          moreError={activeOpenExtra?.error ?? null}
-          hasMore={openMerged.continuations.length > 0}
+          onWorkOnIssue={handleWorkOnIssue}
+          onOpenExternal={handleOpenExternal}
+          moreError={backlogRows.length === 0 ? (activeOpenExtra?.error ?? null) : null}
+          hasMore={backlogRows.length === 0 && openMerged.continuations.length > 0}
           loadingMore={loadingMoreSection === "open"}
           onLoadMore={() => void loadMoreFor("open", openMerged.continuations, openScopeKey)}
         />
-      ) : null}
-      <LinearIssueSection
-        title={gt({ context: "linear issue group" })`Completed`}
-        count={completedCount}
-        icon={<CircleCheckIcon aria-hidden className="size-3.5 text-linear-done" />}
-        expanded={completedExpanded}
-        onToggle={() => setCompletedExpanded((value) => !value)}
-        loading={completedExpanded && closedList.isPending}
-        emptyText={
-          closedList.error
-            ? closedList.error
-            : debouncedQuery
-              ? gt`Nothing matches that.`
-              : gt`No completed issues.`
-        }
-        rows={completedRows}
-        selectedEntry={panelListEntry}
-        showScope={showScope}
-        onSelect={selectEntry}
-        onIntent={prefetchEntry}
-        moreError={activeClosedExtra?.error ?? null}
-        hasMore={closedMerged.continuations.length > 0}
-        loadingMore={loadingMoreSection === "closed"}
-        onLoadMore={() => void loadMoreFor("closed", closedMerged.continuations, closedScopeKey)}
-      />
-    </div>
-  );
+        {backlogRows.length > 0 ? (
+          <LinearIssueSection
+            title={gt({ context: "linear issue group" })`Backlog`}
+            count={backlogRows.length}
+            totalCount={filtersActive ? rawBacklogRows.length : null}
+            icon={<CircleDashedIcon aria-hidden className="size-3.5 text-muted-foreground/80" />}
+            expanded={backlogExpanded}
+            onToggle={() => setBacklogExpanded((value) => !value)}
+            rows={backlogRows}
+            selectedRowKey={activeRowKey}
+            showScope={showScope}
+            showProject={showProject}
+            threadsByIssue={threadsByIssue}
+            onSelect={selectEntry}
+            onIntent={prefetchEntry}
+            onWorkOnIssue={handleWorkOnIssue}
+            onOpenExternal={handleOpenExternal}
+            moreError={activeOpenExtra?.error ?? null}
+            hasMore={openMerged.continuations.length > 0}
+            loadingMore={loadingMoreSection === "open"}
+            onLoadMore={() => void loadMoreFor("open", openMerged.continuations, openScopeKey)}
+          />
+        ) : null}
+        <LinearIssueSection
+          title={gt({ context: "linear issue group" })`Completed`}
+          count={completedCount}
+          totalCount={filtersActive ? completedTotalCount : null}
+          icon={<CircleCheckIcon aria-hidden className="size-3.5 text-linear-done" />}
+          expanded={completedExpanded}
+          onToggle={() => setCompletedExpanded((value) => !value)}
+          loading={completedExpanded && closedList.isPending}
+          emptyText={
+            closedList.error
+              ? closedList.error
+              : debouncedQuery || filtersActive
+                ? gt`Nothing matches that.`
+                : gt`No completed issues.`
+          }
+          rows={completedRows}
+          selectedRowKey={activeRowKey}
+          showScope={showScope}
+          showProject={showProject}
+          threadsByIssue={threadsByIssue}
+          onSelect={selectEntry}
+          onIntent={prefetchEntry}
+          onWorkOnIssue={handleWorkOnIssue}
+          onOpenExternal={handleOpenExternal}
+          moreError={activeClosedExtra?.error ?? null}
+          hasMore={closedMerged.continuations.length > 0}
+          loadingMore={loadingMoreSection === "closed"}
+          onLoadMore={() => void loadMoreFor("closed", closedMerged.continuations, closedScopeKey)}
+        />
+      </div>
+    );
 
   return (
     <SidebarInset
@@ -751,11 +1142,25 @@ export function IssuesPage() {
                 </h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
+            {viewState === "ready" && refreshing ? (
+              <span className="ml-2 inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                <Spinner aria-hidden />
+                <span className="hidden sm:inline">
+                  <T>Syncing…</T>
+                </span>
+              </span>
+            ) : null}
             <div className="min-w-0 flex-1" />
             <div
               className="flex items-center gap-1 [-webkit-app-region:no-drag]"
               data-workspace-titlebar-controls
             >
+              {canCreate ? (
+                <Button size="xs" variant="outline" onClick={() => setCreateOpen(true)}>
+                  <PlusIcon aria-hidden />
+                  <T>New issue</T>
+                </Button>
+              ) : null}
               <PanelLayoutControls
                 showTerminalControl={false}
                 showThreadPanelControl={false}
@@ -777,47 +1182,161 @@ export function IssuesPage() {
           </WorkspacePageHeader>
 
           <div className="topbar-scroll-fade scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-            <WorkspacePageContainer width="expanded" className="min-h-full gap-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="shrink-0">
-                  <ToggleGroup
-                    aria-label={gt`Filter Linear issues`}
-                    value={[who]}
-                    onValueChange={([next]) => {
-                      if (next === "assigned" || next === "authored" || next === "all") {
-                        updateSearch({ who: next });
+            <WorkspacePageContainer width="expanded" className="min-h-full gap-3.5">
+              <div className="flex flex-col gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="shrink-0">
+                    <ToggleGroup
+                      aria-label={gt`Filter Linear issues`}
+                      value={[who]}
+                      onValueChange={([next]) => {
+                        if (next === "assigned" || next === "authored" || next === "all") {
+                          updateSearch({ who: next });
+                        }
+                      }}
+                    >
+                      {SCOPE_TABS.map((option) => (
+                        <Toggle key={option.value} value={option.value}>
+                          {resolve(option.label)}
+                        </Toggle>
+                      ))}
+                    </ToggleGroup>
+                  </div>
+                  <div ref={searchContainerRef} className="min-w-40 flex-1">
+                    <PullRequestSearchInput
+                      value={search.q ?? ""}
+                      label={gt`Search Linear issues`}
+                      placeholder={gt`Search Linear issues`}
+                      busy={
+                        (search.q ?? "") !== debouncedQuery ||
+                        (debouncedQuery.length > 0 && refreshing)
                       }
-                    }}
-                  >
-                    {SCOPE_TABS.map((option) => (
-                      <Toggle key={option.value} value={option.value}>
-                        {resolve(option.label)}
-                      </Toggle>
-                    ))}
-                  </ToggleGroup>
-                </div>
-                <div ref={searchContainerRef} className="min-w-40 flex-1">
-                  <PullRequestSearchInput
-                    value={search.q ?? ""}
-                    label={gt`Search Linear issues`}
-                    placeholder={gt`Search Linear issues`}
-                    busy={
-                      (search.q ?? "") !== debouncedQuery ||
-                      (debouncedQuery.length > 0 && refreshing)
+                      onChange={(q) => updateSearch({ q: q || undefined })}
+                      onSubmit={(q) => updateSearch({ q: q || undefined })}
+                    />
+                  </div>
+                  <SharedTooltipTrigger
+                    render={
+                      <Button
+                        size="icon"
+                        variant="outline"
+                        aria-label={gt`Refresh Linear issues`}
+                        onClick={handleRefresh}
+                        disabled={refreshing}
+                      >
+                        <RefreshIcon size="md" refreshing={refreshing} />
+                      </Button>
                     }
-                    onChange={(q) => updateSearch({ q: q || undefined })}
-                    onSubmit={(q) => updateSearch({ q: q || undefined })}
+                    label={gt`Refresh (R)`}
                   />
                 </div>
-                <Button
-                  size="icon"
-                  variant="outline"
-                  aria-label={gt`Refresh Linear issues`}
-                  onClick={handleRefresh}
-                  disabled={refreshing}
-                >
-                  <RefreshIcon size="md" refreshing={refreshing} />
-                </Button>
+
+                {viewState === "ready" ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <QuickFilterPill
+                      active={effectiveQuickFilters.onlyStarted}
+                      icon={<CircleDotIcon aria-hidden className="size-3 text-linear-progress" />}
+                      label={gt({ context: "linear quick filter" })`In progress`}
+                      count={startedCount}
+                      onClick={() =>
+                        setQuickFilters((current) => ({
+                          ...current,
+                          onlyStarted: !current.onlyStarted,
+                        }))
+                      }
+                    />
+                    <QuickFilterPill
+                      active={effectiveQuickFilters.highPriorityOnly}
+                      icon={<FlameIcon aria-hidden className="size-3 text-linear-triage" />}
+                      label={gt({ context: "linear quick filter" })`Urgent & High`}
+                      count={highPriorityCount}
+                      onClick={() =>
+                        setQuickFilters((current) => ({
+                          ...current,
+                          highPriorityOnly: !current.highPriorityOnly,
+                        }))
+                      }
+                    />
+                    {linkedCount > 0 ? (
+                      <QuickFilterPill
+                        active={effectiveQuickFilters.linkedOnly}
+                        icon={<MessageSquareIcon aria-hidden className="size-3 text-info" />}
+                        label={gt({ context: "linear quick filter" })`Has thread`}
+                        count={linkedCount}
+                        onClick={() =>
+                          setQuickFilters((current) => ({
+                            ...current,
+                            linkedOnly: !current.linkedOnly,
+                          }))
+                        }
+                      />
+                    ) : null}
+                    {availableScopes.length > 1 ? (
+                      <Menu>
+                        <MenuTrigger
+                          render={
+                            <button
+                              type="button"
+                              aria-label={gt`Filter by Linear team`}
+                              className={cn(
+                                "inline-flex h-6 cursor-pointer items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset",
+                                effectiveQuickFilters.scope !== null
+                                  ? "border-border bg-accent text-foreground"
+                                  : "border-border/60 bg-transparent text-muted-foreground hover:border-border hover:bg-accent/50 hover:text-foreground",
+                              )}
+                            />
+                          }
+                        >
+                          <LayersIcon aria-hidden className="size-3" />
+                          <span>
+                            {effectiveQuickFilters.scope !== null
+                              ? effectiveQuickFilters.scope
+                              : gt({ context: "linear team filter" })`All teams`}
+                          </span>
+                          <ChevronDownIcon aria-hidden className="size-3 opacity-70" />
+                        </MenuTrigger>
+                        <MenuPopup align="start">
+                          <MenuItem
+                            onClick={() =>
+                              setQuickFilters((current) => ({ ...current, scope: null }))
+                            }
+                          >
+                            <T context="linear team filter">All teams</T>
+                          </MenuItem>
+                          {availableScopes.map((scope) => (
+                            <MenuItem
+                              key={scope}
+                              onClick={() => setQuickFilters((current) => ({ ...current, scope }))}
+                            >
+                              {scope}
+                            </MenuItem>
+                          ))}
+                        </MenuPopup>
+                      </Menu>
+                    ) : null}
+                    {filtersActive ? (
+                      <Button
+                        size="micro"
+                        variant="ghost-muted"
+                        onClick={() => setQuickFilters(EMPTY_LINEAR_QUICK_FILTERS)}
+                      >
+                        <XIcon aria-hidden />
+                        <T>Clear</T>
+                      </Button>
+                    ) : null}
+                    <span className="ml-auto hidden text-xs text-muted-foreground/75 tabular-nums sm:inline">
+                      {filtersActive
+                        ? gt`${{ shown: activeRows.length + backlogRows.length }} of ${{ total: rawOpenRows.length }} open`
+                        : gt`${plural(
+                            { count: rawOpenRows.length },
+                            {
+                              one: part`${{ count: rawOpenRows.length }} open`,
+                              other: part`${{ count: rawOpenRows.length }} open`,
+                            },
+                          )}`}
+                    </span>
+                  </div>
+                ) : null}
               </div>
               {listBody}
             </WorkspacePageContainer>
@@ -936,6 +1455,14 @@ export function IssuesPage() {
           </RightPanelTabs>
         ) : null}
       </div>
+
+      <LinearCreateIssueDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        scopes={linearScopes}
+        defaultScope={effectiveQuickFilters.scope}
+        onCreated={(created) => selectEntry(created)}
+      />
     </SidebarInset>
   );
 }

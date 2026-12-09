@@ -503,6 +503,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
             first: input.limit,
             after: input.cursor,
             orderBy: input.sort === "created" ? "createdAt" : "updatedAt",
+            refresh: input.refresh,
           })
           .pipe(
             Effect.map((page) => ({

@@ -1,8 +1,10 @@
 import type { IssuePriority, IssueState, IssueTrackerKind } from "@t3tools/contracts";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import { CircleDotIcon, TicketIcon } from "lucide-react";
-import { msg, useMessages } from "gt-react";
+import { msg, useMessages, type Msg } from "gt-react";
 import type { SVGProps } from "react";
+
+import { m } from "~/i18n/messages";
 
 import { cn } from "~/lib/utils";
 import { JiraIcon, LinearIcon, type Icon } from "~/components/Icons";
@@ -254,6 +256,14 @@ const PRIORITY_LABELS = {
   3: msg({ context: "linear issue priority" })`Medium`,
   4: msg({ context: "linear issue priority" })`Low`,
 } as const;
+
+export function issuePriorityLabel(
+  priority: IssuePriority | undefined,
+  resolve: (message: string | Msg) => string = m,
+): string {
+  const level: IssuePriority = priority ?? 0;
+  return resolve(PRIORITY_LABELS[level]);
+}
 
 function PriorityBarsSvg({
   activeBars,

@@ -2,17 +2,25 @@ import {
   EnvironmentId,
   IssueTrackerKind,
   ProjectId,
+  ThreadId,
   type IssueListEntry,
   type IssueListResult,
 } from "@t3tools/contracts";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  applyLinearQuickFilters,
   classifyLinearIssueSection,
   compareLinearIssues,
+  EMPTY_LINEAR_QUICK_FILTERS,
+  indexThreadsByIssue,
   issuesSearchFromUrl,
   linearIssueListTargets,
   mergeLinearIssueAnswers,
+  resolveLinearPageViewState,
+  selectLinearEnvironmentIds,
+  stepLinearSelectionIndex,
 } from "./issuesSearch.logic";
 
 const env = EnvironmentId.make("laptop");
@@ -211,5 +219,123 @@ describe("Linear grouping and priority sorting", () => {
       { "linear.app app": "lin-cur" },
       { "linear.app app": "lin-cur" },
     ]);
+  });
+
+  it("never resolves to no-team while any environment is still pending", () => {
+    expect(
+      resolveLinearPageViewState({
+        issuesSupported: true,
+        environmentsReady: true,
+        linearTracker: null,
+        isPending: true,
+        answersCount: 1,
+        error: null,
+      }),
+    ).toBe("loading");
+
+    expect(
+      resolveLinearPageViewState({
+        issuesSupported: true,
+        environmentsReady: true,
+        linearTracker: {
+          tracker: LINEAR,
+          host: "linear.app",
+          projectCount: 1,
+          capabilities: null,
+          configured: true,
+          detail: null,
+        },
+        isPending: true,
+        answersCount: 1,
+        error: null,
+      }),
+    ).toBe("ready");
+
+    expect(
+      resolveLinearPageViewState({
+        issuesSupported: true,
+        environmentsReady: true,
+        linearTracker: null,
+        isPending: false,
+        answersCount: 2,
+        error: null,
+      }),
+    ).toBe("no-team");
+  });
+
+  it("prunes proven non-Linear environments once a Linear environment is known", () => {
+    const local = EnvironmentId.make("local");
+    const air = EnvironmentId.make("air");
+    expect(selectLinearEnvironmentIds([air, local], new Set([local]), new Set([air]))).toEqual([
+      local,
+    ]);
+    expect(selectLinearEnvironmentIds([air, local], new Set(), new Set([air]))).toEqual([
+      air,
+      local,
+    ]);
+  });
+
+  it("filters by started, high priority, team scope, and linked threads, and steps selection", () => {
+    const urgentStarted = {
+      ...makeEntry({
+        key: "APP-1",
+        displayKey: "APP-1",
+        scope: "APP",
+        priority: 1,
+        state: { category: "open", name: "In Progress", workflowType: "started" },
+      }),
+      environmentId: env,
+    };
+    const lowTodo = {
+      ...makeEntry({
+        key: "WEB-2",
+        displayKey: "WEB-2",
+        scope: "WEB",
+        priority: 4,
+        state: { category: "open", name: "Todo", workflowType: "unstarted" },
+      }),
+      environmentId: env,
+    };
+    const linkedThread = {
+      environmentId: env,
+      id: ThreadId.make("thread-1"),
+      title: "Fix APP-1",
+      archivedAt: null,
+      updatedAt: "2026-10-05T00:00:00.000Z",
+      issues: [
+        {
+          projectId: ProjectId.make("emochi-android"),
+          tracker: LINEAR,
+          host: "linear.app",
+          scope: "APP",
+          key: "APP-1",
+          url: "https://linear.app/acme/issue/APP-1",
+          displayKey: "APP-1",
+          title: "Fix crash",
+          source: "manual",
+        },
+      ],
+      linkedPullRequest: { repository: "acme/app", number: 42 },
+    } as unknown as EnvironmentThreadShell;
+
+    const threadIndex = indexThreadsByIssue([linkedThread]);
+    expect(
+      applyLinearQuickFilters(
+        [urgentStarted, lowTodo],
+        {
+          ...EMPTY_LINEAR_QUICK_FILTERS,
+          onlyStarted: true,
+          highPriorityOnly: true,
+          linkedOnly: true,
+          scope: "APP",
+        },
+        threadIndex,
+      ).map((row) => row.displayKey),
+    ).toEqual(["APP-1"]);
+
+    expect(stepLinearSelectionIndex(3, -1, 1)).toBe(0);
+    expect(stepLinearSelectionIndex(3, 0, 1)).toBe(1);
+    expect(stepLinearSelectionIndex(3, 2, 1)).toBe(2);
+    expect(stepLinearSelectionIndex(3, 0, -1)).toBe(0);
   });
 });
