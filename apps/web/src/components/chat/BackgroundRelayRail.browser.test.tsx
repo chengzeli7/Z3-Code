@@ -1078,4 +1078,182 @@ describe("BackgroundRelayRail", () => {
       ?.closest<HTMLElement>("[data-guagua-exit-wrapper]");
     expect(p1Wrapper?.dataset.guaguaExitPhase).toBe("idle");
   });
+
+  it("stays on the current Needs or Summary tab after dismissing the last card even when In progress items exist", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+    const full = makeViewModel();
+    const singleNeedWithWorking: GuaguaRelayViewModel = {
+      needs: [full.needs[0]!],
+      working: full.working,
+      briefs: [],
+      alerts: [],
+      counts: {
+        needs: 1,
+        workflowNeeds: 1,
+        orphanNeeds: 0,
+        working: full.working.length,
+        brief: 0,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 1 + full.working.length,
+      },
+    };
+    const emptyNeedsWithWorking: GuaguaRelayViewModel = {
+      ...singleNeedWithWorking,
+      needs: [],
+      counts: {
+        ...singleNeedWithWorking.counts,
+        needs: 0,
+        workflowNeeds: 0,
+        total: full.working.length,
+      },
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={singleNeedWithWorking}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    // Initially landed on Needs without manually clicking any tab.
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="needs"]')?.ariaSelected,
+    ).toBe("true");
+
+    await userEvent.click(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-dismiss="F1"]')!,
+    );
+    // Live snapshot clears the last pending card while working items remain active.
+    await screen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={emptyNeedsWithWorking}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    await vi.waitFor(
+      () => {
+        expect(screen.container.querySelector('[data-guagua-card="F1"]')).toBeNull();
+      },
+      { timeout: 800 },
+    );
+
+    // Must remain on Needs showing its empty state rather than jumping to In progress.
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="needs"]')?.ariaSelected,
+    ).toBe("true");
+    expect(
+      screen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="working"]')
+        ?.ariaSelected,
+    ).toBe("false");
+    expect(screen.container.textContent).toContain("All pending decisions are clear.");
+
+    // Same guarantee on the Summary tab when acknowledging the last brief card.
+    const briefOnlyModel: GuaguaRelayViewModel = {
+      needs: [],
+      working: [],
+      briefs: [full.briefs[0]!],
+      alerts: [],
+      counts: {
+        needs: 0,
+        workflowNeeds: 0,
+        orphanNeeds: 0,
+        working: 0,
+        brief: 1,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 1,
+      },
+    };
+    const emptyBriefWithWorking: GuaguaRelayViewModel = {
+      needs: [],
+      working: full.working,
+      briefs: [],
+      alerts: [],
+      counts: {
+        needs: 0,
+        workflowNeeds: 0,
+        orphanNeeds: 0,
+        working: full.working.length,
+        brief: 0,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: full.working.length,
+      },
+    };
+
+    await using briefScreen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={briefOnlyModel}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    expect(
+      briefScreen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="brief"]')
+        ?.ariaSelected,
+    ).toBe("true");
+    await userEvent.click(
+      briefScreen.container.querySelector<HTMLButtonElement>(
+        `[data-guagua-summary-ack="${full.briefs[0]!.code}"]`,
+      )!,
+    );
+    await briefScreen.rerender(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={emptyBriefWithWorking}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    await vi.waitFor(
+      () => {
+        expect(
+          briefScreen.container.querySelector(`[data-guagua-summary="${full.briefs[0]!.code}"]`),
+        ).toBeNull();
+      },
+      { timeout: 800 },
+    );
+
+    expect(
+      briefScreen.container.querySelector<HTMLButtonElement>('[data-guagua-tab="brief"]')
+        ?.ariaSelected,
+    ).toBe("true");
+    expect(briefScreen.container.textContent).toContain("No morning briefs or alerts right now.");
+  });
 });

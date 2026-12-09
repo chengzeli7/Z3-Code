@@ -1856,6 +1856,15 @@ export function BackgroundRelayRail(props: {
   const visibleBriefs = mergeLiveAndExitingItems(model.briefs, exitingBriefs, settledKeys);
   const visibleAlerts = mergeLiveAndExitingItems(model.alerts, exitingAlerts, settledKeys);
 
+  const lockTabIfUnset = (targetTab: GuaguaRelayTab) => {
+    setManualTab((current) => current ?? targetTab);
+  };
+
+  const handleBringToChat = (input: GuaguaBringToChatInput) => {
+    lockTabIfUnset("needs");
+    props.onBringToChat(input);
+  };
+
   const handleExternalCardExitCommand = useStableCallback((command: GuaguaCardExitCommand) => {
     if (command.environmentId !== environmentId) return;
     if (command.action === "cancel") {
@@ -1865,18 +1874,21 @@ export function BackgroundRelayRail(props: {
     const needsIndex = visibleNeeds.findIndex((entry) => entry.item.key === command.key);
     const needsItem = needsIndex >= 0 ? visibleNeeds[needsIndex]?.item : undefined;
     if (needsItem !== undefined) {
+      lockTabIfUnset("needs");
       scheduleCardExit(needsItem, needsIndex, setExitingNeeds, true);
       return;
     }
     const briefIndex = visibleBriefs.findIndex((entry) => entry.item.key === command.key);
     const briefItem = briefIndex >= 0 ? visibleBriefs[briefIndex]?.item : undefined;
     if (briefItem !== undefined) {
+      lockTabIfUnset("brief");
       scheduleCardExit(briefItem, briefIndex, setExitingBriefs, true);
       return;
     }
     const alertIndex = visibleAlerts.findIndex((entry) => entry.item.key === command.key);
     const alertItem = alertIndex >= 0 ? visibleAlerts[alertIndex]?.item : undefined;
     if (alertItem !== undefined) {
+      lockTabIfUnset("brief");
       scheduleCardExit(alertItem, alertIndex, setExitingAlerts, true);
     }
   });
@@ -1913,10 +1925,13 @@ export function BackgroundRelayRail(props: {
     }
 
     if (needsItem !== undefined) {
+      lockTabIfUnset("needs");
       scheduleCardExit(needsItem, needsIndex, setExitingNeeds, true);
     } else if (briefItem !== undefined) {
+      lockTabIfUnset("brief");
       scheduleCardExit(briefItem, briefIndex, setExitingBriefs, true);
     } else if (alertItem !== undefined) {
+      lockTabIfUnset("brief");
       scheduleCardExit(alertItem, alertIndex, setExitingAlerts, true);
     }
 
@@ -1957,6 +1972,7 @@ export function BackgroundRelayRail(props: {
   };
 
   const handleDismissOrphan = (item: GuaguaOrphanChildItem) => {
+    lockTabIfUnset("needs");
     const index = visibleNeeds.findIndex((entry) => entry.item.key === item.key);
     scheduleCardExit<GuaguaNeedsItem>(item, index >= 0 ? index : 0, setExitingNeeds, false);
     dismissOrphan(guaguaOrphanKey(item.environmentId, item.threadId), item.updatedAt);
@@ -1968,6 +1984,7 @@ export function BackgroundRelayRail(props: {
   );
   const handleDismissAllOrphans = () => {
     if (stuckOrphans.length === 0) return;
+    lockTabIfUnset("needs");
     for (const item of stuckOrphans) {
       const index = visibleNeeds.findIndex((entry) => entry.item.key === item.key);
       scheduleCardExit<GuaguaNeedsItem>(item, index >= 0 ? index : 0, setExitingNeeds, false);
@@ -2010,7 +2027,7 @@ export function BackgroundRelayRail(props: {
             canAnswer={props.canAnswer}
             leaving={leaving}
             onSubmit={submitAnswer}
-            onBringToChat={props.onBringToChat}
+            onBringToChat={handleBringToChat}
           />
         </ExitAnimatedCard>
       );
@@ -2024,7 +2041,7 @@ export function BackgroundRelayRail(props: {
             canAnswer={props.canAnswer}
             leaving={leaving}
             onSubmit={submitAnswer}
-            onBringToChat={props.onBringToChat}
+            onBringToChat={handleBringToChat}
           />
         </ExitAnimatedCard>
       );
@@ -2039,7 +2056,7 @@ export function BackgroundRelayRail(props: {
             canAnswer={props.canAnswer}
             leaving={leaving}
             onSubmit={submitAnswer}
-            onBringToChat={props.onBringToChat}
+            onBringToChat={handleBringToChat}
             onOpenThread={props.onOpenThread}
           />
         </ExitAnimatedCard>
@@ -2053,7 +2070,7 @@ export function BackgroundRelayRail(props: {
           canAnswer={props.canAnswer}
           leaving={leaving}
           onSubmit={submitAnswer}
-          onBringToChat={props.onBringToChat}
+          onBringToChat={handleBringToChat}
         />
       </ExitAnimatedCard>
     );
