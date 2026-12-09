@@ -275,7 +275,7 @@ function clearDeletedThreadPanelState(ref: ScopedThreadRef) {
   useRightPanelStore.getState().removeThread(ref);
   useDiffPanelStore.getState().removeThread(ref);
   usePreviewMiniPlayerStore.getState().removeThread(ref);
-  removeMutedThread(ref);
+  void removeMutedThread(ref);
   removeBackgroundRelayThreadState(scopedThreadKey(ref));
   removeThreadDetailsExpanded(ref);
 }

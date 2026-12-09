@@ -86,6 +86,7 @@ import {
   RunId,
   MessageId,
   RuntimeRequestId,
+  ScheduledTaskId,
   CheckpointScopeId,
   CheckpointId,
   EnvironmentId,
@@ -1441,6 +1442,7 @@ type ShellThreadRow = {
   readonly fork_run_ids_json: string | null;
   readonly thread_id: string;
   readonly payload_json: string;
+  readonly legacy_origin_scheduled_task_id: string | null;
   readonly forked_from_run_source_thread_id: string | null;
   readonly worktree_path: string | null;
   readonly latest_run_id: string | null;
@@ -2171,6 +2173,9 @@ export function threadShellFromProjection(
   return {
     createdBy: projection.thread.createdBy,
     creationSource: projection.thread.creationSource,
+    ...(projection.thread.originScheduledTaskId === undefined
+      ? {}
+      : { originScheduledTaskId: projection.thread.originScheduledTaskId }),
     id: projection.thread.id,
     projectId: projection.thread.projectId,
     title: projection.thread.title,
@@ -2362,6 +2367,7 @@ function isActivityRunForShell(
 
 type ShellThreadState = {
   readonly thread: OrchestrationV2ThreadProjection["thread"];
+  readonly originScheduledTaskId: OrchestrationV2ThreadShell["originScheduledTaskId"];
   readonly latestRunId: RunId | null;
   readonly latestRunStatus: OrchestrationV2ShellThreadStatus;
   readonly latestRunRequestedAt: DateTime.Utc | null;
@@ -2508,6 +2514,9 @@ function shellFromState(input: {
   return {
     createdBy: input.state.thread.createdBy,
     creationSource: input.state.thread.creationSource,
+    ...(input.state.originScheduledTaskId === undefined
+      ? {}
+      : { originScheduledTaskId: input.state.originScheduledTaskId }),
     id: input.state.thread.id,
     projectId: input.state.thread.projectId,
     title: input.state.thread.title,
@@ -10609,6 +10618,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               t.thread_id,
               t.payload_json,
               t.fork_run_ids_json,
+              CASE WHEN json_extract(t.payload_json, '$.originScheduledTaskId') IS NULL THEN (
+                -- A task launching a thread gives its create command and initial message the
+                -- same fire key. A task sending to an existing thread has no create receipt.
+                SELECT json_extract(message.payload_json, '$.scheduledTaskId')
+                FROM orchestration_v2_projection_runs first_run
+                JOIN orchestration_v2_projection_messages message
+                  ON message.message_id = json_extract(first_run.payload_json, '$.userMessageId')
+                JOIN orchestration_command_receipts launch
+                  ON launch.command_id = 'scheduled-task:' ||
+                    substr(message.message_id, length('scheduled-task-message:') + 1)
+                  AND launch.aggregate_kind = 'thread' AND launch.aggregate_id = t.thread_id
+                  AND launch.command_type = 'thread.create' AND launch.status = 'accepted'
+                WHERE first_run.thread_id = t.thread_id AND first_run.ordinal = 1
+                  AND message.thread_id = t.thread_id
+                  AND message.message_id GLOB 'scheduled-task-message:*'
+              ) END AS legacy_origin_scheduled_task_id,
               CASE
                 WHEN json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
                   AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
@@ -11608,6 +11633,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             row.last_error,
           ),
           pendingRuntimeRequest,
+          originScheduledTaskId:
+            thread.originScheduledTaskId ??
+            (row.legacy_origin_scheduled_task_id === null
+              ? undefined
+              : ScheduledTaskId.make(row.legacy_origin_scheduled_task_id)),
           latestUserMessageAt:
             row.latest_user_message_at === null
               ? null

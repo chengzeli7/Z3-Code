@@ -1,90 +1,109 @@
-import { parseScopedThreadKey, scopedThreadKey } from "@t3tools/client-runtime/environment";
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { EnvironmentId, ScheduledTaskId, ScopedThreadRef } from "@t3tools/contracts";
+import type { ClientSettings } from "@t3tools/contracts/settings";
 
-import { resolveStorage } from "./lib/storage";
+import {
+  getClientSettings,
+  persistClientSettingsUpdate,
+  useClientSettings,
+} from "./hooks/useSettings";
 
-export const THREAD_MUTE_STORAGE_KEY = "t3code:muted-threads:v1";
-
-interface ThreadMutePersistedState {
-  readonly mutedThreadKeys: ReadonlyArray<string>;
+function scheduledTaskMuteKey(environmentId: EnvironmentId, taskId: ScheduledTaskId): string {
+  return JSON.stringify([environmentId, taskId]);
 }
 
-interface ThreadMuteStoreState extends ThreadMutePersistedState {
-  readonly setMuted: (ref: ScopedThreadRef, muted: boolean) => void;
-  readonly removeThread: (ref: ScopedThreadRef) => void;
-}
-
-function normalizeMutedThreadKeys(raw: unknown): ReadonlyArray<string> {
-  if (!Array.isArray(raw)) return [];
-  const unique = new Set<string>();
-  for (const value of raw) {
-    if (typeof value !== "string") continue;
-    const trimmed = value.trim();
-    if (trimmed.length === 0 || parseScopedThreadKey(trimmed) === null) continue;
-    unique.add(trimmed);
-  }
-  return [...unique];
-}
-
-export const useThreadMuteStore = create<ThreadMuteStoreState>()(
-  persist(
-    (set, get) => ({
-      mutedThreadKeys: [],
-      setMuted: (ref, muted) => {
-        const key = scopedThreadKey(ref);
-        set((state) => {
-          const exists = state.mutedThreadKeys.includes(key);
-          if (muted) {
-            if (exists) return state;
-            return { mutedThreadKeys: [...state.mutedThreadKeys, key] };
-          }
-          if (!exists) return state;
-          return {
-            mutedThreadKeys: state.mutedThreadKeys.filter((candidate) => candidate !== key),
-          };
-        });
-      },
-      removeThread: (ref) => {
-        get().setMuted(ref, false);
-      },
-    }),
-    {
-      name: THREAD_MUTE_STORAGE_KEY,
-      version: 1,
-      storage: createJSONStorage(() =>
-        resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
-      ),
-      partialize: (state): ThreadMutePersistedState => ({
-        mutedThreadKeys: state.mutedThreadKeys,
-      }),
-      merge: (persistedState, currentState) => {
-        const persisted = persistedState as Partial<ThreadMutePersistedState> | undefined;
-        return {
-          ...currentState,
-          mutedThreadKeys: normalizeMutedThreadKeys(persisted?.mutedThreadKeys),
-        };
-      },
-    },
-  ),
-);
-
-export function isThreadMuted(ref: ScopedThreadRef): boolean {
-  return useThreadMuteStore.getState().mutedThreadKeys.includes(scopedThreadKey(ref));
-}
-
-export function setThreadMuted(ref: ScopedThreadRef, muted: boolean): void {
-  useThreadMuteStore.getState().setMuted(ref, muted);
-}
-
-export function removeMutedThread(ref: ScopedThreadRef): void {
-  useThreadMuteStore.getState().removeThread(ref);
-}
-
-export function useIsThreadMuted(ref: ScopedThreadRef | null): boolean {
-  const key = ref ? scopedThreadKey(ref) : null;
-  return useThreadMuteStore((state) =>
-    key === null ? false : state.mutedThreadKeys.includes(key),
+export function threadIsMuted(
+  settings: Pick<ClientSettings, "mutedThreadKeys" | "mutedScheduledTaskKeys">,
+  ref: ScopedThreadRef,
+  originScheduledTaskId?: ScheduledTaskId,
+): boolean {
+  return (
+    settings.mutedThreadKeys.includes(scopedThreadKey(ref)) ||
+    (originScheduledTaskId !== undefined &&
+      settings.mutedScheduledTaskKeys.includes(
+        scheduledTaskMuteKey(ref.environmentId, originScheduledTaskId),
+      ))
   );
+}
+
+export function isThreadMuted(
+  ref: ScopedThreadRef,
+  originScheduledTaskId?: ScheduledTaskId,
+): boolean {
+  return threadIsMuted(getClientSettings(), ref, originScheduledTaskId);
+}
+
+function changeKey(
+  keys: ReadonlyArray<string>,
+  key: string,
+  muted: boolean,
+): ReadonlyArray<string> {
+  if (keys.includes(key) === muted) return keys;
+  return muted ? [...keys, key] : keys.filter((candidate) => candidate !== key);
+}
+
+function updateMutes(update: (current: ClientSettings) => ClientSettings): Promise<void> {
+  return persistClientSettingsUpdate(update).then(
+    () => undefined,
+    (error: unknown) => console.error("[CLIENT_SETTINGS] Could not save notification mute.", error),
+  );
+}
+
+export function setThreadMuted(
+  ref: ScopedThreadRef,
+  muted: boolean,
+  originScheduledTaskId?: ScheduledTaskId,
+): Promise<void> {
+  return updateMutes((current) => {
+    const mutedThreadKeys = changeKey(
+      current.mutedThreadKeys,
+      scopedThreadKey(ref),
+      originScheduledTaskId === undefined && muted,
+    );
+    const mutedScheduledTaskKeys =
+      originScheduledTaskId === undefined
+        ? current.mutedScheduledTaskKeys
+        : changeKey(
+            current.mutedScheduledTaskKeys,
+            scheduledTaskMuteKey(ref.environmentId, originScheduledTaskId),
+            muted,
+          );
+    return mutedThreadKeys === current.mutedThreadKeys &&
+      mutedScheduledTaskKeys === current.mutedScheduledTaskKeys
+      ? current
+      : { ...current, mutedThreadKeys, mutedScheduledTaskKeys };
+  });
+}
+
+export function removeMutedThread(ref: ScopedThreadRef): Promise<void> {
+  return setThreadMuted(ref, false);
+}
+
+export function useIsThreadMuted(
+  ref: ScopedThreadRef,
+  originScheduledTaskId?: ScheduledTaskId,
+): boolean {
+  return useClientSettings((settings) => threadIsMuted(settings, ref, originScheduledTaskId));
+}
+
+export function useIsScheduledTaskMuted(
+  environmentId: EnvironmentId,
+  taskId: ScheduledTaskId,
+): boolean {
+  const key = scheduledTaskMuteKey(environmentId, taskId);
+  return useClientSettings((settings) => settings.mutedScheduledTaskKeys.includes(key));
+}
+
+export function setScheduledTaskMuted(
+  environmentId: EnvironmentId,
+  taskId: ScheduledTaskId,
+  muted: boolean,
+): Promise<void> {
+  const key = scheduledTaskMuteKey(environmentId, taskId);
+  return updateMutes((current) => {
+    const mutedScheduledTaskKeys = changeKey(current.mutedScheduledTaskKeys, key, muted);
+    return mutedScheduledTaskKeys === current.mutedScheduledTaskKeys
+      ? current
+      : { ...current, mutedScheduledTaskKeys };
+  });
 }

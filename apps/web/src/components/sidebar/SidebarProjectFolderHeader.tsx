@@ -10,7 +10,8 @@ import { cn } from "~/lib/utils";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
-import { useThreadMuteStore } from "../../threadMuteStore";
+import { threadIsMuted } from "../../threadMuteStore";
+import { useClientSettings } from "../../hooks/useSettings";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
@@ -62,11 +63,18 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   );
   // Subscribe only to the muted state of this folder's hidden threads so muting threads in
   // other projects never re-renders unrelated folder headers.
-  const hiddenMutedMask = useThreadMuteStore((state) => {
+  const hiddenMutedMask = useClientSettings((settings) => {
     if (hiddenThreadKeys.length === 0) return "";
     let mask = "";
     for (let index = 0; index < hiddenThreadKeys.length; index += 1) {
-      if (state.mutedThreadKeys.includes(hiddenThreadKeys[index]!)) {
+      const thread = hiddenThreads[index]!;
+      if (
+        threadIsMuted(
+          settings,
+          scopeThreadRef(thread.environmentId, thread.id),
+          thread.source.originScheduledTaskId,
+        )
+      ) {
         mask += `${index},`;
       }
     }

@@ -150,7 +150,8 @@ export function useThreadActionMenu(input: {
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
       canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
-      isMuted: isThreadMuted(threadRef),
+      isMuted: isThreadMuted(threadRef, thread.source.originScheduledTaskId),
+      isScheduledTaskThread: thread.source.originScheduledTaskId !== undefined,
       isRegeneratingTitle,
       isRunning: !threadRuntimeCanArchive(thread.runtime),
       hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
@@ -283,10 +284,10 @@ export function useThreadActionMenu(input: {
           markThreadUnread(threadRef);
           return;
         case "mute":
-          setThreadMuted(threadRef, true);
+          await setThreadMuted(threadRef, true, thread.source.originScheduledTaskId);
           return;
         case "unmute":
-          setThreadMuted(threadRef, false);
+          await setThreadMuted(threadRef, false, thread.source.originScheduledTaskId);
           return;
         case "move-workspace":
           openThreadWorkspaceDialog(threadRef, "project");

@@ -115,6 +115,7 @@ export interface ThreadActionMenuState {
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
   readonly isMuted?: boolean;
+  readonly isScheduledTaskThread?: boolean;
   readonly isRegeneratingTitle: boolean;
   /** Archive rejects attached providers, so disable it while running. */
   readonly isRunning: boolean;
@@ -235,8 +236,24 @@ export function buildThreadActionMenuItems(
         ]
       : []),
     state.isMuted
-      ? { id: "unmute" as const, label: resolve(msg("Unmute notifications")), icon: "bell" }
-      : { id: "mute" as const, label: resolve(msg("Mute notifications")), icon: "bell-off" },
+      ? {
+          id: "unmute" as const,
+          label: resolve(
+            state.isScheduledTaskThread
+              ? msg("Unmute scheduled task notifications")
+              : msg("Unmute notifications"),
+          ),
+          icon: "bell",
+        }
+      : {
+          id: "mute" as const,
+          label: resolve(
+            state.isScheduledTaskThread
+              ? msg("Mute scheduled task notifications")
+              : msg("Mute notifications"),
+          ),
+          icon: "bell-off",
+        },
     {
       id: "rename",
       label: resolve(msg("Rename thread")),

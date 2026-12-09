@@ -26,6 +26,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -42,7 +43,13 @@ import { makeThreadFixture } from "../test-fixtures";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { useNowMinute } from "../hooks/useNowMinute";
-import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
+import {
+  __resetClientSettingsPersistenceForTests,
+  __setClientSettingsForTests,
+  ensureClientSettingsHydrated,
+  getClientSettings,
+} from "../hooks/useSettings";
+import { LEGACY_THREAD_MUTE_STORAGE_KEY } from "../clientPersistenceStorage";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { I18nProvider } from "../i18n/I18nProvider";
 import {
@@ -58,7 +65,7 @@ import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
-import { isThreadMuted, setThreadMuted, useThreadMuteStore } from "../threadMuteStore";
+import { isThreadMuted, setScheduledTaskMuted } from "../threadMuteStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
@@ -1365,15 +1372,25 @@ describe("sidebar thread card layout", () => {
   });
 });
 
-it("shows a mute icon on muted sidebar threads and unmutes on direct click without leaving the list", async () => {
+it("migrates saved thread mutes and restores inherited sidebar mutes after hydration", async () => {
   await using _viewport = await useDesktopViewport();
   using stack = new DisposableStack();
   const style = document.createElement("style");
   style.textContent = appCss;
   document.head.append(style);
   stack.defer(() => style.remove());
-  useThreadMuteStore.setState({ mutedThreadKeys: [] });
-  stack.defer(() => useThreadMuteStore.setState({ mutedThreadKeys: [] }));
+  const previousSettings = getClientSettings();
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  const storage = window.localStorage;
+  const settingsKey = "t3code:client-settings:v1";
+  for (const key of [settingsKey, LEGACY_THREAD_MUTE_STORAGE_KEY]) {
+    const value = storage.getItem(key);
+    stack.defer(() => (value === null ? storage.removeItem(key) : storage.setItem(key, value)));
+  }
+  storage.setItem(
+    settingsKey,
+    JSON.stringify({ mutedThreadKeys: ["local:other", "local:thread-radar"] }),
+  );
 
   const proj = project("ze-dot");
   const mutedThread = makeThreadFixture({
@@ -1389,10 +1406,60 @@ it("shows a mute icon on muted sidebar threads and unmutes on direct click witho
     title: "Main Control Thread",
   });
   const mutedRef = { environmentId: proj.environmentId, threadId: mutedThread.id };
-  setThreadMuted(mutedRef, true);
+  const taskId = ScheduledTaskId.make("scheduled-task:radar");
+  const generated = makeThreadFixture({
+    environmentId: proj.environmentId,
+    id: ThreadId.make("new-automation-run"),
+    projectId: proj.id,
+    title: "New automation run",
+    runtime: {
+      status: "completed",
+      activeRunId: null,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "codex",
+      lastError: null,
+      updatedAt: "2026-09-13T07:01:00.000Z",
+    },
+    lastVisitedAt: "2026-09-13T07:00:00.000Z",
+    latestRun: {
+      runId: RunId.make("automation-run"),
+      status: "completed",
+      requestedAt: "2026-09-13T07:00:00.000Z",
+      startedAt: "2026-09-13T07:00:00.000Z",
+      completedAt: "2026-09-13T07:01:00.000Z",
+      assistantMessageId: null,
+    },
+  });
+  const taskThread = {
+    ...generated,
+    source: { ...generated.source, originScheduledTaskId: taskId },
+  };
+  storage.setItem(
+    LEGACY_THREAD_MUTE_STORAGE_KEY,
+    JSON.stringify({
+      state: { mutedThreadKeys: [scopedThreadKey(mutedRef), "local:old-only", "", 42] },
+      version: 1,
+    }),
+  );
+  __resetClientSettingsPersistenceForTests();
+  await ensureClientSettingsHydrated();
+  expect(getClientSettings().mutedThreadKeys).toEqual([
+    "local:other",
+    "local:thread-radar",
+    "local:old-only",
+  ]);
+  expect(storage.getItem(LEGACY_THREAD_MUTE_STORAGE_KEY)).toBeNull();
+  await setScheduledTaskMuted(proj.environmentId, taskId, true);
+  __resetClientSettingsPersistenceForTests();
+  await ensureClientSettingsHydrated();
+  expect(getClientSettings().mutedThreadKeys).toEqual([
+    "local:other",
+    "local:thread-radar",
+    "local:old-only",
+  ]);
 
   vi.mocked(useProjects).mockReturnValue([proj]);
-  vi.mocked(useQuietThreadShells).mockReturnValue([mutedThread, loudThread]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([mutedThread, loudThread, taskThread]);
   vi.mocked(useThreadRouteTarget).mockReturnValue(null);
   vi.mocked(useHandleNewThread).mockReturnValue({
     activeDraftThread: null,
@@ -1419,10 +1486,17 @@ it("shows a mute icon on muted sidebar threads and unmutes on direct click witho
     screen.container.querySelector("[data-testid=sidebar-mute-indicator-thread-main]"),
   ).toBeNull();
 
+  const taskMuteButton = screen.getByTestId("sidebar-mute-indicator-new-automation-run");
+  const taskUnreadRow = screen.getByRole("button", { name: /^New automation run, Done(?:,|$)/ });
+  await expect.element(taskMuteButton).toBeVisible();
+  await expect.element(taskUnreadRow).not.toBeInTheDocument();
+  await userEvent.click(taskMuteButton);
+  await expect.element(taskMuteButton).not.toBeInTheDocument();
+  await expect.element(taskUnreadRow).toBeVisible();
+  await expect.element(screen.getByText("New automation run")).toBeVisible();
+
   await userEvent.click(muteButton);
+  await expect.element(muteButton).not.toBeInTheDocument();
   expect(isThreadMuted(mutedRef)).toBe(false);
-  await expect
-    .element(screen.getByTestId("sidebar-mute-indicator-thread-radar"))
-    .not.toBeInTheDocument();
   await expect.element(screen.getByText("Ze Dot Event Radar")).toBeVisible();
 });

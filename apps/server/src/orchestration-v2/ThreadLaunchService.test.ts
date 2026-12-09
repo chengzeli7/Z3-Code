@@ -44,6 +44,7 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
@@ -443,6 +444,7 @@ it.effect.each(
         schedule: { type: "interval", everyMs: 60_000 },
         projectId,
         threadId: existing?.threadId ?? null,
+        threadMode: target === "new" ? "new_thread" : "continue",
         workspaceStrategy: { type: "root" },
         modelSelection,
         runtimeMode: "full-access",
@@ -461,6 +463,20 @@ it.effect.each(
         projectThreads[0];
       assert.isDefined(thread);
       assert.equal(result.threadId, thread!.id);
+      assert.equal(
+        (yield* threads.getThreadShell(thread!.id))?.originScheduledTaskId,
+        target === "new" ? task.id : undefined,
+      );
+      if (target === "new") {
+        yield* TestClock.adjust("1 second");
+        const next = yield* tasks.runNow({ id: task.id });
+        assert.isNotNull(next.threadId);
+        assert.notEqual(next.threadId, thread!.id);
+        assert.equal(
+          (yield* threads.getThreadShell(next.threadId!))?.originScheduledTaskId,
+          task.id,
+        );
+      }
       const projection = yield* threads.getThreadProjection(thread!.id);
       const wire = yield* encodeThreadProjection(projection);
       assert.equal(wire.messages[0]?.text, task.prompt);
@@ -472,6 +488,15 @@ it.effect.each(
       );
       assert.equal(turnItem?.text, task.prompt);
       assert.equal(turnItem?.scheduledTaskId, task.id);
+      if (target === "new") {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET payload_json = json_remove(payload_json, '$.originScheduledTaskId')
+          WHERE thread_id = ${thread!.id}
+        `;
+        assert.equal((yield* threads.getThreadShell(thread!.id))?.originScheduledTaskId, task.id);
+      }
     }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerScheduledTasks)));
   },
 );

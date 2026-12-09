@@ -943,7 +943,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const isMuted = useIsThreadMuted(threadRef);
+  const isMuted = useIsThreadMuted(threadRef, thread.source.originScheduledTaskId);
   const isUnread = !isMuted && hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
@@ -1470,25 +1470,25 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const handleUnmuteClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    setThreadMuted(threadRef, false);
+    void setThreadMuted(threadRef, false, thread.source.originScheduledTaskId);
   };
+  const scheduledTaskUnmuteLabel =
+    thread.source.originScheduledTaskId === undefined
+      ? null
+      : gt`Unmute scheduled task notifications`;
   const muteIndicator = isMuted ? (
     <SharedTooltipTrigger
       render={
         <button
           type="button"
           data-testid={`sidebar-mute-indicator-${thread.id}`}
-          aria-label={gt`Muted · Click to unmute`}
+          aria-label={scheduledTaskUnmuteLabel ?? gt`Muted · Click to unmute`}
           onClick={handleUnmuteClick}
           onPointerDown={handleActionPointerDown}
           className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-sm text-muted-foreground/75 outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         />
       }
-      label={
-        <>
-          <T>Muted · Click to unmute</T>
-        </>
-      }
+      label={<>{scheduledTaskUnmuteLabel ?? <T>Muted · Click to unmute</T>}</>}
     >
       <BellOffIcon aria-hidden className="size-3 shrink-0" />
     </SharedTooltipTrigger>

@@ -32,7 +32,10 @@ import {
   supportsSharedSettingsSync,
 } from "@t3tools/client-runtime/state/shared-settings";
 import { ensureLocalApi } from "~/localApi";
-import { subscribeBrowserClientSettingsWrites } from "~/clientPersistenceStorage";
+import {
+  readLegacyThreadMutes,
+  subscribeBrowserClientSettingsWrites,
+} from "~/clientPersistenceStorage";
 import {
   getThemeDefinition,
   getThemePreviewSidebarArtwork,
@@ -80,6 +83,7 @@ let clientSettingsHydrationGeneration = 0;
 let clientSettingsPersistenceQueue: Promise<void> = Promise.resolve();
 let deferredClientSettingsPatchCount = 0;
 let unsubscribeOtherTabClientSettings: (() => void) | null = null;
+let clearMigratedThreadMutes: (() => void) | null = null;
 
 function emitClientSettingsChange() {
   for (const listener of clientSettingsListeners) {
@@ -150,13 +154,37 @@ async function hydrateClientSettings(): Promise<void> {
   );
   const nextHydration = (async () => {
     try {
-      const persistedSettings = await ensureLocalApi().persistence.getClientSettings();
+      const persistence = ensureLocalApi().persistence;
+      const persistedSettings = await persistence.getClientSettings();
       if (hydrationGeneration !== clientSettingsHydrationGeneration) {
         return;
       }
-      if (persistedSettings) {
-        replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
+      let settings = persistedSettings
+        ? { ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings }
+        : DEFAULT_CLIENT_SETTINGS;
+      const legacyMutes = readLegacyThreadMutes();
+      if (legacyMutes) {
+        const mutedThreadKeys = [...new Set([...settings.mutedThreadKeys, ...legacyMutes.keys])];
+        let saved = true;
+        if (
+          mutedThreadKeys.length !== settings.mutedThreadKeys.length ||
+          mutedThreadKeys.some((key, index) => key !== settings.mutedThreadKeys[index])
+        ) {
+          settings = { ...settings, mutedThreadKeys };
+          try {
+            await persistence.setClientSettings(settings);
+          } catch (error) {
+            saved = false;
+            console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} mute migration failed`, {
+              ...safeErrorLogAttributes(error),
+            });
+          }
+        }
+        if (hydrationGeneration !== clientSettingsHydrationGeneration) return;
+        if (saved) legacyMutes.clear();
+        else clearMigratedThreadMutes = legacyMutes.clear;
       }
+      replaceClientSettingsSnapshot(settings);
       unsubscribeOtherTabClientSettings ??= subscribeBrowserClientSettingsWrites(
         refreshClientSettingsFromOtherTab,
       );
@@ -197,8 +225,11 @@ function refreshClientSettingsFromOtherTab(): void {
   });
 }
 
-const defaultClientSettingsPersistence = (settings: ClientSettings): Promise<void> =>
-  ensureLocalApi().persistence.setClientSettings(settings);
+const defaultClientSettingsPersistence = async (settings: ClientSettings): Promise<void> => {
+  await ensureLocalApi().persistence.setClientSettings(settings);
+  clearMigratedThreadMutes?.();
+  clearMigratedThreadMutes = null;
+};
 
 function enqueueClientSettingsPersistence<A>(work: () => Promise<A>): Promise<A> {
   const result = clientSettingsPersistenceQueue.then(work);
@@ -259,6 +290,7 @@ export async function persistClientSettingsUpdate(
     for (;;) {
       const current = getClientSettingsSnapshot();
       const next = update(current);
+      if (next === current) return current;
       await persist(next);
       if (getClientSettingsSnapshot() === current) {
         replaceClientSettingsSnapshot(next);
@@ -815,6 +847,7 @@ export function __resetClientSettingsPersistenceForTests(): void {
   deferredClientSettingsPatchCount = 0;
   unsubscribeOtherTabClientSettings?.();
   unsubscribeOtherTabClientSettings = null;
+  clearMigratedThreadMutes = null;
   clientSettingsListeners.clear();
   clientSettingsHydrationListeners.clear();
 }
