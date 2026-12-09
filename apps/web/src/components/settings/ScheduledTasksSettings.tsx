@@ -4,6 +4,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import { AsyncResult } from "effect/reactivity";
 import {
+  BellIcon,
+  BellOffIcon,
   ChevronDownIcon,
   Clock3Icon,
   CopyIcon,
@@ -54,6 +56,7 @@ import { msg, T, useGT, useLocale, useMessages, Var, plural, part, type Msg } fr
 import { m } from "../../i18n/messages";
 
 import { useClientSettings, useEnvironmentSettings } from "../../hooks/useSettings";
+import { setScheduledTaskMuted, useIsScheduledTaskMuted } from "../../threadMuteStore";
 import { getCustomModelOptionsByInstance, selectsPlanAgent } from "../../modelSelection";
 import { providerInstanceEntriesFor } from "../../providerInstances";
 import { usePrimaryCloudLinkState } from "../../cloud/cloudLinkState";
@@ -831,6 +834,7 @@ function ScheduledTaskRow({
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
   );
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const isMuted = useIsScheduledTaskMuted(environmentId, task.id);
   const [busy, setBusy] = useState(false);
   const [deliveriesOpen, setDeliveriesOpen] = useState(false);
   const isWebhook = task.schedule.type === "webhook";
@@ -926,7 +930,7 @@ function ScheduledTaskRow({
                 <Button
                   size="icon-sm"
                   variant="ghost"
-                  disabled={busy || !canOperate}
+                  disabled={busy}
                   aria-label={gt`Actions for ${{ title: task.title }}`}
                 />
               }
@@ -934,23 +938,33 @@ function ScheduledTaskRow({
               <MoreHorizontalIcon className="size-4" />
             </MenuTrigger>
             <MenuPopup align="end">
-              <MenuItem onClick={onEdit}>
+              <MenuItem disabled={!canOperate} onClick={onEdit}>
                 <PencilIcon />
                 <T>Edit</T>
               </MenuItem>
               {isWebhook ? (
-                <MenuItem onClick={() => setDeliveriesOpen(true)}>
+                <MenuItem disabled={!canOperate} onClick={() => setDeliveriesOpen(true)}>
                   <InboxIcon />
                   <T>Deliveries</T>
                 </MenuItem>
               ) : (
-                <MenuItem onClick={() => void act("run")}>
+                <MenuItem disabled={!canOperate} onClick={() => void act("run")}>
                   <PlayIcon />
                   <T>Run now</T>
                 </MenuItem>
               )}
+              <MenuItem
+                onClick={() => void setScheduledTaskMuted(environmentId, task.id, !isMuted)}
+              >
+                {isMuted ? <BellIcon /> : <BellOffIcon />}
+                {messages(
+                  isMuted
+                    ? msg("Unmute scheduled task notifications")
+                    : msg("Mute scheduled task notifications"),
+                )}
+              </MenuItem>
               <MenuSeparator />
-              <MenuItem onClick={() => void act("delete")}>
+              <MenuItem disabled={!canOperate} onClick={() => void act("delete")}>
                 <Trash2Icon />
                 <T context="verb, delete the scheduled task">Delete</T>
               </MenuItem>

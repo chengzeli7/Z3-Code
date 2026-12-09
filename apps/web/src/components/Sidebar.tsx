@@ -2963,7 +2963,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               autoSettleEnabled: thread.autoSettleDisabledAt == null,
               isSnoozed,
               canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-              isMuted: isThreadMuted(threadRef),
+              isMuted: isThreadMuted(threadRef, thread.source.originScheduledTaskId),
+              isScheduledTaskThread: thread.source.originScheduledTaskId !== undefined,
               isRegeneratingTitle,
               isRunning: !threadRuntimeCanArchive(thread.runtime),
               hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
@@ -3130,10 +3131,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             markThreadUnread(threadRef);
             return;
           case "mute":
-            setThreadMuted(threadRef, true);
+            await setThreadMuted(threadRef, true, thread.source.originScheduledTaskId);
             return;
           case "unmute":
-            setThreadMuted(threadRef, false);
+            await setThreadMuted(threadRef, false, thread.source.originScheduledTaskId);
             return;
           case "copy-path":
             if (!threadWorkspacePath) {
