@@ -112,6 +112,8 @@ import { TerminalViewport } from "../ThreadTerminalDrawer";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import {
   AgentRowLayout,
+  NeedsSignInMark,
+  NotInstalledMark,
   ReadyMark,
   RowIcon,
   SetupAgentRow,
@@ -316,6 +318,7 @@ export function WelcomePage({
               isPrimary={isPrimary}
               setupInstanceId={setupInstanceId}
               onImportSourceEnabled={() => scans[0]?.refresh()}
+              onStartChat={agentReady && !isImporting ? start : undefined}
             />
             {projectsOpen ? (
               <div id={`projects:${environmentId}`}>
@@ -525,6 +528,7 @@ function AgentsSection({
   isPrimary,
   setupInstanceId,
   onImportSourceEnabled,
+  onStartChat,
 }: {
   readonly environmentId: EnvironmentId;
   readonly label: string;
@@ -532,6 +536,7 @@ function AgentsSection({
   readonly setupInstanceId: ProviderInstanceId | undefined;
   // The project scan only reads agents that are on, so turning one on can find more history.
   readonly onImportSourceEnabled: () => void;
+  readonly onStartChat?: () => void;
 }) {
   const { serverConfig, checking, readyCount, firstClass, found, available } =
     useWelcomeAgents(environmentId);
@@ -783,6 +788,7 @@ function AgentsSection({
               platform={serverConfig?.environment.platform.os ?? "unknown"}
               setup={setup}
               onOpenTerminal={() => openTerminal(provider)}
+              {...(onStartChat ? { onStartChat } : {})}
               settingsLink={(actionLabel) => settingsAction(provider, actionLabel)}
             />
           ))}
@@ -1378,14 +1384,18 @@ function AgentRow({
     ? (provider.compatibilityAdvisory?.message ?? null)
     : null;
   const detail =
-    compact || state === "ready" || state === "checking"
-      ? null
-      : state === "attention"
-        ? (provider.unavailableReason ??
-          brokenMessage ??
-          provider.message ??
-          getProviderSummary(provider, messages).headline)
-        : (brokenMessage ?? getProviderSummary(provider, messages).headline);
+    compact || state === "ready" || state === "checking" ? null : state === "signIn" ? (
+      <NeedsSignInMark />
+    ) : state === "install" ? (
+      <NotInstalledMark />
+    ) : state === "attention" ? (
+      (provider.unavailableReason ??
+      brokenMessage ??
+      provider.message ??
+      getProviderSummary(provider, messages).headline)
+    ) : (
+      (brokenMessage ?? getProviderSummary(provider, messages).headline)
+    );
   return (
     <AgentRowLayout
       provider={provider}

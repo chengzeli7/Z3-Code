@@ -854,6 +854,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("timestamp clock locale system browser os 12 hour 24 hour")],
   },
   {
+    id: "import-config-from-git",
+    title: msg("Import config from Git repository"),
+    to: "/settings/general",
+    searchTerms: [
+      msg("git config import backup sync migrate preferences client-settings manifest 配置 导入"),
+    ],
+  },
+  {
     id: "response-streaming",
     title: msg("Response streaming"),
     to: "/settings/threads",

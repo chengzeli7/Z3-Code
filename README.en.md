@@ -4,7 +4,7 @@
 
 <h1>Z3 Code</h1>
 
-<p><strong>A calm, fast AI coding workspace bringing multi-model coding, PR tracking, Linear tasks, quota monitoring, and multi-machine workflows into one window</strong></p>
+<p><strong>A local-first AI coding workbench refined from open-source T3 Code — automatic bilingual UI, instant Linear &amp; PR hubs, unified quota tracking, and cloud-free mobile &amp; multi-machine control</strong></p>
 
 <p>
   <a href="https://github.com/pingdotgg/t3code/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Based%20on-T3%20Code%20v0.1.15-18181b?style=flat-square" alt="Based on T3 Code v0.1.15" /></a>
@@ -15,80 +15,100 @@
 <p>
   <a href="./README.md">简体中文</a> ·
   <strong>English</strong> ·
-  <a href="#what-is-this">Overview</a> ·
+  <a href="#what-sets-z3-code-apart">What Sets It Apart</a> ·
   <a href="#highlights">Highlights</a> ·
-  <a href="#quick-start--multi-machine-setup">Quick Start & Multi-Machine</a> ·
-  <a href="#maintenance-commands">Commands</a>
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="#sign-in-mobile--multi-machine">Sign-In &amp; Mobile</a> ·
+  <a href="#advanced-configuration--maintenance">Maintenance</a>
 </p>
 
 </div>
 
 ---
 
-## What Is This?
+## What Sets Z3 Code Apart
 
-Daily development usually means bouncing across half a dozen tabs: switching between coding models, refreshing GitHub to check CI status, digging through Linear for your own tickets, and checking remaining usage quotas across providers.
-
-**Z3 Code** is a customized distribution of open-source [T3 Code](https://github.com/pingdotgg/t3code). It puts **multi-model coding, focused PR tracking, instant Linear views, unified quota monitoring, and multi-machine control into one local-first desktop app** that works cleanly out of the box.
+Built on open-source [T3 Code](https://github.com/pingdotgg/t3code), **Z3 Code** keeps the fast, local-first architecture intact while refining the end-to-end daily workflow: **automatic English/Simplified Chinese detection, clearer first-run CLI & auth readiness checks, one-click Linear "My Issues", a focused PR workspace with inline CI pills, unified multi-source quota monitoring, persistent Do-Not-Disturb muting with a light footprint, and cloud-free LAN/Tailscale mobile control plus safe Git config import**.
 
 ---
 
 ## Highlights
 
-### 1. Instant Linear "My Issues"
+### 1. Fast First-Run & Automatic Bilingual UI
 
-- **One-click sidebar entry**: Jump straight to Linear from the bottom-left shortcut and load only issues relevant to you (Assigned / Created / All mine), without waiting on unrelated repository scans.
-- **Native Linear organization**: Grouped into Active, Backlog, and a collapsed Completed section with familiar Linear status icons, colors, and priorities.
+- **Follows OS / browser language**: Automatically adapts between Simplified Chinese and English out of the box, with manual override anytime in Settings.
+- **CLI install & auth readiness check**: First-run setup clearly distinguishes **Ready**, **Installed · Sign in required**, and **Not installed** for major coding agents (Claude Code, Codex, Antigravity, etc.), with one-click login command copy and direct links to Provider Settings.
+- **Project prompt starter chips**: Empty project threads surface three restrained starter prompts (architecture overview, isolated branch debugging, diff & PR check review) so you can run a real turn in your first minute.
 
-### 2. Focused PR Workspace + Inline CI Pill
+### 2. Instant Linear "My Issues"
 
-- **Works with any workspace repository**: Automatically includes every valid Git repository bound in your workspace. If you want to narrow large multi-org setups, optionally set `VITE_Z3_PULL_REQUEST_OWNERS`.
-- **Three crisp states**: Switch between Open, Merged, and All in one click with zero filter clutter.
-- **Inline CI progress pill**: Each PR row displays a compact single-line check summary; hover to inspect individual passing, running, or failed checks without leaving the app.
+- **Zero-wait sidebar shortcut**: Open Linear from the bottom-left shortcut to load only issues relevant to you (Assigned / Created / All mine) without scanning unrelated repositories. Unconfigured workspaces show a calm one-step link to Settings.
+- **Native grouping & clarity**: Organized into Active, Backlog, and a collapsed Completed section while preserving native Linear icons, colors, and priorities.
 
-### 3. Unified Quota Overview
+### 3. Focused PR Workspace + Inline CI Pill
 
-- **All quota sources in one place**: Codex, Antigravity (Gemini plus Claude/GPT), and any custom HTTP quota source or API router appear together on a single Usage → Limits screen.
-- **Calm, glanceable bars**: Distinct dark-mode gradients separate providers and model families without visual glare, paired with compact progress bars right in the chat sidebar.
+- **Automatic workspace repository discovery**: Tracks pull requests across every valid Git repository bound in your workspace out of the box. Multi-org filtering is optionally available via the environment variable table below.
+- **Three crisp states**: Toggle Open, Merged, and All without filter clutter.
+- **Inline CI status pill**: Inspect passing, running, and failed checks on hover without switching back to the browser.
 
-### 4. Quiet Per-Thread & Scheduled Runs, Tuned for 16 GB Macs
+### 4. Unified Multi-Source Quota Overview
 
-- **Zero interruptions**: Mute individual threads on demand while scheduled jobs and background runs write their results quietly without disruptive popups.
-- **Light on memory and battery**: Idle tabs and terminals wind down automatically for all-day use; distracting update badges stay hidden, English/Chinese UI stays in parity, and custom chat avatars are supported.
+- **All quota sources in one screen**: Codex, Antigravity (Gemini, Claude, GPT), and custom HTTP quota endpoints or routers appear together under Usage → Limits.
+- **Calm, glanceable bars**: Subtle dark-mode gradients distinguish providers and model families with remaining percentages, reset countdowns, and compact progress indicators in the sidebar.
 
-### 5. Optional Workflow Activity Rail (Hidden by Default)
+### 5. Persistent Per-Thread & Scheduled Mute, Light Footprint
 
-- **Silent out of the box**: On standard workspaces without local coordinator workflows, the right-hand activity rail stays completely hidden—no layout space taken and no background subscriptions started.
-- **Opt-in command center**: When you run local workflows (such as PR watchers, reply drafts, or sub-task receipts) with a pinned coordinator thread, the rail surfaces concise 2–3 line cards with explicit confirmation gates and execution feedback for external actions.
+- **Persistent Do-Not-Disturb**: Mute individual threads and scheduled tasks independently; mute settings persist across restarts and newly created scheduled task runs without disruptive popups.
+- **Resource-conscious by design**: Idle tabs and terminals wind down automatically to stay light on memory and battery; noisy update badges stay hidden and custom chat avatars are supported.
+- **Optional workflow activity rail (hidden by default)**: Completely invisible with zero background overhead on standard workspaces; surfaces only when you opt in to local coordinator workflows on a pinned thread, with explicit confirmation gates for external actions.
+
+### 6. Safe Multi-Device Config Import from Git
+
+- **Read-only preview before applying**: Under **Settings → General → Configuration**, paste a Git repository URL or local folder path to preview safe whitelisted display, notification/mute, and workbench preferences (plus `manifest.json` role metadata) before applying selected fields.
+- **Never auto-executes scripts**: Any scripts detected in the repository are flagged with an explicit safety warning for manual review and are never executed automatically.
 
 ---
 
-## Quick Start & Multi-Machine Setup
-
-### Local Quick Start
+## Quick Start
 
 ```sh
 # 1. Install dependencies
 pnpm install --frozen-lockfile
 
-# 2. Launch desktop dev with an isolated home directory (does not touch official T3 Code data)
+# 2. Launch desktop dev with an isolated local data directory (separate from official T3 Code)
 T3CODE_DISABLE_AUTO_UPDATE=1 pnpm exec vp run dev:desktop \
   --home-dir "$HOME/.ze-code" \
   --port 4473 \
   --no-seed
 ```
 
-Sign in to your model providers (Codex, Claude, Antigravity, or custom HTTP quota sources) in Settings, add your local project folders, and you are ready to go.
-
-### Multi-Machine Setup (Primary + Secondary Mac + Mobile)
-
-- **Independent installs on every machine**: Clone and run the same command on both your primary workstation (e.g., MacBook Pro) and secondary machine (e.g., MacBook Air). Each machine keeps its own threads, credentials, and config cleanly isolated under `~/.ze-code`.
-- **Link machines together**: Connect machines via Linked Environments over LAN, Tailscale, or T3 Connect to switch environments from the sidebar header and delegate heavy builds to your primary machine from a lightweight laptop.
-- **Mobile relay on the go**: Pair the official mobile app with your desktop host to check progress, send voice instructions, or approve pending items away from your desk.
+> [!NOTE]
+> All threads, local preferences, and credentials stay in `~/.ze-code` on your own machine.
 
 ---
 
-## Maintenance Commands
+## Sign-In, Mobile & Multi-Machine
+
+Z3 Code separates **model authentication** from **remote access**, and the open-source distribution requires **no official cloud platform account**:
+
+### 1. Coding Locally: Sign In Only to Your Own Model Providers
+
+- Sign in to your own coding model CLI or subscription (Claude Code, Codex, Antigravity, or custom HTTP endpoints) during first-run setup or in **Settings → Providers**.
+- **No cloud account registration is required** to write code locally.
+
+### 2. Mobile & Multi-Machine Control: Works Out of the Box Over LAN or Tailscale
+
+This open-source repository intentionally omits upstream's private Clerk and cloud-relay `.env` credentials. Without any cloud account, you can control your host from a phone or another computer directly:
+
+- **Direct connection over LAN or Tailscale**:
+  1. Expose your host over LAN or Tailscale (check **Settings → Sharing & access** for the host URL and pairing code, or run `node apps/server/src/bin.ts pair` to mint a one-time pairing link).
+  2. Connect from your phone (via the T3 Code mobile app or a mobile browser) or a second computer using your host's LAN IP or Tailscale address and pairing code.
+  3. Monitor runs, send prompts, approve tool calls, or switch Linked Environments directly — **zero cloud account, zero third-party relay**.
+- **Syncing preferences across devices**: On a new machine, open **Settings → General → Import config from Git repository** to preview and apply your safe UI and notification preferences.
+
+---
+
+## Advanced Configuration & Maintenance
 
 <details>
 <summary><strong>Optional environment variables</strong></summary>
@@ -102,7 +122,9 @@ Sign in to your model providers (Codex, Claude, Antigravity, or custom HTTP quot
 </details>
 
 <details>
-<summary><strong>Mobile relay (T3 Connect)</strong></summary>
+<summary><strong>Optional: Self-Configured Cloud Relay (T3 Connect)</strong></summary>
+
+If you want public-internet relay access outside LAN or Tailscale, provide your own Clerk and Relay credentials in `.env`, then link and publish your host:
 
 ```sh
 set -a; . ./.env; set +a
@@ -112,7 +134,7 @@ node apps/server/dist/bin.mjs connect status --base-dir "$HOME/.ze-code"
 ```
 
 > [!TIP]
-> Frontend edits hot-reload automatically. Restart only when server or desktop shell code changes, and make sure the previous process and ports have cleanly exited first.
+> Frontend edits hot-reload automatically. Restart only when server or desktop shell code changes, and make sure the previous process and ports have exited cleanly first.
 
 </details>
 
@@ -125,7 +147,7 @@ Currently synced to upstream [`v0.1.15`](https://github.com/pingdotgg/t3code/rel
 # Read-only release check (no external notifications)
 node scripts/zecode/upstream-watch.mjs --dry-run
 
-# Create an isolated worktree branch for a stable upstream tag (default sync/upstream-vX-Y-Z)
+# Create an isolated worktree branch for a stable upstream tag
 node scripts/zecode/upstream-sync.mjs --tag v0.1.16
 ```
 
@@ -136,14 +158,14 @@ See [`.zecode/UPSTREAM.md`](./.zecode/UPSTREAM.md) for the full sync workflow.
 <details>
 <summary><strong>Repository layout</strong></summary>
 
-| Area                             | Directory                               |
-| :------------------------------- | :-------------------------------------- |
-| Web UI, activity rail, PR/Linear | `apps/web`                              |
-| macOS desktop shell              | `apps/desktop`                          |
-| Server, providers & workflows    | `apps/server`                           |
-| Shared contracts & utilities     | `packages/contracts`, `packages/shared` |
-| Linear & GitHub integrations     | `packages/issue-tracker-linear`, etc.   |
-| Upstream baseline & sync tools   | `.zecode/`, `scripts/zecode/`           |
+| Area                              | Directory                               |
+| :-------------------------------- | :-------------------------------------- |
+| Web UI, onboarding, PR & Linear   | `apps/web`                              |
+| Desktop shell (Electron)          | `apps/desktop`                          |
+| Server, providers & config import | `apps/server`                           |
+| Shared contracts & utilities      | `packages/contracts`, `packages/shared` |
+| Linear & GitHub integrations      | `packages/issue-tracker-linear`, etc.   |
+| Upstream baseline & sync tools    | `.zecode/`, `scripts/zecode/`           |
 
 </details>
 

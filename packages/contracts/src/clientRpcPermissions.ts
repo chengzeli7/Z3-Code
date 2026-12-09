@@ -86,6 +86,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.serverPrepareTriage]: AuthOrchestrationOperateScope,
   // Runs a local summarizer CLI when the release has no cached Chinese notes.
   [WS_METHODS.serverCheckUpstreamUpdate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.serverPreviewGitConfigImport]: AuthSettingsWriteScope,
   [WS_METHODS.scheduledTasksUpsert]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksSetEnabled]: AuthOrchestrationOperateScope,
   [WS_METHODS.scheduledTasksDelete]: AuthOrchestrationOperateScope,

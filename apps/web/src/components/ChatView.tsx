@@ -353,6 +353,8 @@ import {
   type ComposerPromptHistory,
 } from "./chat/composerPromptHistory";
 import { DraftHeroHeadline } from "./chat/DraftHeroHeadline";
+import { DraftStarterChips } from "./chat/DraftStarterChips";
+import { shouldShowDraftStarterChips } from "./chat/draftStarterChips.logic";
 import { ExpandedImageDialogHost, openExpandedImagePreview } from "./chat/ExpandedImageDialog";
 import { pendingDraftWork } from "./chat/pendingDraftWork";
 import {
@@ -828,6 +830,9 @@ export default function ChatView(props: ChatViewProps) {
     return draft ? composerDraftHasUserContent({ ...draft, prompt: "" }) : false;
   });
   const setComposerDraftPrompt = useComposerDraftStore((store) => store.setPrompt);
+  const hasDraftPrompt = useComposerDraftStore(
+    (store) => (store.getComposerDraft(composerDraftTarget)?.prompt ?? "").trim().length > 0,
+  );
   const setDraftThreadContext = useComposerDraftStore((store) => store.setDraftThreadContext);
   const composerImagesRef = useRef<ComposerImageAttachment[]>([]);
   const composerFilesRef = useRef<ComposerFileAttachment[]>([]);
@@ -1954,6 +1959,17 @@ export default function ChatView(props: ChatViewProps) {
     draftHeroDockRequested,
     backgroundSubmissionPending,
     hasWorktreeSetupCard: worktreeSetup !== null,
+  });
+  const showDraftStarterChips = shouldShowDraftStarterChips({
+    isDraftHeroState,
+    hasProject: activeProject !== null,
+    isScratchProject: activeProjectIsScratch,
+    isTriageDraft: false,
+    hasDraftContent: hasDraftPrompt || composerHasNonPromptContent,
+  });
+  const onSelectStarterPromptStable = useStableCallback((prompt: string) => {
+    setComposerDraftPrompt(composerDraftTarget, prompt);
+    composerRef.current?.focusAtEnd();
   });
   const {
     transitionGroupRef: draftHeroTransitionGroupRef,
@@ -4769,11 +4785,17 @@ export default function ChatView(props: ChatViewProps) {
                           </div>
                         </div>
                       </ComposerSurface.Shell>
-                      {isDraftHeroState && composerBannerItems.length > 0 ? (
-                        // Out of flow, like the headline, so a notice never moves the centered composer.
-                        // Short windows keep the notice in flow so it can use the space above.
-                        <div className="absolute inset-x-0 top-full flex flex-col gap-1 pt-4 [@media(max-height:34rem)]:static">
-                          <ComposerBannerStack items={composerBannerItems} detached />
+                      {isDraftHeroState &&
+                      (showDraftStarterChips || composerBannerItems.length > 0) ? (
+                        // Out of flow, like the headline, so notices or starter chips never move the centered composer.
+                        // Short windows keep them in flow so they can use the space above.
+                        <div className="absolute inset-x-0 top-full flex flex-col gap-3 pt-3 [@media(max-height:34rem)]:static">
+                          {showDraftStarterChips ? (
+                            <DraftStarterChips onSelectPrompt={onSelectStarterPromptStable} />
+                          ) : null}
+                          {composerBannerItems.length > 0 ? (
+                            <ComposerBannerStack items={composerBannerItems} detached />
+                          ) : null}
                         </div>
                       ) : null}
                     </div>

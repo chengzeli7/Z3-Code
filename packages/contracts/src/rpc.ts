@@ -394,6 +394,11 @@ import {
   DeviceShutdownInput,
 } from "./device.ts";
 import {
+  ServerPreviewGitConfigImportError,
+  ServerPreviewGitConfigImportInput,
+  ServerPreviewGitConfigImportResult,
+} from "./gitConfigImport.ts";
+import {
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
   OtlpEndpointCheckInput,
@@ -680,6 +685,7 @@ export const WS_METHODS = {
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
   serverCheckUpstreamUpdate: "server.checkUpstreamUpdate",
+  serverPreviewGitConfigImport: "server.previewGitConfigImport",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -1311,6 +1317,12 @@ const WsServerCheckUpstreamUpdateRpc = Rpc.make(WS_METHODS.serverCheckUpstreamUp
   payload: ServerCheckUpstreamUpdateInput,
   success: ServerCheckUpstreamUpdateResult,
   error: Schema.Union([ServerCheckUpstreamUpdateError, EnvironmentAuthorizationError]),
+});
+
+const WsServerPreviewGitConfigImportRpc = Rpc.make(WS_METHODS.serverPreviewGitConfigImport, {
+  payload: ServerPreviewGitConfigImportInput,
+  success: ServerPreviewGitConfigImportResult,
+  error: Schema.Union([ServerPreviewGitConfigImportError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
@@ -2784,6 +2796,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerCheckUpstreamUpdateRpc,
+  WsServerPreviewGitConfigImportRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,

@@ -139,6 +139,7 @@ import { environmentIdsKey } from "~/state/environmentAtomList";
 import { environmentSessionStatesAtom } from "~/state/session";
 import { useCheckProviderUpdates } from "../ProviderUpdatesAction";
 import { UpstreamUpdateDialog, useUpstreamUpdateCheck } from "./UpstreamUpdateDialog";
+import { GitConfigImportDialog } from "./GitConfigImportDialog";
 import { canUpdateServer } from "../ServerUpdateAction";
 import { downloadLocalUpdate } from "../sidebar/SidebarUpdatePill";
 import { useUpdateEverythingRun } from "../sidebar/updateEverythingRun";
@@ -860,6 +861,8 @@ export function GeneralSettingsPanel() {
   const setting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const [gitConfigImportOpen, setGitConfigImportOpen] = useState(false);
   const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
     readLastEnabledProjectGroupingMode(),
   );
@@ -1234,6 +1237,35 @@ export function GeneralSettingsPanel() {
           }
         />
       </SettingsSection>
+
+      <SettingsSection id="configuration" title={gt`Configuration`}>
+        <SettingsRow
+          {...setting("import-config-from-git")}
+          description={
+            <T>
+              Preview and import safe UI and notification preferences from a Git repository or local
+              folder. Scripts in the repository are never run automatically.
+            </T>
+          }
+          control={
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={primaryEnvironmentId === null}
+              onClick={() => setGitConfigImportOpen(true)}
+            >
+              <T>Import from Git…</T>
+            </Button>
+          }
+        />
+      </SettingsSection>
+
+      <GitConfigImportDialog
+        open={gitConfigImportOpen}
+        environmentId={primaryEnvironmentId}
+        onOpenChange={setGitConfigImportOpen}
+        onApplyPatch={(patch) => updateSettings(patch)}
+      />
     </SettingsPageContainer>
   );
 }

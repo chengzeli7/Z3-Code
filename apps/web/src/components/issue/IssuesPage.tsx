@@ -984,11 +984,11 @@ export function IssuesPage() {
         </EmptyMedia>
         <EmptyHeader>
           <EmptyTitle>
-            <T>Linear unavailable</T>
+            <T>Linear not connected</T>
           </EmptyTitle>
           <EmptyDescription>
             {linearTracker?.detail == null
-              ? gt`Linear cannot be read right now.`
+              ? gt`Connect your Linear account in Settings to view and track issues here.`
               : issueTrackerDetailText(linearTracker.detail, resolve)}
           </EmptyDescription>
         </EmptyHeader>
