@@ -356,17 +356,9 @@ function FeishuDecisionCard(props: {
         ? card.shortChoiceValue
         : (card.steadyChoiceValue ?? card.choices[0]?.value ?? null);
 
-  const primaryLabel = isEdited
-    ? card.shadowMode
-      ? gt`Record edited (trial)`
-      : gt`Send edited`
-    : variant === "short"
-      ? card.shadowMode
-        ? gt`Use short (trial)`
-        : gt`Send short`
-      : card.shadowMode
-        ? gt`Use steady (trial)`
-        : gt`Send steady`;
+  const primaryLabel = card.shadowMode
+    ? gt`Send (trial)`
+    : gt({ context: "verb, sends a Feishu reply" })`Send`;
 
   const displayTitle = card.summary || card.title;
 

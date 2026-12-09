@@ -242,21 +242,22 @@ describe("BackgroundRelayRail", () => {
     // Unlisted open questions notice renders when snapshot has older open questions outside window.
     expect(screen.container.querySelector("[data-guagua-unlisted-notice]")).not.toBeNull();
 
-    // Feishu card: edit steady draft, switch to short and back, collapse and re-expand -> draft persists.
+    // Feishu card: primary button stays concise ("Send") across tabs and edits; draft persists.
     const primaryBtn = screen.container.querySelector<HTMLButtonElement>(
       '[data-guagua-primary-action="F1"]',
     )!;
-    expect(primaryBtn.textContent).toBe("Send steady");
+    expect(primaryBtn.textContent).toBe("Send");
 
     const draftArea = screen.container.querySelector<HTMLTextAreaElement>(
       '[data-guagua-draft-input="F1"]',
     )!;
     await userEvent.clear(draftArea);
     await userEvent.type(draftArea, "我先帮你合，顺便找 Zekun 加权限");
-    expect(primaryBtn.textContent).toBe("Send edited");
+    expect(primaryBtn.textContent).toBe("Send");
     expect(screen.container.querySelector('[data-guagua-final-preview="F1"]')).not.toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Short" }));
+    expect(primaryBtn.textContent).toBe("Send");
     expect(
       screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')?.value,
     ).toBe("收到，我先帮你合。");
@@ -761,9 +762,11 @@ describe("BackgroundRelayRail", () => {
       />,
     );
 
-    await userEvent.click(
-      screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')!,
-    );
+    const trialPrimaryBtn = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-primary-action="F1"]',
+    )!;
+    expect(trialPrimaryBtn.textContent).toBe("Send (trial)");
+    await userEvent.click(trialPrimaryBtn);
     expect(
       screen.container.querySelector<HTMLElement>("[data-guagua-execution-banner]")?.dataset
         .guaguaExecutionBanner,
