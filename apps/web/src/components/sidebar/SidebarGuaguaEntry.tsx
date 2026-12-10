@@ -18,7 +18,7 @@ function UnreadPill({ count }: { readonly count: number }) {
     <span
       data-guagua-unread-badge="true"
       aria-label={`${label} unread`}
-      className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-medium text-primary-foreground tabular-nums"
+      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full border border-warning/25 bg-warning/16 px-1 text-3xs font-semibold leading-none text-warning tabular-nums"
     >
       {label}
     </span>
