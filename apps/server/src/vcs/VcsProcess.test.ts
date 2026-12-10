@@ -18,6 +18,7 @@ import { ChildProcessSpawner } from "effect/process";
 
 import { VcsProcessExitError, VcsProcessSpawnError } from "@t3tools/contracts";
 import * as ProcessRunner from "../processRunner.ts";
+import { isStrictlyReadOnlyGitCommand } from "./gitReadOnlySingleFlight.ts";
 import * as VcsProcess from "./VcsProcess.ts";
 
 const encodeExitError = Schema.encodeEffect(Schema.fromJsonString(VcsProcessExitError));
@@ -534,5 +535,175 @@ describe("VcsProcess.run", () => {
       expect(result.stdoutTruncated).toBe(true);
       expect(Buffer.concat(chunks).toString()).toBe("x".repeat(131072) + "\0S final\0");
     }).pipe(provideLive),
+  );
+
+  it("strictly allowlists only read-only Git invocations", () => {
+    expect(isStrictlyReadOnlyGitCommand(["rev-parse", "HEAD"], undefined, false)).toBe(true);
+    expect(
+      isStrictlyReadOnlyGitCommand(
+        ["-C", "/repo", "worktree", "list", "--porcelain"],
+        undefined,
+        false,
+      ),
+    ).toBe(true);
+    expect(isStrictlyReadOnlyGitCommand(["--no-optional-locks", "status"], undefined, false)).toBe(
+      true,
+    );
+    expect(
+      isStrictlyReadOnlyGitCommand(["status", "--porcelain=2"], { GIT_OPTIONAL_LOCKS: "0" }, false),
+    ).toBe(true);
+    expect(isStrictlyReadOnlyGitCommand(["status", "--porcelain=2"], undefined, true)).toBe(true);
+    expect(isStrictlyReadOnlyGitCommand(["branch", "--show-current"], undefined, false)).toBe(true);
+    expect(isStrictlyReadOnlyGitCommand(["symbolic-ref", "HEAD"], undefined, false)).toBe(true);
+    expect(isStrictlyReadOnlyGitCommand(["remote", "-v"], undefined, false)).toBe(true);
+    expect(isStrictlyReadOnlyGitCommand(["config", "--get", "user.name"], undefined, false)).toBe(
+      true,
+    );
+
+    // Mutating, ambiguous, or index-writing commands must fail closed.
+    expect(isStrictlyReadOnlyGitCommand(["status", "--porcelain=2"], undefined, false)).toBe(false);
+    expect(
+      isStrictlyReadOnlyGitCommand(["status", "--porcelain=2"], { GIT_OPTIONAL_LOCKS: "1" }, true),
+    ).toBe(false);
+    expect(isStrictlyReadOnlyGitCommand(["commit", "-m", "msg"], undefined, true)).toBe(false);
+    expect(isStrictlyReadOnlyGitCommand(["add", "."], undefined, true)).toBe(false);
+    expect(isStrictlyReadOnlyGitCommand(["branch", "-D", "feature"], undefined, true)).toBe(false);
+    expect(isStrictlyReadOnlyGitCommand(["branch", "new-branch"], undefined, true)).toBe(false);
+    expect(
+      isStrictlyReadOnlyGitCommand(["symbolic-ref", "HEAD", "refs/heads/main"], undefined, true),
+    ).toBe(false);
+    expect(isStrictlyReadOnlyGitCommand(["config", "user.name", "Alice"], undefined, true)).toBe(
+      false,
+    );
+    expect(isStrictlyReadOnlyGitCommand(["diff", "HEAD"], undefined, true)).toBe(false);
+    expect(isStrictlyReadOnlyGitCommand(["log", "--output=/tmp/out"], undefined, true)).toBe(false);
+    expect(isStrictlyReadOnlyGitCommand(["remote", "show", "origin"], undefined, true)).toBe(false);
+  });
+
+  it.effect(
+    "coalesces identical concurrent read-only Git calls without caching sequential calls or writes",
+    () =>
+      Effect.gen(function* () {
+        const starts = yield* Queue.unbounded<{
+          readonly args: ReadonlyArray<string>;
+          readonly cwd: string;
+          readonly gate: Deferred.Deferred<string>;
+          readonly interrupted: Deferred.Deferred<void>;
+        }>();
+        let spawns = 0;
+
+        const service = yield* VcsProcess.make.pipe(
+          Effect.provideService(
+            ProcessRunner.ProcessRunner,
+            ProcessRunner.ProcessRunner.of({
+              run: (input) =>
+                Effect.gen(function* () {
+                  spawns += 1;
+                  const gate = yield* Deferred.make<string>();
+                  const interrupted = yield* Deferred.make<void>();
+                  yield* Queue.offer(starts, {
+                    args: input.args,
+                    cwd: input.cwd ?? "",
+                    gate,
+                    interrupted,
+                  });
+                  const stdout = yield* Deferred.await(gate).pipe(
+                    Effect.onInterrupt(() => Deferred.succeed(interrupted, undefined)),
+                  );
+                  return {
+                    stdout,
+                    stderr: "",
+                    code: ChildProcessSpawner.ExitCode(0),
+                    timedOut: false,
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  };
+                }),
+            }),
+          ),
+        );
+
+        const readInput = (overrides?: Partial<VcsProcess.VcsProcessInput>) => ({
+          operation: "GitVcsDriver.checkpoints.resolveHeadCommit",
+          command: "git",
+          args: ["rev-parse", "HEAD"],
+          cwd: "/repo-a",
+          ...overrides,
+        });
+
+        // 1. Two identical concurrent reads coalesce into one spawn.
+        const firstA = yield* Effect.forkChild(service.run(readInput()));
+        const firstB = yield* Effect.forkChild(service.run(readInput()));
+        const firstRun = yield* Queue.take(starts);
+        yield* Effect.yieldNow;
+        expect(spawns).toBe(1);
+        yield* Deferred.succeed(firstRun.gate, "sha-1\n");
+        expect((yield* Fiber.join(firstA)).stdout).toBe("sha-1\n");
+        expect((yield* Fiber.join(firstB)).stdout).toBe("sha-1\n");
+
+        // 2. Sequential call after completion does NOT reuse stale output.
+        const seq = yield* Effect.forkChild(service.run(readInput()));
+        const seqRun = yield* Queue.take(starts);
+        expect(spawns).toBe(2);
+        yield* Deferred.succeed(seqRun.gate, "sha-2\n");
+        expect((yield* Fiber.join(seq)).stdout).toBe("sha-2\n");
+
+        // 3. Different cwd, args, or env do NOT coalesce.
+        const diffCwd = yield* Effect.forkChild(service.run(readInput({ cwd: "/repo-b" })));
+        const diffArgs = yield* Effect.forkChild(
+          service.run(readInput({ args: ["rev-parse", "--git-dir"] })),
+        );
+        const diffEnv = yield* Effect.forkChild(
+          service.run(readInput({ env: { GIT_DIR: "/custom.git" } })),
+        );
+        const r1 = yield* Queue.take(starts);
+        const r2 = yield* Queue.take(starts);
+        const r3 = yield* Queue.take(starts);
+        expect(spawns).toBe(5);
+        yield* Deferred.succeed(r1.gate, "1");
+        yield* Deferred.succeed(r2.gate, "2");
+        yield* Deferred.succeed(r3.gate, "3");
+        yield* Fiber.join(diffCwd);
+        yield* Fiber.join(diffArgs);
+        yield* Fiber.join(diffEnv);
+
+        // 4. Write command invalidates in-flight reads for that cwd so a new read spawns fresh.
+        const preWriteRead = yield* Effect.forkChild(service.run(readInput()));
+        const preWriteRun = yield* Queue.take(starts);
+        const writeCall = yield* Effect.forkChild(
+          service.run({
+            operation: "test.write",
+            command: "git",
+            args: ["add", "README.md"],
+            cwd: "/repo-a",
+          }),
+        );
+        const writeRun = yield* Queue.take(starts);
+        const postWriteRead = yield* Effect.forkChild(service.run(readInput()));
+        const postWriteRun = yield* Queue.take(starts);
+        expect(spawns).toBe(8);
+        yield* Deferred.succeed(preWriteRun.gate, "before-write");
+        yield* Deferred.succeed(writeRun.gate, "");
+        yield* Deferred.succeed(postWriteRun.gate, "after-write");
+        expect((yield* Fiber.join(preWriteRead)).stdout).toBe("before-write");
+        yield* Fiber.join(writeCall);
+        expect((yield* Fiber.join(postWriteRead)).stdout).toBe("after-write");
+
+        // 5. Interrupting one waiter leaves the second waiter intact; interrupting all cancels spawn.
+        const waiter1 = yield* Effect.forkChild(service.run(readInput()));
+        const sharedRun = yield* Queue.take(starts);
+        const waiter2 = yield* Effect.forkChild(service.run(readInput()));
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(waiter1);
+        yield* Deferred.succeed(sharedRun.gate, "shared-ok");
+        expect((yield* Fiber.join(waiter2)).stdout).toBe("shared-ok");
+
+        const loneWaiter = yield* Effect.forkChild(service.run(readInput()));
+        const cancelRun = yield* Queue.take(starts);
+        yield* Fiber.interrupt(loneWaiter);
+        yield* Deferred.await(cancelRun.interrupted);
+      }),
   );
 });

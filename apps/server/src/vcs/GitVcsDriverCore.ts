@@ -63,6 +63,11 @@ import {
   unsetInheritedRepositoryEnv,
   WORKSPACE_GIT_HARDENED_CONFIG_ARGS,
 } from "./VcsProcess.ts";
+import {
+  buildReadOnlyGitSingleFlightKey,
+  isStrictlyReadOnlyGitCommand,
+  makeGitReadOnlySingleFlight,
+} from "./gitReadOnlySingleFlight.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
@@ -1681,6 +1686,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   );
 
   const sharedConfigLocks = new Map<string, Semaphore.Semaphore>();
+  const readOnlyGitSingleFlight = makeGitReadOnlySingleFlight<
+    GitVcsDriver.ExecuteGitResult,
+    GitCommandError
+  >();
   const withSharedConfigLock = <A, E>(cwd: string, effect: Effect.Effect<A, E>) =>
     resolveRepositoryPaths(cwd).pipe(
       Effect.orElseSucceed(() => null),
@@ -1695,35 +1704,59 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }),
     );
 
-  const execute: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) =>
-    executeRaw(input).pipe(
-      withMetrics({
-        counter: gitCommandsTotal,
-        timer: gitCommandDuration,
-        attributes: {
-          operation: input.operation,
-        },
-      }),
-      (execution) =>
-        input.timeoutMs === null || (input.timeoutMs ?? DEFAULT_TIMEOUT_MS) > DEFAULT_TIMEOUT_MS
-          ? execution
-          : Effect.gen(function* () {
-              const lane = (yield* GitVcsDriver.BackgroundGitWork)
-                ? backgroundGitProcesses
-                : gitProcesses;
-              return yield* lane.withPermits(1)(execution);
-            }),
-      Effect.withSpan(input.operation, {
-        kind: "client",
-        attributes: {
-          "git.operation": input.operation,
-          "git.args_count": input.args.length,
-        },
-      }),
-      // Outside the process permit: resolving the repository may itself need one.
-      (execution) =>
-        input.writesSharedConfig ? withSharedConfigLock(input.cwd, execution) : execution,
-    );
+  const execute: GitVcsDriver.GitVcsDriver["Service"]["execute"] = (input) => {
+    const canSingleFlight =
+      input.stdin === undefined &&
+      input.progress === undefined &&
+      input.writesSharedConfig !== true &&
+      input.pushes !== true &&
+      isStrictlyReadOnlyGitCommand(input.args, input.env, true);
+
+    const runExecution = (background: boolean) =>
+      executeRaw(input).pipe(
+        withMetrics({
+          counter: gitCommandsTotal,
+          timer: gitCommandDuration,
+          attributes: {
+            operation: input.operation,
+          },
+        }),
+        (execution) =>
+          input.timeoutMs === null || (input.timeoutMs ?? DEFAULT_TIMEOUT_MS) > DEFAULT_TIMEOUT_MS
+            ? execution
+            : (background ? backgroundGitProcesses : gitProcesses).withPermits(1)(execution),
+        Effect.withSpan(input.operation, {
+          kind: "client",
+          attributes: {
+            "git.operation": input.operation,
+            "git.args_count": input.args.length,
+          },
+        }),
+        // Outside the process permit: resolving the repository may itself need one.
+        (execution) =>
+          input.writesSharedConfig ? withSharedConfigLock(input.cwd, execution) : execution,
+      );
+
+    return Effect.gen(function* () {
+      const background = yield* GitVcsDriver.BackgroundGitWork;
+      if (!canSingleFlight) {
+        readOnlyGitSingleFlight.invalidateCwd(input.cwd);
+        return yield* runExecution(background);
+      }
+      const key = buildReadOnlyGitSingleFlightKey({
+        operation: input.operation,
+        cwd: input.cwd,
+        args: input.args,
+        env: input.env,
+        allowNonZeroExit: input.allowNonZeroExit,
+        timeoutMs: input.timeoutMs,
+        maxOutputBytes: input.maxOutputBytes,
+        appendTruncationMarker: input.appendTruncationMarker,
+        background,
+      });
+      return yield* readOnlyGitSingleFlight.run(key, input.cwd, runExecution(background));
+    });
+  };
 
   const checkoutCache = yield* makeWorktreeCheckoutCache({
     cacheDir: worktreeCheckoutCacheDir,
