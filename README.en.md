@@ -79,13 +79,13 @@ pnpm install --frozen-lockfile
 
 # 2. Launch desktop dev with an isolated local data directory (separate from official T3 Code)
 T3CODE_DISABLE_AUTO_UPDATE=1 pnpm exec vp run dev:desktop \
-  --home-dir "$HOME/.ze-code" \
+  --home-dir "$HOME/.z3-code" \
   --port 4473 \
   --no-seed
 ```
 
 > [!NOTE]
-> All threads, local preferences, and credentials stay in `~/.ze-code` on your own machine.
+> All threads, local preferences, and credentials stay in `~/.z3-code` on your own machine (existing `~/.ze-code` directories are reused automatically for backward compatibility).
 
 ---
 
@@ -130,9 +130,9 @@ If you want public-internet relay access outside LAN or Tailscale, provide your 
 
 ```sh
 set -a; . ./.env; set +a
-node apps/server/dist/bin.mjs connect link --base-dir "$HOME/.ze-code" --headless
-node apps/server/dist/bin.mjs connect publish --base-dir "$HOME/.ze-code"
-node apps/server/dist/bin.mjs connect status --base-dir "$HOME/.ze-code"
+node apps/server/dist/bin.mjs connect link --base-dir "$HOME/.z3-code" --headless
+node apps/server/dist/bin.mjs connect publish --base-dir "$HOME/.z3-code"
+node apps/server/dist/bin.mjs connect status --base-dir "$HOME/.z3-code"
 ```
 
 > [!TIP]

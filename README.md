@@ -79,13 +79,13 @@ pnpm install --frozen-lockfile
 
 # 2. 使用独立本地数据目录启动桌面端（与官方 T3 Code 数据互不冲突）
 T3CODE_DISABLE_AUTO_UPDATE=1 pnpm exec vp run dev:desktop \
-  --home-dir "$HOME/.ze-code" \
+  --home-dir "$HOME/.z3-code" \
   --port 4473 \
   --no-seed
 ```
 
 > [!NOTE]
-> 所有会话记录、本地配置与凭据均保存在本机 `~/.ze-code` 目录下，数据完全由你掌控。
+> 所有会话记录、本地配置与凭据默认保存在本机 `~/.z3-code` 目录下（若此前已存在旧版 `~/.ze-code` 目录则自动沿用），数据完全由你掌控。
 
 ---
 
@@ -130,9 +130,9 @@ Z3 Code 严格区分**模型登录**与**远端连接**两层，开源版本**�
 
 ```sh
 set -a; . ./.env; set +a
-node apps/server/dist/bin.mjs connect link --base-dir "$HOME/.ze-code" --headless
-node apps/server/dist/bin.mjs connect publish --base-dir "$HOME/.ze-code"
-node apps/server/dist/bin.mjs connect status --base-dir "$HOME/.ze-code"
+node apps/server/dist/bin.mjs connect link --base-dir "$HOME/.z3-code" --headless
+node apps/server/dist/bin.mjs connect publish --base-dir "$HOME/.z3-code"
+node apps/server/dist/bin.mjs connect status --base-dir "$HOME/.z3-code"
 ```
 
 > [!TIP]

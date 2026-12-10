@@ -83,6 +83,13 @@ export function UseInAnotherAppDialog({ requested }: { readonly requested: Envir
                     ? gt`Connect to an environment first.`
                     : gt`T3 Connect is not available in this build.`
                 }
+                lines={
+                  environment === null
+                    ? []
+                    : [
+                        gt`Connect directly over your local network or Tailscale instead, or configure your own cloud relay.`,
+                      ]
+                }
               />
             </WizardPanel>
           </>

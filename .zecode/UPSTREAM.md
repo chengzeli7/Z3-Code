@@ -53,7 +53,31 @@ node scripts/zecode/upstream-sync.mjs --tag v0.1.12 \
 
 同步时要保住这些改动。新增定制时顺手补到这里。
 
-- 品牌：名称、图标、`~/.ze-code` 数据目录、开发版 launchd 启动方式。
+- 品牌：名称、图标、`~/.z3-code` 默认数据目录（若本机仅存在历史 `~/.ze-code` 则自动沿用）、开发版 launchd 启动方式。
 - 多语言：固定仅保留英文（`en`）与中文简体（`zh`），移除其他所有语言包、语言选项与对应 polyfill（`gt.config.json`、`src/i18n/translations/`、`packages/client-runtime/src/locales.ts`、`apps/desktop/src/i18n/messages.ts`、`apps/mobile/src/i18n/`、`apps/mobile-nitro/src/i18n/`）。
 - 侧栏：多设备时线程行不显示设备名；顶部设备下拉框 切换任务列表（`apps/web/src/components/sidebar/SidebarEnvironmentTabs.tsx`）。
 - 上游同步：`.zecode/`、`scripts/zecode/`。
+
+## 5. 品牌与协议冻结边界（永久冻结不改）
+
+Z3 Code 只在面向用户可见的第一层文案、图标、外链与默认目录口径上做品牌收口。以下两类命名与契约**永久冻结不改**，既避免破坏官方 iPhone / Android App 与外部生态兼容，也避免与上游 `pingdotgg/t3code` 同步时制造无收益的大面积冲突：
+
+### 第二层：底层内部命名与持久化键（冻结）
+
+- 内部工作区包名：`@t3tools/*`
+- 环境变量名：`T3CODE_*`
+- Lint 插件与规则注释：`oxlint-plugin-t3code`、`t3code/*`
+- 预览标注 CSS 变量：`--t3-*`
+- 前端持久化存储键：`t3code:*`（`localStorage` / `sessionStorage`）
+- CLI 主命令名：`t3`
+- 桌面端钥匙串与 Electron Profile 标识：`app.setName` 格式、`DesktopUserData.ts` 中的 `ze-code-dev` / `ze-code-v2` 与默认 `appId`（变更会导致 macOS 钥匙串 Safe Storage 无法解密已保存凭据或孤立旧 Profile）
+
+### 第三层：官方手机 App 与外部互通协议红线（严禁触碰）
+
+- 发现与健康端点：`/.well-known/t3/environment`、`/.well-known/t3/desktop-readiness`、`/.well-known/t3/*`、`/api/t3-connect/*`
+- 自定义 URL Scheme 与线程链接协议：`t3code://`、`t3-thread://v2/`（及 `v1`）、`t3nitro://`
+- 官方中继与托管域名：`relay.t3.codes`、`app.t3.codes`、`clerk.t3.codes`
+- 会话与隧道 HTTP 协议头/Cookie：`x-t3-*`、`t3_session`
+- 仓库级项目配置文件名：`t3.json`
+- MCP 工具名与服务标识：`t3_*` 工具名与 `t3-code` 标识
+- 官方外部服务与官方移动端引流名：`T3 Connect`、`T3 Chat`、官方手机端 `T3 Code` App 及 `https://t3.codes/mobile`

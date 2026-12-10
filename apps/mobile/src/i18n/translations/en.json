@@ -943,6 +943,7 @@
   "150f968e128f81fd": "Add the commits without a merge commit.",
   "1517292c613e1db1": "Past 90 days",
   "1519e7e4a83d00bb": "Failed to connect. Reconnecting...",
+  "151ac8a6acb52537": "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. Z3 Code can't turn these off, so check the request and approve it if it's what you expect.",
   "151bdbc3fd1566aa": "Add environment",
   "151c342d587d346a": "This task no longer exists.",
   "1524b16882194d73": [
@@ -984,15 +985,15 @@
   "15dd6ee655517763": "Could not resume speech.",
   "15e5138588b1ae1d": [
     {
-      "t": "Text",
-      "i": 1,
       "c": [
         {
           "i": 2,
           "v": "v"
         },
         "%"
-      ]
+      ],
+      "i": 1,
+      "t": "Text"
     },
     " ",
     "left"
@@ -1348,11 +1349,6 @@
   "1d1e6fb25d47cdb5": "Loading branch status…",
   "1d27750e85c2b8dc": "Account",
   "1d4678e717f592ad": "Could not load this video.",
-  "1d532ae8b2574e59": [
-    "This prompt is longer than ",
-    ["maxLength"],
-    " characters, so T3 Code did not open it."
-  ],
   "1d5449700a1a967e": [
     "Resets",
     " ",
@@ -2026,9 +2022,9 @@
   "28494052dfb4647a": [
     "Tap ",
     {
-      "t": "Text",
+      "c": "+",
       "i": 1,
-      "c": "+"
+      "t": "Text"
     },
     " to add one."
   ],
@@ -4662,7 +4658,6 @@
     " actions"
   ],
   "5cdc1ca17324be8e": [["mark"], "  ", ["hop"], " · Failed"],
-  "5ce2e1997e265e92": "This link names a pull request T3 Code cannot read.",
   "5cf1711f75abaf49": "Watch live",
   "5cf4c79bd08492bb": "Relay returned credentials for a different endpoint provider.",
   "5cfe84c84ebab779": ["Connect to ", ["environment"]],
@@ -5470,7 +5465,6 @@
   "6c153c606975ca7d": "Changing assignees needs triage access on this tracker.",
   "6c18d86c876365ec": "Remove review request",
   "6c1c9d5885e3d6a0": "Couldn't load pull requests.",
-  "6c259b0d84925fb1": "This prompt had only hidden characters, so it may be malicious. T3 Code did not open it.",
   "6c268814a463830b": "Could not attach photo or video",
   "6c2de1d96da46394": "Open quote",
   "6c334e6bf0ceb470": "Creating link…",
@@ -6925,6 +6919,11 @@
   "8589743dd6d95593": "The environment's T3 Connect tunnel is still being set up.",
   "8594db67359d5fac": ["Answered ", ["choice"]],
   "8596c2ed86e11334": "Invalid speech stream response.",
+  "859e29b798762b36": [
+    "This prompt is longer than ",
+    ["maxLength"],
+    " characters, so Z3 Code did not open it."
+  ],
   "85a52700c61c0ced": "Address",
   "85bc02790a389d5b": "Tried to check linked issues",
   "85c008045c774474": ["Connecting to ", ["machine"], "…"],
@@ -7710,8 +7709,10 @@
   "9166fb07e13f1ba7": "When you return",
   "916d94493a523a44": "Cancel editing queued message",
   "916ef61df1b2381a": "Retry loading more issues",
+  "91757224140615cb": "This prompt had only hidden characters, so it may be malicious. Z3 Code did not open it.",
   "918b4496d1ae7122": "Reviewer ID",
   "918cd5477d0c0e9b": "Show full message",
+  "9195e830594d12f4": "This link names a pull request Z3 Code cannot read.",
   "91a95f78cd6ddb01": "The repository stays tracked by the project",
   "91c217e0593dcac6": [
     [
@@ -7767,17 +7768,17 @@
   "926484cbb3c88023": "This issue is outside every project's own scope, so it is read-only here.",
   "928d3424675dfce4": [
     {
-      "t": "Text",
-      "i": 1,
       "c": {
         "i": 2,
         "v": "v"
-      }
+      },
+      "i": 1,
+      "t": "Text"
     },
     {
-      "t": "Text",
+      "c": " approved",
       "i": 3,
-      "c": " approved"
+      "t": "Text"
     }
   ],
   "9291d0f6e8eeb956": "Photo Library",
@@ -8192,8 +8193,6 @@
       "v": "v"
     },
     {
-      "t": "Text",
-      "i": 2,
       "c": [
         " ",
         "of ",
@@ -8201,7 +8200,9 @@
           "i": 3,
           "v": "v"
         }
-      ]
+      ],
+      "i": 2,
+      "t": "Text"
     }
   ],
   "98c8a37e64c214c8": "This connection cannot clone projects.",
@@ -8312,12 +8313,12 @@
     },
     " ",
     {
-      "t": "Text",
-      "i": 2,
       "c": {
         "i": 3,
         "v": "v"
-      }
+      },
+      "i": 2,
+      "t": "Text"
     },
     " ",
     "(",
@@ -8738,7 +8739,6 @@
     ]
   ],
   "a1c25237e923958d": "vibration",
-  "a1c2c8fb58478ef7": "This link names a repository T3 Code cannot read.",
   "a1cf50ddc345b7f3": "Search archived threads",
   "a1dbcb6bfbe48af8": ["Could not send feedback to OpenAI.\n\n", ["errorMessage"]],
   "a1e2aa31871695e4": "Cancel auto-resume",
@@ -10282,20 +10282,18 @@
   "c10c63f28bc019af": "Could not restore queued messages.",
   "c13537d20c3ff6a9": ["Show connection details for ", ["title"]],
   "c13b0dcd28ab3056": {
-    "t": "Plural",
-    "i": 1,
     "d": {
       "b": {
         "one": {
-          "t": "C2",
-          "i": 2,
           "c": [
             {
               "i": 3,
               "v": "v"
             },
             " question"
-          ]
+          ],
+          "i": 2,
+          "t": "C2"
         },
         "other": [
           {
@@ -10306,7 +10304,9 @@
         ]
       },
       "t": "p"
-    }
+    },
+    "i": 1,
+    "t": "Plural"
   },
   "c147bd28217fd690": "Server",
   "c14ef1651db95d7f": "Open thread",
@@ -11363,21 +11363,21 @@
   ],
   "d5fc26bc0e251a53": "Nothing running in the background.",
   "d600a23042aca16a": {
-    "t": "Select",
-    "i": 1,
     "d": {
       "b": {
-        "singular": "One tab open",
         "other": [
           {
             "i": 2,
             "v": "v"
           },
           " tabs open"
-        ]
+        ],
+        "singular": "One tab open"
       },
       "t": "s"
-    }
+    },
+    "i": 1,
+    "t": "Select"
   },
   "d614e1263207ab30": [
     [
@@ -11550,17 +11550,17 @@
   "d8c2d73904ed6464": "Started writing review guides",
   "d8c589a7b99420a2": [
     {
-      "t": "Text",
-      "i": 1,
       "c": {
         "i": 2,
         "v": "v"
-      }
+      },
+      "i": 1,
+      "t": "Text"
     },
     {
-      "t": "Text",
+      "c": " commented",
       "i": 3,
-      "c": " commented"
+      "t": "Text"
     }
   ],
   "d8d33036a2394ac1": "Pull requests from the selected environments' projects appear here.",
@@ -11894,21 +11894,21 @@
   "de1ce76602af2a2d": "Another account",
   "de336a36ed3702e1": "Applies to the composer when a hardware keyboard is connected.",
   "de3efe0728808a78": {
-    "t": "Select",
-    "i": 1,
     "d": {
       "b": {
-        "singular": "One device open",
         "other": [
           {
             "i": 2,
             "v": "v"
           },
           " devices open"
-        ]
+        ],
+        "singular": "One device open"
       },
       "t": "s"
-    }
+    },
+    "i": 1,
+    "t": "Select"
   },
   "de4527462589ccca": ["No threads in ", ["project"]],
   "de47f523169f904e": "Choose quote source",
@@ -12186,17 +12186,17 @@
   "e2255e49d1938b75": "This server does not support file attachments.",
   "e22ef57cbb035e7f": [
     {
-      "t": "Text",
-      "i": 1,
       "c": {
         "i": 2,
         "v": "v"
-      }
+      },
+      "i": 1,
+      "t": "Text"
     },
     {
-      "t": "Text",
+      "c": " requested changes",
       "i": 3,
-      "c": " requested changes"
+      "t": "Text"
     }
   ],
   "e23b66ef9bf17fd7": "On-device speech is busy. Wait for it to finish, then retry dictation.",
@@ -12443,17 +12443,17 @@
   "e81ec06986c421be": "Search labels…",
   "e8209ed8444d2a47": [
     {
-      "t": "Text",
-      "i": 1,
       "c": {
         "i": 2,
         "v": "v"
-      }
+      },
+      "i": 1,
+      "t": "Text"
     },
     {
-      "t": "Text",
+      "c": " started a discussion",
       "i": 3,
-      "c": " started a discussion"
+      "t": "Text"
     }
   ],
   "e821adbeb7085e2f": "Later",
@@ -12687,7 +12687,6 @@
   ],
   "ec5e89ce54bc1048": "Create link",
   "ec64197f38b8217c": "Done",
-  "ec72bcb7a2beb08b": "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. T3 Code can't turn these off, so check the request and approve it if it's what you expect.",
   "ec7b0cdfbad3781b": "Recent searches",
   "ec7c2ee84df7b03b": "Branch changed · Tap to choose a new line",
   "ec84381209552a7a": [["host"], "'s tunnel is offline"],
@@ -12746,6 +12745,7 @@
     ]
   ],
   "ed297ef8e7dfae31": ["renamed this to “", ["title"], "”"],
+  "ed29e90e32bec5bd": "This link names a repository Z3 Code cannot read.",
   "ed2b58aa84b4ca1c": "Keep awake while agents work",
   "ed3ad83cd5f9a146": "Couldn't search users on the host",
   "ed41217140d59b44": "Snooze until reset",
