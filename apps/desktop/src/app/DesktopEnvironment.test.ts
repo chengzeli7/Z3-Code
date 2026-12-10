@@ -2,6 +2,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -68,8 +69,25 @@ describe("DesktopEnvironment", () => {
       );
       const production = yield* makeEnvironment();
 
-      assert.equal(development.stateDir, "/Users/alice/.ze-code/dev");
-      assert.equal(production.stateDir, "/Users/alice/.ze-code/userdata");
+      assert.equal(development.stateDir, "/Users/alice/.z3-code/dev");
+      assert.equal(production.stateDir, "/Users/alice/.z3-code/userdata");
     }),
+  );
+
+  it.effect("reuses an existing legacy ~/.ze-code home when ~/.z3-code does not exist", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const fakeHome = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(`${fakeHome}/.ze-code`, { recursive: true });
+
+      const inherited = yield* makeEnvironment({ homeDirectory: fakeHome });
+      assert.equal(inherited.baseDir, `${fakeHome}/.ze-code`);
+      assert.equal(inherited.stateDir, `${fakeHome}/.ze-code/userdata`);
+
+      yield* fs.makeDirectory(`${fakeHome}/.z3-code`, { recursive: true });
+      const preferred = yield* makeEnvironment({ homeDirectory: fakeHome });
+      assert.equal(preferred.baseDir, `${fakeHome}/.z3-code`);
+      assert.equal(preferred.stateDir, `${fakeHome}/.z3-code/userdata`);
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

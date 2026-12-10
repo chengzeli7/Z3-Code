@@ -1,6 +1,6 @@
 {
   "34df74f08b0df0a7": "Z3 Code failed to start",
-  "eb7a98801da6a8d7": "This T3 home is unavailable",
+  "c66561c20dc350eb": "This Z3 Code data directory is unavailable",
   "0d4569fb5cff90e0": "Checking for a newer version…",
   "be924a534cb8ecc5": ["Version ", ["version"], " is available. It can contain a fix."],
   "72dea87608e4858d": ["Update to ", ["version"]],
@@ -39,25 +39,25 @@
   "ebf0a0e14ca9ef45": "Z3 Code will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "1d2cdba7f33a334f": "WSL backend couldn't start",
   "95971bdeb5296aca": "Falling back to the Windows backend so Z3 Code can open. Re-enable the WSL backend from Settings > Sharing & access once the WSL distro is fixed.",
-  "362ead04611e4bd2": "Another Z3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's T3 home to each command. Then reopen Z3 Code. You can also set a separate T3CODE_HOME and pair with the running server.",
-  "ef6c5d886a6f6a32": [
-    "The Z3 Code background service is using this T3 home (PID ",
+  "dab4e1e579f884ec": "Another Z3 Code server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `t3 update`. If the older launcher cannot update, run `t3 service uninstall` and optionally reinstall with `t3 service install` from a current CLI. Use `npx t3@latest` if `t3` is missing or outdated, and pass `--base-dir` with the service's Z3 Code data directory to each command. Then reopen Z3 Code. You can also set a separate T3CODE_HOME and pair with the running server.",
+  "70c4741859adb809": [
+    "The Z3 Code background service is using this Z3 Code data directory (PID ",
     ["pid"],
     ", port ",
     ["port"],
     ", version ",
     ["version"],
-    "). Stop it with `t3 service uninstall`, passing `--base-dir` with this T3 home, and reopen Z3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "). Stop it with `t3 service uninstall`, passing `--base-dir` with this Z3 Code data directory, and reopen Z3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
-  "6472290e124894be": [
-    "The Z3 Code background service is using this T3 home (PID ",
+  "d5b8b331f4ff443a": [
+    "The Z3 Code background service is using this Z3 Code data directory (PID ",
     ["pid"],
     ", port ",
     ["port"],
-    "). Stop it with `t3 service uninstall`, passing `--base-dir` with this T3 home, and reopen Z3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
+    "). Stop it with `t3 service uninstall`, passing `--base-dir` with this Z3 Code data directory, and reopen Z3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
-  "c3998130f3becf10": [
-    "Another Z3 Code server (for example `t3 serve`, or one started over SSH) is using this T3 home (PID ",
+  "ea810ab1de9cf9fa": [
+    "Another Z3 Code server (for example `t3 serve`, or one started over SSH) is using this Z3 Code data directory (PID ",
     ["pid"],
     ", port ",
     ["port"],
@@ -65,8 +65,8 @@
     ["version"],
     "). If a Z3 Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen Z3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
-  "138e605782aeaab5": [
-    "Another Z3 Code server (for example `t3 serve`, or one started over SSH) is using this T3 home (PID ",
+  "d61e824383755604": [
+    "Another Z3 Code server (for example `t3 serve`, or one started over SSH) is using this Z3 Code data directory (PID ",
     ["pid"],
     ", port ",
     ["port"],

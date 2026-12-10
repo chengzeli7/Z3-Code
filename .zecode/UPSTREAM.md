@@ -53,7 +53,15 @@ node scripts/zecode/upstream-sync.mjs --tag v0.1.12 \
 
 同步时要保住这些改动。新增定制时顺手补到这里。
 
-- 品牌：名称、图标、`~/.ze-code` 数据目录、开发版 launchd 启动方式。
+- 品牌：名称、图标、`~/.z3-code` 数据目录（兼容既有 `~/.ze-code`）、开发版 launchd 启动方式。
 - 多语言：固定仅保留英文（`en`）与中文简体（`zh`），移除其他所有语言包、语言选项与对应 polyfill（`gt.config.json`、`src/i18n/translations/`、`packages/client-runtime/src/locales.ts`、`apps/desktop/src/i18n/messages.ts`、`apps/mobile/src/i18n/`、`apps/mobile-nitro/src/i18n/`）。
 - 侧栏：多设备时线程行不显示设备名；顶部设备下拉框 切换任务列表（`apps/web/src/components/sidebar/SidebarEnvironmentTabs.tsx`）。
 - 上游同步：`.zecode/`、`scripts/zecode/`。
+
+## 5. 品牌与协议冻结清单（严禁盲目替换）
+
+为保证与官方 iPhone App 直连兼容，并将上游三方合并冲突降到最低，以下命名有意保留上游原值，不要做全局改名：
+
+- **协议与官方 App 兼容红线**：`/.well-known/t3/environment`、`/.well-known/t3/desktop-readiness`、`/api/t3-connect/*`、`t3code://` 与 `t3-thread://v1|v2/` Scheme、`relay.t3.codes` / `app.t3.codes` / `clerk.t3.codes`、`t3_session` Cookie、`x-t3-*` 协议头、`t3.json` 项目配置、`t3_*` MCP 工具名及 `"t3-code"` MCP 服务名。
+- **高冲突 / 迁移成本底层标识**：`@t3tools/*` 内部包名、`T3CODE_*` 环境变量、`oxlint-plugin-t3code` 规则名、`--t3-*` CSS 变量、`t3code:*` 浏览器存储键、`t3` CLI 命令名、以及 Electron `app.setName` / 既有用例目录（改动会孤立 macOS 钥匙串 Safe Storage 密钥或丢失本地 Profile）。
+- **外部服务原名**：`T3 Connect`、`T3 Chat` 与指引用户安装的官方 `T3 Code` 移动端 App 名称。
