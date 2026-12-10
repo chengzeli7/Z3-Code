@@ -26,6 +26,8 @@ export function ThreadDetailsCard({
   handle,
   contentKey,
   onContextMenu,
+  aboveCard,
+  aboveCardExpanded = false,
   belowCard,
   belowCardExpanded = false,
   children,
@@ -36,6 +38,10 @@ export function ThreadDetailsCard({
   /** Changes when the set of rendered items changes, so cached heights are measured again. */
   contentKey: string;
   onContextMenu?: MouseEventHandler<HTMLDivElement>;
+  /** Optional sibling card stacked directly above the details card (e.g. Guagua background activity). */
+  aboveCard?: ReactNode;
+  /** When true, caps the details card share so aboveCard keeps space to expand and scroll cleanly. */
+  aboveCardExpanded?: boolean;
   /** Optional sibling card stacked directly below the details card in inline gutter mode. */
   belowCard?: ReactNode;
   /** When true, caps the details card share so belowCard keeps space to expand and scroll cleanly. */
@@ -120,16 +126,20 @@ export function ThreadDetailsCard({
     environmentId,
     threadId,
   ]);
+  const hasAboveCard = aboveCard !== undefined && aboveCard !== null;
   const hasBelowCard = belowCard !== undefined && belowCard !== null;
+  const hasSiblingCard = hasAboveCard || hasBelowCard;
+  const siblingExpanded =
+    (hasAboveCard && aboveCardExpanded) || (hasBelowCard && belowCardExpanded);
   const detailsMaxHeight =
-    placement && hasBelowCard && belowCardExpanded
-      ? Math.max(180, Math.round(height * 0.56))
+    placement && hasSiblingCard && siblingExpanded
+      ? Math.max(180, Math.round(height * 0.44))
       : height;
   const card = (
     <div
       className={cn(
         "dropdown-glass isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
-        hasBelowCard &&
+        hasSiblingCard &&
           "pointer-events-auto shrink-0 has-[[data-thread-details-items]]:not-has-[[data-thread-details-block]:not(:empty)]:hidden",
         mode === "popover" &&
           "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
@@ -172,14 +182,14 @@ export function ThreadDetailsCard({
         useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open);
       }}
     >
-      {placement && (inlineOpen || hasBelowCard) ? (
+      {placement && (inlineOpen || hasSiblingCard) ? (
         <aside
           {...detailsArea}
           data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
           // Skip the return transition to avoid overlapping the rising preview.
           className={cn(
             "absolute z-20 flex flex-col gap-2.5",
-            hasBelowCard
+            hasSiblingCard
               ? "pointer-events-none"
               : "has-[[data-thread-details-items]]:not-has-[[data-thread-details-block]:not(:empty)]:hidden",
             topInset > 0 && "transition-[top] duration-150 ease-out motion-reduce:transition-none",
@@ -193,6 +203,7 @@ export function ThreadDetailsCard({
           data-density={density}
           data-thread-details-panel="inline"
         >
+          {aboveCard}
           {inlineOpen ? card : null}
           {belowCard}
         </aside>
@@ -219,7 +230,12 @@ export function ThreadDetailsCard({
         padding="none"
       >
         {mode === "popover" ? (
-          <div data-density={density} data-thread-details-panel="popover">
+          <div
+            data-density={density}
+            data-thread-details-panel="popover"
+            className={hasAboveCard ? "flex flex-col gap-2.5" : undefined}
+          >
+            {aboveCard}
             {card}
           </div>
         ) : null}

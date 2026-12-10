@@ -368,6 +368,8 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
           environmentId={ctx.activeThreadEnvironmentId}
           runId={row.runId ?? null}
           runs={ctx.runs}
+          isGuaguaManager={ctx.isGuaguaManager === true}
+          avatarShape={ctx.chatAvatars.shape}
           className="top-0.5"
         />
       ) : null}

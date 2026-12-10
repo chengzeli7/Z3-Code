@@ -27,23 +27,14 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
-import { AsyncResult } from "effect/reactivity";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ScopedThreadRef,
-  type ThreadId,
-  type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
-import { useGuaguaRailStore } from "../../backgroundRelayStore";
-import { useQuietThreadShells } from "../../state/entities";
-import { useEnvironmentQuerySelector } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
-import { isBackgroundRelayEnabledForThread } from "../chat/backgroundRelay.logic";
-import { countGuaguaActionableNeeds } from "../chat/guaguaRelayAdapter";
-import { useWorkflowEnvironmentIds } from "../workflows/useWorkflowEnvironmentIds";
 
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
@@ -353,6 +344,7 @@ function SidebarThreadTooltip({
     .filter((instanceId) => instanceId !== modelInstanceId)
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
+  const isGuaguaManager = isGuaguaManagerThread({ project, thread });
   const gt = useGT();
   const m = useMessages();
   return (
@@ -360,7 +352,7 @@ function SidebarThreadTooltip({
       <ThreadHoverCard
         title={thread.title}
         footer={
-          supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
+          !isGuaguaManager && supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
             <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
               <ThreadPullRequestsMiniList
                 environmentId={thread.environmentId}
@@ -794,45 +786,6 @@ function withoutStraySpacers(tokens: ReadonlyArray<SidebarRowToken>) {
   );
 }
 
-const selectGuaguaWorkflowSnapshot = (
-  result: AsyncResult.AsyncResult<WorkflowRunsSnapshot, unknown>,
-): WorkflowRunsSnapshot | null => AsyncResult.getOrElse(result, () => null);
-
-function GuaguaPendingBadge(props: {
-  readonly environmentId: EnvironmentId;
-  readonly threadId: ThreadId;
-}) {
-  const gt = useGT();
-  const enabled = useWorkflowEnvironmentIds().includes(props.environmentId);
-  const snapshot = useEnvironmentQuerySelector(
-    enabled
-      ? serverEnvironment.workflowsLive({ environmentId: props.environmentId, input: {} })
-      : null,
-    selectGuaguaWorkflowSnapshot,
-  );
-  const threads = useQuietThreadShells({ enabled });
-  const dismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
-  const count = enabled
-    ? countGuaguaActionableNeeds({
-        snapshot,
-        environmentId: props.environmentId,
-        activeThreadId: props.threadId,
-        threads,
-        dismissedOrphans,
-      })
-    : 0;
-  if (count <= 0) return null;
-  return (
-    <span
-      data-guagua-sidebar-badge="true"
-      aria-label={gt`${{ count }} pending decisions`}
-      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-warning/18 px-1 text-3xs font-semibold text-warning tabular-nums"
-    >
-      {count}
-    </span>
-  );
-}
-
 const NO_INTENT_PREFETCH = {
   onPointerEnter: undefined,
   onPointerLeave: undefined,
@@ -909,15 +862,22 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     discardComposerDraft(threadRef);
   };
 
+  const isGuaguaManager = isGuaguaManagerThread({
+    project: props.project,
+    thread: {
+      title: thread.title,
+      pinnedAt: props.isPinned ? "pinned" : null,
+    },
+  });
   const gitCwd = thread.worktreePath ?? props.project?.workspaceRoot ?? null;
   const linkedPullRequestStatus = useLinkedThreadPullRequestWithSupport(
     thread.environmentId,
-    thread.linkedPullRequest,
-    leaseLiveStatus,
-    thread.pullRequests,
-    thread.branchPullRequest,
+    isGuaguaManager ? null : thread.linkedPullRequest,
+    leaseLiveStatus && !isGuaguaManager,
+    isGuaguaManager ? [] : thread.pullRequests,
+    isGuaguaManager ? null : thread.branchPullRequest,
     thread.projectId,
-    props.multiplePullRequestsSupported,
+    props.multiplePullRequestsSupported && !isGuaguaManager,
   );
   const branchTarget =
     leaseLiveStatus && (thread.branch != null || thread.worktreePath !== null) && gitCwd !== null
@@ -937,8 +897,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     gitStatus.data,
   );
   const checkoutThread = withoutRemovedCheckout(thread, visibleGitStatus, props.project);
-  const pr = linkedPullRequestStatus?.pr ?? null;
-  const supportsMultiplePullRequests = props.multiplePullRequestsSupported;
+  const pr = isGuaguaManager ? null : (linkedPullRequestStatus?.pr ?? null);
+  const supportsMultiplePullRequests = props.multiplePullRequestsSupported && !isGuaguaManager;
   const currentLinkedPr = supportsMultiplePullRequests
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
@@ -1781,22 +1741,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
   })}rem`;
   const shows = (id: SidebarRowItemId) => !props.layout.hidden.some((token) => token.id === id);
 
-  const showGuaguaBadge =
-    !props.preview &&
-    isBackgroundRelayEnabledForThread({
-      embedded: false,
-      isServerThread: true,
-      isSubagentConversation: false,
-      project: props.project,
-      thread: {
-        title: thread.title,
-        pinnedAt: props.isPinned ? "pinned" : null,
-      },
-    });
-  const guaguaPendingBadge = showGuaguaBadge ? (
-    <GuaguaPendingBadge environmentId={thread.environmentId} threadId={thread.id} />
-  ) : null;
-
   if (variant !== "card") {
     const multiline = variant === "folder-multiline";
     const inFolder = variant === "folder" || multiline;
@@ -1866,7 +1810,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             {title}
             {multiline ? titleLineItems : null}
             {pinIndicator}
-            {guaguaPendingBadge}
             {muteIndicator}
             {hostPressureIcon}
             {multiline || !shows("terminals") ? null : terminalStatusIcon}
@@ -2115,7 +2058,6 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
               {/* Left of the status slot, the pin would slide when hover swaps the
                   label for the wider row controls. */}
               {pinIndicator}
-              {guaguaPendingBadge}
               {titleLine === "top" ||
               (titleLine === "middle" && middleFolds) ||
               (titleLine === "bottom" && bottomFolds)

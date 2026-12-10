@@ -1,7 +1,4 @@
-import {
-  isLongThreadHandoffAutoOfferSuppressedForProject,
-  type LongThreadHandoffProject,
-} from "@t3tools/client-runtime/state/long-thread-handoff";
+import { isGuaguaManagerThread, type GuaguaProjectLike } from "@t3tools/shared/guaguaManagerThread";
 
 /**
  * Enables the right-hand Guagua activity rail strictly on the pinned front-desk Guagua / manager
@@ -12,7 +9,7 @@ export function isBackgroundRelayEnabledForThread(input: {
   readonly embedded: boolean;
   readonly isServerThread: boolean;
   readonly isSubagentConversation: boolean;
-  readonly project: LongThreadHandoffProject | null | undefined;
+  readonly project: GuaguaProjectLike | null | undefined;
   readonly thread:
     | {
         readonly title?: string | null | undefined;
@@ -22,11 +19,8 @@ export function isBackgroundRelayEnabledForThread(input: {
     | undefined;
 }): boolean {
   if (input.embedded || !input.isServerThread || input.isSubagentConversation) return false;
-  if (!isLongThreadHandoffAutoOfferSuppressedForProject(input.project)) return false;
-  if (input.thread == null) return false;
-  if (typeof input.thread.pinnedAt !== "string" || input.thread.pinnedAt.trim().length === 0) {
-    return false;
-  }
-  const title = input.thread.title ?? "";
-  return title.includes("呱呱") || title.includes("总管");
+  return isGuaguaManagerThread({
+    project: input.project,
+    thread: input.thread,
+  });
 }

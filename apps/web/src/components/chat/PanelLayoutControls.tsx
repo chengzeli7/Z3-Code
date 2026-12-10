@@ -28,8 +28,6 @@ export interface PanelLayoutControlsProps {
   showRightPanelControl?: boolean;
   showBackgroundRelayControl?: boolean;
   backgroundRelayOpen?: boolean;
-  backgroundRelayBadgeCount?: number;
-  backgroundRelayHasUnread?: boolean;
   backgroundRelayShortcutLabel?: string | null;
   onToggleBackgroundRelay?: () => void;
   terminalAvailable: boolean;
@@ -54,8 +52,6 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   showRightPanelControl = true,
   showBackgroundRelayControl = false,
   backgroundRelayOpen = false,
-  backgroundRelayBadgeCount = 0,
-  backgroundRelayHasUnread = false,
   backgroundRelayShortcutLabel = null,
   onToggleBackgroundRelay,
   terminalAvailable,
@@ -115,8 +111,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
           render={<span className="flex shrink-0" />}
           label={
             backgroundRelayShortcutLabel
-              ? gt`Toggle background activity (${{ shortcut: backgroundRelayShortcutLabel }})`
-              : gt`Toggle background activity`
+              ? gt`Guagua ops log & avatar (${{ shortcut: backgroundRelayShortcutLabel }})`
+              : gt`Guagua ops log & avatar`
           }
           side="bottom"
         >
@@ -124,24 +120,13 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             className="shrink-0 [-webkit-app-region:no-drag]"
             pressed={backgroundRelayOpen}
             onPressedChange={onToggleBackgroundRelay}
-            aria-label={gt`Toggle background activity`}
+            aria-label={gt`Guagua ops log & avatar`}
             data-background-relay-rail-toggle="true"
+            data-guagua-details-toggle="true"
             variant="ghost"
             size="sm"
           >
             <InboxIcon className="size-4" />
-            {backgroundRelayBadgeCount > 0 ? (
-              <span
-                className={cn(
-                  "inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-3xs font-semibold tabular-nums",
-                  backgroundRelayHasUnread
-                    ? "bg-primary text-primary-foreground"
-                    : "bg-muted text-muted-foreground",
-                )}
-              >
-                {backgroundRelayBadgeCount}
-              </span>
-            ) : null}
           </Toggle>
         </SharedTooltipTrigger>
       ) : null}

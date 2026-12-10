@@ -1398,6 +1398,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
     chatAvatars: chatAvatarSettings.enabled ? chatAvatarSettings : null,
+    isGuaguaManager: hideBackgroundRelayTurns,
   };
   const compactionAwaitingRow =
     isCompacting &&

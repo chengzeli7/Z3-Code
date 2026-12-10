@@ -51,6 +51,7 @@ import {
 import type { GuaguaBringToChatInput } from "./guaguaCardQuote";
 import {
   adaptGuaguaRelayModel,
+  compactGuaguaQuoteText,
   countGuaguaActionableNeeds,
   resolveGuaguaExecutionOutcome,
   validateFeishuEditDraft,
@@ -68,7 +69,6 @@ import {
   type GuaguaSummaryCard,
   type GuaguaWorkflowKind,
   type GuaguaWorkingItem,
-  type GuaguaWorkingStepKind,
 } from "./guaguaRelayAdapter";
 
 const TWO_STEP_ARM_MS = 3500;
@@ -107,20 +107,33 @@ function formatWorkflowLabel(gt: ReturnType<typeof useGT>, kind: GuaguaWorkflowK
   }
 }
 
-function formatWorkingStepLabel(gt: ReturnType<typeof useGT>, kind: GuaguaWorkingStepKind): string {
-  switch (kind) {
-    case "recheck_wait":
-      return gt`Waiting for next recheck`;
-    case "ci_checks":
-      return gt`Waiting for CI checks`;
-    case "retry_wait":
-      return gt`Waiting to retry`;
-    case "watching":
-      return gt`Watching in background`;
-    case "paused":
-      return gt`Paused`;
+const FEISHU_REDRAFT_DETAIL_RE =
+  /refresh|redraft|re-draft|update|follow[-_]?up|new[-_]?message|新消息|更新草稿|刷新/i;
+const TRAILING_TRIAL_LABEL_RE = /\s*[（(](?:试跑|影子期|影子仅记录|trial)[）)]\s*$/i;
+
+function formatCleanChoiceLabel(choice: string): string {
+  const cleaned = choice.replace(TRAILING_TRIAL_LABEL_RE, "").trim();
+  return cleaned.length > 0 ? cleaned : choice;
+}
+
+function formatWorkingStatusLabel(
+  gt: ReturnType<typeof useGT>,
+  item: Extract<GuaguaWorkingItem, { readonly kind: "workflow-run" }>,
+): string {
+  if (item.stepKind === "paused") return gt`Paused`;
+  if (item.stepKind === "retry_wait") return gt`Waiting to retry`;
+  switch (item.workflowKind) {
+    case "feishu": {
+      const detailOrTitle = `${item.detail ?? ""} ${item.title ?? ""}`;
+      if (item.stepKind === "recheck_wait" || FEISHU_REDRAFT_DETAIL_RE.test(detailOrTitle)) {
+        return gt`New message arrived, updating draft…`;
+      }
+      return gt`Drafting reply…`;
+    }
+    case "pr_watch":
+      return gt`Watching CI & reviews…`;
     default:
-      return gt`Running in background`;
+      return gt`Processing in background…`;
   }
 }
 
@@ -356,9 +369,8 @@ function FeishuDecisionCard(props: {
         ? card.shortChoiceValue
         : (card.steadyChoiceValue ?? card.choices[0]?.value ?? null);
 
-  const primaryLabel = card.shadowMode
-    ? gt`Send (trial)`
-    : gt({ context: "verb, sends a Feishu reply" })`Send`;
+  const primaryLabel = gt({ context: "verb, sends a Feishu reply" })`Send`;
+  const displayQuote = card.quote ? compactGuaguaQuoteText(card.quote) : null;
 
   const displayTitle = card.summary || card.title;
 
@@ -426,24 +438,24 @@ function FeishuDecisionCard(props: {
       data-guagua-card={card.code}
       data-guagua-kind="feishu"
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5"
+      className="flex min-w-0 flex-col gap-2 overflow-x-hidden rounded-xl border border-border/80 bg-background/90 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
         label={card.targetLabel ?? gt`Feishu message`}
         timestamp={card.askedAt}
         timestampFormat={props.timestampFormat}
-        badge={card.shadowMode ? gt`Trial` : card.urgency}
-        badgeTone={card.shadowMode ? "muted" : "info"}
+        badge={card.urgency}
+        badgeTone="info"
       />
 
-      <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">
+      <p className="line-clamp-2 break-words text-xs font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
         {displayTitle}
       </p>
 
-      {card.quote ? (
-        <blockquote className="border-l-2 border-border pl-2 text-2xs leading-relaxed text-muted-foreground">
-          {card.quote}
+      {displayQuote ? (
+        <blockquote className="min-w-0 overflow-x-hidden border-l-2 border-border pl-2 text-2xs leading-relaxed text-muted-foreground break-words [overflow-wrap:anywhere]">
+          {displayQuote}
         </blockquote>
       ) : null}
 
@@ -692,40 +704,38 @@ function PrDecisionCard(props: {
       data-guagua-card={card.code}
       data-guagua-kind="pr"
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5"
+      className="flex min-w-0 flex-col gap-2 overflow-x-hidden rounded-xl border border-border/80 bg-background/90 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
         label={card.repository ?? gt`PR watch`}
         timestamp={card.askedAt}
         timestampFormat={props.timestampFormat}
-        badge={card.shadowMode ? gt`Trial` : null}
+        badge={null}
         badgeTone="muted"
       />
 
-      <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">
+      <p className="line-clamp-2 break-words text-xs font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
         {displayTitle}
       </p>
 
       <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
         <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-success" />
         <span className="min-w-0 truncate">
-          {card.statusSummary ??
-            (card.shadowMode
-              ? gt`Trial mode · CI passed and approved`
-              : gt`CI passed · Ready to merge`)}
+          {card.statusSummary ?? gt`CI passed · Ready to merge`}
         </span>
       </div>
 
       <div className="flex flex-wrap items-center gap-1 pt-0.5">
         {card.choices.map((choice) => {
           const isDefer = choice.value.includes("暂不");
-          if (isLiveMergeChoice(choice.value, card.shadowMode)) {
+          const displayChoiceLabel = formatCleanChoiceLabel(choice.value);
+          if (isLiveMergeChoice(displayChoiceLabel, card.shadowMode)) {
             return (
               <TwoStepAnswerButton
                 key={choice.value}
-                idleLabel={choice.value}
-                confirmLabel={gt`Confirm ${{ action: choice.value }}?`}
+                idleLabel={displayChoiceLabel}
+                confirmLabel={gt`Confirm ${{ action: displayChoiceLabel }}?`}
                 busy={busyChoice === choice.value}
                 disabled={!props.canAnswer || (busyChoice !== null && busyChoice !== choice.value)}
                 onConfirm={() => void handleChoice(choice.value)}
@@ -741,7 +751,7 @@ function PrDecisionCard(props: {
               disabled={busyChoice !== null || !props.canAnswer}
               onClick={() => void handleChoice(choice.value)}
             >
-              {busyChoice === choice.value ? gt`Submitting…` : choice.value}
+              {busyChoice === choice.value ? gt`Submitting…` : displayChoiceLabel}
             </Button>
           );
         })}
@@ -848,7 +858,7 @@ function HandoffDecisionCard(props: {
       data-guagua-card={card.code}
       data-guagua-kind="handoff"
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5"
+      className="flex min-w-0 flex-col gap-2 overflow-x-hidden rounded-xl border border-border/80 bg-background/90 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
@@ -1061,7 +1071,7 @@ function GenericDecisionCard(props: {
       data-guagua-card={card.code}
       data-guagua-kind={card.kind}
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className="flex flex-col gap-2 rounded-xl border border-border/80 bg-background/90 p-2.5"
+      className="flex min-w-0 flex-col gap-2 overflow-x-hidden rounded-xl border border-border/80 bg-background/90 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
@@ -1196,7 +1206,7 @@ function OrphanChildRow(props: {
     <article
       data-guagua-orphan-child={item.threadId}
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className="flex flex-col gap-1.5 rounded-xl border border-dashed border-warning/35 bg-background/80 p-2.5"
+      className="flex min-w-0 flex-col gap-1.5 overflow-x-hidden rounded-xl border border-dashed border-warning/35 bg-background/80 p-2.5"
     >
       <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">
         {item.title ?? gt`Child thread task`}
@@ -1253,17 +1263,17 @@ function WorkingCard(props: {
   return (
     <article
       data-guagua-working={item.code}
-      className="flex flex-col gap-1.5 rounded-xl border border-border/75 bg-background/85 p-2.5"
+      className="flex min-w-0 flex-col gap-1.5 overflow-x-hidden rounded-xl border border-border/75 bg-background/85 p-2.5"
     >
       <CardHeaderRow
         code={item.code}
         label={label}
         timestamp={item.updatedAt}
         timestampFormat={props.timestampFormat}
-        badge={item.kind === "workflow-run" && item.shadowMode ? gt`Trial` : null}
+        badge={null}
         badgeTone="muted"
       />
-      <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">
+      <p className="line-clamp-2 break-words text-xs font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
         {item.title ?? gt`Background child thread`}
       </p>
       {item.kind === "workflow-run" && item.subtitle ? (
@@ -1282,8 +1292,8 @@ function WorkingCard(props: {
           />
           <span className="min-w-0 truncate">
             {item.kind === "child-thread"
-              ? gt`Child thread running…`
-              : formatWorkingStepLabel(gt, item.stepKind)}
+              ? gt`Working in background…`
+              : formatWorkingStatusLabel(gt, item)}
           </span>
         </div>
         {item.kind === "child-thread" ? (
@@ -1351,22 +1361,14 @@ function SummaryCard(props: {
     <article
       data-guagua-summary={card.code}
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className="flex flex-col gap-1.5 rounded-xl border border-border/75 bg-background/85 p-2.5"
+      className="flex min-w-0 flex-col gap-1.5 overflow-x-hidden rounded-xl border border-border/75 bg-background/85 p-2.5"
     >
       <CardHeaderRow
         code={card.code}
         label={label}
         timestamp={card.askedAt}
         timestampFormat={props.timestampFormat}
-        badge={
-          card.kind === "alert"
-            ? card.severity === "error"
-              ? gt`Error`
-              : gt`Warning`
-            : card.shadowMode
-              ? gt`Trial`
-              : null
-        }
+        badge={card.kind === "alert" ? (card.severity === "error" ? gt`Error` : gt`Warning`) : null}
         badgeTone={
           card.kind === "alert" && (card.severity === "error" || card.severity === "warning")
             ? "warning"
@@ -2206,7 +2208,7 @@ export function BackgroundRelayRail(props: {
             onDismiss={() => clearBannerReceipt(environmentId)}
           />
 
-          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain p-2">
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto overscroll-contain p-2">
             {model.counts.unlistedOpenQuestions > 0 ? (
               <div
                 data-guagua-unlisted-notice="true"

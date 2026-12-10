@@ -1600,6 +1600,8 @@ const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
   ({
     id,
     projectId,
+    title,
+    pinnedAt,
     lineage,
     createdAt,
     updatedAt,
@@ -1614,6 +1616,8 @@ const PullRequestThread = OrchestrationV2AppThreadJsonSchema.mapFields(
   }) => ({
     id,
     projectId,
+    title,
+    pinnedAt,
     lineage,
     createdAt,
     updatedAt,

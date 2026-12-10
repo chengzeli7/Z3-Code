@@ -7,6 +7,7 @@ import type {
   ProjectId,
   ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -4972,8 +4973,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is not active and cannot be reordered.`,
       });
     }
+    if (command.type === "thread.pull-request.link") {
+      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
+      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Pull requests cannot be linked to Guagua manager thread ${command.threadId}.`,
+        });
+      }
+    }
     if (command.type === "thread.pull-request.sync") {
       const project = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
+      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Pull requests cannot be synced to Guagua manager thread ${command.threadId}.`,
+        });
+      }
       const currentSequence = yield* eventSink.latestSequence({ threadId: command.threadId }).pipe(
         Effect.mapError(
           (cause) =>

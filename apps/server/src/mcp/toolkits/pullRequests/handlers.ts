@@ -18,6 +18,7 @@ import {
   type ThreadPullRequestLink,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -855,6 +856,12 @@ const make = Effect.gen(function* () {
     thread: OrchestrationV2ThreadShell,
     target: ResolvedTarget,
   ) {
+    const project = Option.getOrUndefined(
+      yield* projects.getShell(thread.projectId).pipe(Effect.orElseSucceed(() => Option.none())),
+    );
+    if (isGuaguaManagerThread({ project, thread })) {
+      return;
+    }
     if (
       threadPullRequestsOf(thread).some(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
@@ -885,6 +892,11 @@ const make = Effect.gen(function* () {
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {};
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
+        if (isGuaguaManagerThread({ project, thread })) {
+          return yield* new PullRequestLinkFailedError({
+            cause: "Pull requests cannot be linked to the Guagua manager thread.",
+          });
+        }
         const target = yield* resolveTarget(input, project);
         const existing = threadPullRequestsOf(thread).find((link) =>
           threadPullRequestKeysEqual(link, target),
@@ -913,6 +925,12 @@ const make = Effect.gen(function* () {
     link_pull_requests: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
+        const project = yield* projectOf(thread, PullRequestLinkFailedError);
+        if (isGuaguaManagerThread({ project, thread })) {
+          return yield* new PullRequestLinkFailedError({
+            cause: "Pull requests cannot be linked to the Guagua manager thread.",
+          });
+        }
         const targets: Array<ResolvedTarget> = [];
         const invalidUrls: Array<string> = [];
         for (const url of input.urls) {
