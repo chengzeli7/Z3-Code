@@ -2259,9 +2259,9 @@ export function BackgroundRelayRail(props: {
                     className={cn(
                       "inline-flex cursor-pointer items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-3xs transition-colors",
                       active
-                        ? "border-border bg-card font-semibold text-foreground"
+                        ? "border-border bg-card font-semibold text-foreground shadow-2xs"
                         : hasNeedsAttention
-                          ? "border-warning/35 bg-warning/10 font-medium text-warning hover:bg-warning/14"
+                          ? "border-transparent font-medium text-foreground/85 hover:bg-background/40 hover:text-foreground"
                           : "border-transparent text-muted-foreground hover:text-foreground",
                     )}
                   >
@@ -2272,7 +2272,14 @@ export function BackgroundRelayRail(props: {
                       />
                     ) : null}
                     <span className="truncate">{entry.label}</span>
-                    <span className="text-3xs opacity-75 tabular-nums">{entry.count}</span>
+                    <span
+                      className={cn(
+                        "text-3xs tabular-nums",
+                        hasNeedsAttention ? "font-semibold text-warning" : "opacity-75",
+                      )}
+                    >
+                      {entry.count}
+                    </span>
                   </button>
                 );
               })}
