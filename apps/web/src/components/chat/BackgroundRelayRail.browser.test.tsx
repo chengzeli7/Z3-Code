@@ -1452,4 +1452,69 @@ describe("BackgroundRelayRail", () => {
     expect(screen.container.textContent).not.toContain("Watching in background");
     expect(screen.container.textContent).not.toContain("Trial");
   });
+
+  it("allows dismissing a paused workflow-run card from the In progress tab via Ignore", async () => {
+    using _reset = resetGuaguaStore();
+    const onCancelWorkflowRun = vi.fn<(runId: string) => Promise<boolean>>(async () => true);
+    const model: GuaguaRelayViewModel = {
+      needs: [],
+      working: [
+        {
+          key: "run-paused-zekun",
+          code: "R1",
+          kind: "workflow-run",
+          runId: "run-paused-zekun",
+          workflow: "guagua-feishu-topic",
+          workflowKind: "feishu",
+          title: "私聊 · Zekun",
+          subtitle: null,
+          detail: "paused",
+          stepKind: "paused",
+          statusTone: "warning",
+          subjectUrl: "https://applink.feishu.cn/client/chat/open?openChatId=oc_test",
+          updatedAt: "2026-12-10T09:28:00.000Z",
+        },
+      ],
+      briefs: [],
+      alerts: [],
+      counts: {
+        needs: 0,
+        workflowNeeds: 0,
+        orphanNeeds: 0,
+        working: 1,
+        brief: 0,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 1,
+      },
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        canCancelWorkflow
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelWorkflowRun={onCancelWorkflowRun}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const ignoreBtn = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-cancel-working="R1"]',
+    );
+    expect(ignoreBtn).not.toBeNull();
+    await userEvent.click(ignoreBtn!);
+
+    expect(onCancelWorkflowRun).toHaveBeenCalledWith("run-paused-zekun");
+    await expect
+      .poll(() => screen.container.querySelector('[data-guagua-working="R1"]'))
+      .toBeNull();
+  });
 });

@@ -19,11 +19,14 @@ describe("guaguaAvatarStore", () => {
     });
   });
 
-  it("defaults to dachshund preset and exposes 3 built-in pet presets", () => {
+  it("defaults to dachshund preset and exposes 6 built-in animated pet presets", () => {
     expect(GUAGUA_AVATAR_PRESETS.map((entry) => entry.id)).toEqual([
       "dachshund",
       "samoyed",
       "border-collie",
+      "shiba",
+      "ragdoll",
+      "corgi",
     ]);
     const state = useGuaguaAvatarStore.getState();
     expect(state.preset).toBe("dachshund");

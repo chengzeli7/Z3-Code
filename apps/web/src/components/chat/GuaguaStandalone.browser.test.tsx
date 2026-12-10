@@ -157,7 +157,7 @@ describe("Guagua standalone console UI", () => {
         '[data-guagua-details-panel="avatar"] [data-guagua-model-badge="true"]',
       ),
     ).not.toBeNull();
-    expect(screen.container.querySelectorAll("[data-guagua-avatar-preset]").length).toBe(3);
+    expect(screen.container.querySelectorAll("[data-guagua-avatar-preset]").length).toBe(6);
     expect(
       screen.container.querySelector('[data-guagua-avatar-upload-tile="true"]'),
     ).not.toBeNull();

@@ -3,18 +3,27 @@ import { msg } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-import borderCollieAvatarUrl from "./assets/guagua-avatars/border-collie.png";
-import dachshundAvatarUrl from "./assets/guagua-avatars/dachshund.png";
-import samoyedAvatarUrl from "./assets/guagua-avatars/samoyed.png";
+import borderCollieAvatarUrl from "./assets/guagua-avatars/border-collie.gif";
+import corgiAvatarUrl from "./assets/guagua-avatars/corgi.gif";
+import dachshundAvatarUrl from "./assets/guagua-avatars/dachshund.gif";
+import ragdollAvatarUrl from "./assets/guagua-avatars/ragdoll.gif";
+import samoyedAvatarUrl from "./assets/guagua-avatars/samoyed.gif";
+import shibaAvatarUrl from "./assets/guagua-avatars/shiba.gif";
 import { resolveStaticAvatarImageSrc } from "./components/chat/chatAvatar.logic";
 import { resolveStorage } from "./lib/storage";
 
 export const GUAGUA_AVATAR_STORAGE_KEY = "t3code:guagua-avatar:v1";
 
 const VALID_GUAGUA_AVATAR_DATA_URL_PATTERN =
-  /^data:(image\/(?:webp|jpeg|png));base64,([A-Za-z0-9+/=]+)$/;
+  /^data:(image\/(?:webp|jpeg|png|gif));base64,([A-Za-z0-9+/=]+)$/;
 
-export type GuaguaAvatarPreset = "dachshund" | "samoyed" | "border-collie";
+export type GuaguaAvatarPreset =
+  | "dachshund"
+  | "samoyed"
+  | "border-collie"
+  | "shiba"
+  | "ragdoll"
+  | "corgi";
 
 export const DEFAULT_GUAGUA_AVATAR_PRESET: GuaguaAvatarPreset = "dachshund";
 
@@ -28,10 +37,20 @@ export const GUAGUA_AVATAR_PRESETS: ReadonlyArray<GuaguaAvatarPresetMeta> = [
   { id: "dachshund", label: msg("Black & Tan Dachshund"), src: dachshundAvatarUrl },
   { id: "samoyed", label: msg("White Samoyed"), src: samoyedAvatarUrl },
   { id: "border-collie", label: msg("Blue Merle Border Collie"), src: borderCollieAvatarUrl },
+  { id: "shiba", label: msg("Smiling Shiba Inu"), src: shibaAvatarUrl },
+  { id: "ragdoll", label: msg("Seal Bicolor Ragdoll"), src: ragdollAvatarUrl },
+  { id: "corgi", label: msg("Pembroke Corgi"), src: corgiAvatarUrl },
 ];
 
 export function isGuaguaAvatarPreset(value: unknown): value is GuaguaAvatarPreset {
-  return value === "dachshund" || value === "samoyed" || value === "border-collie";
+  return (
+    value === "dachshund" ||
+    value === "samoyed" ||
+    value === "border-collie" ||
+    value === "shiba" ||
+    value === "ragdoll" ||
+    value === "corgi"
+  );
 }
 
 export function guaguaAvatarPresetMeta(preset: GuaguaAvatarPreset): GuaguaAvatarPresetMeta {

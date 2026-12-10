@@ -1249,7 +1249,10 @@ function OrphanChildRow(props: {
 function WorkingCard(props: {
   readonly item: GuaguaWorkingItem;
   readonly timestampFormat: TimestampFormat;
+  readonly canCancelWorkflow: boolean;
+  readonly cancelling: boolean;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
+  readonly onCancelWorkflowRun?: (runId: string) => void;
 }) {
   const gt = useGT();
   const { item } = props;
@@ -1259,6 +1262,10 @@ function WorkingCard(props: {
     item.kind === "workflow-run" &&
     item.subjectUrl !== null &&
     item.subjectUrl.includes("github.com");
+  const showCancelButton =
+    item.kind === "workflow-run" &&
+    props.canCancelWorkflow &&
+    props.onCancelWorkflowRun !== undefined;
 
   return (
     <article
@@ -1306,17 +1313,33 @@ function WorkingCard(props: {
             <T>Open thread</T>
             <ArrowUpRightIcon />
           </Button>
-        ) : item.subjectUrl ? (
-          <a
-            href={item.subjectUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex shrink-0 items-center gap-0.5 text-3xs text-muted-foreground hover:text-foreground"
-          >
-            {isGitHubUrl ? <T>Open GitHub</T> : <T>Open</T>}
-            <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
-          </a>
-        ) : null}
+        ) : (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {showCancelButton ? (
+              <Button
+                type="button"
+                size="micro"
+                variant="ghost-muted"
+                data-guagua-cancel-working={item.code}
+                disabled={props.cancelling}
+                onClick={() => props.onCancelWorkflowRun?.(item.runId)}
+              >
+                <T>Ignore</T>
+              </Button>
+            ) : null}
+            {item.subjectUrl ? (
+              <a
+                href={item.subjectUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex shrink-0 items-center gap-0.5 text-3xs text-muted-foreground hover:text-foreground"
+              >
+                {isGitHubUrl ? <T>Open GitHub</T> : <T>Open</T>}
+                <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
+              </a>
+            ) : null}
+          </div>
+        )}
       </div>
     </article>
   );
@@ -1577,9 +1600,11 @@ export function BackgroundRelayRail(props: {
   readonly mode: "inline" | "popover";
   readonly collapsed: boolean;
   readonly canAnswer: boolean;
+  readonly canCancelWorkflow?: boolean;
   readonly onToggleCollapsed: () => void;
   readonly onClosePopover?: () => void;
   readonly onAnswerQuestion: (input: GuaguaAnswerInput) => Promise<boolean>;
+  readonly onCancelWorkflowRun?: (runId: string) => Promise<boolean>;
   readonly onBringToChat: (input: GuaguaBringToChatInput) => void;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
 }) {
@@ -1589,6 +1614,8 @@ export function BackgroundRelayRail(props: {
   const [manualTab, setManualTab] = useState<GuaguaRelayTab | null>(null);
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [recentExpanded, setRecentExpanded] = useState(false);
+  const [cancellingRunIds, setCancellingRunIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [cancelledRunIds, setCancelledRunIds] = useState<ReadonlySet<string>>(() => new Set());
   const [exitingNeeds, setExitingNeeds] = useState<
     ReadonlyMap<string, GuaguaExitingCardEntry<GuaguaNeedsItem>>
   >(() => new Map());
@@ -1702,6 +1729,60 @@ export function BackgroundRelayRail(props: {
       setSettledKeys(retained);
     }
   }
+  if (cancelledRunIds.size > 0) {
+    const liveRunIds = new Set(
+      model.working
+        .filter(
+          (item): item is Extract<GuaguaWorkingItem, { readonly kind: "workflow-run" }> =>
+            item.kind === "workflow-run",
+        )
+        .map((item) => item.runId),
+    );
+    const retained = new Set<string>();
+    for (const runId of cancelledRunIds) {
+      if (liveRunIds.has(runId)) retained.add(runId);
+    }
+    if (retained.size !== cancelledRunIds.size) {
+      setCancelledRunIds(retained);
+    }
+  }
+
+  const visibleWorking =
+    cancelledRunIds.size === 0
+      ? model.working
+      : model.working.filter(
+          (item) => item.kind !== "workflow-run" || !cancelledRunIds.has(item.runId),
+        );
+
+  const handleCancelWorkingRun = (runId: string) => {
+    const cancelFn = props.onCancelWorkflowRun;
+    if (!cancelFn || cancellingRunIds.has(runId)) return;
+    setCancellingRunIds((current) => {
+      const next = new Set(current);
+      next.add(runId);
+      return next;
+    });
+    void cancelFn(runId).then((ok) => {
+      setCancellingRunIds((current) => {
+        if (!current.has(runId)) return current;
+        const next = new Set(current);
+        next.delete(runId);
+        return next;
+      });
+      if (ok) {
+        setCancelledRunIds((current) => {
+          const next = new Set(current);
+          next.add(runId);
+          return next;
+        });
+      } else {
+        toastManager.add({
+          type: "error",
+          title: gt`Could not dismiss background task`,
+        });
+      }
+    });
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- closes popover fallback on Escape
   useEffect(() => {
@@ -2159,7 +2240,7 @@ export function BackgroundRelayRail(props: {
               {(
                 [
                   { id: "needs", label: gt`Needs decision`, count: model.counts.needs },
-                  { id: "working", label: gt`In progress`, count: model.counts.working },
+                  { id: "working", label: gt`In progress`, count: visibleWorking.length },
                   { id: "brief", label: gt`Summary`, count: model.counts.brief },
                 ] as const
               ).map((entry) => {
@@ -2255,17 +2336,22 @@ export function BackgroundRelayRail(props: {
                 </>
               )
             ) : tab === "working" ? (
-              model.working.length === 0 ? (
+              visibleWorking.length === 0 ? (
                 <div className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground">
                   <T>No background tasks running right now.</T>
                 </div>
               ) : (
-                model.working.map((item) => (
+                visibleWorking.map((item) => (
                   <WorkingCard
                     key={item.key}
                     item={item}
                     timestampFormat={props.timestampFormat}
+                    canCancelWorkflow={props.canCancelWorkflow ?? props.canAnswer}
+                    cancelling={item.kind === "workflow-run" && cancellingRunIds.has(item.runId)}
                     onOpenThread={props.onOpenThread}
+                    {...(props.onCancelWorkflowRun !== undefined
+                      ? { onCancelWorkflowRun: handleCancelWorkingRun }
+                      : {})}
                   />
                 ))
               )

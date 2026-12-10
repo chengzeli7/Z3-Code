@@ -2523,8 +2523,17 @@ export default function ChatView(props: ChatViewProps) {
       activeThread?.environmentId ?? environmentId,
     ),
   );
+  const canCancelGuaguaWorkflow = useAtomValue(
+    serverEnvironment.cancelWorkflowRun.permissionAtom(
+      activeThread?.environmentId ?? environmentId,
+    ),
+  );
   const answerGuaguaWorkflowCommand = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "guagua workflow answer",
+    reportFailure: false,
+  });
+  const cancelGuaguaWorkflowCommand = useAtomCommand(serverEnvironment.cancelWorkflowRun, {
+    label: "guagua workflow cancel",
     reportFailure: false,
   });
   const quotedGuaguaCard = useGuaguaRailStore(
@@ -2560,6 +2569,16 @@ export default function ChatView(props: ChatViewProps) {
           choice: input.choice,
           ...(input.reason !== undefined && input.reason !== "" ? { reason: input.reason } : {}),
         },
+      });
+      return result._tag === "Success";
+    },
+  );
+  const cancelGuaguaWorkflowRunStable = useStableCallback(
+    async (runId: string): Promise<boolean> => {
+      if (!activeThread) return false;
+      const result = await cancelGuaguaWorkflowCommand({
+        environmentId: activeThread.environmentId,
+        input: { runId },
       });
       return result._tag === "Success";
     },
@@ -4894,8 +4913,10 @@ export default function ChatView(props: ChatViewProps) {
                         mode="inline"
                         collapsed={backgroundRelayCollapsed}
                         canAnswer={canAnswerGuaguaWorkflow && isServerThread}
+                        canCancelWorkflow={canCancelGuaguaWorkflow && isServerThread}
                         onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
                         onAnswerQuestion={answerGuaguaQuestionStable}
+                        onCancelWorkflowRun={cancelGuaguaWorkflowRunStable}
                         onBringToChat={bringGuaguaCardToChatStable}
                         onOpenThread={onOpenRelatedThreadStable}
                       />

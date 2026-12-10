@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   GUAGUA_AVATAR_PRESETS,
   guaguaAvatarPresetMeta,
+  normalizeGuaguaAvatarDataUrl,
   useGuaguaAvatarStore,
   type GuaguaAvatarPreset,
 } from "~/guaguaAvatarStore";
@@ -219,20 +220,41 @@ export function GuaguaDetailsPopover(props: {
     event.currentTarget.value = "";
     if (!file) return;
     setUploading(true);
-    void compressAvatarImageFile(file).then(
-      (result) => {
+    const preserveGif =
+      file.type === "image/gif"
+        ? new Promise<string | null>((resolve) => {
+            const reader = new FileReader();
+            reader.onload = () =>
+              resolve(
+                typeof reader.result === "string"
+                  ? normalizeGuaguaAvatarDataUrl(reader.result)
+                  : null,
+              );
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(file);
+          })
+        : Promise.resolve(null);
+    void preserveGif.then((gifDataUrl) => {
+      if (gifDataUrl !== null) {
         setUploading(false);
-        setCustomImage(result.dataUrl);
-      },
-      () => {
-        setUploading(false);
-        toastManager.add({
-          type: "error",
-          title: gt`Could not use image`,
-          description: gt`Choose a PNG, JPEG, or WebP image.`,
-        });
-      },
-    );
+        setCustomImage(gifDataUrl);
+        return;
+      }
+      void compressAvatarImageFile(file).then(
+        (result) => {
+          setUploading(false);
+          setCustomImage(result.dataUrl);
+        },
+        () => {
+          setUploading(false);
+          toastManager.add({
+            type: "error",
+            title: gt`Could not use image`,
+            description: gt`Choose a PNG, JPEG, WebP, or GIF image.`,
+          });
+        },
+      );
+    });
   };
 
   const handleSelectPreset = (nextPreset: GuaguaAvatarPreset) => {
@@ -329,7 +351,7 @@ export function GuaguaDetailsPopover(props: {
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/png,image/jpeg,image/webp"
+            accept="image/png,image/jpeg,image/webp,image/gif"
             className="hidden"
             data-guagua-avatar-file-input="true"
             onChange={handleFileChange}
