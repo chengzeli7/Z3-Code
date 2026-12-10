@@ -47,7 +47,7 @@ describe("Guagua standalone console UI", () => {
     expect(entry?.getAttribute("aria-current")).toBe("page");
     expect(entry?.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
     expect(entry?.textContent).toContain("呱呱");
-    expect(entry?.querySelector('[data-guagua-shortcut-hint="true"]')?.textContent).toBe("⌘0");
+    expect(entry?.querySelector('[data-guagua-shortcut-hint="true"]')).toBeNull();
     // No pending badge, no PR badge, no ops foldout.
     expect(entry?.querySelector('[data-guagua-sidebar-badge="true"]')).toBeNull();
 

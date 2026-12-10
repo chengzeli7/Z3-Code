@@ -4882,7 +4882,7 @@ export default function ChatView(props: ChatViewProps) {
                     contextWindow: activeContextWindow,
                   }}
                   taskList={detailsTaskList}
-                  aboveCard={
+                  belowCard={
                     hideBackgroundRelayTurns ? (
                       <BackgroundRelayRail
                         key={activeThreadKey}
@@ -4901,7 +4901,7 @@ export default function ChatView(props: ChatViewProps) {
                       />
                     ) : null
                   }
-                  aboveCardExpanded={!backgroundRelayCollapsed}
+                  belowCardExpanded={!backgroundRelayCollapsed}
                 />
 
                 {hideBackgroundRelayTurns && guaguaDetailsPopoverOpen ? (

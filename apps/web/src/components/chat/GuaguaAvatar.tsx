@@ -75,8 +75,8 @@ function MiniModelBadgeIcon({
   readonly acpRegistryIconUrl?: string | undefined;
   readonly large: boolean;
 }) {
-  const iconClass = large ? "size-3" : "size-2.5";
-  const antigravityPx = large ? 12 : 10;
+  const iconClass = large ? "size-2" : "size-[7px]";
+  const antigravityPx = large ? 8 : 7;
 
   if (brand === "openai") {
     return <OpenAI className={cn(iconClass, "text-foreground")} aria-hidden="true" />;
@@ -148,8 +148,8 @@ export function GuaguaAvatarWithModelBadge({
         data-guagua-model-brand={brand ?? driverKind ?? "unknown"}
         aria-hidden="true"
         className={cn(
-          "pointer-events-none absolute -right-1 -bottom-1 flex items-center justify-center rounded-full border border-border/70 bg-background ring-2 ring-background",
-          large ? "size-5" : "size-4",
+          "pointer-events-none absolute -right-0.5 -bottom-0.5 flex items-center justify-center rounded-full border border-border/70 bg-background ring-1 ring-background",
+          large ? "size-3.5" : "size-2.5",
         )}
       >
         <MiniModelBadgeIcon
