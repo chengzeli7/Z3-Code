@@ -1,5 +1,8 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { memo } from "react";
 
 import { useEnvironmentQuery } from "~/state/query";
@@ -18,7 +21,7 @@ function UnreadPill({ count }: { readonly count: number }) {
     <span
       data-guagua-unread-badge="true"
       aria-label={`${label} unread`}
-      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full border border-warning/25 bg-warning/16 px-1 text-3xs font-semibold leading-none text-warning tabular-nums"
+      className="relative z-10 inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full border border-warning/25 bg-warning/16 px-1 text-3xs font-semibold leading-none text-warning tabular-nums"
     >
       {label}
     </span>
@@ -51,9 +54,29 @@ const SidebarGuaguaLiveUnreadBadge = memo(function SidebarGuaguaLiveUnreadBadge(
 });
 
 /**
+ * Isolated subscriber for Guagua's live working state so running transitions
+ * only animate the avatar halo ring without re-rendering the sidebar tree.
+ */
+const SidebarGuaguaWorkingRing = memo(function SidebarGuaguaWorkingRing({
+  thread,
+}: {
+  readonly thread: EnvironmentThreadShell;
+}) {
+  const threadKey = guaguaSidebarThreadKey(thread);
+  const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
+  const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
+  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+  const isWorking = status === "preparing" || status === "working";
+  if (!isWorking) return null;
+  return (
+    <span data-guagua-working-ring="true" aria-hidden="true" className="guagua-working-ring" />
+  );
+});
+
+/**
  * Standalone fixed sidebar entry for Guagua (呱呱), pinned directly below Search.
- * Intentionally shows only a prominent avatar + title, plus a clean unread count badge
- * on the right whenever there are unread replies or pending Guagua decisions.
+ * Uses a frosted-glass floating island surface, an animated luminous avatar ring
+ * while Guagua is actively running, and a compact unread count badge on the right.
  */
 export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
   title,
@@ -61,6 +84,7 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
   shortcutLabel,
   thread,
   unreadCount,
+  isWorking,
   onSelect,
 }: {
   readonly title: string;
@@ -69,10 +93,12 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
   readonly thread?: EnvironmentThreadShell | null | undefined;
   /** Optional explicit override (primarily for tests); otherwise derived live from `thread`. */
   readonly unreadCount?: number | undefined;
+  /** Optional explicit override (primarily for tests); otherwise derived live from `thread`. */
+  readonly isWorking?: boolean | undefined;
   readonly onSelect: () => void;
 }) {
   return (
-    <div className="mt-2 border-b border-sidebar-border/60 pb-2">
+    <div className="mt-2 border-b border-sidebar-border/60 pb-2.5">
       <button
         type="button"
         data-guagua-sidebar-entry="true"
@@ -81,14 +107,27 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
         aria-label={shortcutLabel ? `${title} (${shortcutLabel})` : title}
         onClick={onSelect}
         className={cn(
-          "group/guagua-entry flex h-14 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-left transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+          "guagua-glass-island group/guagua-entry flex h-14 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           isActive
-            ? "bg-sidebar-row-active text-sidebar-foreground"
-            : "text-sidebar-foreground/90 hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+            ? "text-sidebar-foreground"
+            : "text-sidebar-foreground/95 hover:text-sidebar-foreground",
         )}
       >
-        <GuaguaAvatar size="lg" className="size-9" />
-        <span className="min-w-0 flex-1 truncate text-base font-semibold tracking-tight">
+        <span className="relative z-10 inline-flex shrink-0 items-center justify-center rounded-full shadow-sm">
+          {isWorking !== undefined ? (
+            isWorking ? (
+              <span
+                data-guagua-working-ring="true"
+                aria-hidden="true"
+                className="guagua-working-ring"
+              />
+            ) : null
+          ) : thread ? (
+            <SidebarGuaguaWorkingRing thread={thread} />
+          ) : null}
+          <GuaguaAvatar size="lg" className="size-9 ring-1 ring-white/25" />
+        </span>
+        <span className="relative z-10 min-w-0 flex-1 truncate text-base font-semibold tracking-tight">
           {title}
         </span>
         {unreadCount !== undefined ? (
