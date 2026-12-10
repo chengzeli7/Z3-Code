@@ -53,6 +53,7 @@ import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import { providerThreadLogPath } from "./provider/EventNdjsonLogger.ts";
+import * as AntigravityRetention from "./provider/acp/AntigravityRetention.ts";
 import * as PendingSettleScripts from "./orchestration-v2/PendingSettleScripts.ts";
 import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
 import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/UsageLimitRecoveryWorker.ts";
@@ -329,6 +330,27 @@ export class StorageCleanup extends Context.Service<
   }
 >()("t3/storageCleanup") {}
 
+function parseOptionalPositiveInt(raw: string | undefined): number | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function resolveAntigravityRetentionPolicy(
+  env: NodeJS.ProcessEnv,
+): AntigravityRetention.AntigravityRetentionPolicy | null {
+  const retainDays = parseOptionalPositiveInt(env.T3CODE_ANTIGRAVITY_RETENTION_DAYS);
+  if (retainDays === null) return null;
+  const maxMiB = parseOptionalPositiveInt(env.T3CODE_ANTIGRAVITY_RETENTION_MAX_MB);
+  return {
+    retainDays,
+    maxBytes: maxMiB === null ? null : maxMiB * 1024 * 1024,
+    maxRemovals: AntigravityRetention.DEFAULT_ANTIGRAVITY_DAILY_MAX_REMOVALS,
+  };
+}
+
 const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const settingsService = yield* Settings.ServerSettingsService;
@@ -349,6 +371,9 @@ const make = Effect.gen(function* () {
   const orphanSizes = new Map<string, number | null>();
 
   const isWindows = yield* HostProcess.isWindows;
+  const hostEnvironment = yield* HostProcess.Environment;
+  const antigravityRetentionPolicy = resolveAntigravityRetentionPolicy(hostEnvironment);
+  let lastAntigravitySweepAt: number | null = null;
   const pathKey = (target: string) => {
     const resolved = path.resolve(target);
     return isWindows ? resolved.toLowerCase() : resolved;
@@ -2406,6 +2431,42 @@ const make = Effect.gen(function* () {
               files: removed.files > 0 ? removed.files : null,
             });
             yield* Effect.logWarning("storage file cleanup failed", { kind: category.kind, error });
+          }),
+        ),
+      );
+    }
+    if (
+      antigravityRetentionPolicy !== null &&
+      (trigger === "manual" ||
+        lastAntigravitySweepAt === null ||
+        now - lastAntigravitySweepAt >= DAY_MS)
+    ) {
+      yield* AntigravityRetention.AntigravityRetention.pipe(
+        Effect.flatMap((retention) =>
+          retention.apply({
+            stateDir: config.stateDir,
+            dbPath: config.dbPath,
+            mediaSnapshotsDir: config.mediaSnapshotsDir,
+            policy: antigravityRetentionPolicy,
+            nowMs: now,
+            dryRun: false,
+          }),
+        ),
+        Effect.provide(AntigravityRetention.layer),
+        Effect.tap((result) => {
+          lastAntigravitySweepAt = now;
+          return result.removedConversations > 0 || result.failedConversations > 0
+            ? Effect.logInfo("storage cleanup applied Antigravity history retention", {
+                removedConversations: result.removedConversations,
+                reclaimedBytes: result.reclaimedBytes,
+                skippedAtApply: result.skippedAtApply,
+                failedConversations: result.failedConversations,
+              })
+            : Effect.void;
+        }),
+        Effect.catch((error) =>
+          Effect.logWarning("Antigravity history retention skipped (fail-closed)", {
+            reason: error.reason,
           }),
         ),
       );

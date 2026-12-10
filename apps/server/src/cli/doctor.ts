@@ -4,10 +4,13 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 
 import * as BootService from "../cloud/bootService.ts";
 import * as DatabaseMaintenance from "../persistence/DatabaseMaintenance.ts";
+import * as AntigravityRetention from "../provider/acp/AntigravityRetention.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
@@ -53,33 +56,106 @@ const lockServerHome = Effect.fn("runDoctor.lockServerHome")(function* (paths: {
   );
 });
 
+const PositiveIntSchema = Schema.Int.check(Schema.isGreaterThan(0));
+
 export const runDoctor = Effect.fn("runDoctor")(function* (
-  paths: { readonly dbPath: string; readonly serverRuntimeStatePath: string },
-  options: { readonly fix: boolean; readonly dryRun: boolean; readonly interactive?: boolean },
+  paths: {
+    readonly dbPath: string;
+    readonly serverRuntimeStatePath: string;
+    readonly stateDir?: string;
+    readonly mediaSnapshotsDir?: string;
+  },
+  options: {
+    readonly fix: boolean;
+    readonly dryRun: boolean;
+    readonly interactive?: boolean;
+    readonly antigravityOnly?: boolean;
+    readonly antigravityRetainDays?: number;
+    readonly antigravityMaxMiB?: number | null;
+  },
 ) {
+  const path = yield* Path.Path;
   const databasePath = paths.dbPath;
+  const stateDir = paths.stateDir ?? path.dirname(databasePath);
+  const mediaSnapshotsDir = paths.mediaSnapshotsDir ?? path.join(stateDir, "media-snapshots");
+  const antigravityOnly = options.antigravityOnly === true;
   const maintenance = yield* DatabaseMaintenance.DatabaseMaintenance;
-  const status = yield* maintenance.inspect(databasePath);
-  yield* Console.log(
-    `Database: ${formatBytes(status.databaseBytes)}, ${formatBytes(status.reclaimableBytes)} reclaimable.`,
-  );
-  const legacyRecords = status.legacyOnlyRecords;
-  if (status.legacyDatabaseBytes !== null) {
+
+  const status = antigravityOnly ? null : yield* maintenance.inspect(databasePath);
+  if (status !== null) {
     yield* Console.log(
-      `Database from before 0.1.0: ${formatBytes(status.legacyDatabaseBytes)}, kept for rolling back.`,
+      `Database: ${formatBytes(status.databaseBytes)}, ${formatBytes(status.reclaimableBytes)} reclaimable.`,
     );
-    if (legacyRecords === null) {
+    const legacyRecords = status.legacyOnlyRecords;
+    if (status.legacyDatabaseBytes !== null) {
       yield* Console.log(
-        "  Could not check for missing projects or threads. Keep the old database.",
+        `Database from before 0.1.0: ${formatBytes(status.legacyDatabaseBytes)}, kept for rolling back.`,
       );
-    } else if (legacyRecords.projects > 0 || legacyRecords.threads > 0) {
-      yield* Console.log(
-        `  The current database is missing legacy records. Projects missing: ${legacyRecords.projects}. Threads missing: ${legacyRecords.threads}. Keep the old database for recovery.`,
-      );
+      if (legacyRecords === null) {
+        yield* Console.log(
+          "  Could not check for missing projects or threads. Keep the old database.",
+        );
+      } else if (legacyRecords.projects > 0 || legacyRecords.threads > 0) {
+        yield* Console.log(
+          `  The current database is missing legacy records. Projects missing: ${legacyRecords.projects}. Threads missing: ${legacyRecords.threads}. Keep the old database for recovery.`,
+        );
+      }
     }
   }
+
+  const antigravityInput: AntigravityRetention.AntigravityRetentionInput = {
+    stateDir,
+    dbPath: databasePath,
+    mediaSnapshotsDir,
+    policy: {
+      retainDays:
+        options.antigravityRetainDays ?? AntigravityRetention.DEFAULT_ANTIGRAVITY_RETENTION_DAYS,
+      maxBytes:
+        options.antigravityMaxMiB !== undefined && options.antigravityMaxMiB !== null
+          ? options.antigravityMaxMiB * 1024 * 1024
+          : null,
+    },
+  };
+  const antigravityPlan = yield* AntigravityRetention.AntigravityRetention.pipe(
+    Effect.flatMap((retention) => retention.inspect(antigravityInput)),
+    Effect.provide(AntigravityRetention.layer),
+    Effect.result,
+  );
+  if (antigravityPlan._tag === "Failure") {
+    yield* Console.log(
+      `Antigravity history: skipped (fail-closed): ${antigravityPlan.failure.reason}`,
+    );
+  } else if (antigravityPlan.success.summary.profileCount > 0 || antigravityOnly) {
+    yield* Console.log(
+      AntigravityRetention.formatAntigravityRetentionReport(antigravityPlan.success),
+    );
+    const reclaimCandidates = antigravityPlan.success.entries.filter(
+      (entry) => entry.decision.action === "reclaim",
+    );
+    if (reclaimCandidates.length > 0 && options.dryRun) {
+      yield* Console.log("  Planned Antigravity removals (oldest first, up to 10):");
+      for (const candidate of reclaimCandidates.slice(0, 10)) {
+        const category =
+          candidate.decision.action === "reclaim" ? candidate.decision.category : "unknown";
+        yield* Console.log(
+          `    - ${candidate.conversationId} (${category}, ${candidate.ageDays.toFixed(1)}d, ${formatBytes(candidate.totalBytes)})`,
+        );
+      }
+      if (reclaimCandidates.length > 10) {
+        yield* Console.log(`    ... and ${reclaimCandidates.length - 10} more.`);
+      }
+    }
+  }
+
+  const legacyRecords = status?.legacyOnlyRecords ?? null;
+  const antigravitySummary =
+    antigravityPlan._tag === "Success" ? antigravityPlan.success.summary : null;
+  const antigravityRetainDays =
+    antigravityPlan._tag === "Success"
+      ? antigravityPlan.success.policy.retainDays
+      : AntigravityRetention.DEFAULT_ANTIGRAVITY_RETENTION_DAYS;
   const repairs = [
-    ...(status.incrementalVacuumEnabled && status.reclaimableBytes === 0
+    ...(status === null || (status.incrementalVacuumEnabled && status.reclaimableBytes === 0)
       ? []
       : [
           {
@@ -95,7 +171,8 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
               status.reclaimableBytes >= DATABASE_COMPACTION_RECOMMENDED_BYTES,
           },
         ]),
-    ...(status.legacyDatabaseBytes === null ||
+    ...(status === null ||
+    status.legacyDatabaseBytes === null ||
     legacyRecords === null ||
     legacyRecords.projects > 0 ||
     legacyRecords.threads > 0
@@ -106,6 +183,16 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
             title: "Delete the database from before 0.1.0",
             description: `Frees ${formatBytes(status.legacyDatabaseBytes)}.\n  Warning: after this, a Z3 Code version before 0.1.0 starts with no threads or settings, so you can no longer roll back.`,
             recommended: false,
+          },
+        ]),
+    ...(antigravitySummary === null || antigravitySummary.reclaimableConversations === 0
+      ? []
+      : [
+          {
+            id: "antigravity" as const,
+            title: "Clean expired Antigravity history",
+            description: `Frees ${formatBytes(antigravitySummary.reclaimableBytes)} across ${antigravitySummary.reclaimableConversations} expired ${antigravitySummary.reclaimableConversations === 1 ? "conversation" : "conversations"}.\n  Protects pinned, active/running, recent (<=${antigravityRetainDays}d), open-file, and unsnapshotted-media sessions.`,
+            recommended: true,
           },
         ]),
   ];
@@ -149,7 +236,7 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
     );
     return;
   }
-  if (selected.includes("database")) {
+  if (selected.includes("database") && status !== null) {
     // Check free space before pausing the background service or pruning the event store.
     const shortfall = yield* DatabaseMaintenance.reclaimSpaceShortfall(
       databasePath,
@@ -194,6 +281,20 @@ export const runDoctor = Effect.fn("runDoctor")(function* (
     yield* maintenance.removeLegacyDatabase(databasePath);
     yield* Console.log("\nDeleted the database from before 0.1.0.");
   }
+  if (selected.includes("antigravity")) {
+    const applied = yield* AntigravityRetention.AntigravityRetention.pipe(
+      Effect.flatMap((retention) =>
+        retention.apply({
+          ...antigravityInput,
+          dryRun: false,
+        }),
+      ),
+      Effect.provide(AntigravityRetention.layer),
+    );
+    yield* Console.log(
+      `\nCleaned Antigravity history: removed ${applied.removedConversations}, reclaimed ${formatBytes(applied.reclaimedBytes)}, skipped ${applied.skippedAtApply}, failed ${applied.failedConversations}.`,
+    );
+  }
 });
 
 export const doctorCommand = Command.make("doctor", {
@@ -206,6 +307,24 @@ export const doctorCommand = Command.make("doctor", {
     Flag.withDescription("Show the repairs without changing anything, even with --fix."),
     Flag.withDefault(false),
   ),
+  antigravityOnly: Flag.Boolean("antigravity-only").pipe(
+    Flag.withDescription("Inspect or clean only Antigravity history retention."),
+    Flag.withDefault(false),
+  ),
+  antigravityRetainDays: Flag.Int("antigravity-retain-days").pipe(
+    Flag.withSchema(PositiveIntSchema),
+    Flag.withDescription(
+      `Protect Antigravity conversations updated within this many days (default ${AntigravityRetention.DEFAULT_ANTIGRAVITY_RETENTION_DAYS}).`,
+    ),
+    Flag.withDefault(AntigravityRetention.DEFAULT_ANTIGRAVITY_RETENTION_DAYS),
+  ),
+  antigravityMaxMb: Flag.Int("antigravity-max-mb").pipe(
+    Flag.withSchema(PositiveIntSchema),
+    Flag.withDescription(
+      "Optional target retention cap in MiB for Antigravity history (reclaims oldest eligible sessions above this cap while preserving all protected sessions).",
+    ),
+    Flag.optional,
+  ),
 }).pipe(
   Command.withDescription(
     "Inspect this Z3 Code data directory and repair it. Pauses and restarts the background service as needed.",
@@ -216,9 +335,13 @@ export const doctorCommand = Command.make("doctor", {
       const config = yield* resolveCliAuthConfig(flags, logLevel, {
         prepareDirectories: !flags.dryRun,
       });
-      yield* runDoctor(config, { fix: flags.fix, dryRun: flags.dryRun }).pipe(
-        Effect.provide(Layer.merge(DatabaseMaintenance.layer, CliService.layer(config))),
-      );
+      yield* runDoctor(config, {
+        fix: flags.fix,
+        dryRun: flags.dryRun,
+        antigravityOnly: flags.antigravityOnly,
+        antigravityRetainDays: flags.antigravityRetainDays,
+        antigravityMaxMiB: Option.getOrNull(flags.antigravityMaxMb),
+      }).pipe(Effect.provide(Layer.merge(DatabaseMaintenance.layer, CliService.layer(config))));
     }),
   ),
 );
