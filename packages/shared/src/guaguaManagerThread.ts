@@ -14,7 +14,14 @@ export type GuaguaTimestampLike =
   | null
   | undefined;
 
-export type GuaguaThreadLike = {
+export type GuaguaThreadOriginFields = {
+  readonly createdBy?: string | null | undefined;
+  readonly creationSource?: string | null | undefined;
+  readonly originScheduledTaskId?: string | null | undefined;
+  readonly workflowRun?: unknown;
+};
+
+export type GuaguaThreadLike = GuaguaThreadOriginFields & {
   readonly id?: string | null | undefined;
   readonly title?: string | null | undefined;
   readonly pinnedAt?: GuaguaTimestampLike;
@@ -23,7 +30,29 @@ export type GuaguaThreadLike = {
     | { readonly relationshipToParent?: string | null | undefined }
     | null
     | undefined;
+  /** Client runtime shells wrap raw creation metadata under `source`. */
+  readonly source?: GuaguaThreadOriginFields | null | undefined;
 };
+
+const USER_CHAT_CREATION_SOURCES = new Set(["web", "desktop", "cli"]);
+
+function isUserCreatedGuaguaChatThread(thread: GuaguaThreadLike): boolean {
+  const originScheduledTaskId =
+    thread.originScheduledTaskId ?? thread.source?.originScheduledTaskId ?? null;
+  if (typeof originScheduledTaskId === "string" && originScheduledTaskId.trim().length > 0) {
+    return false;
+  }
+  const workflowRun = thread.workflowRun ?? thread.source?.workflowRun ?? null;
+  if (workflowRun != null) {
+    return false;
+  }
+  const createdBy = thread.createdBy ?? thread.source?.createdBy ?? null;
+  if (createdBy !== "user") {
+    return false;
+  }
+  const creationSource = thread.creationSource ?? thread.source?.creationSource ?? null;
+  return creationSource == null || USER_CHAT_CREATION_SOURCES.has(creationSource);
+}
 
 function hasTimestampValue(value: GuaguaTimestampLike): boolean {
   if (value == null) return false;
@@ -95,6 +124,9 @@ export function isGuaguaOpsThread(input: {
     return false;
   }
   if (input.primaryManagerThreadKey == null && isGuaguaManagerThread(input)) {
+    return false;
+  }
+  if (isUserCreatedGuaguaChatThread(input.thread)) {
     return false;
   }
   return true;

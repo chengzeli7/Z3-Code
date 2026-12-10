@@ -116,5 +116,48 @@ describe("guaguaManagerThread", () => {
         threadKey: "local:t-repo",
       }),
     ).toBe(false);
+    expect(
+      isGuaguaOpsThread({
+        project,
+        thread: {
+          id: "t-user-web",
+          title: "镜像图片",
+          pinnedAt: null,
+          source: { createdBy: "user", creationSource: "web" },
+        },
+        primaryManagerThreadKey: "local:t-main",
+        threadKey: "local:t-user-web",
+      }),
+    ).toBe(false);
+    expect(
+      isGuaguaOpsThread({
+        project,
+        thread: {
+          id: "t-user-scheduled",
+          title: "定时巡检",
+          pinnedAt: null,
+          source: {
+            createdBy: "user",
+            creationSource: "web",
+            originScheduledTaskId: "sched-1",
+          },
+        },
+        primaryManagerThreadKey: "local:t-main",
+        threadKey: "local:t-user-scheduled",
+      }),
+    ).toBe(true);
+    expect(
+      isGuaguaOpsThread({
+        project,
+        thread: {
+          id: "t-agent-mcp",
+          title: "呱呱工作日下班前换脑（17:00）",
+          pinnedAt: null,
+          source: { createdBy: "agent", creationSource: "mcp" },
+        },
+        primaryManagerThreadKey: "local:t-main",
+        threadKey: "local:t-agent-mcp",
+      }),
+    ).toBe(true);
   });
 });

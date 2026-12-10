@@ -1475,7 +1475,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? scopedProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
           [...scopeGroups, ...projectGroups.filter((project) => project.archived)].filter(
-            (project) => primaryGuaguaThread === null || !isGuaguaControlProjectGroup(project),
+            (project) =>
+              primaryGuaguaThread === null ||
+              !isGuaguaControlProjectGroup(project) ||
+              mainListThreads.some((thread) =>
+                isGuaguaControlProjectGroup(
+                  projectByKey.get(`${thread.environmentId}:${thread.projectId}`),
+                ),
+              ),
           )
         : scopedProjectGroups
       : null,

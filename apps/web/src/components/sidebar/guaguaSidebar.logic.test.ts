@@ -54,6 +54,13 @@ describe("guaguaSidebar.logic", () => {
       title: "远程 Air 巡检",
       updatedAt: "2026-12-10T05:45:00.000Z",
     });
+    const userChatInDot = makeThread({
+      id: "user-image-chat",
+      projectId: "proj-z3-dot",
+      title: "镜像图片",
+      updatedAt: "2026-12-10T05:50:00.000Z",
+      source: { createdBy: "user", creationSource: "web" },
+    });
     const repoThread = makeThread({
       id: "repo-1",
       projectId: "proj-repo",
@@ -62,14 +69,14 @@ describe("guaguaSidebar.logic", () => {
     });
 
     const partition = resolveGuaguaSidebarPartition({
-      threads: [guaguaMain, noonReset, dailyShift, remoteAirPatrol, repoThread],
+      threads: [guaguaMain, noonReset, dailyShift, remoteAirPatrol, userChatInDot, repoThread],
       projectByKey,
       preferredEnvironmentId: "local",
     });
 
     expect(partition.primaryGuaguaThread?.id).toBe("mcp:launch:guagua");
     expect(partition.opsThreads.map((t) => t.id)).toEqual(["ops-air", "ops-shift", "ops-noon"]);
-    expect(partition.mainListThreads.map((t) => t.id)).toEqual(["repo-1"]);
+    expect(partition.mainListThreads.map((t) => t.id)).toEqual(["user-image-chat", "repo-1"]);
   });
 
   it("leaves threads untouched when no primary Guagua manager thread exists", () => {
