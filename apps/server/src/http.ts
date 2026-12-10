@@ -663,6 +663,10 @@ export const layerOtlpTracesProxyRoute = HttpRouter.add(
       EnvironmentScopeRequiredError: HttpServerRespondable.toResponse,
     }),
     HttpMiddleware.decompression({ maxDecompressedSize: API_MAX_BODY_BYTES }),
+    // Keep 4xx/5xx access logs visible while silencing successful 1 Hz browser trace exports.
+    Effect.tap((response) =>
+      response.status === 204 ? HttpMiddleware.withLoggerDisabled(Effect.void) : Effect.void,
+    ),
     Effect.withTracerEnabled(false),
   ),
 );

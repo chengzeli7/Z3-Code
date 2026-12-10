@@ -19,6 +19,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
+import * as References from "effect/References";
 import {
   HttpClient,
   HttpClientRequest,
@@ -386,6 +387,154 @@ describe("browser trace export", () => {
       ),
     ),
   );
+
+  it("suppresses HTTP access logs only for 204 responses on /api/observability/v1/traces", async () => {
+    const accessLogs: Array<{
+      readonly method: unknown;
+      readonly url: unknown;
+      readonly status: unknown;
+    }> = [];
+    const recordedSpanNames: Array<string> = [];
+    let allowAuth = true;
+    let exportStatus: number | undefined;
+
+    const dynamicAuth = Layer.mock(EnvironmentAuth.EnvironmentAuth, {
+      authenticateHttpRequest: () =>
+        allowAuth
+          ? Effect.succeed({
+              sessionId: AuthSessionId.make("sess-otlp-log-test"),
+              subject: "owner",
+              scopes: [AuthOrchestrationOperateScope],
+              method: "bearer-access-token",
+            })
+          : Effect.fail(new EnvironmentAuth.ServerAuthMissingCredentialError()),
+    });
+
+    const otherOkRoute = HttpRouter.add(
+      "GET",
+      "/api/other-ok",
+      Effect.succeed(HttpServerResponse.text("ok")),
+    );
+    const otherNoContentRoute = HttpRouter.add(
+      "POST",
+      "/api/other-no-content",
+      Effect.succeed(HttpServerResponse.empty({ status: 204 })),
+    );
+
+    const baseConfigLayer = ServerConfig.layerTest(process.cwd(), {
+      prefix: "http-otlp-access-log-",
+    });
+    const configLayer = Layer.effect(
+      ServerConfig.ServerConfig,
+      Effect.map(ServerConfig.ServerConfig, (config) => ({
+        ...config,
+        otlpTracesUrl: "https://collector.example/v1/traces",
+      })),
+    ).pipe(Layer.provide(baseConfigLayer));
+
+    const captureLogger = Logger.layer([
+      Logger.make(({ fiber }) => {
+        const annotations = fiber.getRef(References.CurrentLogAnnotations);
+        if (annotations["http.status"] === undefined) return;
+        accessLogs.push({
+          method: annotations["http.method"],
+          url: annotations["http.url"],
+          status: annotations["http.status"],
+        });
+      }),
+    ]);
+
+    const layer = Layer.mergeAll(
+      ServerHttp.layerOtlpTracesProxyRoute,
+      otherOkRoute,
+      otherNoContentRoute,
+    ).pipe(
+      Layer.provideMerge([
+        configLayer,
+        dynamicAuth,
+        Layer.mock(BrowserTraceCollector.BrowserTraceCollector, {
+          record: (records) =>
+            Effect.sync(() => {
+              recordedSpanNames.push(...records.map((record) => record.name));
+            }),
+        }),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(null, { status: exportStatus ?? 200 }),
+              ),
+            ),
+          ),
+        ),
+        layerOtlpSerialization("http/json"),
+        captureLogger,
+      ]),
+      Layer.provide(NodeServices.layer),
+    );
+
+    const { handler, dispose } = HttpRouter.toWebHandler(layer, { disableLogger: false });
+    const tracePayload = JSON.stringify({
+      resourceSpans: [
+        {
+          scopeSpans: [
+            { spans: [{ name: "browser.kept", startTimeUnixNano: "0", endTimeUnixNano: "1000" }] },
+          ],
+        },
+      ],
+    });
+    const postTraces = (body: string | Uint8Array<ArrayBuffer>) =>
+      handler(
+        new Request("https://backend.example/api/observability/v1/traces", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(typeof body === "string" ? {} : { "content-encoding": "gzip" }),
+          },
+          body,
+        }),
+      );
+
+    try {
+      // 1. Successful 204 trace export: no access log, trace still collected.
+      exportStatus = 200;
+      expect((await postTraces(tracePayload)).status).toBe(204);
+      expect(recordedSpanNames).toEqual(["browser.kept"]);
+      expect(accessLogs).toEqual([]);
+
+      // 2. Non-204 failures on traces route keep their access logs.
+      allowAuth = false;
+      expect((await postTraces(tracePayload)).status).toBe(401);
+      allowAuth = true;
+
+      expect((await postTraces(new Uint8Array([1, 2, 3]))).status).toBe(400);
+
+      exportStatus = 500;
+      expect((await postTraces(tracePayload)).status).toBe(502);
+
+      // 3. Other routes keep access logs for both 200 and 204.
+      expect((await handler(new Request("https://backend.example/api/other-ok"))).status).toBe(200);
+      expect(
+        (
+          await handler(
+            new Request("https://backend.example/api/other-no-content", { method: "POST" }),
+          )
+        ).status,
+      ).toBe(204);
+
+      expect(accessLogs).toEqual([
+        { method: "POST", url: "/api/observability/v1/traces", status: 401 },
+        { method: "POST", url: "/api/observability/v1/traces", status: 400 },
+        { method: "POST", url: "/api/observability/v1/traces", status: 502 },
+        { method: "GET", url: "/api/other-ok", status: 200 },
+        { method: "POST", url: "/api/other-no-content", status: 204 },
+      ]);
+    } finally {
+      await dispose();
+    }
+  });
 });
 
 describe("desktop readiness proof", () => {

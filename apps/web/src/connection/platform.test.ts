@@ -1,7 +1,9 @@
 import {
   AuthStandardClientScopes,
   EnvironmentId,
+  PRIMARY_LOCAL_ENVIRONMENT_ID,
   type DesktopBridge,
+  type DesktopEnvironmentBootstrap,
   type DesktopSshEnvironmentBootstrap,
   type DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts";
@@ -21,8 +23,11 @@ import {
   nextRejectedSecondaryBootstrap,
   prepareDesktopSshEnvironment,
   provisionDesktopSshEnvironment,
+  readPlatformTopology,
   secondaryRegistrationsToRetainAfterTopologyRead,
 } from "./platform.ts";
+import { createDesktopSecondaryBootstrapsReader } from "./desktopLocal.ts";
+import { readPrimaryEnvironmentTargetFromDesktopBootstraps } from "../environments/primary/target.ts";
 import { APP_VERSION } from "../branding.ts";
 
 const TARGET: DesktopSshEnvironmentTarget = {
@@ -412,5 +417,128 @@ describe("desktop-local bearer cache across token changes", () => {
       canRetainCachedPlatformRegistrationAfterRefreshFailure(cached, "http://a|ws://a", 16_000),
     ).toBe(true);
     expect(canReuseCachedPlatformRegistration(cached, "http://b|ws://b", 10_000)).toBe(false);
+  });
+});
+
+describe("single-read desktop platform topology", () => {
+  it("reads getLocalEnvironmentBootstraps once per poll for both primary and secondary", () => {
+    vi.stubGlobal("window", { location: new URL("http://127.0.0.1:4473/") });
+    const primary: DesktopEnvironmentBootstrap = {
+      id: PRIMARY_LOCAL_ENVIRONMENT_ID,
+      label: "Windows",
+      httpBaseUrl: "http://127.0.0.1:4473",
+      wsBaseUrl: "ws://127.0.0.1:4473",
+      bootstrapToken: "token-window-1",
+    };
+    const secondary: DesktopEnvironmentBootstrap = {
+      id: "wsl:Ubuntu",
+      label: "WSL (Ubuntu)",
+      runningDistro: "Ubuntu",
+      httpBaseUrl: "http://127.0.0.1:4474",
+      wsBaseUrl: "ws://127.0.0.1:4474",
+      bootstrapToken: "token-window-1",
+    };
+    const getLocalEnvironmentBootstraps = vi.fn(() => [primary, secondary]);
+    const reader = createDesktopSecondaryBootstrapsReader(() => ({
+      getClientPlatform: () => "win32",
+      getLocalEnvironmentBootstraps,
+    }));
+
+    const result = readPlatformTopology(
+      () => reader.readTopologyResult(),
+      readPrimaryEnvironmentTargetFromDesktopBootstraps,
+    );
+
+    expect(getLocalEnvironmentBootstraps).toHaveBeenCalledTimes(1);
+    expect(result.primary).toEqual({
+      _tag: "Success",
+      target: {
+        source: "desktop-managed",
+        target: {
+          httpBaseUrl: "http://127.0.0.1:4473/",
+          wsBaseUrl: "ws://127.0.0.1:4473/",
+        },
+      },
+    });
+    expect(result.secondary).toEqual({
+      _tag: "Success",
+      bootstraps: [secondary],
+    });
+  });
+
+  it("skips secondary registration on macOS while preserving primary target discovery", () => {
+    vi.stubGlobal("window", { location: new URL("http://127.0.0.1:4473/") });
+    const primary: DesktopEnvironmentBootstrap = {
+      id: PRIMARY_LOCAL_ENVIRONMENT_ID,
+      label: "macOS",
+      httpBaseUrl: "http://127.0.0.1:4473",
+      wsBaseUrl: "ws://127.0.0.1:4473",
+      bootstrapToken: "token-window-1",
+    };
+    const getLocalEnvironmentBootstraps = vi.fn(() => [primary]);
+    const reader = createDesktopSecondaryBootstrapsReader(() => ({
+      getClientPlatform: () => "darwin",
+      getLocalEnvironmentBootstraps,
+    }));
+
+    const result = readPlatformTopology(
+      () => reader.readTopologyResult(),
+      readPrimaryEnvironmentTargetFromDesktopBootstraps,
+    );
+
+    expect(getLocalEnvironmentBootstraps).toHaveBeenCalledTimes(1);
+    expect(result.primary).toEqual({
+      _tag: "Success",
+      target: {
+        source: "desktop-managed",
+        target: {
+          httpBaseUrl: "http://127.0.0.1:4473/",
+          wsBaseUrl: "ws://127.0.0.1:4473/",
+        },
+      },
+    });
+    expect(result.secondary).toEqual({ _tag: "Success", bootstraps: [] });
+  });
+
+  it("propagates IPC failure to both primary and secondary while isolating incomplete primary", () => {
+    vi.stubGlobal("window", { location: new URL("http://127.0.0.1:4473/") });
+    const ipcError = new Error("IPC busy");
+    const failingReader = createDesktopSecondaryBootstrapsReader(() => ({
+      getClientPlatform: () => "win32",
+      getLocalEnvironmentBootstraps: () => {
+        throw ipcError;
+      },
+    }));
+    const failed = readPlatformTopology(
+      () => failingReader.readTopologyResult(),
+      readPrimaryEnvironmentTargetFromDesktopBootstraps,
+    );
+    expect(failed.primary).toEqual({ _tag: "Failure", cause: ipcError });
+    expect(failed.secondary).toEqual({ _tag: "Failure", cause: ipcError });
+
+    const secondary: DesktopEnvironmentBootstrap = {
+      id: "wsl:Ubuntu",
+      label: "WSL (Ubuntu)",
+      httpBaseUrl: "http://127.0.0.1:4474",
+      wsBaseUrl: "ws://127.0.0.1:4474",
+    };
+    const partialReader = createDesktopSecondaryBootstrapsReader(() => ({
+      getClientPlatform: () => "win32",
+      getLocalEnvironmentBootstraps: () => [
+        {
+          id: PRIMARY_LOCAL_ENVIRONMENT_ID,
+          label: "Windows",
+          httpBaseUrl: "http://127.0.0.1:4473",
+          wsBaseUrl: null,
+        },
+        secondary,
+      ],
+    }));
+    const partial = readPlatformTopology(
+      () => partialReader.readTopologyResult(),
+      readPrimaryEnvironmentTargetFromDesktopBootstraps,
+    );
+    expect(partial.primary._tag).toBe("Failure");
+    expect(partial.secondary).toEqual({ _tag: "Success", bootstraps: [secondary] });
   });
 });
