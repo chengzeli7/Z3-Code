@@ -71,6 +71,7 @@ import {
   realPathWithoutNativeResolver,
   type OpenMediaFile,
 } from "./MediaFile.ts";
+import * as MediaSnapshotStore from "./MediaSnapshotStore.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -155,6 +156,15 @@ const AssetClaimsSchema = Schema.Union([
     download: Schema.optionalKey(Schema.Boolean),
     device: Schema.String,
     inode: Schema.String,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
+    kind: Schema.Literal("media-snapshot"),
+    blobHash: Schema.String,
+    fileName: Schema.String,
+    mimeType: Schema.String,
+    download: Schema.optionalKey(Schema.Boolean),
     expiresAt: Schema.Number,
   }),
   Schema.Struct({
@@ -430,6 +440,43 @@ const readImageDimensionsFromHeader = (filePath: string) =>
     Effect.orElseSucceed((): ImageDimensions | null => null),
   );
 
+const finalizeMediaSnapshotFallback = Effect.fn("AssetAccess.finalizeMediaSnapshotFallback")(
+  function* (input: {
+    readonly requestedPath: string;
+    readonly download: boolean;
+    readonly expiresAt: number;
+  }) {
+    if (!MediaSnapshotStore.isSnapshotableImagePath(input.requestedPath)) return null;
+    const path = yield* Path.Path;
+    const normalizedPath = path.resolve(input.requestedPath);
+    const isServerInternalPath = yield* makeIsServerInternalPath;
+    if (yield* isServerInternalPath(normalizedPath)) return null;
+
+    const snapshotStore = yield* MediaSnapshotStore.MediaSnapshotStore;
+    const snapshot = yield* snapshotStore.lookup(normalizedPath);
+    if (snapshot === null) return null;
+
+    const imageDimensions = HEADER_IMAGE_EXTENSIONS.has(snapshot.ext)
+      ? yield* readImageDimensionsFromHeader(snapshot.blobPath)
+      : null;
+    const fileName = path.basename(normalizedPath);
+    return {
+      claims: {
+        version: 1 as const,
+        kind: "media-snapshot" as const,
+        blobHash: snapshot.blobHash,
+        fileName,
+        mimeType: snapshot.mimeType,
+        ...(input.download ? { download: true } : {}),
+        expiresAt: input.expiresAt,
+      },
+      fileName,
+      fileRevision: `snapshot:${snapshot.blobHash}`,
+      imageDimensions,
+    };
+  },
+);
+
 const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMediaFileAsset")(
   function* (input: {
     readonly requestedPath: string;
@@ -454,6 +501,9 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
         checkedPath: input.requestedPath,
       });
     }
+    const download =
+      (input.resource._tag === "media-file" || input.resource._tag === "draft-workspace-file") &&
+      input.resource.disposition === "attachment";
     const canonicalFile = yield* resolveCanonicalFile(requestedPath).pipe(
       Effect.mapError(
         (cause) => new AssetWorkspaceAssetInspectionError({ resource: input.resource, cause }),
@@ -465,14 +515,19 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
       !canonicalFile ||
       (input.expectedCanonicalPath !== undefined && canonicalFile !== input.expectedCanonicalPath)
     ) {
+      if (!canonicalFile && input.expectedCanonicalPath === undefined) {
+        const fallback = yield* finalizeMediaSnapshotFallback({
+          requestedPath,
+          download,
+          expiresAt: input.expiresAt,
+        });
+        if (fallback !== null) return fallback;
+      }
       return yield* new AssetWorkspaceAssetNotFoundError({
         resource: input.resource,
         checkedPath: input.requestedPath,
       });
     }
-    const download =
-      (input.resource._tag === "media-file" || input.resource._tag === "draft-workspace-file") &&
-      input.resource.disposition === "attachment";
     if (!download && hostPreviewMimeTypeFromExtension(path.extname(canonicalFile)) === null) {
       return yield* new AssetPreviewTypeValidationError({ resource: input.resource });
     }
@@ -488,6 +543,7 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
               (dimensions) => ({
                 identity: { device: file.info.dev.toString(), inode: file.info.ino.toString() },
                 fileRevision: mediaFileRevision(file.info),
+                sizeBytes: file.info.size,
                 dimensions,
               }),
             ),
@@ -498,10 +554,25 @@ const finalizeAbsoluteMediaFileAsset = Effect.fn("AssetAccess.finalizeAbsoluteMe
       ),
     );
     if (!opened) {
+      if (input.expectedCanonicalPath === undefined) {
+        const fallback = yield* finalizeMediaSnapshotFallback({
+          requestedPath,
+          download,
+          expiresAt: input.expiresAt,
+        });
+        if (fallback !== null) return fallback;
+      }
       return yield* new AssetWorkspaceAssetNotFoundError({
         resource: input.resource,
         checkedPath: input.requestedPath,
       });
+    }
+    if (
+      MediaSnapshotStore.isSnapshotableImagePath(canonicalFile) &&
+      opened.sizeBytes <= BigInt(MediaSnapshotStore.DEFAULT_MAX_SNAPSHOT_FILE_BYTES)
+    ) {
+      const snapshotStore = yield* MediaSnapshotStore.MediaSnapshotStore;
+      yield* snapshotStore.enqueueCapture({ requestedPath, canonicalPath: canonicalFile });
     }
     return {
       claims: {
@@ -578,6 +649,14 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
           expectedCanonicalPath: linkedFile,
         });
       }
+      const fallback = yield* finalizeMediaSnapshotFallback({
+        requestedPath: resolved.absolutePath,
+        download:
+          input.resource._tag === "draft-workspace-file" &&
+          input.resource.disposition === "attachment",
+        expiresAt: input.expiresAt,
+      });
+      if (fallback !== null) return fallback;
       return yield* new AssetWorkspaceAssetNotFoundError({
         resource: input.resource,
       });
@@ -609,6 +688,13 @@ const finalizeWorkspaceFileAsset = Effect.fn("AssetAccess.finalizeWorkspaceFileA
     )
       ? yield* readImageDimensionsFromHeader(canonicalFile)
       : null;
+    if (MediaSnapshotStore.isSnapshotableImagePath(canonicalFile)) {
+      const snapshotStore = yield* MediaSnapshotStore.MediaSnapshotStore;
+      yield* snapshotStore.enqueueCapture({
+        requestedPath: resolved.absolutePath,
+        canonicalPath: canonicalFile,
+      });
+    }
     if (!/\.html?$/i.test(resolved.relativePath)) {
       return {
         claims: {
@@ -666,6 +752,7 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
         yield* toHostDrivePath(input.resource.path),
         yield* HostProcess.HomeDirectory,
       );
+      let missingWorkspaceRootError: WorkspacePaths.WorkspaceRootNotExistsError | null = null;
       if (!path.isAbsolute(requestedPath)) {
         if (!input.workspaceRoot) {
           return yield* new AssetWorkspaceContextNotFoundError({ resource: input.resource });
@@ -673,12 +760,36 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
         const workspaceRoot = yield* workspacePaths
           .normalizeWorkspaceRoot(input.workspaceRoot)
           .pipe(
+            Effect.catchTags({
+              WorkspaceRootNotExistsError: (cause) => {
+                missingWorkspaceRootError = cause;
+                return Effect.succeed(cause.normalizedWorkspaceRoot);
+              },
+            }),
             Effect.mapError(
               (cause) =>
                 new AssetWorkspaceRootNormalizationError({ resource: input.resource, cause }),
             ),
           );
         requestedPath = path.resolve(workspaceRoot, requestedPath);
+      }
+      if (missingWorkspaceRootError !== null) {
+        const fallback = yield* finalizeMediaSnapshotFallback({
+          requestedPath,
+          download: input.resource.disposition === "attachment",
+          expiresAt,
+        });
+        if (fallback === null) {
+          return yield* new AssetWorkspaceRootNormalizationError({
+            resource: input.resource,
+            cause: missingWorkspaceRootError,
+          });
+        }
+        claims = fallback.claims;
+        fileName = fallback.fileName;
+        imageDimensions = fallback.imageDimensions;
+        fileRevision = fallback.fileRevision;
+        break;
       }
       const finalized = yield* finalizeAbsoluteMediaFileAsset({
         requestedPath,
@@ -698,7 +809,14 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
           resource: input.resource,
         });
       }
+      let missingWorkspaceRootError: WorkspacePaths.WorkspaceRootNotExistsError | null = null;
       const workspaceRoot = yield* workspacePaths.normalizeWorkspaceRoot(input.workspaceRoot).pipe(
+        Effect.catchTags({
+          WorkspaceRootNotExistsError: (cause) => {
+            missingWorkspaceRootError = cause;
+            return Effect.succeed(cause.normalizedWorkspaceRoot);
+          },
+        }),
         Effect.mapError(
           (cause) =>
             new AssetWorkspaceRootNormalizationError({
@@ -707,6 +825,32 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
             }),
         ),
       );
+      if (missingWorkspaceRootError !== null) {
+        const relativePath = path.isAbsolute(input.resource.path)
+          ? path.relative(workspaceRoot, input.resource.path)
+          : input.resource.path;
+        const resolved = yield* workspacePaths
+          .resolveRelativePathWithinRoot({ workspaceRoot, relativePath })
+          .pipe(Effect.option);
+        const fallback = Option.isSome(resolved)
+          ? yield* finalizeMediaSnapshotFallback({
+              requestedPath: resolved.value.absolutePath,
+              download: false,
+              expiresAt,
+            })
+          : null;
+        if (fallback === null) {
+          return yield* new AssetWorkspaceRootNormalizationError({
+            resource: input.resource,
+            cause: missingWorkspaceRootError,
+          });
+        }
+        claims = fallback.claims;
+        fileName = fallback.fileName;
+        imageDimensions = fallback.imageDimensions;
+        fileRevision = fallback.fileRevision;
+        break;
+      }
       const finalized = yield* finalizeWorkspaceFileAsset({
         workspaceRoot,
         requestedPath: input.resource.path,
@@ -1150,6 +1294,31 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   const decodedPath = decodeRelativePath(relativePath);
   if (decodedPath === null) return null;
   const path = yield* Path.Path;
+  if (claims.kind === "media-snapshot") {
+    if (decodedPath !== claims.fileName) return null;
+    if (!MediaSnapshotStore.isAllowedSnapshotMimeType(claims.mimeType)) return null;
+    const snapshotStore = yield* MediaSnapshotStore.MediaSnapshotStore;
+    const blobPath = yield* snapshotStore.resolveBlobPath(claims.blobHash);
+    if (blobPath === null) return null;
+    const file = yield* openMediaFile(blobPath).pipe(
+      Effect.tapError((cause) =>
+        Effect.logError("Failed to open media snapshot file.", {
+          blobHash: claims.blobHash,
+          cause,
+        }),
+      ),
+      Effect.orElseSucceed(() => null),
+    );
+    return file
+      ? ({
+          kind: "file",
+          path: blobPath,
+          mimeType: claims.download ? "application/octet-stream" : claims.mimeType,
+          file,
+          ...(claims.download ? { download: true, fileName: claims.fileName } : {}),
+        } satisfies ResolvedAsset)
+      : null;
+  }
   if (claims.kind === "media-file-exact") {
     if (decodedPath !== path.basename(claims.filePath)) return null;
     const canonicalFile = yield* resolveCanonicalFile(claims.filePath).pipe(

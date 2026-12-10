@@ -93,6 +93,7 @@ import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as AssetSigner from "../src/assets/AssetSigner.ts";
+import * as MediaSnapshotStore from "../src/assets/MediaSnapshotStore.ts";
 import * as WorkspacePreviewRevisions from "../src/assets/WorkspacePreviewRevisions.ts";
 import * as EnvironmentAuth from "../src/auth/EnvironmentAuth.ts";
 import * as PairingGrantStore from "../src/auth/PairingGrantStore.ts";
@@ -1072,6 +1073,7 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
       const layerConfigAndAuth = Layer.mergeAll(
         Keybindings.layer,
         AssetSigner.layer.pipe(Layer.provide(ServerSecretStore.layer)),
+        MediaSnapshotStore.layer,
         WorkspacePreviewRevisions.layer,
         ServerLifecycleEvents.layer,
         BackgroundPolicy.layer,

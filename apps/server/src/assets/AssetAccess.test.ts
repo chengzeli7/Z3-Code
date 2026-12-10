@@ -27,6 +27,7 @@ import { HttpClientRequest, HttpClientResponse, HttpRouter, HttpServerResponse }
 import { vi } from "vite-plus/test";
 
 import * as AssetSigner from "./AssetSigner.ts";
+import * as MediaSnapshotStore from "./MediaSnapshotStore.ts";
 import * as WorkspacePreviewRevisions from "./WorkspacePreviewRevisions.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -160,6 +161,7 @@ const layerTest = Layer.mergeAll(
   AssetSigner.layer.pipe(
     Layer.provideMerge(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
   ),
+  MediaSnapshotStore.layer.pipe(Layer.provide(layerConfig)),
   WorkspacePreviewRevisions.layer,
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
@@ -2023,4 +2025,162 @@ describe("AssetAccess", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  describe("media snapshot persistence and fallback", () => {
+    it.effect("auto-snapshots media-file images and serves the snapshot after deletion", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const snapshotStore = yield* MediaSnapshotStore.MediaSnapshotStore;
+        const dir = yield* fs.realPath(
+          yield* fs.makeTempDirectoryScoped({ prefix: "t3-asset-snap-media-" }),
+        );
+        const imagePath = path.join(dir, "capture.png");
+        yield* fs.writeFile(imagePath, screenshotPng);
+
+        const resource = {
+          _tag: "media-file" as const,
+          threadId: ThreadId.make("thread-snap-media"),
+          path: imagePath,
+        };
+        const live = yield* issueAssetUrl({ resource });
+        expect(live.imageDimensions).toEqual({ width: 390, height: 844 });
+
+        yield* snapshotStore.drain;
+        yield* fs.remove(imagePath);
+
+        const fallback = yield* issueAssetUrl({ resource });
+        expect(fallback.imageDimensions).toEqual({ width: 390, height: 844 });
+        expect(fallback.fileRevision).toMatch(/^snapshot:[0-9a-f]{64}$/);
+
+        const suffix = fallback.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const splitAt = suffix.indexOf("/");
+        const resolved = yield* resolveAsset(suffix.slice(0, splitAt), suffix.slice(splitAt + 1));
+        expect(resolved).toMatchObject({ kind: "file", mimeType: "image/png" });
+        if (resolved?.kind === "file") {
+          expect(new Uint8Array(yield* fs.readFile(resolved.path))).toEqual(screenshotPng);
+        }
+
+        const downloadFallback = yield* issueAssetUrl({
+          resource: { ...resource, disposition: "attachment" },
+        });
+        const dlSuffix = downloadFallback.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+        const dlSplit = dlSuffix.indexOf("/");
+        const dlResolved = yield* resolveAsset(
+          dlSuffix.slice(0, dlSplit),
+          dlSuffix.slice(dlSplit + 1),
+        );
+        expect(dlResolved).toMatchObject({
+          kind: "file",
+          download: true,
+          fileName: "capture.png",
+        });
+      }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "prefers live updated image bytes and refreshes the snapshot for later deletion",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const snapshotStore = yield* MediaSnapshotStore.MediaSnapshotStore;
+          const dir = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "t3-asset-snap-refresh-" }),
+          );
+          const imagePath = path.join(dir, "live.png");
+          const updatedPng = new Uint8Array(24);
+          updatedPng.set(screenshotPng);
+          new DataView(updatedPng.buffer).setUint32(16, 640);
+          new DataView(updatedPng.buffer).setUint32(20, 480);
+
+          yield* fs.writeFile(imagePath, screenshotPng);
+          const resource = {
+            _tag: "media-file" as const,
+            threadId: ThreadId.make("thread-snap-refresh"),
+            path: imagePath,
+          };
+
+          yield* issueAssetUrl({ resource });
+          yield* snapshotStore.drain;
+
+          yield* fs.writeFile(imagePath, updatedPng);
+          const liveUpdated = yield* issueAssetUrl({ resource });
+          expect(liveUpdated.imageDimensions).toEqual({ width: 640, height: 480 });
+          expect(liveUpdated.fileRevision).not.toMatch(/^snapshot:/);
+
+          yield* snapshotStore.drain;
+          yield* fs.remove(imagePath);
+
+          const fallback = yield* issueAssetUrl({ resource });
+          expect(fallback.imageDimensions).toEqual({ width: 640, height: 480 });
+          const suffix = fallback.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+          const splitAt = suffix.indexOf("/");
+          const resolved = yield* resolveAsset(suffix.slice(0, splitAt), suffix.slice(splitAt + 1));
+          expect(resolved?.kind).toBe("file");
+          if (resolved?.kind === "file") {
+            expect(new Uint8Array(yield* fs.readFile(resolved.path))).toEqual(updatedPng);
+          }
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect(
+      "falls back to snapshot for workspace-file images even after the worktree is removed",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const snapshotStore = yield* MediaSnapshotStore.MediaSnapshotStore;
+          const worktree = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "t3-asset-snap-worktree-" }),
+          );
+          const imagePath = path.join(worktree, "docs", "shot.png");
+          yield* fs.makeDirectory(path.dirname(imagePath), { recursive: true });
+          yield* fs.writeFile(imagePath, screenshotPng);
+
+          const resource = {
+            _tag: "workspace-file" as const,
+            threadId: ThreadId.make("thread-snap-workspace"),
+            path: "docs/shot.png",
+          };
+          const live = yield* issueAssetUrl({ resource, workspaceRoot: worktree });
+          expect(live.imageDimensions).toEqual({ width: 390, height: 844 });
+
+          yield* snapshotStore.drain;
+          yield* fs.remove(worktree, { recursive: true });
+
+          const fallback = yield* issueAssetUrl({ resource, workspaceRoot: worktree });
+          expect(fallback.imageDimensions).toEqual({ width: 390, height: 844 });
+          const suffix = fallback.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+          const splitAt = suffix.indexOf("/");
+          const resolved = yield* resolveAsset(suffix.slice(0, splitAt), suffix.slice(splitAt + 1));
+          expect(resolved?.kind).toBe("file");
+          if (resolved?.kind === "file") {
+            expect(new Uint8Array(yield* fs.readFile(resolved.path))).toEqual(screenshotPng);
+          }
+        }).pipe(Effect.provide(layerTest)),
+    );
+
+    it.effect("blocks direct media-file access to files inside mediaSnapshotsDir", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        const leakedFile = path.join(config.mediaSnapshotsDir, "blobs", "direct.png");
+        yield* fs.makeDirectory(path.dirname(leakedFile), { recursive: true });
+        yield* fs.writeFile(leakedFile, screenshotPng);
+
+        const result = yield* Effect.flip(
+          issueAssetUrl({
+            resource: {
+              _tag: "media-file",
+              threadId: ThreadId.make("thread-snap-internal"),
+              path: leakedFile,
+            },
+          }),
+        );
+        expect(result._tag).toBe("AssetWorkspaceAssetNotFoundError");
+      }).pipe(Effect.provide(layerTest)),
+    );
+  });
 });

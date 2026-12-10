@@ -12,6 +12,7 @@ import { filesystemEnvironment } from "../state/filesystem";
 import { useRightPanelStore } from "../rightPanelStore";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
+import { ChatMarkdownImage } from "./chat/ChatMarkdownMedia";
 import { markdownTree } from "../markdown/wordsHast";
 
 const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
@@ -1038,4 +1039,40 @@ describe("ChatMarkdown copy of line breaks", () => {
       expect(chatMarkdownClipboardPayload(selection)?.text).toBe("first line\nsecond line");
     },
   );
+});
+
+describe("ChatMarkdownImage unavailable standalone state", () => {
+  it("renders a compact fallback pill instead of a 16:9 frame when failed, while keeping the loading placeholder", async () => {
+    setup();
+    await using failedScreen = await render(
+      <ChatMarkdownImage
+        src={null}
+        sourceFailed
+        alt="missing.png"
+        copyMarkdown="![missing.png](/tmp/missing.png)"
+        standalone
+        actionsSource={{ kind: "image", name: "missing.png", src: null }}
+      />,
+    );
+    const alert = failedScreen.getByRole("alert");
+    await expect.element(alert).toHaveTextContent("Image unavailable · missing.png");
+    await expect
+      .element(alert)
+      .toHaveAttribute("data-markdown-copy", "![missing.png](/tmp/missing.png)");
+    expect(alert.element().classList.contains("aspect-video")).toBe(false);
+    expect(alert.element().classList.contains("w-full")).toBe(false);
+    expect(alert.element().getBoundingClientRect().height).toBeLessThan(64);
+
+    await using loadingScreen = await render(
+      <ChatMarkdownImage
+        src={null}
+        alt="loading.png"
+        copyMarkdown="![loading.png](/tmp/loading.png)"
+        standalone
+        actionsSource={{ kind: "image", name: "loading.png", src: null }}
+      />,
+    );
+    const status = loadingScreen.getByRole("status", { name: "Loading image" });
+    expect(status.element().className).toContain("aspect-video");
+  });
 });

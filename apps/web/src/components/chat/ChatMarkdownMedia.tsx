@@ -155,13 +155,17 @@ export function ChatMarkdownImageFallback(props: {
   readonly kind?: "image" | "video" | "audio";
   readonly actionsSource?: MediaActionSource | undefined;
   readonly detail?: string | undefined;
+  readonly id?: string | undefined;
+  readonly role?: "alert" | undefined;
 }) {
   const content = (
     <span
+      id={props.id}
+      role={props.role}
       data-markdown-copy={props.copyMarkdown}
       className={cn(
         CHAT_MARKDOWN_MEDIA_LAYOUT_CLASS_NAME,
-        "rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground",
+        "max-w-full rounded-md border border-border/40 bg-muted/40 px-2 py-1 text-xs text-muted-foreground",
       )}
     >
       <ChatMarkdownMediaUnavailableLabel alt={props.alt} kind={props.kind} detail={props.detail} />
@@ -255,15 +259,20 @@ export function ChatMarkdownImage(props: {
       </MediaActions>
     );
   }
-  if (!props.standalone) {
-    return failed ? (
+  if (failed) {
+    return (
       <ChatMarkdownImageFallback
+        id={props.imageProps?.id}
+        role={props.standalone ? "alert" : undefined}
         alt={props.alt}
         copyMarkdown={props.copyMarkdown}
         actionsSource={props.actionsSource}
         detail={props.unavailableDetail}
       />
-    ) : (
+    );
+  }
+  if (!props.standalone) {
+    return (
       <span
         id={props.imageProps?.id}
         data-markdown-copy={props.copyMarkdown}
@@ -284,15 +293,10 @@ export function ChatMarkdownImage(props: {
           "relative",
         )}
         style={props.frameStyle ?? props.style}
-        {...(failed
-          ? { role: "alert" as const }
-          : { role: "status" as const, "aria-label": gt`Loading image` })}
+        role="status"
+        aria-label={gt`Loading image`}
       >
-        {failed ? (
-          <span className="flex size-full items-center justify-center p-2 text-center text-xs text-muted-foreground">
-            <ChatMarkdownMediaUnavailableLabel alt={props.alt} detail={props.unavailableDetail} />
-          </span>
-        ) : src !== null ? (
+        {src !== null ? (
           <img
             ref={markLoadedIfComplete}
             src={src}
