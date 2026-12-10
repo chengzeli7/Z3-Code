@@ -3670,6 +3670,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 title={primaryGuaguaThread.title}
                 isActive={routeRowThreadKey === primaryGuaguaThreadKey}
                 shortcutLabel={guaguaJumpShortcutLabel}
+                thread={primaryGuaguaThread}
                 onSelect={handleSelectGuaguaStable}
               />
             ) : null}

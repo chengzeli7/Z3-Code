@@ -48,6 +48,20 @@ describe("Guagua standalone console UI", () => {
     expect(entry?.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
     expect(entry?.textContent).toContain("呱呱");
     expect(entry?.querySelector('[data-guagua-shortcut-hint="true"]')).toBeNull();
+    expect(entry?.querySelector('[data-guagua-unread-badge="true"]')).toBeNull();
+
+    await screen.rerender(
+      <SidebarGuaguaEntry
+        title="呱呱"
+        isActive={false}
+        shortcutLabel="⌘0"
+        unreadCount={3}
+        onSelect={onSelect}
+      />,
+    );
+    expect(screen.container.querySelector('[data-guagua-unread-badge="true"]')?.textContent).toBe(
+      "3",
+    );
     // No pending badge, no PR badge, no ops foldout.
     expect(entry?.querySelector('[data-guagua-sidebar-badge="true"]')).toBeNull();
 
