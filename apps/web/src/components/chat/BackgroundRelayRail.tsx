@@ -201,16 +201,16 @@ function ExitAnimatedCard(props: {
       data-guagua-exit-wrapper="true"
       data-guagua-exit-phase={props.exitPhase ?? "idle"}
       className={cn(
-        "grid transition-[grid-template-rows,margin-bottom] duration-200 ease-out motion-reduce:transition-none",
+        "grid min-w-0 grid-cols-1 transition-[grid-template-rows,margin-bottom] duration-200 ease-out motion-reduce:transition-none",
         isCollapsing
           ? "mb-0 grid-rows-[0fr]"
           : cn("grid-rows-[1fr] last:mb-0", props.spacing === "sm" ? "mb-1.5" : "mb-2"),
       )}
     >
-      <div className={cn("min-h-0", isExiting ? "overflow-hidden" : "overflow-visible")}>
+      <div className={cn("min-h-0 min-w-0", isExiting ? "overflow-hidden" : "overflow-visible")}>
         <div
           className={cn(
-            "transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none motion-reduce:transform-none",
+            "min-w-0 transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none motion-reduce:transform-none",
             isExiting && "pointer-events-none -translate-y-1 scale-[0.985] opacity-0",
           )}
         >
@@ -1493,11 +1493,11 @@ function ExecutionStatusBanner(props: {
       aria-hidden={!isOpen || undefined}
       data-guagua-execution-banner-state={isOpen ? "open" : "collapsing"}
       className={cn(
-        "grid shrink-0 transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none",
+        "grid min-w-0 shrink-0 grid-cols-1 transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none",
         isOpen ? "grid-rows-[1fr] opacity-100" : "pointer-events-none grid-rows-[0fr] opacity-0",
       )}
     >
-      <div className="min-h-0 overflow-hidden">
+      <div className="min-h-0 min-w-0 overflow-hidden">
         {shown.kind === "pending" ? (
           <div
             data-guagua-execution-banner={isOpen ? "pending" : undefined}
