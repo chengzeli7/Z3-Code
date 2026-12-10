@@ -235,6 +235,24 @@ export const hiddenWithoutBackgroundWait = (): boolean => {
   );
 };
 
+/**
+ * Capability required for a thread tool to appear in `tools/list` and `tool_search`.
+ * Discovery only: direct calls still reach the handler so `requireThreadMcpCapability`
+ * can explain how to enable access.
+ */
+export const RequiredListingCapability = Context.Reference<McpCapability | undefined>(
+  "t3/mcp/RequiredListingCapability",
+  { defaultValue: () => undefined },
+);
+
+export const hasRequiredListingCapability = (
+  annotations: Context.Context<never>,
+  scope: McpInvocationScope | undefined,
+): boolean => {
+  const required = Context.getOrUndefined(annotations, RequiredListingCapability);
+  return required === undefined || scope?.thread === undefined || scope.capabilities.has(required);
+};
+
 /** `McpSchema.EnabledWhen` for tools only a client outside a thread drives, such as the CLI. */
 export const hiddenFromThreads = (): boolean => {
   const fiber = Fiber.getCurrent();

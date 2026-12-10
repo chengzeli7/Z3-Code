@@ -578,7 +578,10 @@ const decodeAntigravityMcpConfig = Schema.decodeEffect(
     Schema.Struct({
       mcpServers: Schema.Record(
         Schema.String,
-        Schema.Struct({ disabled: Schema.optional(Schema.Boolean) }),
+        Schema.Struct({
+          disabled: Schema.optional(Schema.Boolean),
+          enabled: Schema.optional(Schema.Boolean),
+        }),
       ),
     }),
   ),
@@ -598,8 +601,9 @@ export const waitForAntigravityProfileMcpServers = Effect.fn("waitForAntigravity
       .pipe(Effect.flatMap(decodeAntigravityMcpConfig), Effect.option);
     if (Option.isNone(config)) return;
     const names = Object.entries(config.value.mcpServers)
-      .filter(([, server]) => server.disabled !== true)
+      .filter(([, server]) => server.disabled !== true && server.enabled !== false)
       .map(([name]) => name);
+    if (names.length === 0) return;
     const loaded = (name: string) =>
       fs.stat(path.join(profileDirectory, "antigravity-acp", "mcp", name)).pipe(
         Effect.map((info) => Option.exists(info.mtime, (mtime) => mtime.getTime() >= spawnedAt)),
