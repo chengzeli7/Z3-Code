@@ -3315,55 +3315,69 @@ code {
 
 .dark .guagua-glass-island {
   background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.12) 0%,
-    rgba(255, 255, 255, 0.045) 48%,
-    rgba(148, 163, 184, 0.03) 100%
+    140deg,
+    rgba(255, 255, 255, 0.065) 0%,
+    rgba(255, 255, 255, 0.025) 55%,
+    rgba(255, 255, 255, 0.012) 100%
   );
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  border-top-color: rgba(255, 255, 255, 0.28);
-  border-left-color: rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-top-color: rgba(255, 255, 255, 0.14);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 0 -1px 1px rgba(0, 0, 0, 0.35),
-    0 12px 26px -6px rgba(0, 0, 0, 0.92),
-    0 2px 6px rgba(0, 0, 0, 0.65);
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+    0 10px 24px -6px rgba(0, 0, 0, 0.88),
+    0 2px 6px rgba(0, 0, 0, 0.58);
 }
 
 .dark .guagua-glass-island::before {
   background: radial-gradient(
     circle,
-    rgba(255, 235, 205, 0.2) 0%,
-    rgba(165, 195, 255, 0.08) 45%,
-    transparent 72%
+    rgba(255, 238, 215, 0.11) 0%,
+    rgba(165, 195, 255, 0.04) 48%,
+    transparent 74%
+  );
+}
+
+.dark .guagua-glass-island::after {
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.18) 32%,
+    rgba(255, 255, 255, 0.06) 75%,
+    transparent
   );
 }
 
 .dark .guagua-glass-island:hover {
   background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.065) 50%,
-    rgba(148, 163, 184, 0.04) 100%
+    140deg,
+    rgba(255, 255, 255, 0.09) 0%,
+    rgba(255, 255, 255, 0.038) 55%,
+    rgba(255, 255, 255, 0.018) 100%
   );
-  border-top-color: rgba(255, 255, 255, 0.36);
+  border-color: rgba(255, 255, 255, 0.1);
+  border-top-color: rgba(255, 255, 255, 0.19);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
-    0 16px 30px -6px rgba(0, 0, 0, 0.96),
-    0 4px 8px rgba(0, 0, 0, 0.7);
+    inset 0 1px 0 rgba(255, 255, 255, 0.13),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+    0 14px 28px -6px rgba(0, 0, 0, 0.94),
+    0 3px 8px rgba(0, 0, 0, 0.65);
 }
 
 .dark .guagua-glass-island[data-active="true"] {
   background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.19) 0%,
-    rgba(255, 255, 255, 0.085) 100%
+    140deg,
+    rgba(255, 255, 255, 0.095) 0%,
+    rgba(255, 255, 255, 0.04) 55%,
+    rgba(255, 255, 255, 0.02) 100%
   );
-  border-color: rgba(255, 255, 255, 0.22);
-  border-top-color: rgba(255, 255, 255, 0.42);
+  border-color: rgba(255, 255, 255, 0.105);
+  border-top-color: rgba(255, 255, 255, 0.2);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.28),
-    0 14px 28px -6px rgba(0, 0, 0, 0.96);
+    inset 0 1px 0 rgba(255, 255, 255, 0.13),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.45),
+    0 12px 26px -6px rgba(0, 0, 0, 0.92),
+    0 2px 6px rgba(0, 0, 0, 0.6);
 }
 
 @keyframes guagua-working-spin {
