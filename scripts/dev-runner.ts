@@ -10,6 +10,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Hash from "effect/Hash";
 import * as Layer from "effect/Layer";
@@ -17,6 +18,7 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import { Argument, Command, Flag } from "effect/cli";
 import { ChildProcess } from "effect/process";
 
@@ -24,6 +26,11 @@ import { defaultDevMemoryLimitBytes, enforceDevMemoryLimit } from "./lib/dev-mem
 import { acquireDevRunnerLock } from "./lib/dev-runner-lock.ts";
 import { type DevShareError, shareDevServer, unshareDevServer } from "./lib/dev-share.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
+import {
+  createRotatingLogWriter,
+  DEFAULT_ROTATING_LOG_MAX_BYTES,
+  DEFAULT_ROTATING_LOG_MAX_FILES,
+} from "./lib/rotating-log-writer.ts";
 
 Object.assign(process.env, loadRepoEnv());
 
@@ -760,6 +767,9 @@ interface DevRunnerCliInput {
   readonly seed?: boolean | undefined;
   readonly built: boolean;
   readonly memoryLimitGb?: number | undefined;
+  readonly logFile?: string | undefined;
+  readonly logMaxBytes?: number | undefined;
+  readonly logMaxFiles?: number | undefined;
   readonly runArgs: ReadonlyArray<string>;
 }
 
@@ -948,6 +958,27 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     env,
   });
 
+  const resolvedLogFile =
+    input.logFile?.trim() || hostEnvironment.T3CODE_DEV_LOG_FILE?.trim() || undefined;
+  const logWriter =
+    resolvedLogFile === undefined
+      ? undefined
+      : yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            createRotatingLogWriter({
+              filePath: resolvedLogFile,
+              maxBytes: input.logMaxBytes ?? DEFAULT_ROTATING_LOG_MAX_BYTES,
+              maxFiles: input.logMaxFiles ?? DEFAULT_ROTATING_LOG_MAX_FILES,
+            }),
+          ),
+          (writer) => Effect.promise(() => writer.close()),
+        );
+  if (logWriter !== undefined) {
+    logWriter.write(
+      `[dev-runner] mode=${input.mode} source=${source}${selectionSuffix} serverPort=${String(env.T3CODE_PORT)} webPort=${String(env.PORT)} baseDir=${baseDir}\n`,
+    );
+  }
+
   const args = [...(built ? BUILT_DEV_ARGS : MODE_ARGS[input.mode]), ...input.runArgs];
   const spawnCommand = yield* resolveSpawnCommand("vp", args, { env });
   const processContext = {
@@ -958,8 +989,8 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   } as const;
   const child = yield* ChildProcess.make(spawnCommand.command, spawnCommand.args, {
     stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
+    stdout: logWriter === undefined ? "inherit" : "pipe",
+    stderr: logWriter === undefined ? "inherit" : "pipe",
     env,
     extendEnv: false,
     shell: spawnCommand.shell,
@@ -980,6 +1011,24 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     ),
   );
 
+  const outputFibers =
+    logWriter === undefined
+      ? undefined
+      : yield* Effect.all([
+          Effect.forkChild(
+            child.stdout.pipe(
+              Stream.runForEach((chunk) => Effect.sync(() => logWriter.write(chunk))),
+              Effect.ignore,
+            ),
+          ),
+          Effect.forkChild(
+            child.stderr.pipe(
+              Stream.runForEach((chunk) => Effect.sync(() => logWriter.write(chunk))),
+              Effect.ignore,
+            ),
+          ),
+        ]);
+
   const memoryLimitBytes =
     input.memoryLimitGb === undefined
       ? defaultDevMemoryLimitBytes()
@@ -995,6 +1044,11 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     ),
     Effect.raceFirst(enforceDevMemoryLimit(memoryLimitBytes)),
   );
+  if (outputFibers !== undefined) {
+    yield* Effect.all([Fiber.await(outputFibers[0]), Fiber.await(outputFibers[1])], {
+      concurrency: "unbounded",
+    });
+  }
   if (exitCode !== 0) {
     return yield* new DevRunnerProcessExitError({
       ...processContext,
@@ -1004,6 +1058,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
 });
 
 const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const PositiveInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 const devRunnerCli = Command.make("dev-runner", {
   mode: Argument.Literals("mode", DEV_RUNNER_MODES).pipe(
@@ -1083,6 +1138,41 @@ const devRunnerCli = Command.make("dev-runner", {
     ),
     Flag.withFallbackConfig(
       Config.schema(NonNegativeInt, "T3CODE_DEV_MEMORY_LIMIT_GB").pipe(
+        Config.option,
+        Config.map(Option.getOrUndefined),
+      ),
+    ),
+  ),
+  logFile: Flag.String("log-file").pipe(
+    Flag.withDescription(
+      "Write child stdout/stderr through a reopenable size-bounded rotating log file (equivalent to T3CODE_DEV_LOG_FILE).",
+    ),
+    Flag.withFallbackConfig(
+      Config.schema(Schema.String, "T3CODE_DEV_LOG_FILE").pipe(
+        Config.option,
+        Config.map(Option.getOrUndefined),
+      ),
+    ),
+  ),
+  logMaxBytes: Flag.Int("log-max-bytes").pipe(
+    Flag.withSchema(PositiveInt),
+    Flag.withDescription(
+      "Maximum bytes per rotating dev log file before rotation (equivalent to T3CODE_DEV_LOG_MAX_BYTES; defaults to 10 MiB).",
+    ),
+    Flag.withFallbackConfig(
+      Config.schema(PositiveInt, "T3CODE_DEV_LOG_MAX_BYTES").pipe(
+        Config.option,
+        Config.map(Option.getOrUndefined),
+      ),
+    ),
+  ),
+  logMaxFiles: Flag.Int("log-max-files").pipe(
+    Flag.withSchema(PositiveInt),
+    Flag.withDescription(
+      "Maximum rotated dev log backups to retain (equivalent to T3CODE_DEV_LOG_MAX_FILES; defaults to 3).",
+    ),
+    Flag.withFallbackConfig(
+      Config.schema(PositiveInt, "T3CODE_DEV_LOG_MAX_FILES").pipe(
         Config.option,
         Config.map(Option.getOrUndefined),
       ),

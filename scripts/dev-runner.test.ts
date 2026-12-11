@@ -16,6 +16,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcessSpawner } from "effect/process";
 
 import { createDevRunnerEnv, resolveModePortOffsets, runDevRunnerWithInput } from "./dev-runner.ts";
+import { createRotatingLogWriter } from "./lib/rotating-log-writer.ts";
 
 const emptyConfigLayer = ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }));
 const netServiceLayer = Layer.succeed(NetService.NetService, {
@@ -424,6 +425,137 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             NodeFS.rmSync(file);
           }
         }).pipe(Effect.scoped),
+      );
+    });
+
+    describe("bounded rotating log writer", () => {
+      it("rotates by size, prunes excess backups, and reopens after external removal", async () => {
+        const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-rotating-log-"));
+        const logPath = NodePath.join(dir, "launch-agent.log");
+        let nowMs = 1_000;
+        const writer = createRotatingLogWriter({
+          filePath: logPath,
+          maxBytes: 20,
+          maxFiles: 2,
+          statCheckIntervalMs: 500,
+          now: () => nowMs,
+        });
+        try {
+          // Pre-seed a stale overflow backup beyond maxFiles.
+          NodeFS.writeFileSync(`${logPath}.4`, "stale");
+
+          writer.write("1111111111\n"); // 11 bytes
+          writer.write("2222222222\n"); // triggers rotation -> 111... moves to .1
+          writer.write("3333333333\n"); // triggers rotation -> .1 -> .2, 222... -> .1
+          writer.write("4444444444\n"); // triggers rotation -> .2 dropped, 333... -> .1
+          await writer.flush();
+
+          assert.equal(NodeFS.readFileSync(logPath, "utf8"), "4444444444\n");
+          assert.equal(NodeFS.readFileSync(`${logPath}.1`, "utf8"), "3333333333\n");
+          assert.equal(NodeFS.readFileSync(`${logPath}.2`, "utf8"), "2222222222\n");
+          assert.equal(NodeFS.existsSync(`${logPath}.3`), false);
+          assert.equal(NodeFS.existsSync(`${logPath}.4`), false);
+
+          // Simulate external unlink/move: writer detects missing path and reopens cleanly.
+          NodeFS.renameSync(logPath, `${logPath}.external`);
+          nowMs += 1_000;
+          writer.write("after-reopen\n");
+          await writer.flush();
+
+          assert.equal(NodeFS.readFileSync(logPath, "utf8"), "after-reopen\n");
+          assert.equal(NodeFS.readFileSync(`${logPath}.external`, "utf8"), "4444444444\n");
+
+          // Simulate external truncate: writer syncs disk size and appends without spurious rotation.
+          NodeFS.truncateSync(logPath, 0);
+          nowMs += 1_000;
+          writer.write("fresh-line\n");
+          await writer.flush();
+
+          assert.equal(NodeFS.readFileSync(logPath, "utf8"), "fresh-line\n");
+
+          // Replacing the target path with a directory causes write errors; writer survives and recovers.
+          NodeFS.rmSync(logPath, { force: true });
+          NodeFS.mkdirSync(logPath);
+          nowMs += 1_000;
+          writer.write("dropped-during-error\n");
+          await writer.flush();
+
+          NodeFS.rmdirSync(logPath);
+          nowMs += 1_000;
+          writer.write("recovered\n");
+          await writer.flush();
+          assert.equal(NodeFS.readFileSync(logPath, "utf8"), "recovered\n");
+        } finally {
+          await writer.close();
+          NodeFS.rmSync(dir, { recursive: true, force: true });
+        }
+      });
+
+      it.effect("pipes dev-runner child stdout and stderr into the rotating log file", () =>
+        Effect.gen(function* () {
+          const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-devrunner-log-"));
+          const logPath = NodePath.join(dir, "launch-agent.log");
+          let capturedStdio: { readonly stdout?: unknown; readonly stderr?: unknown } | undefined;
+          const spawnerLayer = Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) => {
+              const options = (
+                command as {
+                  readonly options?: { readonly stdout?: unknown; readonly stderr?: unknown };
+                }
+              ).options;
+              capturedStdio = { stdout: options?.stdout, stderr: options?.stderr };
+              return Effect.succeed(
+                ChildProcessSpawner.makeHandle({
+                  pid: ChildProcessSpawner.ProcessId(3),
+                  exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                  exitStatus: Effect.succeed({
+                    _tag: "Exited",
+                    code: ChildProcessSpawner.ExitCode(0),
+                  }),
+                  isRunning: Effect.succeed(false),
+                  kill: () => Effect.void,
+                  unref: Effect.succeed(Effect.void),
+                  stdin: Sink.drain,
+                  stdout: Stream.make(
+                    new TextEncoder().encode("stdout-line-1-xxxxxxxxxxxx\n"),
+                    new TextEncoder().encode("stdout-line-2-yyyyyyyyyyyy\n"),
+                  ),
+                  stderr: Stream.make(new TextEncoder().encode("stderr-line-3-zzzzzzzzzzzz\n")),
+                  all: Stream.empty,
+                  getInputFd: () => Sink.drain,
+                  getOutputFd: () => Stream.empty,
+                }),
+              );
+            }),
+          );
+
+          try {
+            yield* runDevRunnerWithInput({
+              ...devServerInput,
+              logFile: logPath,
+              logMaxBytes: 40,
+              logMaxFiles: 2,
+            }).pipe(
+              Effect.provide(Layer.mergeAll(emptyConfigLayer, netServiceLayer, spawnerLayer)),
+              Effect.provideService(HostProcess.Platform, "darwin"),
+              Effect.provideService(HostProcess.Environment, {}),
+              Effect.scoped,
+            );
+
+            assert.deepStrictEqual(capturedStdio, { stdout: "pipe", stderr: "pipe" });
+            assert.equal(NodeFS.existsSync(logPath), true);
+            assert.equal(NodeFS.existsSync(`${logPath}.1`), true);
+            assert.equal(NodeFS.existsSync(`${logPath}.3`), false);
+            const combined = [logPath, `${logPath}.1`, `${logPath}.2`]
+              .filter((file) => NodeFS.existsSync(file))
+              .map((file) => NodeFS.readFileSync(file, "utf8"))
+              .join("");
+            assert.include(combined, "stderr-line-3-zzzzzzzzzzzz");
+          } finally {
+            NodeFS.rmSync(dir, { recursive: true, force: true });
+          }
+        }),
       );
     });
   });

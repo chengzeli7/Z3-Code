@@ -24,6 +24,11 @@ import type { SourceControlProcessInput } from "@t3tools/source-control-core/ser
 
 import { gitCommandDuration, gitCommandsTotal, withMetrics } from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import {
+  buildReadOnlyGitSingleFlightKey,
+  isStrictlyReadOnlyGitCommand,
+  makeGitReadOnlySingleFlight,
+} from "./gitReadOnlySingleFlight.ts";
 
 export interface VcsProcessInput {
   readonly operation: string;
@@ -243,6 +248,7 @@ export const make = Effect.gen(function* () {
   const nonGitProcesses = yield* Semaphore.make(NON_GIT_PROCESS_CONCURRENCY);
   const backgroundProcesses = yield* Semaphore.make(NON_GIT_PROCESS_CONCURRENCY - 1);
   const keyedProcesses = new Map<string, Semaphore.Semaphore>();
+  const readOnlyGitSingleFlight = makeGitReadOnlySingleFlight<VcsProcessOutput, VcsError>();
   const keyedPermit = (concurrency: NonNullable<VcsProcessInput["concurrency"]>) => {
     let semaphore = keyedProcesses.get(concurrency.key);
     if (semaphore === undefined) {
@@ -411,6 +417,19 @@ export const make = Effect.gen(function* () {
   });
 
   const run = Effect.fn("VcsProcess.run")(function* (input: VcsProcessInput) {
+    const canSingleFlight =
+      input.command === "git" &&
+      input.stdin === undefined &&
+      input.onStdoutChunk === undefined &&
+      input.onSpawn === undefined &&
+      input.classifyFailure === undefined &&
+      input.concurrency === undefined &&
+      isStrictlyReadOnlyGitCommand(input.args, input.env, false);
+
+    if (input.command === "git" && !canSingleFlight) {
+      readOnlyGitSingleFlight.invalidateCwd(input.cwd);
+    }
+
     const bounded = vcsProcesses.withPermits(1)(runUnbounded(input));
     if (
       input.command === "git" &&
@@ -430,6 +449,21 @@ export const make = Effect.gen(function* () {
           schedule: Schedule.spaced(Duration.millis(75)),
         }),
       );
+    }
+    if (canSingleFlight) {
+      const key = buildReadOnlyGitSingleFlightKey({
+        operation: input.operation,
+        cwd: input.cwd,
+        spawnCwd: input.spawnCwd,
+        args: input.args,
+        env: input.env,
+        allowNonZeroExit: input.allowNonZeroExit,
+        timeoutMs: input.timeoutMs,
+        maxOutputBytes: input.maxOutputBytes,
+        outputMode: input.outputMode,
+        appendTruncationMarker: input.appendTruncationMarker,
+      });
+      return yield* readOnlyGitSingleFlight.run(key, input.cwd, bounded);
     }
     const background = input.command !== "git" && (yield* Background);
     const shared =

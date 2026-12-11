@@ -49,7 +49,7 @@ import { APP_VERSION } from "../branding";
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import * as PrimaryEnvironmentHttpLayer from "../environments/primary/httpLayer";
 import {
-  readPrimaryEnvironmentTarget,
+  readPrimaryEnvironmentTargetFromDesktopBootstraps,
   type PrimaryEnvironmentTarget,
 } from "../environments/primary/target";
 import { clearComposerDraftsEnvironment } from "../composerDraftStore";
@@ -59,7 +59,9 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { acknowledgeRpcRequest, trackRpcRequestSent } from "../rpc/requestLatencyState";
 import {
   desktopLocalConnectionId,
-  readDesktopSecondaryBootstrapsResult,
+  readDesktopLocalTopologyResult,
+  registerDesktopTopologyPoller,
+  type DesktopLocalTopologyRead,
   type DesktopSecondaryBootstrapsRead,
 } from "./desktopLocal";
 import * as ConnectionStorage from "./storage";
@@ -602,13 +604,37 @@ export type PrimaryEnvironmentTargetRead =
     };
 
 function readPrimaryEnvironmentTargetResult(
-  readTarget: () => PrimaryEnvironmentTarget | null = readPrimaryEnvironmentTarget,
+  readTarget: () => PrimaryEnvironmentTarget | null,
 ): PrimaryEnvironmentTargetRead {
   try {
     return { _tag: "Success", target: readTarget() };
   } catch (cause) {
     return { _tag: "Failure", cause };
   }
+}
+
+export interface DesktopPlatformTopologyRead {
+  readonly primary: PrimaryEnvironmentTargetRead;
+  readonly secondary: DesktopSecondaryBootstrapsRead;
+}
+
+export function readPlatformTopology(
+  readTopology: () => DesktopLocalTopologyRead = readDesktopLocalTopologyResult,
+  resolvePrimary: (
+    bootstraps: ReadonlyArray<DesktopEnvironmentBootstrap>,
+  ) => PrimaryEnvironmentTarget | null = readPrimaryEnvironmentTargetFromDesktopBootstraps,
+): DesktopPlatformTopologyRead {
+  const topologyRead = readTopology();
+  if (topologyRead._tag === "Failure") {
+    return {
+      primary: { _tag: "Failure", cause: topologyRead.cause },
+      secondary: { _tag: "Failure", cause: topologyRead.cause },
+    };
+  }
+  return {
+    primary: readPrimaryEnvironmentTargetResult(() => resolvePrimary(topologyRead.bootstraps)),
+    secondary: { _tag: "Success", bootstraps: topologyRead.secondaries },
+  };
 }
 
 function primaryRegistrationToRetainAfterTopologyRead(
@@ -711,7 +737,8 @@ const layerPlatformConnectionSource = Layer.effect(
       const next = new Map<string, CachedPlatformRegistration>();
       const registrations: Array<PlatformConnectionRegistration> = [];
 
-      const primaryTopologyRead = readPrimaryEnvironmentTargetResult();
+      const platformTopology = readPlatformTopology();
+      const primaryTopologyRead = platformTopology.primary;
       const retainedPrimary = primaryRegistrationToRetainAfterTopologyRead(
         previous,
         primaryTopologyRead,
@@ -750,7 +777,7 @@ const layerPlatformConnectionSource = Layer.effect(
         }
       }
 
-      const topologyRead = readDesktopSecondaryBootstrapsResult();
+      const topologyRead = platformTopology.secondary;
       for (const [id, cached] of secondaryRegistrationsToRetainAfterTopologyRead(
         previous,
         topologyRead,
@@ -854,8 +881,16 @@ const layerPlatformConnectionSource = Layer.effect(
     }).pipe(Effect.provide(FetchHttpClient.layer));
 
     return PlatformConnectionSource.PlatformConnectionSource.of({
-      registrations: Stream.tick(PLATFORM_POLL_INTERVAL).pipe(
-        Stream.mapEffect(() => buildPlatformRegistrations),
+      registrations: Stream.unwrap(
+        Effect.acquireRelease(Effect.sync(registerDesktopTopologyPoller), (release) =>
+          Effect.sync(release),
+        ).pipe(
+          Effect.as(
+            Stream.tick(PLATFORM_POLL_INTERVAL).pipe(
+              Stream.mapEffect(() => buildPlatformRegistrations),
+            ),
+          ),
+        ),
       ),
     });
   }),

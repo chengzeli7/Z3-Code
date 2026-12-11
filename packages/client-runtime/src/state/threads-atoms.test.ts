@@ -2,6 +2,9 @@ import {
   EnvironmentId,
   EventId,
   ORCHESTRATION_V2_WS_METHODS,
+  RunId,
+  RuntimeRequestId,
+  ThreadId,
   TurnItemId,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadProjection,
@@ -53,9 +56,14 @@ const SNAPSHOT: OrchestrationV2ThreadDetailSnapshot = { snapshotSequence: 7, pro
 
 const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?: {
   readonly snapshot?: OrchestrationV2ThreadDetailSnapshot;
+  readonly snapshotsByThreadId?: ReadonlyMap<ThreadId, OrchestrationV2ThreadDetailSnapshot>;
   readonly socketSnapshot?: false;
+  readonly inactiveResumeCacheLimit?: number;
+  readonly persistToDisk?: boolean;
+  readonly failSaveThreadIds?: ReadonlySet<ThreadId>;
 }) {
   const subscriptions = yield* Queue.unbounded<{
+    readonly threadId: ThreadId;
     readonly afterSequence: number | undefined;
     readonly events: Queue.Queue<OrchestrationV2ThreadStreamItem>;
     readonly closed: Deferred.Deferred<void>;
@@ -66,12 +74,19 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
     readonly closed: Deferred.Deferred<void>;
   }>();
   const snapshot = options?.snapshot ?? SNAPSHOT;
+  const snapshotFor = (threadId: ThreadId) =>
+    options?.snapshotsByThreadId?.get(threadId) ?? snapshot;
+  const diskCache = new Map<ThreadId, OrchestrationV2ThreadDetailSnapshot>();
+  const savedQueue = yield* Queue.unbounded<ThreadId>();
   let httpLoads = 0;
   let diskLoads = 0;
   let opened = 0;
   let active = 0;
   const client = {
-    [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: { readonly afterSequence?: number }) =>
+    [ORCHESTRATION_V2_WS_METHODS.subscribeThread]: (input: {
+      readonly threadId: ThreadId;
+      readonly afterSequence?: number;
+    }) =>
       Stream.unwrap(
         Effect.gen(function* () {
           const events = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
@@ -86,10 +101,15 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
                 active -= 1;
               }).pipe(Effect.andThen(Deferred.succeed(closed, undefined))),
           );
-          yield* Queue.offer(subscriptions, { afterSequence: input.afterSequence, events, closed });
+          yield* Queue.offer(subscriptions, {
+            threadId: input.threadId,
+            afterSequence: input.afterSequence,
+            events,
+            closed,
+          });
           // Like a paging server, a fresh subscribe opens with the bounded snapshot.
           if (input.afterSequence === undefined && options?.socketSnapshot !== false) {
-            yield* Queue.offer(events, { kind: "snapshot", ...snapshot });
+            yield* Queue.offer(events, { kind: "snapshot", ...snapshotFor(input.threadId) });
           }
           return Stream.fromQueue(events);
         }),
@@ -177,12 +197,22 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
         Persistence.EnvironmentCacheStore.of({
           loadShell: () => Effect.succeedNone,
           saveShell: () => Effect.void,
-          loadThread: () =>
+          loadThread: (_environmentId, threadId) =>
             Effect.sync(() => {
               diskLoads += 1;
-              return Option.none();
+              if (!options?.persistToDisk) return Option.none();
+              return Option.fromNullishOr(diskCache.get(threadId));
             }),
-          saveThread: () => Effect.void,
+          saveThread: (_environmentId, saved) =>
+            Effect.suspend(() => {
+              if (options?.failSaveThreadIds?.has(saved.projection.thread.id)) {
+                return Effect.fail(new Error("Simulated cache save failure") as never);
+              }
+              if (options?.persistToDisk) {
+                diskCache.set(saved.projection.thread.id, saved);
+              }
+              return Queue.offer(savedQueue, saved.projection.thread.id).pipe(Effect.asVoid);
+            }),
           removeThread: () => Effect.void,
           loadServerConfig: () => Effect.succeedNone,
           saveServerConfig: () => Effect.void,
@@ -217,7 +247,12 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
       ),
     ),
   );
-  const raw = createEnvironmentThreadStateAtoms(runtime);
+  const raw = createEnvironmentThreadStateAtoms(
+    runtime,
+    options?.inactiveResumeCacheLimit === undefined
+      ? undefined
+      : { inactiveResumeCacheLimit: options.inactiveResumeCacheLimit },
+  );
   const details = createEnvironmentThreadDetailAtoms(raw.stateAtom);
   const ref = { environmentId: TARGET.environmentId, threadId: THREAD_ID };
   const stateAtom = details.stateAtom(ref);
@@ -235,6 +270,7 @@ const makeHarness = Effect.fn("TestThreadAtoms.makeHarness")(function* (options?
     details,
     ref,
     subscriptions,
+    savedQueue,
     olderLoads,
     replaceSession: SubscriptionRef.set(supervisor.session, Option.some({ ...session })),
     entries: environmentRegistry.entries,
@@ -457,3 +493,233 @@ it.effect("keeps snapshot boundaries and completion markers ordered inside a rep
     yield* Deferred.await(next.closed);
   }),
 );
+
+describe("createEnvironmentThreadStateAtoms inactive LRU eviction", () => {
+  const snapshotForThread = (
+    id: string,
+    sequence: number,
+    overrides?: Partial<OrchestrationV2ThreadProjection>,
+  ): readonly [ThreadId, OrchestrationV2ThreadDetailSnapshot] => {
+    const threadId = ThreadId.make(id);
+    const projection: OrchestrationV2ThreadProjection = {
+      ...v2Projection,
+      ...overrides,
+      thread: {
+        ...v2Projection.thread,
+        ...overrides?.thread,
+        id: threadId,
+        title: `Thread ${id}`,
+        lineage: { rootThreadId: threadId, parentThreadId: null, relationshipToParent: null },
+      },
+    };
+    return [threadId, { snapshotSequence: sequence, projection }] as const;
+  };
+
+  it.effect(
+    "evicts oldest inactive persisted thread beyond LRU capacity and reloads cleanly on revisit",
+    () =>
+      Effect.gen(function* () {
+        const [t1, s1] = snapshotForThread("lru-1", 11);
+        const [t2, s2] = snapshotForThread("lru-2", 12);
+        const [t3, s3] = snapshotForThread("lru-3", 13);
+        const h = yield* makeHarness({
+          snapshotsByThreadId: new Map([
+            [t1, s1],
+            [t2, s2],
+            [t3, s3],
+          ]),
+          inactiveResumeCacheLimit: 2,
+          persistToDisk: true,
+        });
+        const atomFor = (threadId: ThreadId) =>
+          h.details.stateAtom({ environmentId: TARGET.environmentId, threadId });
+
+        const openAndClose = (threadId: ThreadId) =>
+          Effect.gen(function* () {
+            const atom = atomFor(threadId);
+            const unmount = h.registry.mount(atom);
+            const sub = yield* Queue.take(h.subscriptions);
+            yield* Queue.offer(sub.events, { kind: "synchronized" });
+            yield* observeState(h.registry, atom, (state) => state.status === "live");
+            unmount();
+            yield* Deferred.await(sub.closed);
+            const savedId = yield* Queue.take(h.savedQueue);
+            expect(savedId).toBe(threadId);
+            return sub;
+          });
+
+        // Open and close t1, t2, t3 in sequence with limit=2 -> t1 should be evicted.
+        yield* openAndClose(t1);
+        yield* openAndClose(t2);
+        yield* openAndClose(t3);
+        expect(h.counts().diskLoads).toBe(3);
+
+        // Revisiting warm t2 does NOT hit disk and keeps its warm snapshot immediately.
+        const t2Atom = atomFor(t2);
+        const unmountT2 = h.registry.mount(t2Atom);
+        expect(Option.getOrThrow(h.registry.get(t2Atom).data).thread.title).toBe("Thread lru-2");
+        const t2Sub = yield* Queue.take(h.subscriptions);
+        expect(t2Sub.afterSequence).toBe(12);
+        expect(h.counts().diskLoads).toBe(3);
+        unmountT2();
+        yield* Deferred.await(t2Sub.closed);
+
+        // Revisiting evicted t1 reloads transparently from persisted cache and resumes by cursor.
+        const t1Atom = atomFor(t1);
+        const unmountT1 = h.registry.mount(t1Atom);
+        const t1Sub = yield* Queue.take(h.subscriptions);
+        expect(t1Sub.afterSequence).toBe(11);
+        expect(h.counts().diskLoads).toBe(4);
+        yield* Queue.offer(t1Sub.events, { kind: "synchronized" });
+        const restored = yield* observeState(
+          h.registry,
+          t1Atom,
+          (state) => state.status === "live",
+        );
+        expect(Option.getOrThrow(restored.data).thread.title).toBe("Thread lru-1");
+        unmountT1();
+        yield* Deferred.await(t1Sub.closed);
+      }),
+  );
+
+  it.effect(
+    "protects running, pending user-input, unpersisted, and mounted threads from LRU eviction",
+    () =>
+      Effect.gen(function* () {
+        const runningId = ThreadId.make("protected-running");
+        const pendingInputId = ThreadId.make("protected-input");
+        const unpersistedId = ThreadId.make("protected-unpersisted");
+        const mountedId = ThreadId.make("protected-mounted");
+        const fillerId = ThreadId.make("evictable-filler");
+
+        const [, runningSnapshot] = snapshotForThread(runningId, 21, {
+          runs: [
+            {
+              id: RunId.make("run-1"),
+              threadId: runningId,
+              providerInstanceId: v2Projection.thread.providerInstanceId,
+              modelSelection: v2Projection.thread.modelSelection,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              status: "running",
+              createdAt: v2Projection.updatedAt,
+              startedAt: v2Projection.updatedAt,
+              completedAt: null,
+              updatedAt: v2Projection.updatedAt,
+              error: null,
+              sourceMessageId: null,
+              stopRequestedAt: null,
+            } as never,
+          ],
+        });
+        const [, pendingInputSnapshot] = snapshotForThread(pendingInputId, 22, {
+          runtimeRequests: [
+            {
+              id: RuntimeRequestId.make("req-1"),
+              threadId: pendingInputId,
+              runId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              kind: "user_input",
+              status: "pending",
+              title: "Need confirmation",
+              detail: null,
+              questions: [],
+              createdAt: v2Projection.updatedAt,
+              updatedAt: v2Projection.updatedAt,
+              resolvedAt: null,
+            } as never,
+          ],
+          turnItems: [
+            {
+              id: TurnItemId.make("req-item-1"),
+              type: "user_input_request",
+              threadId: pendingInputId,
+              runId: null,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "waiting",
+              requestId: RuntimeRequestId.make("req-1"),
+              questions: [],
+              startedAt: v2Projection.updatedAt,
+              completedAt: null,
+              updatedAt: v2Projection.updatedAt,
+            } as never,
+          ],
+        });
+        const [, unpersistedSnapshot] = snapshotForThread(unpersistedId, 23);
+        const [, mountedSnapshot] = snapshotForThread(mountedId, 24);
+        const [, fillerSnapshot] = snapshotForThread(fillerId, 25);
+
+        const h = yield* makeHarness({
+          snapshotsByThreadId: new Map([
+            [runningId, runningSnapshot],
+            [pendingInputId, pendingInputSnapshot],
+            [unpersistedId, unpersistedSnapshot],
+            [mountedId, mountedSnapshot],
+            [fillerId, fillerSnapshot],
+          ]),
+          inactiveResumeCacheLimit: 0,
+          persistToDisk: true,
+          failSaveThreadIds: new Set([unpersistedId]),
+        });
+        const atomFor = (threadId: ThreadId) =>
+          h.details.stateAtom({ environmentId: TARGET.environmentId, threadId });
+
+        const mountLive = (threadId: ThreadId) =>
+          Effect.gen(function* () {
+            const atom = atomFor(threadId);
+            const unmount = h.registry.mount(atom);
+            const sub = yield* Queue.take(h.subscriptions);
+            yield* Queue.offer(sub.events, { kind: "synchronized" });
+            yield* observeState(h.registry, atom, (state) => state.status === "live");
+            return { atom, unmount, sub };
+          });
+
+        // Keep mountedId mounted throughout.
+        const mounted = yield* mountLive(mountedId);
+
+        // Open and close each protected thread + one evictable filler with limit=0.
+        for (const id of [runningId, pendingInputId, unpersistedId, fillerId]) {
+          const opened = yield* mountLive(id);
+          opened.unmount();
+          yield* Deferred.await(opened.sub.closed);
+        }
+        const diskLoadsBeforeRevisit = h.counts().diskLoads;
+
+        // Every protected thread stays warm in memory (zero extra disk loads on revisit).
+        for (const [id, expectedSeq] of [
+          [runningId, 21],
+          [pendingInputId, 22],
+          [unpersistedId, 23],
+        ] as const) {
+          const atom = atomFor(id);
+          const unmount = h.registry.mount(atom);
+          expect(Option.isSome(h.registry.get(atom).data)).toBe(true);
+          const sub = yield* Queue.take(h.subscriptions);
+          expect(sub.afterSequence).toBe(expectedSeq);
+          unmount();
+          yield* Deferred.await(sub.closed);
+        }
+        expect(h.counts().diskLoads).toBe(diskLoadsBeforeRevisit);
+
+        // The inactive settled persisted filler WAS evicted (limit=0) and reloads from disk.
+        const fillerAtom = atomFor(fillerId);
+        const unmountFiller = h.registry.mount(fillerAtom);
+        const fillerSub = yield* Queue.take(h.subscriptions);
+        expect(fillerSub.afterSequence).toBe(25);
+        expect(h.counts().diskLoads).toBe(diskLoadsBeforeRevisit + 1);
+        unmountFiller();
+        yield* Deferred.await(fillerSub.closed);
+
+        // Mounted thread remained active and unaffected.
+        expect(Option.getOrThrow(h.registry.get(mounted.atom).data).thread.id).toBe(mountedId);
+        mounted.unmount();
+        yield* Deferred.await(mounted.sub.closed);
+      }),
+  );
+});

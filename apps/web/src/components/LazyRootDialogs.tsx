@@ -1,6 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 
+import { hasCloudPublicConfig } from "../cloud/publicConfig";
+import {
+  readRelayClientInstallDialogState,
+  subscribeRelayClientInstallDialog,
+} from "../cloud/relayClientInstallDialog";
+import { threadHandoffDialogThreadAtom } from "../state/threadHandoff";
+import { threadWorkspaceDialogAtom } from "../state/threadWorkspace";
+import { useAddProjectToMachineRequest } from "./addProjectToMachineDialogStore";
+import { guestShareDialogThreadAtom } from "./chat/guestShareDialogState";
 import { finishCustomSnooze, useCustomSnoozeRequest } from "./customSnoozeDialogStore";
 import { mcpAppDialogRequestAtom } from "./mcp/useInAnotherAppDialogStore";
 
@@ -10,6 +19,34 @@ const LazyCustomSnoozeDialog = lazy(() =>
 const LazyUseInAnotherAppDialog = lazy(() =>
   import("./mcp/UseInAnotherAppDialog").then((module) => ({
     default: module.UseInAnotherAppDialog,
+  })),
+);
+const LazyConnectOnboardingDialog = lazy(() =>
+  import("./cloud/ConnectOnboardingDialog").then((module) => ({
+    default: module.ConnectOnboardingDialog,
+  })),
+);
+const LazyRelayClientInstallDialog = lazy(() =>
+  import("./cloud/RelayClientInstallDialog").then((module) => ({
+    default: module.RelayClientInstallDialog,
+  })),
+);
+const LazyGuestShareDialogHost = lazy(() =>
+  import("./chat/GuestShareControls").then((module) => ({ default: module.GuestShareDialogHost })),
+);
+const LazyThreadHandoffDialogHost = lazy(() =>
+  import("./chat/ThreadHandoffDialog").then((module) => ({
+    default: module.ThreadHandoffDialogHost,
+  })),
+);
+const LazyThreadWorkspaceDialogHost = lazy(() =>
+  import("./chat/ThreadWorkspaceDialog").then((module) => ({
+    default: module.ThreadWorkspaceDialogHost,
+  })),
+);
+const LazyAddProjectToMachineDialogHost = lazy(() =>
+  import("./AddProjectToMachineDialog").then((module) => ({
+    default: module.AddProjectToMachineDialogHost,
   })),
 );
 
@@ -41,6 +78,69 @@ export function UseInAnotherAppDialogHost() {
   return (
     <Suspense fallback={null}>
       <LazyUseInAnotherAppDialog requested={request.environmentId} />
+    </Suspense>
+  );
+}
+
+export function ConnectOnboardingDialogHost() {
+  if (!hasCloudPublicConfig()) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyConnectOnboardingDialog />
+    </Suspense>
+  );
+}
+
+export function RelayClientInstallDialogHost() {
+  const state = useSyncExternalStore(
+    subscribeRelayClientInstallDialog,
+    readRelayClientInstallDialogState,
+    readRelayClientInstallDialogState,
+  );
+  if (state.status === "idle") return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyRelayClientInstallDialog />
+    </Suspense>
+  );
+}
+
+export function GuestShareDialogHost() {
+  const threadRef = useAtomValue(guestShareDialogThreadAtom);
+  if (threadRef === null) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyGuestShareDialogHost />
+    </Suspense>
+  );
+}
+
+export function ThreadHandoffDialogHost() {
+  const threadRef = useAtomValue(threadHandoffDialogThreadAtom);
+  if (threadRef === null) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyThreadHandoffDialogHost />
+    </Suspense>
+  );
+}
+
+export function ThreadWorkspaceDialogHost() {
+  const request = useAtomValue(threadWorkspaceDialogAtom);
+  if (request === null) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyThreadWorkspaceDialogHost />
+    </Suspense>
+  );
+}
+
+export function AddProjectToMachineDialogHost() {
+  const request = useAddProjectToMachineRequest((state) => state.request);
+  if (request === null) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyAddProjectToMachineDialogHost />
     </Suspense>
   );
 }

@@ -238,8 +238,9 @@ function resolveWindowOriginPrimaryTarget(): PrimaryEnvironmentTarget {
   };
 }
 
-function resolveDesktopPrimaryTarget(): PrimaryEnvironmentTarget | null {
-  const desktopBootstrap = getDesktopLocalEnvironmentBootstrap();
+function resolveDesktopPrimaryTargetFromBootstrap(
+  desktopBootstrap: DesktopEnvironmentBootstrap | null,
+): PrimaryEnvironmentTarget | null {
   if (!desktopBootstrap) {
     return null;
   }
@@ -270,6 +271,10 @@ function resolveDesktopPrimaryTarget(): PrimaryEnvironmentTarget | null {
   };
 }
 
+function resolveDesktopPrimaryTarget(): PrimaryEnvironmentTarget | null {
+  return resolveDesktopPrimaryTargetFromBootstrap(getDesktopLocalEnvironmentBootstrap());
+}
+
 export function resolvePrimaryEnvironmentHttpUrl(
   pathname: string,
   searchParams?: Record<string, string>,
@@ -289,6 +294,21 @@ export function resolvePrimaryEnvironmentHttpUrl(
     url.search = new URLSearchParams(searchParams).toString();
   }
   return url.toString();
+}
+
+/** Null only for desktop with its local environment disabled; other hosts fall back to page origin. */
+export function readPrimaryEnvironmentTargetFromDesktopBootstraps(
+  bootstraps: ReadonlyArray<DesktopEnvironmentBootstrap>,
+): PrimaryEnvironmentTarget | null {
+  if (isLocalEnvironmentDisabled()) {
+    return null;
+  }
+  const primary = bootstraps.find((entry) => entry.id === PRIMARY_LOCAL_ENVIRONMENT_ID) ?? null;
+  return (
+    resolveDesktopPrimaryTargetFromBootstrap(primary) ??
+    resolveConfiguredPrimaryTarget() ??
+    resolveWindowOriginPrimaryTarget()
+  );
 }
 
 /** Null only for desktop with its local environment disabled; other hosts fall back to page origin. */

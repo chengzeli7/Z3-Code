@@ -9534,4 +9534,56 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
       assert.deepStrictEqual(status.branchChanges, { baseRef: null, insertions: 2, deletions: 0 });
     }),
   );
+
+  it.effect(
+    "coalesces identical concurrent read-only execute calls without reusing completed results",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir("git-single-flight-");
+        yield* initRepoWithCommit(cwd);
+
+        const gate = yield* Deferred.make<void>();
+        const started = yield* Deferred.make<void>();
+        let statusSpawns = 0;
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (ChildProcess.isStandardCommand(command) && command.args.includes("status")) {
+              statusSpawns += 1;
+              if (statusSpawns === 1) {
+                yield* Deferred.succeed(started, undefined);
+                yield* Deferred.await(gate);
+              }
+            }
+            return yield* delegate.spawn(command);
+          }),
+        );
+        const driver = yield* makeGitVcsDriverCore().pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.provide(layerServerConfig),
+        );
+
+        const call = () =>
+          driver.execute({
+            operation: "test.read-only-status",
+            cwd,
+            args: ["status", "--porcelain=2"],
+          });
+
+        const first = yield* Effect.forkChild(call());
+        yield* Deferred.await(started);
+        const second = yield* Effect.forkChild(call());
+        yield* Effect.yieldNow;
+        assert.strictEqual(statusSpawns, 1);
+
+        yield* Deferred.succeed(gate, undefined);
+        const [a, b] = yield* Effect.all([Fiber.join(first), Fiber.join(second)]);
+        assert.strictEqual(a.stdout, b.stdout);
+        assert.strictEqual(statusSpawns, 1);
+
+        // Sequential call after completion spawns fresh.
+        yield* call();
+        assert.strictEqual(statusSpawns, 2);
+      }),
+  );
 });
