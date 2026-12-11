@@ -21,7 +21,7 @@ export function parseFetchRemotes(
     .map((match) => ({ name: match[1]!, url: match[2]! }));
 }
 
-/** gh priority: marked default, upstream/github/origin, sole remote. Null if ambiguous. */
+/** Priority: marked gh-resolved default, then origin/github/upstream, then sole remote. Null if ambiguous. */
 export function selectGitHubBaseRepository(input: {
   readonly remotes: string;
   readonly resolved: string;
@@ -49,9 +49,9 @@ export function selectGitHubBaseRepository(input: {
     const [owner, name, ...rest] = mark[2]!.toLowerCase().split("/");
     return owner && name && rest.length === 0 ? { owner, name } : null;
   }
-  // gh ranks these names case-insensitively; a top-ranked tie has no defined winner.
+  // Prefer the checkout's own origin remote over upstream unless gh-resolved explicitly marks another remote.
   const score = (remoteName: string) =>
-    ["origin", "github", "upstream"].indexOf(remoteName.toLowerCase()) + 1;
+    ["upstream", "github", "origin"].indexOf(remoteName.toLowerCase()) + 1;
   const ranked = [...repositories.entries()].toSorted(
     ([left], [right]) => score(right) - score(left),
   );
@@ -83,8 +83,8 @@ export function resolveGitHubRepository(input: {
     host,
   });
   if (selected !== null) return { host, locator: { host, ...selected } };
-  // Match gh's host-filtered priority: upstream, github, origin, then the first remote.
-  const rank = (name: string) => ["upstream", "github", "origin"].indexOf(name.toLowerCase());
+  // Host-filtered priority: origin, github, upstream, then the first remote.
+  const rank = (name: string) => ["origin", "github", "upstream"].indexOf(name.toLowerCase());
   const candidates = fetchRemotes
     .filter(
       (remote) =>

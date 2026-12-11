@@ -15,6 +15,7 @@ import {
 import {
   isSelectionRectVisible,
   observeSelectionActions,
+  resolveSelectionLineAnchors,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
 } from "~/lib/selectionActions";
@@ -43,7 +44,7 @@ export function AssistantSelectionToolbar({
     citation: AssistantCitation;
     placement: Pick<
       Parameters<typeof resolveSelectionToolbarPosition>[0],
-      "bounds" | "selection" | "anchorLeft"
+      "bounds" | "selection" | "topAnchorCenterX" | "bottomAnchorCenterX"
     >;
     sourceAnchor: AssistantCitationSourceAnchor;
   } | null>(null);
@@ -93,7 +94,8 @@ export function AssistantSelectionToolbar({
       const walker = document.createTreeWalker(common, NodeFilter.SHOW_TEXT);
       let node = common.nodeType === Node.TEXT_NODE ? common : walker.nextNode();
       let visible = false;
-      for (; node && !visible; node = walker.nextNode()) {
+      const visibleLineRects: DOMRect[] = [];
+      for (; node; node = walker.nextNode()) {
         if (!captured.range.intersectsNode(node)) continue;
         if (node.parentElement && getComputedStyle(node.parentElement).userSelect === "none")
           continue;
@@ -128,12 +130,18 @@ export function AssistantSelectionToolbar({
             bottom: clipY ? top + element.clientHeight : Infinity,
           });
         }
-        visible = lines.some((line) => isSelectionRectVisible(line, clips));
+        for (const line of lines) {
+          if (isSelectionRectVisible(line, clips)) {
+            visible = true;
+            visibleLineRects.push(line);
+          }
+        }
       }
       if (!visible) {
         clear();
         return;
       }
+      const anchors = resolveSelectionLineAnchors(visibleLineRects, rect);
       setSelection({
         sourceAnchor: { source: captured.source, range: captured.range, viewport },
         citation: {
@@ -145,8 +153,8 @@ export function AssistantSelectionToolbar({
         placement: {
           bounds: viewportRect,
           selection: rect,
-          // The message's own edge, so every selection in it shows the actions in one column.
-          anchorLeft: captured.source.getBoundingClientRect().left,
+          topAnchorCenterX: anchors.topCenterX,
+          bottomAnchorCenterX: anchors.bottomCenterX,
         },
       });
     };
@@ -218,12 +226,13 @@ export function AssistantSelectionToolbar({
     dismiss();
   };
   if (!onCite && !onAskInSideChat && !readable) return null;
+  const dividerClass = "my-1 h-4 w-px shrink-0 bg-foreground/15";
   return createPortal(
     <div
       ref={toolbarRef}
       role="toolbar"
       aria-label={gt`Selection actions`}
-      className="fixed z-50 flex flex-wrap gap-0.5 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg"
+      className="fixed z-50 flex flex-wrap items-center gap-1 rounded-xl border border-foreground/20 bg-popover/95 p-1 text-popover-foreground shadow-xl ring-1 ring-foreground/10 ring-inset backdrop-blur-md dark:bg-secondary/95 dark:text-secondary-foreground"
       onPointerDown={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         event.stopPropagation();
@@ -237,7 +246,7 @@ export function AssistantSelectionToolbar({
         <Button
           type="button"
           size="sm"
-          variant="ghost"
+          variant="outline"
           disabled={tooLong}
           aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
           onClick={cite}
@@ -248,12 +257,16 @@ export function AssistantSelectionToolbar({
             : gt({ context: "verb, button that quotes the selected text" })`Cite`}
         </Button>
       ) : null}
+      {onCite && (onAskInSideChat || readable) ? (
+        <span aria-hidden="true" className={dividerClass} />
+      ) : null}
       {onAskInSideChat ? (
         <Button type="button" size="sm" variant="ghost" disabled={tooLong} onClick={askInSideChat}>
           <MessagesSquareIcon aria-hidden="true" />
           {gt`Ask in side chat`}
         </Button>
       ) : null}
+      {onAskInSideChat && readable ? <span aria-hidden="true" className={dividerClass} /> : null}
       {readable ? (
         <Button type="button" size="sm" variant="ghost" onClick={read}>
           <Volume2Icon aria-hidden="true" />

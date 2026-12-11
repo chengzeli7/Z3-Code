@@ -1498,7 +1498,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     : searchableThreads;
   const searchProjectTitleOf = (thread: EnvironmentThreadShell) => {
     const project = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
-    return project && !project.isScratch ? project.title : null;
+    if (!project) return null;
+    return !project.isScratch || (project.hasCustomTitle && project.title.trim().length > 0)
+      ? project.title
+      : null;
   };
   const searchEnvironmentLabelOf =
     environmentLabelById.size > 1

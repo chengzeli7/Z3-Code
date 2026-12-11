@@ -667,6 +667,7 @@ export const make: Effect.Effect<StandaloneIssueTrackerApi, never, LinearApi.Lin
               description: label.description ?? null,
             })),
             assignees: scope.team.members.nodes.map((user) => ({ ...toActor(user), id: user.id })),
+            states: inWorkflowOrder(scope.team.states.nodes).map(toState),
             truncated: scope.truncated,
           })),
         ),

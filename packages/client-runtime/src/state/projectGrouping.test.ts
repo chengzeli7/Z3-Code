@@ -163,6 +163,56 @@ describe("buildProjectGroups", () => {
     },
   );
 
+  it("preserves a custom title on a grouped scratch project and falls back to No project otherwise", () => {
+    const remoteEnvironmentId = EnvironmentId.make("remote");
+    const customLocal = makeProject("scratch-local", "/local/scratch", {
+      title: "思维发散",
+      hasCustomTitle: true,
+      isScratch: true,
+      repositoryIdentity: null,
+    });
+    const defaultRemote = makeProject("scratch-remote", "/remote/scratch", {
+      title: "No project",
+      hasCustomTitle: false,
+      environmentId: remoteEnvironmentId,
+      isScratch: true,
+      repositoryIdentity: null,
+    });
+
+    // When representative itself has a custom title, keep it.
+    const localRepresentativeGroups = buildProjectGroups({
+      projects: [customLocal, defaultRemote],
+      groupScratchProjects: true,
+      settings: settings("repository"),
+      preferredEnvironmentId: customLocal.environmentId,
+    });
+    expect(localRepresentativeGroups[0]?.label).toBe("思维发散");
+
+    // When another member in the scratch group has a custom title, keep it too.
+    const remoteRepresentativeGroups = buildProjectGroups({
+      projects: [customLocal, defaultRemote],
+      groupScratchProjects: true,
+      settings: settings("repository"),
+      preferredEnvironmentId: remoteEnvironmentId,
+    });
+    expect(remoteRepresentativeGroups[0]?.label).toBe("思维发散");
+
+    // When no scratch member has a custom title, fall back to "No project".
+    const defaultOnlyGroups = buildProjectGroups({
+      projects: [
+        makeProject("scratch-default", "/local/scratch", {
+          title: "scratch",
+          hasCustomTitle: false,
+          isScratch: true,
+          repositoryIdentity: null,
+        }),
+      ],
+      groupScratchProjects: true,
+      settings: settings("repository"),
+    });
+    expect(defaultOnlyGroups[0]?.label).toBe("No project");
+  });
+
   it("preserves every physical clone as a selectable member in repository modes", () => {
     const projects = [
       makeProject("t3code", "/work/t3code"),

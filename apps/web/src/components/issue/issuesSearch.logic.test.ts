@@ -19,6 +19,7 @@ import {
   linearIssueListTargets,
   mergeLinearIssueAnswers,
   resolveLinearPageViewState,
+  selectLinearEnvironmentCandidates,
   selectLinearEnvironmentIds,
   stepLinearSelectionIndex,
 } from "./issuesSearch.logic";
@@ -273,6 +274,159 @@ describe("Linear grouping and priority sorting", () => {
       air,
       local,
     ]);
+  });
+
+  it("skips environments without Linear configured or not connected, while keeping backward compatibility for older servers", () => {
+    const local = EnvironmentId.make("local");
+    const air = EnvironmentId.make("air");
+    const legacy = EnvironmentId.make("legacy");
+
+    expect(
+      selectLinearEnvironmentCandidates(
+        [
+          {
+            environmentId: local,
+            issuesSupported: true,
+            linearConfigured: true,
+            connectionPhase: "connected",
+          },
+          {
+            environmentId: air,
+            issuesSupported: true,
+            linearConfigured: false,
+            connectionPhase: "connected",
+          },
+        ],
+        new Set(),
+        new Set(),
+      ),
+    ).toEqual({
+      environmentIds: [local],
+      anyConnecting: false,
+      allExplicitlyUnconfigured: false,
+    });
+
+    // Sleeping / reconnecting / offline remote machines are skipped even if older server omits linearConfigured.
+    expect(
+      selectLinearEnvironmentCandidates(
+        [
+          {
+            environmentId: local,
+            issuesSupported: true,
+            linearConfigured: true,
+            connectionPhase: "connected",
+          },
+          {
+            environmentId: air,
+            issuesSupported: true,
+            linearConfigured: undefined,
+            connectionPhase: "reconnecting",
+          },
+          {
+            environmentId: legacy,
+            issuesSupported: true,
+            linearConfigured: undefined,
+            connectionPhase: "offline",
+          },
+        ],
+        new Set(),
+        new Set(),
+      ),
+    ).toEqual({
+      environmentIds: [local],
+      anyConnecting: false,
+      allExplicitlyUnconfigured: false,
+    });
+
+    // Connected older server (linearConfigured omitted) remains queryable until proven non-Linear.
+    expect(
+      selectLinearEnvironmentCandidates(
+        [
+          {
+            environmentId: local,
+            issuesSupported: true,
+            linearConfigured: true,
+            connectionPhase: "connected",
+          },
+          {
+            environmentId: legacy,
+            issuesSupported: true,
+            linearConfigured: undefined,
+            connectionPhase: "connected",
+          },
+        ],
+        new Set(),
+        new Set(),
+      ),
+    ).toEqual({
+      environmentIds: [local, legacy],
+      anyConnecting: false,
+      allExplicitlyUnconfigured: false,
+    });
+
+    // When all capable environments explicitly report linearConfigured === false, resolve to unconfigured immediately.
+    const noneConfigured = selectLinearEnvironmentCandidates(
+      [
+        {
+          environmentId: local,
+          issuesSupported: true,
+          linearConfigured: false,
+          connectionPhase: "connected",
+        },
+        {
+          environmentId: air,
+          issuesSupported: true,
+          linearConfigured: false,
+          connectionPhase: "connected",
+        },
+      ],
+      new Set(),
+      new Set(),
+    );
+    expect(noneConfigured).toEqual({
+      environmentIds: [],
+      anyConnecting: false,
+      allExplicitlyUnconfigured: true,
+    });
+    expect(
+      resolveLinearPageViewState({
+        issuesSupported: true,
+        environmentsReady: true,
+        linearTracker: null,
+        isPending: false,
+        answersCount: 0,
+        error: null,
+        anyConnecting: noneConfigured.anyConnecting,
+        allExplicitlyUnconfigured: noneConfigured.allExplicitlyUnconfigured,
+      }),
+    ).toBe("unconfigured");
+
+    // While a Linear-capable environment is still connecting, stay in loading rather than flashing no-team.
+    const connecting = selectLinearEnvironmentCandidates(
+      [
+        {
+          environmentId: local,
+          issuesSupported: true,
+          linearConfigured: true,
+          connectionPhase: "connecting",
+        },
+      ],
+      new Set(),
+      new Set(),
+    );
+    expect(connecting.anyConnecting).toBe(true);
+    expect(
+      resolveLinearPageViewState({
+        issuesSupported: true,
+        environmentsReady: true,
+        linearTracker: null,
+        isPending: false,
+        answersCount: 0,
+        error: null,
+        anyConnecting: connecting.anyConnecting,
+        allExplicitlyUnconfigured: connecting.allExplicitlyUnconfigured,
+      }),
+    ).toBe("loading");
   });
 
   it("filters by started, high priority, team scope, and linked threads, and steps selection", () => {

@@ -99,8 +99,10 @@ export function usePullRequestScope(
   const environmentLabels = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
-  const listProjects = projects.filter((project) =>
-    isZeCodePullRequestRepository(project.repositoryIdentity?.canonicalKey),
+  const listProjects = projects.filter(
+    (project) =>
+      project.archivedAt == null &&
+      isZeCodePullRequestRepository(project.repositoryIdentity?.canonicalKey),
   );
   const scopedProjectId = resolveProjectScope(search.projectId, listProjects, projectsKnown);
   const scopedProject = findScopedProject(listProjects, scopedEnvironmentId, scopedProjectId);

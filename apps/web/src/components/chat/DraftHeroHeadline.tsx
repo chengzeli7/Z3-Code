@@ -141,6 +141,9 @@ export function DraftHeroHeadline({
   const isScratchDraft =
     activeProject !== null &&
     isScratchProject(activeProject, scratchWorkspaceRootFor(activeProject.environmentId));
+  const hasCustomScratchTitle = Boolean(
+    isScratchDraft && activeProject?.hasCustomTitle && activeProject.title.trim().length > 0,
+  );
 
   // Pinning from a row keeps rows in place while the picker is open.
   const pickerItems: readonly PickerItem[] = useOrderWhileOpen(
@@ -239,11 +242,15 @@ export function DraftHeroHeadline({
           }
         >
           <DraftProjectName
-            value={isScratchDraft ? gt`No project` : (resolvedProjectTitle ?? gt`Choose a project`)}
+            value={
+              isScratchDraft && !hasCustomScratchTitle
+                ? gt`No project`
+                : (resolvedProjectTitle ?? gt`Choose a project`)
+            }
             singleLine
           />
         </TooltipTrigger>
-        {resolvedProjectTitle && !isScratchDraft ? (
+        {resolvedProjectTitle && (!isScratchDraft || hasCustomScratchTitle) ? (
           <TooltipPopup side="top">{resolvedProjectTitle}</TooltipPopup>
         ) : null}
       </Tooltip>

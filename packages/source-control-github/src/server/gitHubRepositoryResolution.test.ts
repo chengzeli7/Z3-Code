@@ -15,7 +15,7 @@ describe("selectGitHubBaseRepository", () => {
   const select = (input: { remotes: string; resolved?: string }) =>
     selectGitHubBaseRepository({ resolved: "", host: "github.com", ...input });
 
-  it("picks the repository gh reads without a prompt", () => {
+  it("prefers origin over upstream by default unless gh-resolved marks upstream explicitly", () => {
     assert.deepStrictEqual(select({ remotes: remotes(["fork", "git@github.com:me/web.git"]) }), {
       owner: "me",
       name: "web",
@@ -24,7 +24,11 @@ describe("selectGitHubBaseRepository", () => {
       ["origin", "git@github.com:me/web.git"],
       ["upstream", "https://github.com/Acme/Web.git"],
     );
-    assert.deepStrictEqual(select({ remotes: fork }), { owner: "acme", name: "web" });
+    assert.deepStrictEqual(select({ remotes: fork }), { owner: "me", name: "web" });
+    assert.deepStrictEqual(
+      select({ remotes: fork, resolved: "remote.upstream.gh-resolved base" }),
+      { owner: "acme", name: "web" },
+    );
     assert.deepStrictEqual(select({ remotes: fork, resolved: "remote.origin.gh-resolved base" }), {
       owner: "me",
       name: "web",
@@ -41,11 +45,37 @@ describe("selectGitHubBaseRepository", () => {
     assert.deepStrictEqual(
       select({
         remotes: remotes(
-          ["origin", "git@github.com:me/web.git"],
+          ["Origin", "git@github.com:me/web.git"],
           ["Upstream", "git@github.com:acme/web.git"],
         ),
       }),
+      { owner: "me", name: "web" },
+    );
+    assert.deepStrictEqual(
+      select({
+        remotes: remotes(["upstream", "https://github.com/Acme/Web.git"]),
+      }),
       { owner: "acme", name: "web" },
+    );
+  });
+
+  it("prefers origin over upstream in host-filtered resolveGitHubRepository fallback too", () => {
+    const mixedHostFork = remotes(
+      ["origin", "git@github.com:chengzeli7/Z3-Code.git"],
+      ["upstream", "https://github.com/pingdotgg/t3code.git"],
+      ["mirror", "git@gitlab.com:chengzeli7/z3-code.git"],
+    );
+    assert.deepStrictEqual(
+      resolveGitHubRepository({
+        remotes: mixedHostFork,
+        resolved: "",
+        hostHint: undefined,
+        defaultHost: "github.com",
+      }),
+      {
+        host: "github.com",
+        locator: { host: "github.com", owner: "chengzeli7", name: "z3-code" },
+      },
     );
   });
 });

@@ -1,3 +1,4 @@
+import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
 import { issueEntryKey, type IssueListTarget } from "@t3tools/client-runtime/state/issues";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -127,6 +128,79 @@ function involvementsForScope(who: LinearMyIssuesScope): ReadonlyArray<IssueInvo
   }
 }
 
+export interface LinearEnvironmentCandidate {
+  readonly environmentId: EnvironmentId;
+  readonly issuesSupported: boolean;
+  /**
+   * Explicit server-reported Linear credential presence.
+   * `true` = Linear is configured, `false` = not configured, `undefined` = older server.
+   */
+  readonly linearConfigured?: boolean | undefined;
+  /** Connection phase; omitted in legacy test fixtures where environments are assumed connected. */
+  readonly connectionPhase?: EnvironmentConnectionPhase | undefined;
+}
+
+export interface SelectedLinearEnvironments {
+  readonly environmentIds: ReadonlyArray<EnvironmentId>;
+  /** True when at least one capable environment that might host Linear is still connecting. */
+  readonly anyConnecting: boolean;
+  /** True when every capable environment explicitly reports that Linear is not configured. */
+  readonly allExplicitlyUnconfigured: boolean;
+}
+
+const CONNECTING_PHASES: ReadonlySet<EnvironmentConnectionPhase> = new Set([
+  "available",
+  "connecting",
+]);
+
+/**
+ * Selects reachable environments eligible for Linear queries: skips `linearConfigured === false`
+ * and non-connected remotes, while falling back to runtime discovery on older servers.
+ */
+export function selectLinearEnvironmentCandidates(
+  candidates: ReadonlyArray<LinearEnvironmentCandidate>,
+  knownLinearEnvIds: ReadonlySet<EnvironmentId>,
+  knownNonLinearEnvIds: ReadonlySet<EnvironmentId>,
+): SelectedLinearEnvironments {
+  const capable = candidates.filter((candidate) => candidate.issuesSupported);
+  const reachable = capable.filter(
+    (candidate) =>
+      candidate.connectionPhase === undefined || candidate.connectionPhase === "connected",
+  );
+  const eligible = reachable.filter((candidate) => candidate.linearConfigured !== false);
+  const hasKnownLinear = eligible.some(
+    (candidate) =>
+      candidate.linearConfigured === true || knownLinearEnvIds.has(candidate.environmentId),
+  );
+  const environmentIds = (
+    hasKnownLinear
+      ? eligible.filter(
+          (candidate) =>
+            candidate.linearConfigured === true ||
+            !knownNonLinearEnvIds.has(candidate.environmentId),
+        )
+      : eligible
+  ).map((candidate) => candidate.environmentId);
+
+  const anyConnecting = capable.some(
+    (candidate) =>
+      candidate.linearConfigured !== false &&
+      candidate.connectionPhase !== undefined &&
+      CONNECTING_PHASES.has(candidate.connectionPhase),
+  );
+  const allExplicitlyUnconfigured =
+    capable.length > 0 &&
+    environmentIds.length === 0 &&
+    !anyConnecting &&
+    capable.every((candidate) => candidate.linearConfigured === false);
+
+  return {
+    environmentIds,
+    anyConnecting,
+    allExplicitlyUnconfigured,
+  };
+}
+
 /**
  * Skips environments already proven not to have Linear bound once at least one Linear environment
  * is known, avoiding wasted remote RPCs on tab switches, searches, and lazy Completed loads.
@@ -136,9 +210,11 @@ export function selectLinearEnvironmentIds(
   knownLinearEnvIds: ReadonlySet<EnvironmentId>,
   knownNonLinearEnvIds: ReadonlySet<EnvironmentId>,
 ): ReadonlyArray<EnvironmentId> {
-  const hasKnownLinear = capableEnvironmentIds.some((id) => knownLinearEnvIds.has(id));
-  if (!hasKnownLinear) return capableEnvironmentIds;
-  return capableEnvironmentIds.filter((id) => !knownNonLinearEnvIds.has(id));
+  return selectLinearEnvironmentCandidates(
+    capableEnvironmentIds.map((environmentId) => ({ environmentId, issuesSupported: true })),
+    knownLinearEnvIds,
+    knownNonLinearEnvIds,
+  ).environmentIds;
 }
 
 /**
@@ -182,6 +258,8 @@ export function resolveLinearPageViewState(input: {
   readonly isPending: boolean;
   readonly answersCount: number;
   readonly error: string | null;
+  readonly anyConnecting?: boolean;
+  readonly allExplicitlyUnconfigured?: boolean;
 }): LinearPageViewState {
   if (!input.issuesSupported) {
     return input.environmentsReady === false ? "loading" : "unsupported";
@@ -190,8 +268,11 @@ export function resolveLinearPageViewState(input: {
     if (input.linearTracker.configured) return "ready";
     return input.isPending ? "loading" : "unconfigured";
   }
-  if (input.isPending || input.environmentsReady === false) {
+  if (input.isPending || input.environmentsReady === false || input.anyConnecting === true) {
     return "loading";
+  }
+  if (input.allExplicitlyUnconfigured === true) {
+    return "unconfigured";
   }
   if (input.answersCount === 0 && input.error !== null) {
     return "error";

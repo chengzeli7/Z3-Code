@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentIssueEntry } from "@t3tools/client-runtime/issue-list";
 import { issueTrackerDetailText } from "@t3tools/client-runtime/state/issue-trackers";
@@ -7,6 +7,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import type {
   EnvironmentId,
   IssueListCursors,
+  IssueState,
   IssueTrackerKind,
   ProjectId,
 } from "@t3tools/contracts";
@@ -25,6 +26,7 @@ import {
 } from "lucide-react";
 import { msg, part, plural, T, useGT, useMessages, Var, type Msg } from "gt-react";
 import {
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -57,12 +59,22 @@ import {
   linearIssueListTargets,
   mergeLinearIssueAnswers,
   resolveLinearPageViewState,
-  selectLinearEnvironmentIds,
+  selectLinearEnvironmentCandidates,
   stepLinearSelectionIndex,
   type IssueLinkedThreadSummary,
   type LinearContinuationTarget,
   type LinearQuickFilters,
 } from "~/components/issue/issuesSearch.logic";
+import {
+  applyOptimisticLinearStateOverrides,
+  linearTeamStatesKey,
+  reconcileOptimisticIssueStateOverrides,
+} from "~/components/issue/linearOptimisticState.logic";
+import {
+  optimisticIssueStateOverridesAtom,
+  useLinearTeamWorkflowStates,
+  useOptimisticIssueStateChange,
+} from "~/components/issue/useLinearOptimisticState";
 import { LinearCreateIssueDialog } from "~/components/issue/LinearCreateIssueDialog";
 import {
   issuePanelReference,
@@ -118,6 +130,7 @@ import { isRightPanelShortcutBlockedByContextMenu } from "~/shortcuts/rightPanel
 import { useVisibleThreadShells } from "~/state/entities";
 import { useEnvironments, useIssuesSupported } from "~/state/environments";
 import { issueEnvironment, useIssueList } from "~/state/issues";
+import { issueTrackerEnvironment } from "~/state/issueTrackers";
 import { useDebouncedValue } from "~/state/queries";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -204,9 +217,9 @@ function LinearListGhost({ rows = 7 }: { rows?: number }) {
       <div className="space-y-0.5">
         {Array.from({ length: rows }, (_, index) => (
           <div key={index} className="flex h-9 items-center gap-2.5 rounded-md px-2.5">
+            <GhostBar className="size-3.5 shrink-0 rounded-full" />
             <GhostBar className="size-3.5 shrink-0 rounded-xs" />
             <GhostBar className="w-16 shrink-0" />
-            <GhostBar className="size-3.5 shrink-0 rounded-full" />
             <GhostBar
               className={cn("h-3.5", GHOST_TITLE_WIDTHS[index % GHOST_TITLE_WIDTHS.length])}
             />
@@ -272,6 +285,10 @@ function LinearIssueSection({
   showScope,
   showProject,
   threadsByIssue,
+  teamWorkflowStates,
+  loadingTeamKeys,
+  onLoadStates,
+  onChangeState,
   onSelect,
   onIntent,
   onWorkOnIssue,
@@ -294,6 +311,10 @@ function LinearIssueSection({
   showScope: boolean;
   showProject: boolean;
   threadsByIssue: ReadonlyMap<string, IssueLinkedThreadSummary>;
+  teamWorkflowStates: ReadonlyMap<string, ReadonlyArray<IssueState>>;
+  loadingTeamKeys: ReadonlySet<string>;
+  onLoadStates: (entry: EnvironmentIssueEntry) => void;
+  onChangeState: (entry: EnvironmentIssueEntry, nextState: IssueState) => void;
   onSelect: (entry: IssueRowTarget) => void;
   onIntent: (entry: IssueRowTarget | null) => void;
   onWorkOnIssue: (entry: EnvironmentIssueEntry, linked: IssueLinkedThreadSummary | null) => void;
@@ -339,6 +360,7 @@ function LinearIssueSection({
           ) : null}
           {rows.map((row) => {
             const key = rowIdentifier(row);
+            const teamKey = linearTeamStatesKey(row.environmentId, row);
             return (
               <IssueRow
                 key={key}
@@ -348,6 +370,10 @@ function LinearIssueSection({
                 showScope={showScope}
                 showProject={showProject}
                 linkedThread={threadsByIssue.get(issueThreadLookupKey(row)) ?? null}
+                availableStates={teamWorkflowStates.get(teamKey)}
+                loadingStates={loadingTeamKeys.has(teamKey)}
+                onLoadStates={onLoadStates}
+                onChangeState={onChangeState}
                 onSelect={onSelect}
                 onIntent={onIntent}
                 onWorkOnIssue={onWorkOnIssue}
@@ -372,6 +398,7 @@ function LinearIssueSection({
 export function IssuesPage() {
   const gt = useGT();
   const resolve = useMessages();
+  const registry = useContext(RegistryContext);
   const navigate = useNavigate({ from: "/issues" });
   const search = useSearch({ from: "/_chat/issues" });
   const who = normalizeIssueListWho(search.who);
@@ -379,6 +406,11 @@ export function IssuesPage() {
   const { environments } = environmentsState;
   const issuesSupported = useIssuesSupported();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+  const linearConfiguredOverrides = useAtomValue(issueTrackerEnvironment.linearConfiguredOverrides);
+  const optimisticStateOverrides = useAtomValue(optimisticIssueStateOverridesAtom);
+  const { teamWorkflowStates, loadingTeamKeys, loadTeamStates, prewarmTeamScopes } =
+    useLinearTeamWorkflowStates();
+  const changeIssueState = useOptimisticIssueStateChange();
   const visibleThreads = useVisibleThreadShells();
   const newThread = useNewThreadHandler();
   const openLink = useOpenLink(null);
@@ -386,7 +418,6 @@ export function IssuesPage() {
   const capableEnvironments = environments.filter(
     (environment) => environment.serverConfig?.environment.capabilities.issues === true,
   );
-  const capableEnvironmentIds = capableEnvironments.map((environment) => environment.environmentId);
 
   const [knownLinearEnvs, setKnownLinearEnvs] = useState<ReadonlySet<EnvironmentId>>(EMPTY_ENV_SET);
   const [knownNonLinearEnvs, setKnownNonLinearEnvs] =
@@ -395,11 +426,19 @@ export function IssuesPage() {
   const [keyboardRowKey, setKeyboardRowKey] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
-  const queriedEnvironmentIds = selectLinearEnvironmentIds(
-    capableEnvironmentIds,
+  const linearSelection = selectLinearEnvironmentCandidates(
+    environments.map((environment) => ({
+      environmentId: environment.environmentId,
+      issuesSupported: environment.serverConfig?.environment.capabilities.issues === true,
+      linearConfigured:
+        linearConfiguredOverrides.get(environment.environmentId) ??
+        environment.serverConfig?.environment.capabilities.linearConfigured,
+      connectionPhase: environment.connection?.phase,
+    })),
     knownLinearEnvs,
     knownNonLinearEnvs,
   );
+  const queriedEnvironmentIds = linearSelection.environmentIds;
 
   const debouncedQuery = useDebouncedValue(search.q ?? "", 250);
   const [activeExpanded, setActiveExpanded] = useState(true);
@@ -562,13 +601,21 @@ export function IssuesPage() {
     isPending: openList.isPending,
     answersCount: openList.answers.length,
     error: openList.error,
+    anyConnecting: linearSelection.anyConnecting,
+    allExplicitlyUnconfigured: linearSelection.allExplicitlyUnconfigured,
   });
 
   const threadsByIssue = indexThreadsByIssue(visibleThreads);
 
-  const rawActiveRows = openMerged.active;
-  const rawBacklogRows = openMerged.backlog;
-  const rawCompletedRows = closedMerged.completed;
+  const optimisticLists = applyOptimisticLinearStateOverrides({
+    active: openMerged.active,
+    backlog: openMerged.backlog,
+    completed: closedMerged.completed,
+    overrides: optimisticStateOverrides,
+  });
+  const rawActiveRows = optimisticLists.active;
+  const rawBacklogRows = optimisticLists.backlog;
+  const rawCompletedRows = optimisticLists.completed;
   const rawOpenRows = [...rawActiveRows, ...rawBacklogRows];
   const rawAllRows = [...rawOpenRows, ...rawCompletedRows];
 
@@ -607,6 +654,75 @@ export function IssuesPage() {
   const showScope = availableScopes.length > 1;
   const showProject = new Set(rawAllRows.map((row) => row.projectTitle)).size > 1;
   const linearScopes = openMerged.scopes.length > 0 ? openMerged.scopes : closedMerged.scopes;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Background prewarm of team workflow states so opening any row's inline status menu is instantaneous.
+  useEffect(() => {
+    if (viewState !== "ready" || linearScopes.length === 0) return;
+    prewarmTeamScopes(linearScopes);
+  }, [viewState, linearScopes, prewarmTeamScopes]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Prunes settled optimistic state overrides once refreshed server lists reflect the target state.
+  useEffect(() => {
+    if (
+      optimisticStateOverrides.size === 0 ||
+      openList.isPending ||
+      (completedExpanded && closedList.isPending)
+    ) {
+      return;
+    }
+    const reconciled = reconcileOptimisticIssueStateOverrides(
+      optimisticStateOverrides,
+      [...openMerged.active, ...openMerged.backlog],
+      closedMerged.completed,
+      {
+        hasOpenList: openList.answers.length > 0,
+        hasClosedList: closedList.answers.length > 0,
+      },
+    );
+    if (reconciled !== optimisticStateOverrides) {
+      registry.set(optimisticIssueStateOverridesAtom, reconciled);
+    }
+  }, [
+    optimisticStateOverrides,
+    openList.isPending,
+    openList.answers,
+    closedList.isPending,
+    closedList.answers,
+    completedExpanded,
+    openMerged.active,
+    openMerged.backlog,
+    closedMerged.completed,
+    registry,
+  ]);
+
+  const handleLoadStatesForEntry = (entry: EnvironmentIssueEntry) => {
+    void loadTeamStates(
+      {
+        environmentId: entry.environmentId,
+        projectId: entry.projectId,
+        tracker: entry.tracker,
+        host: entry.host,
+        scope: entry.scope,
+      },
+      entry,
+    );
+  };
+
+  const handleChangeIssueState = (entry: EnvironmentIssueEntry, nextState: IssueState) => {
+    void changeIssueState({
+      environmentId: entry.environmentId,
+      reference: {
+        projectId: entry.projectId,
+        tracker: entry.tracker,
+        host: entry.host,
+        scope: entry.scope,
+        key: entry.key,
+      },
+      currentState: entry.state,
+      nextState,
+      entrySnapshot: entry,
+    });
+  };
 
   const updateSearch = (patch: { [Key in keyof IssuesSearch]?: IssuesSearch[Key] | undefined }) => {
     const merged = { ...search, ...patch };
@@ -665,6 +781,7 @@ export function IssuesPage() {
   const renderedSurface = presence.value?.activeSurface ?? null;
   const panelEnvironmentId =
     (renderedSurface?.environmentId as EnvironmentId | undefined) ??
+    queriedEnvironmentIds[0] ??
     capableEnvironments[0]?.environmentId ??
     null;
 
@@ -934,8 +1051,10 @@ export function IssuesPage() {
     return () => document.removeEventListener("keydown", onRightPanelKeyDown);
   }, []);
 
-  const completedCount = closedList.answers.length > 0 ? completedRows.length : null;
-  const completedTotalCount = closedList.answers.length > 0 ? rawCompletedRows.length : null;
+  const completedCount =
+    closedList.answers.length > 0 || rawCompletedRows.length > 0 ? completedRows.length : null;
+  const completedTotalCount =
+    closedList.answers.length > 0 || rawCompletedRows.length > 0 ? rawCompletedRows.length : null;
   const canCreate =
     viewState === "ready" &&
     linearScopes.length > 0 &&
@@ -1057,6 +1176,10 @@ export function IssuesPage() {
           showScope={showScope}
           showProject={showProject}
           threadsByIssue={threadsByIssue}
+          teamWorkflowStates={teamWorkflowStates}
+          loadingTeamKeys={loadingTeamKeys}
+          onLoadStates={handleLoadStatesForEntry}
+          onChangeState={handleChangeIssueState}
           onSelect={selectEntry}
           onIntent={prefetchEntry}
           onWorkOnIssue={handleWorkOnIssue}
@@ -1079,6 +1202,10 @@ export function IssuesPage() {
             showScope={showScope}
             showProject={showProject}
             threadsByIssue={threadsByIssue}
+            teamWorkflowStates={teamWorkflowStates}
+            loadingTeamKeys={loadingTeamKeys}
+            onLoadStates={handleLoadStatesForEntry}
+            onChangeState={handleChangeIssueState}
             onSelect={selectEntry}
             onIntent={prefetchEntry}
             onWorkOnIssue={handleWorkOnIssue}
@@ -1109,6 +1236,10 @@ export function IssuesPage() {
           showScope={showScope}
           showProject={showProject}
           threadsByIssue={threadsByIssue}
+          teamWorkflowStates={teamWorkflowStates}
+          loadingTeamKeys={loadingTeamKeys}
+          onLoadStates={handleLoadStatesForEntry}
+          onChangeState={handleChangeIssueState}
           onSelect={selectEntry}
           onIntent={prefetchEntry}
           onWorkOnIssue={handleWorkOnIssue}

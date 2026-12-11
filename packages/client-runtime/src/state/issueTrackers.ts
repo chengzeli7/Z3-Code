@@ -3,6 +3,7 @@ import {
   MAX_ISSUE_TRACKER_ADDITIONAL_SCOPES,
   WS_METHODS,
   issueTrackerBindingScopes,
+  type EnvironmentId,
   type IssueTrackerBindProjectInput,
   type IssueTrackerConnection,
   type IssueTrackerConnectionList,
@@ -44,14 +45,30 @@ export function createIssueTrackerEnvironmentAtoms<R, E>(
     mode: "serial" as const,
     key: ({ environmentId }: { readonly environmentId: string }) => environmentId,
   };
+  const linearConfiguredOverrides = Atom.make<ReadonlyMap<EnvironmentId, boolean>>(new Map()).pipe(
+    Atom.keepAlive,
+  );
   return {
     connections,
+    /** Live override populated when the user connects Linear in Settings during this session. */
+    linearConfiguredOverrides,
     /** Saves a credential the tracker accepted, or removes the stored one with a null token. */
     connect: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:issue-trackers:connect",
       tag: WS_METHODS.issueTrackersConnect,
       scheduler: commandScheduler,
       concurrency: serialPerEnvironment,
+      onSuccess: (target, registry) =>
+        Effect.sync(() => {
+          if (target.input.tracker !== "linear") return;
+          const next = new Map(registry.get(linearConfiguredOverrides));
+          if (target.input.token !== null) {
+            next.set(target.environmentId, true);
+          } else {
+            next.delete(target.environmentId);
+          }
+          registry.set(linearConfiguredOverrides, next);
+        }),
       onSettled: (target, registry) =>
         Effect.sync(() => registry.refresh(refresh(target.environmentId))),
     }),

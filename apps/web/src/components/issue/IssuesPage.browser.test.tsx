@@ -4,15 +4,20 @@ import {
   IssueTrackerKind,
   ProjectId,
   ThreadId,
+  type IssueCandidates,
   type IssueListEntry,
   type IssueListInput,
   type IssueListResult,
+  type IssueSetStateInput,
+  type IssueState,
 } from "@t3tools/contracts";
+import type { EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 
@@ -35,6 +40,14 @@ const state = vi.hoisted(() => ({
     vi.fn<
       (request: { input: IssueListInput }) => Promise<AsyncResult.AsyncResult<IssueListResult>>
     >(),
+  setState: vi.fn<
+    (request: {
+      environmentId: EnvironmentId;
+      input: IssueSetStateInput;
+    }) => Promise<AsyncResult.AsyncResult<void, string>>
+  >(async () => AsyncResult.success(undefined)),
+  refreshIssueLists: vi.fn(),
+  candidatesData: null as IssueCandidates | null,
   registry: null as unknown as AtomRegistry.AtomRegistry,
   detailReads: [] as Array<string>,
   requestedTargets: [] as Array<ReadonlyArray<{ environmentId: string; input: IssueListInput }>>,
@@ -48,7 +61,10 @@ const state = vi.hoisted(() => ({
   ] as Array<{
     environmentId: string;
     label: string;
-    serverConfig: { environment: { capabilities: { issues: boolean } } };
+    connection?: { phase: EnvironmentConnectionPhase };
+    serverConfig: {
+      environment: { capabilities: { issues: boolean; linearConfigured?: boolean } };
+    };
   }>,
   visibleThreads: [] as ReadonlyArray<EnvironmentThreadShell>,
 }));
@@ -93,11 +109,16 @@ vi.mock(import("~/state/issues"), async (original) => {
     ...actual,
     issueEnvironment: {
       ...actual.issueEnvironment,
+      candidates: ((target: Parameters<typeof actual.issueEnvironment.candidates>[0]) =>
+        state.candidatesData !== null
+          ? Atom.make(AsyncResult.success(state.candidatesData))
+          : actual.issueEnvironment.candidates(target)) as never,
       detail: ((target: Parameters<typeof actual.issueEnvironment.detail>[0]) => {
         state.detailReads.push(JSON.stringify(target));
         return actual.issueEnvironment.detail(target);
       }) as never,
     },
+    refreshIssueLists: (envId: EnvironmentId) => state.refreshIssueLists(envId),
     useIssueList: (
       targets: ReadonlyArray<{ environmentId: EnvironmentId; input: IssueListInput }>,
     ) => {
@@ -126,7 +147,9 @@ vi.mock(import("~/state/use-atom-command"), async (original) => {
     useAtomCommand: (command, options) =>
       Object.is(command, issueEnvironment.listPage)
         ? (state.loadPage as never)
-        : useAtomCommand(command, options),
+        : Object.is(command, issueEnvironment.setState)
+          ? (state.setState as never)
+          : useAtomCommand(command, options),
   };
 });
 
@@ -142,6 +165,10 @@ function setup() {
   state.newThread.mockClear();
   state.refresh.mockReset();
   state.loadPage.mockReset();
+  state.setState.mockReset();
+  state.setState.mockResolvedValue(AsyncResult.success(undefined));
+  state.refreshIssueLists.mockReset();
+  state.candidatesData = null;
   state.detailReads = [];
   state.requestedTargets = [];
   state.search = null;
@@ -526,5 +553,148 @@ describe("IssuesPage (Linear)", () => {
     await screen.rerender(ui());
     await expect.element(row).toHaveAttribute("aria-current", "true");
     expect(panelOpen()).toBe(true);
+  });
+
+  it("skips remote environments without Linear configured or disconnected so no request or timeout fires", async () => {
+    using setupState = setup();
+    const sleepingEnvId = EnvironmentId.make("env-sleep");
+    state.environments = [
+      {
+        environmentId,
+        label: "MacBook Pro",
+        connection: { phase: "connected" },
+        serverConfig: { environment: { capabilities: { issues: true, linearConfigured: true } } },
+      },
+      {
+        environmentId: remoteEnvironmentId,
+        label: "MacBook Air",
+        connection: { phase: "connected" },
+        serverConfig: { environment: { capabilities: { issues: true, linearConfigured: false } } },
+      },
+      {
+        environmentId: sleepingEnvId,
+        label: "Old Sleeping Air",
+        connection: { phase: "reconnecting" },
+        serverConfig: { environment: { capabilities: { issues: true } } },
+      },
+    ];
+    setupState.registry.set(openAnswers, [
+      [environmentId, linearResult([linearEntry({ key: "APP-55", title: "Local Linear issue" })])],
+    ]);
+    state.search = { who: "assigned", status: "open" };
+
+    await using screen = await render(
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>,
+    );
+
+    await expect.element(screen.getByRole("button", { name: /Local Linear issue/ })).toBeVisible();
+    expect(state.requestedTargets[0]).toEqual([
+      {
+        environmentId: "env-1",
+        input: { host: "linear.app", state: "open", involvement: "assigned", limit: 100 },
+      },
+    ]);
+  });
+
+  it("changes status inline with optimistic cross-section move, silent sync, and rollback on failure", async () => {
+    using setupState = setup();
+    const workflowStates: ReadonlyArray<IssueState> = [
+      { category: "open", name: "Backlog", workflowType: "backlog" },
+      { category: "open", name: "Todo", workflowType: "unstarted" },
+      { category: "open", name: "In Progress", workflowType: "started" },
+      { category: "closed", name: "Done", closeReason: "completed", workflowType: "completed" },
+    ];
+    state.candidatesData = {
+      labels: [],
+      assignees: [],
+      states: [...workflowStates],
+      truncated: false,
+    };
+
+    let resolveFirstWrite!: (result: AsyncResult.AsyncResult<void, string>) => void;
+    state.setState.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveFirstWrite = resolve;
+        }),
+    );
+
+    const activeEntry = linearEntry({
+      key: "APP-201",
+      title: "Inline status test",
+      state: { category: "open", name: "In Progress", workflowType: "started" },
+    });
+    setupState.registry.set(openAnswers, [[environmentId, linearResult([activeEntry])]]);
+    state.search = { who: "assigned", status: "open" };
+
+    await using screen = await render(
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>,
+    );
+
+    const statusTrigger = screen.getByRole("button", { name: "Change status: In Progress" });
+    await userEvent.click(statusTrigger);
+    // Clicking the status button must not open the detail panel.
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ISSUES_PANEL_REF)
+        .isOpen,
+    ).toBe(false);
+
+    // Pick Backlog: row immediately moves into Backlog section before the RPC resolves.
+    const backlogOption = page.getByRole("menuitemradio", { name: "Backlog" });
+    await expect.element(backlogOption).toBeVisible();
+    await userEvent.click(backlogOption);
+
+    await expect
+      .element(screen.getByRole("button", { name: "Change status: Backlog" }))
+      .toBeVisible();
+    expect(screen.getByRole("button", { name: /Backlog\s*1/ }).element()).toBeTruthy();
+    expect(state.setState).toHaveBeenCalledWith({
+      environmentId,
+      input: {
+        projectId: ProjectId.make("project-1"),
+        tracker: IssueTrackerKind.make("linear"),
+        host: "linear.app",
+        scope: "APP",
+        key: "APP-201",
+        state: "Backlog",
+      },
+    });
+
+    // Resolve first write -> silent refresh triggers and state stays Backlog.
+    await act(async () => {
+      resolveFirstWrite(AsyncResult.success(undefined));
+    });
+    expect(state.refreshIssueLists).toHaveBeenCalledWith(environmentId);
+    await expect
+      .element(screen.getByRole("button", { name: "Change status: Backlog" }))
+      .toBeVisible();
+
+    // Update server answer to reflect Backlog so second write starts from converged state.
+    await act(() => {
+      setupState.registry.set(openAnswers, [
+        [
+          environmentId,
+          linearResult([
+            {
+              ...activeEntry,
+              state: { category: "open", name: "Backlog", workflowType: "backlog" },
+            },
+          ]),
+        ],
+      ]);
+    });
+
+    // Second write fails: optimistic move to Done rolls back cleanly to Backlog.
+    state.setState.mockResolvedValueOnce(AsyncResult.failure(Cause.fail("Linear rejected update")));
+    await userEvent.click(screen.getByRole("button", { name: "Change status: Backlog" }));
+    await userEvent.click(page.getByRole("menuitemradio", { name: "Done" }));
+
+    await expect
+      .element(screen.getByRole("button", { name: "Change status: Backlog" }))
+      .toBeVisible();
   });
 });
