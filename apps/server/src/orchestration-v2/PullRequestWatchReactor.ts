@@ -175,6 +175,7 @@ function planRead(
   last: LastRead | undefined,
   fingerprint: ProviderChangeRequestWatchFingerprint | null,
   now: number,
+  hostChanged = false,
 ): ReadPlan {
   if (last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)))) {
     return { detail: true, activity: true };
@@ -189,6 +190,7 @@ function planRead(
   );
   if (fingerprint === null) {
     const read =
+      hostChanged ||
       last.inFlight ||
       !last.remarksComplete ||
       last.fingerprint !== group.fingerprint ||
@@ -640,15 +642,17 @@ export const make = Effect.gen(function* () {
   const readGroup = Effect.fn("PullRequestWatchReactor.readGroup")(function* (
     group: WatchGroup,
     fingerprint: ProviderChangeRequestWatchFingerprint | null,
+    hostChanged = false,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const last = lastReads.get(group.key);
-    const plan = planRead(group, last, fingerprint, now);
+    const plan = planRead(group, last, fingerprint, now, hostChanged);
     if (!plan.detail) return;
     if (
       last === undefined ||
       group.targets.some((target) => !last.watches.has(watchKey(target))) ||
-      (fingerprint !== null && last.remarks !== fingerprint.remarks)
+      (fingerprint !== null && last.remarks !== fingerprint.remarks) ||
+      (fingerprint === null && hostChanged)
     ) {
       // A new watch or changed host remarks needs a fresh view of every tail.
       threadTails.delete(group.key);
@@ -871,7 +875,7 @@ export const make = Effect.gen(function* () {
             fingerprint === "paused"
               ? endMergedSnapshots(group).pipe(Effect.asVoid)
               : reads.withPermit(
-                  readGroup(group, fingerprint).pipe(
+                  readGroup(group, fingerprint, changed !== undefined).pipe(
                     Effect.catchCause(
                       logFailure("pull request watch check failed", { pullRequest: group.key }),
                     ),
@@ -1002,7 +1006,10 @@ export const make = Effect.gen(function* () {
     );
     yield* forkParked(
       Effect.gen(function* () {
-        if (Option.isSome(backgroundPolicy) && !(yield* backgroundPolicy.value.shouldRunHostWork)) {
+        if (
+          Option.isSome(backgroundPolicy) &&
+          !(yield* backgroundPolicy.value.shouldRunActiveWatchWork)
+        ) {
           return;
         }
         yield* sweep;
