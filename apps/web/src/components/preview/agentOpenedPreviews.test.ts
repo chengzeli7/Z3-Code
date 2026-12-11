@@ -129,6 +129,14 @@ describe("applyDeviceSnapshot", () => {
       usePreviewMiniPlayerStore.getState().byThreadKey[scopedThreadKey(otherRef)]?.source,
     ).toMatchObject({ kind: "device", deviceId: "pixel" });
   });
+  it("never opens the right panel automatically for new device sessions when floating previews are off", () => {
+    setup();
+    const noFloat = { sheetLayout: false, autoShowFloatingPreview: false };
+    applyDeviceSnapshot(ref.environmentId, deviceState({ sessions: [] }), noFloat);
+    applyDeviceSnapshot(ref.environmentId, deviceState({ sessions: [session] }), noFloat);
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.isOpen ?? false).toBe(false);
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.surfaces ?? []).toEqual([]);
+  });
 });
 
 describe("floatPanelSurfaceOnClose", () => {
@@ -210,6 +218,20 @@ describe("revealServerTabs", () => {
     expect(floatingTabId()).toBeNull();
     revealServerTabs(ref, [tab("tab_forced", true)], { autoShowFloatingPreview: false });
     expect(floatingTabId()).toBe("tab_forced");
+  });
+
+  it("never opens a closed right panel on forced reveal, and only switches tabs when already open", () => {
+    setup();
+    useRightPanelStore.getState().openBrowser(ref, "tab_forced");
+    useRightPanelStore.getState().close(ref);
+    revealServerTabs(ref, [tab("tab_forced", true)], { autoShowFloatingPreview: false });
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.isOpen).toBe(false);
+
+    useRightPanelStore.getState().openFile(ref, "README.md");
+    revealServerTabs(ref, [tab("tab_forced", true)], { autoShowFloatingPreview: false });
+    expect(useRightPanelStore.getState().byThreadKey[threadKey]?.activeSurfaceId).toBe(
+      "browser:tab_forced",
+    );
   });
 });
 

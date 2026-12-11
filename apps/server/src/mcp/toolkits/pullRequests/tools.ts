@@ -94,10 +94,10 @@ export class PullRequestThreadRequiredError extends Schema.TaggedError<PullReque
 
 export class PullRequestLinkFailedError extends Schema.TaggedError<PullRequestLinkFailedError>()(
   "PullRequestLinkFailedError",
-  { cause: Schema.Defect() },
+  { cause: Schema.Defect(), detail: Schema.optional(Schema.String) },
 ) {
   override get message(): string {
-    return "Could not link the pull request.";
+    return this.detail ?? "Could not link the pull request.";
   }
 }
 
@@ -207,6 +207,7 @@ export const PullRequestToolError = Schema.Union([
   PullRequestWatchService.PullRequestWatchFailedError,
   PullRequestUnavailableError,
   PullRequestWatchService.PullRequestWatchFromSubagentError,
+  PullRequestWatchService.PullRequestWatchFromGuaguaManagerError,
   PullRequestProjectNotFoundError,
   PullRequestGuideFailedError,
   PullRequestForgeError,

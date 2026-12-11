@@ -970,22 +970,20 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         let opened = false;
         set((state) => {
           const threadKey = scopedThreadKey(ref);
+          const current = selectThreadRightPanelState(state.byThreadKey, ref);
+          // Automatic triggers must never open a closed right panel or hijack an unrelated tab.
+          // Only retargeting an already-open panel (activateExisting) is allowed.
           if (
+            !activateExisting ||
+            !current.isOpen ||
             (state.userActionRevisionByThreadKey[threadKey] ?? 0) !== expectedUserActionRevision
           ) {
             return state;
           }
-          // Keep an existing PR tab where the user left it when revisiting a thread.
-          if (
-            !activateExisting &&
-            selectThreadRightPanelState(state.byThreadKey, ref).surfaces.some(
-              (entry) => entry.id === request.id,
-            )
-          ) {
-            return state;
-          }
           opened = true;
-          return automaticUpdate(state, threadKey, (current) => upsertSurface(current, request));
+          return automaticUpdate(state, threadKey, (threadState) =>
+            threadState.isOpen ? upsertSurface(threadState, request) : threadState,
+          );
         });
         return opened;
       },
@@ -1000,11 +998,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           }),
         ),
       openDevice: (ref, target, automatic = false) =>
-        set((state) =>
-          (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) => {
+        set((state) => {
+          if (automatic) return state;
+          return userAction(state, scopedThreadKey(ref), (current) => {
             const id =
               `device:${encodeURIComponent(target.hostId)}:${encodeURIComponent(target.deviceId)}` as const;
-            if (automatic && current.dismissedDeviceSurfaceIds?.includes(id)) return current;
             const surface: RightPanelSurface = { id, kind: "device", target };
             const existing = current.surfaces.find((entry) => entry.id === id);
             const surfaces = existing
@@ -1020,8 +1018,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               },
               existing ?? surface,
             );
-          }),
-        ),
+          });
+        }),
       openThread: (ref, threadId) =>
         set((state) =>
           rightPanelHostRef(ref).threadId === threadId
@@ -1141,7 +1139,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }
             return {
               ...current,
-              isOpen: current.isOpen || current.surfaces.length === 0,
+              isOpen: current.isOpen,
               activeSurfaceId: surface.id,
               surfaces: [surface],
             };
@@ -1326,7 +1324,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       revealSurface: (ref, surfaceId) =>
         set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) => activated(current, surfaceId)),
+          automaticUpdate(state, scopedThreadKey(ref), (current) =>
+            current.isOpen && current.surfaces.some((surface) => surface.id === surfaceId)
+              ? { ...current, activeSurfaceId: surfaceId }
+              : current,
+          ),
         ),
       closeSurface: (ref, surfaceId) => get().closeSurfaces(ref, [surfaceId]),
       closeSurfaces: (ref, surfaceIds) => {

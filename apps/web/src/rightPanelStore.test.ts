@@ -141,19 +141,19 @@ describe("rightPanelStore", () => {
   });
 
   it.each([linkedPullRequest, { id: "pull-requests", kind: "pull-requests" } as const])(
-    "keeps the linked $kind selected when an agent browser appears",
+    "refuses proactive auto-open for $kind whether panel is closed or showing another surface",
     (surface) => {
       const store = useRightPanelStore.getState();
-      store.openBrowser(refA, "existing-browser");
-      store.openProactive(refA, surface, store.getUserActionRevision(refA));
-      store.reconcileBrowserSurfaces(refA, ["existing-browser", "agent-browser"]);
-
+      expect(store.openProactive(refA, surface, store.getUserActionRevision(refA))).toBe(false);
       expect(
-        selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA),
-      ).toEqual(surface);
+        selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).isOpen,
+      ).toBe(false);
 
-      store.open(refA, "diff");
-      expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe("diff");
+      store.openBrowser(refA, "existing-browser");
+      expect(store.openProactive(refA, surface, store.getUserActionRevision(refA))).toBe(false);
+      expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
+        "preview",
+      );
     },
   );
 
@@ -168,6 +168,7 @@ describe("rightPanelStore", () => {
     const chosen = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
 
     expect(store.openProactive(refA, linkedPullRequest, revision)).toBe(false);
+    expect(store.openProactive(refA, linkedPullRequest, revision, true)).toBe(false);
     expect(
       store.openProactive(refA, { id: "pull-requests", kind: "pull-requests" }, revision),
     ).toBe(false);
@@ -182,39 +183,44 @@ describe("rightPanelStore", () => {
     });
   });
 
-  it.each([
-    {
-      surface: linkedPullRequest,
-      choose: () => useRightPanelStore.getState().openFile(refA, "notes.md"),
-    },
-    {
-      surface: { id: "pull-requests", kind: "pull-requests" } as const,
-      choose: () => useRightPanelStore.getState().openBrowser(refA, "tab-a"),
-    },
-  ])(
-    "preserves the selected tab and hidden panel when $surface.kind already exists",
-    ({ surface, choose }) => {
-      const store = useRightPanelStore.getState();
-      store.openProactive(refA, surface, store.getUserActionRevision(refA));
-      choose();
-      const chosen = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+  it("never opens a closed panel on retarget, revealSurface, automatic device, or workflow run", () => {
+    const store = useRightPanelStore.getState();
+    const relinkedPullRequest = pullRequestSurface({ ...linkedPullRequest, number: 43 });
 
-      // Re-entry captures a fresh revision; the existing tab must still preserve the choice.
-      expect(store.openProactive(refA, surface, store.getUserActionRevision(refA))).toBe(false);
-      expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual(
-        chosen,
-      );
+    // Closed panel with no surfaces stays closed.
+    expect(
+      store.openProactive(refA, relinkedPullRequest, store.getUserActionRevision(refA), true),
+    ).toBe(false);
+    store.openWorkflowRun(refA, { environmentId: "env-1", runId: "run-1", title: "Build" });
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).isOpen,
+    ).toBe(false);
+    store.openDevice(
+      refA,
+      { hostId: "local", deviceId: "pixel", name: "Pixel", platform: "android" },
+      true,
+    );
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).isOpen,
+    ).toBe(false);
 
-      store.close(refA);
-      expect(store.openProactive(refA, surface, store.getUserActionRevision(refA))).toBe(false);
-      expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
-        ...chosen,
-        isOpen: false,
-      });
-    },
-  );
+    // Closed panel with an existing browser tab stays closed on revealSurface.
+    store.openBrowser(refA, "tab-a");
+    store.close(refA);
+    store.revealSurface(refA, "browser:tab-a");
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA).isOpen,
+    ).toBe(false);
 
-  it("retargets an existing PR tab but respects a later manual choice", () => {
+    // Reopening manually allows revealSurface to switch tabs inside the open panel.
+    store.openFile(refA, "notes.md");
+    store.revealSurface(refA, "browser:tab-a");
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)?.id).toBe(
+      "browser:tab-a",
+    );
+  });
+
+  it("retargets an already-open PR tab, never reopens after close, and preserves per-thread manual state", () => {
     const store = useRightPanelStore.getState();
     const relinkedPullRequest = pullRequestSurface({ ...linkedPullRequest, number: 43 });
     store.openPullRequest(refA, relinkedPullRequest);
@@ -226,8 +232,15 @@ describe("rightPanelStore", () => {
       relinkedPullRequest,
     );
 
+    // Another thread never had its panel opened and stays closed.
+    expect(
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB).isOpen,
+    ).toBe(false);
+
     store.close(refA);
-    expect(store.openProactive(refA, linkedPullRequest, revision, true)).toBe(false);
+    expect(
+      store.openProactive(refA, linkedPullRequest, store.getUserActionRevision(refA), true),
+    ).toBe(false);
     expect(
       selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA),
     ).toMatchObject({
@@ -236,30 +249,17 @@ describe("rightPanelStore", () => {
     });
   });
 
-  it("keeps manual choices scoped to their thread and environment", () => {
-    const otherEnvironment = scopeThreadRef("env-2" as EnvironmentId, refA.threadId);
+  it("does not treat resource reconciliation as a manual choice for already-open PR retargeting", () => {
     const store = useRightPanelStore.getState();
-    const revision = store.getUserActionRevision(refA);
-    store.openFile(refB, "src/app.ts");
-    store.openFile(otherEnvironment, "src/app.ts");
-
-    expect(store.openProactive(refA, linkedPullRequest, revision)).toBe(true);
-    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refB)).toBe("file");
-    expect(
-      selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, otherEnvironment),
-    ).toBe("file");
-  });
-
-  it("does not treat resource reconciliation as a manual choice", () => {
-    const store = useRightPanelStore.getState();
-    store.openFile(refA, "src/app.ts");
+    const relinkedPullRequest = pullRequestSurface({ ...linkedPullRequest, number: 43 });
+    store.openPullRequest(refA, linkedPullRequest);
     const revision = store.getUserActionRevision(refA);
     store.reconcileBrowserSurfaces(refA, ["agent-browser"]);
     store.reconcileFileSurfaces(refA, false);
 
-    expect(store.openProactive(refA, linkedPullRequest, revision)).toBe(true);
-    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
-      "pull-request",
+    expect(store.openProactive(refA, relinkedPullRequest, revision, true)).toBe(true);
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual(
+      relinkedPullRequest,
     );
   });
 

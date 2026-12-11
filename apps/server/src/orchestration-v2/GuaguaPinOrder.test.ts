@@ -495,3 +495,87 @@ it.effect("atomically repairs Guagua ahead of historical pins with pinOrderKey <
     assert.strictEqual(ordered[2]!.key, "g");
   }).pipe(Effect.provide(layerTest)),
 );
+
+it.effect(
+  "rejects pull request link, watch, and linkedPullRequest metadata writes on Guagua manager thread",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const dotProject = ProjectId.make("proj-z3-dot-pr-guard");
+      yield* seedProject({
+        projectId: dotProject,
+        title: "Z3 Dot",
+        workspaceRoot: "/nonexistent/test-pr-guard/.z3-code-dot",
+      });
+
+      const guagua = ThreadId.make("thread-guagua-pr-guard");
+      yield* createThread({ threadId: guagua, projectId: dotProject, title: "呱呱" });
+      yield* orchestrator.dispatch({
+        type: "thread.pin",
+        commandId: CommandId.make("pin-guagua-pr-guard"),
+        threadId: guagua,
+      });
+
+      const linkError = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make("pr-link-guagua"),
+          threadId: guagua,
+          host: "github.com",
+          repository: "FlowGPT/emochi-android",
+          number: 2015,
+          url: "https://github.com/FlowGPT/emochi-android/pull/2015",
+          source: "agent",
+        }),
+      );
+      assert.strictEqual(linkError._tag, "OrchestratorDispatchError");
+
+      const watchError = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("pr-watch-guagua"),
+          threadId: guagua,
+          host: "github.com",
+          repository: "FlowGPT/emochi-android",
+          number: 2015,
+          watching: true,
+          link: {
+            url: "https://github.com/FlowGPT/emochi-android/pull/2015",
+            source: "agent",
+          },
+        }),
+      );
+      assert.strictEqual(watchError._tag, "OrchestratorDispatchError");
+
+      const metaError = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("pr-meta-guagua"),
+          threadId: guagua,
+          linkedPullRequest: {
+            projectId: dotProject,
+            repository: "FlowGPT/emochi-android",
+            number: 2015,
+            url: "https://github.com/FlowGPT/emochi-android/pull/2015",
+          },
+        }),
+      );
+      assert.strictEqual(metaError._tag, "OrchestratorDispatchError");
+
+      // Unwatching remains permitted so any legacy watch can still be cleared.
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-unwatch-guagua"),
+        threadId: guagua,
+        host: "github.com",
+        repository: "FlowGPT/emochi-android",
+        number: 2015,
+        watching: false,
+      });
+
+      const shell = yield* orchestrator.getThreadShell(guagua);
+      assert.isNotNull(shell);
+      assert.deepEqual(shell?.pullRequests ?? [], []);
+      assert.isNull(shell?.linkedPullRequest ?? null);
+    }).pipe(Effect.provide(layerTest)),
+);

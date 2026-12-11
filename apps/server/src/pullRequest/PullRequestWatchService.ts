@@ -6,6 +6,7 @@ import {
   type PullRequestUnavailableError,
   type PullRequestWatchUntil,
 } from "@t3tools/contracts";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -45,6 +46,15 @@ export class PullRequestWatchFromSubagentError extends Schema.TaggedError<PullRe
   }
 }
 
+export class PullRequestWatchFromGuaguaManagerError extends Schema.TaggedError<PullRequestWatchFromGuaguaManagerError>()(
+  "PullRequestWatchFromGuaguaManagerError",
+  {},
+) {
+  override get message(): string {
+    return "Pull requests cannot be linked or watched on the Guagua manager thread. Pass the target task thread's threadId instead.";
+  }
+}
+
 export class PullRequestWatchThreadNotFoundError extends Schema.TaggedError<PullRequestWatchThreadNotFoundError>()(
   "PullRequestWatchThreadNotFoundError",
   { threadId: ThreadId },
@@ -73,6 +83,7 @@ export class PullRequestWatchService extends Context.Service<
       },
       | PullRequestWatchFailedError
       | PullRequestWatchFromSubagentError
+      | PullRequestWatchFromGuaguaManagerError
       | PullRequestWatchThreadNotFoundError
       | PullRequestTargetError
       | PullRequestUnavailableError
@@ -131,6 +142,9 @@ const make = Effect.gen(function* () {
     const project = yield* pullRequests
       .addressedProject(thread.projectId)
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
+    if (watching && isGuaguaManagerThread({ project, thread })) {
+      return yield* new PullRequestWatchFromGuaguaManagerError();
+    }
     const target = yield* resolveTarget(input.target, project);
     const callKey = `${thread.id}\u0000${threadPullRequestKeyOf(target)}`;
     if (!watching) stoppedBy.set(callKey, Math.max(stoppedBy.get(callKey) ?? 0, call));

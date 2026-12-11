@@ -887,12 +887,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("stacked split side by side unified inline view")],
   },
   {
-    id: "proactive-panels",
-    title: msg("Automatically open linked pull requests"),
-    to: "/settings/diffs",
-    searchTerms: [msg("proactive pull request pr right panel")],
-  },
-  {
     id: "skills-in-slash-menu",
     title: msg("Show skills in slash menu"),
     to: "/settings/chat",

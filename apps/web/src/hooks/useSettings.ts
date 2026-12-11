@@ -159,8 +159,8 @@ async function hydrateClientSettings(): Promise<void> {
       if (hydrationGeneration !== clientSettingsHydrationGeneration) {
         return;
       }
-      let settings = persistedSettings
-        ? { ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings }
+      let settings: ClientSettings = persistedSettings
+        ? { ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings, proactivePanelsEnabled: false }
         : DEFAULT_CLIENT_SETTINGS;
       const legacyMutes = readLegacyThreadMutes();
       if (legacyMutes) {
@@ -215,7 +215,11 @@ function refreshClientSettingsFromOtherTab(): void {
   void enqueueClientSettingsPersistence(async () => {
     const persistedSettings = await ensureLocalApi().persistence.getClientSettings();
     if (persistedSettings) {
-      replaceClientSettingsSnapshot({ ...DEFAULT_CLIENT_SETTINGS, ...persistedSettings });
+      replaceClientSettingsSnapshot({
+        ...DEFAULT_CLIENT_SETTINGS,
+        ...persistedSettings,
+        proactivePanelsEnabled: false,
+      });
     }
   }).catch((error) => {
     console.error(`${CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE} refresh failed`, {
@@ -241,9 +245,13 @@ function enqueueClientSettingsPersistence<A>(work: () => Promise<A>): Promise<A>
 }
 
 export function persistClientSettingsPatch(
-  patch: ClientSettingsPatch,
+  rawPatch: ClientSettingsPatch,
   persist: (settings: ClientSettings) => Promise<void> = defaultClientSettingsPersistence,
 ): Promise<void> {
+  const patch: ClientSettingsPatch =
+    "proactivePanelsEnabled" in rawPatch
+      ? { ...rawPatch, proactivePanelsEnabled: false }
+      : rawPatch;
   // Patches queued before hydration must publish before newer optimistic patches.
   const deferPatch =
     clientSettingsHydrationStatus !== "ready" || deferredClientSettingsPatchCount > 0;

@@ -306,35 +306,47 @@ describe("pull request toolkit handlers", () => {
     }),
   );
 
-  it.effect("refuses linking pull requests on a pinned Guagua manager thread in Z3 Dot", () =>
-    Effect.gen(function* () {
-      const harness = yield* makeHarness({
-        project: {
-          ...makeProject(),
-          title: "Z3 Dot",
-          workspaceRoot: "/Users/test/.z3-code-dot",
-        },
-        thread: {
-          ...makeThread([]),
-          title: "呱呱",
-          pinnedAt: "2026-12-07T08:09:23.953Z",
-        },
-      });
-      const singleError = yield* Effect.flip(
-        harness.call("link_pull_request", {
-          url: "https://github.com/FlowGPT/emochi-android/pull/2015",
-        }),
-      );
-      expect(singleError._tag).toBe("PullRequestLinkFailedError");
+  it.effect(
+    "refuses linking or watching pull requests on a pinned Guagua manager thread in Z3 Dot",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          project: {
+            ...makeProject(),
+            title: "Z3 Dot",
+            workspaceRoot: "/Users/test/.z3-code-dot",
+          },
+          thread: {
+            ...makeThread([]),
+            title: "呱呱",
+            pinnedAt: "2026-12-07T08:09:23.953Z",
+          },
+        });
+        const singleError = yield* Effect.flip(
+          harness.call("link_pull_request", {
+            url: "https://github.com/FlowGPT/emochi-android/pull/2015",
+          }),
+        );
+        expect(singleError._tag).toBe("PullRequestLinkFailedError");
+        expect(singleError.message).toContain("threadId");
 
-      const batchError = yield* Effect.flip(
-        harness.call("link_pull_requests", {
-          urls: ["https://github.com/FlowGPT/emochi-android/pull/2015"],
-        }),
-      );
-      expect(batchError._tag).toBe("PullRequestLinkFailedError");
-      expect(yield* Ref.get(harness.commands)).toEqual([]);
-    }),
+        const batchError = yield* Effect.flip(
+          harness.call("link_pull_requests", {
+            urls: ["https://github.com/FlowGPT/emochi-android/pull/2015"],
+          }),
+        );
+        expect(batchError._tag).toBe("PullRequestLinkFailedError");
+        expect(batchError.message).toContain("threadId");
+
+        const watchError = yield* Effect.flip(
+          harness.call("watch_pull_request", {
+            url: "https://github.com/FlowGPT/emochi-android/pull/2015",
+          }),
+        );
+        expect(watchError._tag).toBe("PullRequestWatchFromGuaguaManagerError");
+        expect(watchError.message).toContain("threadId");
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+      }),
   );
 
   it.effect.each([

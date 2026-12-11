@@ -303,4 +303,39 @@ describe("PullRequestWatchService", () => {
       expect(yield* Ref.get(harness.commands)).toEqual([]);
     }),
   );
+
+  it.effect(
+    "refuses watching on a pinned Guagua manager thread in Z3 Dot while still allowing unwatch",
+    () =>
+      Effect.gen(function* () {
+        const guaguaProject = {
+          ...makeProject(),
+          title: "Z3 Dot",
+          workspaceRoot: "/Users/test/.z3-code-dot",
+        };
+        const guaguaThread = {
+          ...makeThread([]),
+          title: "呱呱",
+          pinnedAt: "2026-12-07T08:09:23.953Z",
+        };
+        const harness = yield* makeHarness({
+          project: guaguaProject,
+          thread: guaguaThread,
+        });
+        const error = yield* harness
+          .setWatching(true, { url: "https://github.com/t3tools/t3code/pull/1" })
+          .pipe(Effect.flip);
+        expect(error).toMatchObject({ _tag: "PullRequestWatchFromGuaguaManagerError" });
+        expect(error.message).toContain("threadId");
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+
+        const unwatched = yield* harness.setWatching(false, {
+          url: "https://github.com/t3tools/t3code/pull/1",
+        });
+        expect(unwatched.watching).toBe(false);
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          { type: "thread.pull-request.watch", number: 1, watching: false },
+        ]);
+      }),
+  );
 });

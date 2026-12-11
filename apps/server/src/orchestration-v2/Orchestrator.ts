@@ -5111,7 +5111,30 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
-          cause: `Pull requests cannot be linked to Guagua manager thread ${command.threadId}.`,
+          cause: `Pull requests cannot be linked to Guagua manager thread ${command.threadId}. Pass the target task threadId instead.`,
+        });
+      }
+    }
+    if (
+      command.type === "thread.pull-request.watch" &&
+      (command.watching || command.link !== undefined)
+    ) {
+      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
+      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Pull requests cannot be linked or watched on Guagua manager thread ${command.threadId}. Pass the target task threadId instead.`,
+        });
+      }
+    }
+    if (command.type === "thread.metadata.update" && command.linkedPullRequest != null) {
+      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
+      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Pull requests cannot be linked to Guagua manager thread ${command.threadId}. Pass the target task threadId instead.`,
         });
       }
     }

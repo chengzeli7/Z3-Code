@@ -141,6 +141,21 @@ describe("client settings hydration", () => {
     await expect(persisted).resolves.toEqual({ ...savedSettings, wordWrap: false });
     expect(persistenceMocks.getClientSettings).toHaveBeenCalledOnce();
   });
+
+  it("forces legacy persisted proactivePanelsEnabled: true to false on hydration and patch", async () => {
+    persistenceMocks.getClientSettings.mockResolvedValueOnce({
+      ...savedSettings,
+      proactivePanelsEnabled: true,
+    });
+    await ensureClientSettingsHydrated();
+    expect(getClientSettings().proactivePanelsEnabled).toBe(false);
+
+    await persistClientSettingsPatch({ proactivePanelsEnabled: true });
+    expect(getClientSettings().proactivePanelsEnabled).toBe(false);
+    expect(persistenceMocks.setClientSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ proactivePanelsEnabled: false }),
+    );
+  });
 });
 
 describe("persistClientSettingsPatch", () => {

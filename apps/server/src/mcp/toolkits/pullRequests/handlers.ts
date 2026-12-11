@@ -464,6 +464,17 @@ const make = Effect.gen(function* () {
         ? Effect.failCause(cause as Cause.Cause<never>)
         : Effect.fail(new Failure({ cause }));
 
+  const resolveGuaguaProject = (
+    thread: OrchestrationV2ThreadShell,
+    fallback: OrchestrationProjectShell | undefined,
+  ) =>
+    fallback !== undefined
+      ? Effect.succeed(fallback)
+      : projects.getShell(thread.projectId).pipe(
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        );
+
   // The domain service owns the registration span.
   const setWatching = Effect.fnUntraced(function* (
     input: PullRequestTargetInput & { readonly until?: PullRequestWatchUntil | undefined },
@@ -472,6 +483,29 @@ const make = Effect.gen(function* () {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) return yield* new PullRequestThreadRequiredError();
+    if (watching) {
+      const thread = yield* engine.getThreadShell(threadId).pipe(
+        Effect.map(Option.fromNullishOr),
+        Effect.mapError(
+          (cause) => new PullRequestWatchService.PullRequestWatchFailedError({ cause }),
+        ),
+      );
+      if (Option.isSome(thread) && thread.value.deletedAt === null) {
+        const shellProject = Option.getOrUndefined(
+          yield* projects
+            .getShell(thread.value.projectId)
+            .pipe(Effect.orElseSucceed(() => Option.none())),
+        );
+        const project =
+          shellProject ??
+          (yield* pullRequests
+            .addressedProject(thread.value.projectId)
+            .pipe(Effect.orElseSucceed(() => undefined)));
+        if (isGuaguaManagerThread({ project, thread: thread.value })) {
+          return yield* new PullRequestWatchService.PullRequestWatchFromGuaguaManagerError();
+        }
+      }
+    }
     return yield* watches
       .setWatching({ threadId, target: input, watching, until: input.until })
       .pipe(
@@ -892,9 +926,13 @@ const make = Effect.gen(function* () {
             ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
             : {};
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
-        if (isGuaguaManagerThread({ project, thread })) {
+        const guaguaProject = yield* resolveGuaguaProject(thread, project);
+        if (isGuaguaManagerThread({ project: guaguaProject, thread })) {
+          const detail =
+            "Pull requests cannot be linked to the Guagua manager thread. Pass the target task thread's threadId instead.";
           return yield* new PullRequestLinkFailedError({
-            cause: "Pull requests cannot be linked to the Guagua manager thread.",
+            detail,
+            cause: detail,
           });
         }
         const target = yield* resolveTarget(input, project);
@@ -926,9 +964,13 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
-        if (isGuaguaManagerThread({ project, thread })) {
+        const guaguaProject = yield* resolveGuaguaProject(thread, project);
+        if (isGuaguaManagerThread({ project: guaguaProject, thread })) {
+          const detail =
+            "Pull requests cannot be linked to the Guagua manager thread. Pass the target task thread's threadId instead.";
           return yield* new PullRequestLinkFailedError({
-            cause: "Pull requests cannot be linked to the Guagua manager thread.",
+            detail,
+            cause: detail,
           });
         }
         const targets: Array<ResolvedTarget> = [];

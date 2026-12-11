@@ -2359,16 +2359,27 @@ export default function ChatView(props: ChatViewProps) {
       threadPanelPresentation,
     ),
   );
-  const supportsThreadPullRequests = serverConfig !== null;
-  const visiblePullRequests = visibleThreadPullRequests(
-    (activeThreadShell ?? activeThread)?.pullRequests ?? [],
-  );
+  const isSubagentConversation = activeThreadShell?.lineage.relationshipToParent === "subagent";
+  const hideBackgroundRelayTurns = isBackgroundRelayEnabledForThread({
+    embedded,
+    isServerThread,
+    isSubagentConversation,
+    project: activeProject,
+    thread: {
+      title: activeThreadShell?.title ?? activeThread?.title ?? null,
+      pinnedAt: activeThreadShell?.pinnedAt ?? null,
+    },
+  });
+  const supportsThreadPullRequests = serverConfig !== null && !hideBackgroundRelayTurns;
+  const visiblePullRequests = hideBackgroundRelayTurns
+    ? []
+    : visibleThreadPullRequests((activeThreadShell ?? activeThread)?.pullRequests ?? []);
   const visiblePullRequestCount = visiblePullRequests.length;
   const pullRequestsSurfaceAvailable =
     isServerThread && supportsThreadPullRequests && visiblePullRequestCount > 0;
   const linkedItemsSurfaceAvailable =
     pullRequestsSurfaceAvailable ||
-    (isServerThread && (activeThreadShell?.issues?.length ?? 0) > 0);
+    (isServerThread && !hideBackgroundRelayTurns && (activeThreadShell?.issues?.length ?? 0) > 0);
   // The thread's own change request, placed against the project it belongs to. Without a
   // project there is nothing to resolve it against, so the caller falls back to the browser.
   const activeProjectRepository = sourceControlClients.repositorySelector(
@@ -2379,11 +2390,13 @@ export default function ChatView(props: ChatViewProps) {
     linkedKey: linkedThreadPullRequestKey,
     hasDetail: hasLinkedPullRequestDetail,
   } = useThreadLinkedPullRequest({
-    serverThreadRef: isServerThread ? activeThreadRef : null,
-    environmentId: activeThreadRef?.environmentId ?? null,
-    persisted: isServerThread
-      ? (activeThreadShell?.linkedPullRequest ?? activeThread?.linkedPullRequest ?? null)
-      : (activeThread?.linkedPullRequest ?? null),
+    serverThreadRef: isServerThread && !hideBackgroundRelayTurns ? activeThreadRef : null,
+    environmentId: hideBackgroundRelayTurns ? null : (activeThreadRef?.environmentId ?? null),
+    persisted: hideBackgroundRelayTurns
+      ? null
+      : isServerThread
+        ? (activeThreadShell?.linkedPullRequest ?? activeThread?.linkedPullRequest ?? null)
+        : (activeThread?.linkedPullRequest ?? null),
     projectId: activeProject?.id ?? null,
     projectRepository: activeProjectRepository,
     threadBranch: activeThread?.branch ?? null,
@@ -2397,7 +2410,7 @@ export default function ChatView(props: ChatViewProps) {
   const activeRunningTurnId = activeRuntime?.activeRunId ?? null;
   useProactivePanels({
     threadRef: isServerThread && !embedded ? activeThreadRef : null,
-    enabled: settings.proactivePanelsEnabled && !shouldUsePlanSidebarSheet && !embedded,
+    enabled: false,
     settingsHydrated: clientSettingsHydrated,
     threadDetailLoading,
     runningTurnId: activeRunningTurnId,
@@ -2493,17 +2506,6 @@ export default function ChatView(props: ChatViewProps) {
     return result;
   };
 
-  const isSubagentConversation = activeThreadShell?.lineage.relationshipToParent === "subagent";
-  const hideBackgroundRelayTurns = isBackgroundRelayEnabledForThread({
-    embedded,
-    isServerThread,
-    isSubagentConversation,
-    project: activeProject,
-    thread: {
-      title: activeThreadShell?.title ?? activeThread?.title ?? null,
-      pinnedAt: activeThreadShell?.pinnedAt ?? null,
-    },
-  });
   const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
   const [guaguaDetailsPopoverOpen, setGuaguaDetailsPopoverOpen] = useState(false);
   const [backgroundRelayLastThreadKey, setBackgroundRelayLastThreadKey] = useState<string | null>(
