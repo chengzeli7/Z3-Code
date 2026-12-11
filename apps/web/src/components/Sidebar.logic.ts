@@ -38,6 +38,10 @@ import {
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
+  generateSpreadPinOrderKeysAfterFloor,
+  isValidPinOrderKey,
+} from "@t3tools/shared/pinOrderKey";
+import {
   activeOrderKeyAt,
   getThreadSortTimestamp,
   planPinnedReorder,
@@ -370,6 +374,8 @@ export function planSidebarThreadDrop(input: {
   readonly reorderableKeys: ReadonlySet<string>;
   readonly activeOrder: readonly string[];
   readonly activeKeysById: ReadonlyMap<string, string | null | undefined>;
+  readonly pinnedFloorKey?: string | null | undefined;
+  readonly lockedFirstPinnedKey?: string | null | undefined;
 }): SidebarThreadDropPlan {
   const {
     activeKey,
@@ -382,6 +388,8 @@ export function planSidebarThreadDrop(input: {
     reorderableKeys: writable,
     activeOrder,
     activeKeysById,
+    pinnedFloorKey,
+    lockedFirstPinnedKey,
   } = input;
   if (activeSection === "working") return { kind: "none" };
   if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
@@ -390,16 +398,52 @@ export function planSidebarThreadDrop(input: {
   const arrange = (
     order: readonly string[],
     keysById: ReadonlyMap<string, string | null | undefined>,
+    floorKey: string | null = null,
+    lockedHeadKey: string | null = null,
   ) => {
     if (!writable.has(activeKey)) return null;
-    const assignments = planPinnedReorder({
+    const effectiveKeysById =
+      floorKey !== null && ![...keysById.values()].includes(floorKey)
+        ? new Map([...keysById, ["__guagua_pin_floor__", floorKey] as const])
+        : keysById;
+    let assignments = planPinnedReorder({
       orderedIds: order.filter((key) => writable.has(key) || keysById.get(key) != null),
-      keysById,
+      keysById: effectiveKeysById,
       movedId: activeKey,
       writableIds: writable,
-      // Leave space above the first Active row for future returns.
-      topKey: target.section === "active" ? activeOrderKeyAt(Date.now()) : null,
+      // Leave space above the first Active row for future returns, or stay below a pinned Guagua floor.
+      topKey: target.section === "active" ? activeOrderKeyAt(Date.now()) : floorKey,
     });
+    if (
+      target.section === "pinned" &&
+      floorKey !== null &&
+      isValidPinOrderKey(floorKey) &&
+      assignments.some(
+        (assignment) =>
+          assignment.id !== lockedHeadKey &&
+          (!isValidPinOrderKey(assignment.orderKey) || assignment.orderKey <= floorKey),
+      )
+    ) {
+      const movableOrder = order.filter(
+        (key) => key !== lockedHeadKey && (writable.has(key) || keysById.get(key) != null),
+      );
+      const visibleIds = new Set(movableOrder);
+      const reservedKeys = new Set(
+        [...effectiveKeysById].flatMap(([id, key]) =>
+          !visibleIds.has(id) && key != null ? [key] : [],
+        ),
+      );
+      const spreadKeys = generateSpreadPinOrderKeysAfterFloor(
+        floorKey,
+        movableOrder.length,
+        reservedKeys,
+      );
+      if (spreadKeys.length !== movableOrder.length) return null;
+      assignments = movableOrder.flatMap((id, index) => {
+        const key = spreadKeys[index]!;
+        return keysById.get(id) === key ? [] : [{ id, orderKey: key }];
+      });
+    }
     if (assignments.some(({ id }) => !writable.has(id))) return null;
 
     // Keyless Active rows sort before keyed rows; keyless Pinned rows sort after them.
@@ -447,7 +491,19 @@ export function planSidebarThreadDrop(input: {
     case "settled":
       return activeSection === "settled" ? { kind: "none" } : { kind: "settle" };
     case "pinned": {
-      const order = target.pinnedOrder;
+      let order = target.pinnedOrder;
+      const lockedHeadInOrder =
+        lockedFirstPinnedKey != null && order.includes(lockedFirstPinnedKey)
+          ? lockedFirstPinnedKey
+          : null;
+      if (lockedHeadInOrder !== null) {
+        if (activeKey === lockedHeadInOrder && order[0] !== lockedHeadInOrder) {
+          return { kind: "none" };
+        }
+        if (activeKey !== lockedHeadInOrder && order[0] !== lockedHeadInOrder) {
+          order = [lockedHeadInOrder, ...order.filter((key) => key !== lockedHeadInOrder)];
+        }
+      }
       if (
         activeSection === "pinned" &&
         order.length === pinnedOrder.length &&
@@ -455,7 +511,15 @@ export function planSidebarThreadDrop(input: {
       ) {
         return { kind: "none" };
       }
-      const assignments = arrange(order, pinnedKeysById);
+      const rawFloorKey =
+        pinnedFloorKey != null
+          ? pinnedFloorKey
+          : lockedHeadInOrder !== null && activeKey !== lockedHeadInOrder
+            ? (pinnedKeysById.get(lockedHeadInOrder) ?? null)
+            : null;
+      const effectiveFloorKey =
+        rawFloorKey != null && isValidPinOrderKey(rawFloorKey) ? rawFloorKey : null;
+      const assignments = arrange(order, pinnedKeysById, effectiveFloorKey, lockedHeadInOrder);
       if (assignments === null) return { kind: "none" };
       if (activeSection === "pinned") {
         return assignments.length === 0

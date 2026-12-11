@@ -2375,6 +2375,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             reorderableKeys,
             activeOrder: activeKeys,
             activeKeysById,
+            pinnedFloorKey:
+              primaryGuaguaThread !== null &&
+              primaryGuaguaThread.environmentId === source.environmentId &&
+              primaryGuaguaThreadKey !== draggedThreadKey
+                ? primaryGuaguaThread.pinOrderKey
+                : null,
           }).kind !== "none"
         );
       },
@@ -2409,6 +2415,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       reorderableKeys,
       activeOrder: activeKeys,
       activeKeysById,
+      pinnedFloorKey:
+        primaryGuaguaThread !== null &&
+        primaryGuaguaThread.environmentId === activeThread.environmentId &&
+        primaryGuaguaThreadKey !== activeKey
+          ? primaryGuaguaThread.pinOrderKey
+          : null,
     });
     if (plan.kind === "none") return;
     if (plan.kind === "settle" && settlingThreadKeysRef.current.has(activeKey)) return;
