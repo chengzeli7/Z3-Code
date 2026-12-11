@@ -1,7 +1,8 @@
 export const SELECTION_MULTI_CLICK_INTERVAL_MS = 500;
 const SELECTION_SCROLL_SETTLE_MS = 150;
-const SELECTION_TOOLBAR_GAP = 6;
+const SELECTION_TOOLBAR_GAP = 8;
 const SELECTION_TOOLBAR_MARGIN = 8;
+const SELECTION_LINE_EPSILON_PX = 4;
 
 type SelectionToolbarSpace = {
   bounds: SelectionRect;
@@ -15,26 +16,80 @@ export function resolveSelectionToolbarMaxWidth({ bounds, viewport }: SelectionT
 }
 
 /**
- * Places a selection toolbar above the selection at `anchorLeft`, an edge that stays put
- * whichever way the selection was dragged and wherever its lines end. The toolbar goes below
- * the selection when there is no room above, and stays inside `bounds` and the window.
+ * Computes horizontal center points for the first and last visible lines of a selection so the
+ * toolbar tracks the selected words whether it sits above or flips below.
+ */
+export function resolveSelectionLineAnchors(
+  rects: ReadonlyArray<SelectionRect>,
+  fallback: SelectionRect,
+): { topCenterX: number; bottomCenterX: number } {
+  const valid = rects.filter((rect) => rect.right > rect.left && rect.bottom > rect.top);
+  if (valid.length === 0) {
+    const center = (fallback.left + fallback.right) / 2;
+    return { topCenterX: center, bottomCenterX: center };
+  }
+  let minTop = Infinity;
+  let maxBottom = -Infinity;
+  for (const rect of valid) {
+    if (rect.top < minTop) minTop = rect.top;
+    if (rect.bottom > maxBottom) maxBottom = rect.bottom;
+  }
+  let topLeft = Infinity;
+  let topRight = -Infinity;
+  let bottomLeft = Infinity;
+  let bottomRight = -Infinity;
+  for (const rect of valid) {
+    if (rect.top <= minTop + SELECTION_LINE_EPSILON_PX) {
+      if (rect.left < topLeft) topLeft = rect.left;
+      if (rect.right > topRight) topRight = rect.right;
+    }
+    if (rect.bottom >= maxBottom - SELECTION_LINE_EPSILON_PX) {
+      if (rect.left < bottomLeft) bottomLeft = rect.left;
+      if (rect.right > bottomRight) bottomRight = rect.right;
+    }
+  }
+  return {
+    topCenterX: (topLeft + topRight) / 2,
+    bottomCenterX: (bottomLeft + bottomRight) / 2,
+  };
+}
+
+/**
+ * Places a selection toolbar centered over the selected words (tracking the top line when above,
+ * or the bottom line if flipped below). Falls back to `anchorLeft` if provided without centers.
+ * Always stays inside `bounds` and the window.
  */
 export function resolveSelectionToolbarPosition(
   options: SelectionToolbarSpace & {
-    selection: { top: number; bottom: number };
-    anchorLeft: number;
+    selection: { top: number; bottom: number; left?: number; right?: number };
+    anchorLeft?: number;
+    topAnchorCenterX?: number;
+    bottomAnchorCenterX?: number;
     size: { width: number; height: number };
   },
 ) {
-  const { bounds, selection, anchorLeft, size, viewport } = options;
+  const { bounds, selection, anchorLeft, topAnchorCenterX, bottomAnchorCenterX, size, viewport } =
+    options;
   const minLeft = Math.max(bounds.left, 0) + SELECTION_TOOLBAR_MARGIN;
-  const maxLeft = Math.min(bounds.right, viewport.width) - SELECTION_TOOLBAR_MARGIN - size.width;
+  const maxLeft = Math.max(
+    minLeft,
+    Math.min(bounds.right, viewport.width) - SELECTION_TOOLBAR_MARGIN - size.width,
+  );
   const minTop = Math.max(bounds.top, 0) + SELECTION_TOOLBAR_MARGIN;
   const maxTop = Math.min(bounds.bottom, viewport.height) - SELECTION_TOOLBAR_MARGIN - size.height;
   const above = Math.max(selection.top, bounds.top) - SELECTION_TOOLBAR_GAP - size.height;
   const below = Math.min(selection.bottom, bounds.bottom) + SELECTION_TOOLBAR_GAP;
+  const placedBelow = above < minTop && below <= maxTop;
+  const fallbackCenter =
+    selection.left !== undefined && selection.right !== undefined
+      ? (selection.left + selection.right) / 2
+      : undefined;
+  const centerX = placedBelow
+    ? (bottomAnchorCenterX ?? topAnchorCenterX ?? fallbackCenter)
+    : (topAnchorCenterX ?? bottomAnchorCenterX ?? fallbackCenter);
+  const desiredLeft = centerX !== undefined ? centerX - size.width / 2 : (anchorLeft ?? minLeft);
   return {
-    x: Math.max(minLeft, Math.min(anchorLeft, maxLeft)),
+    x: Math.max(minLeft, Math.min(desiredLeft, maxLeft)),
     // A selection that fills the viewport leaves room on neither side, so the toolbar pins to its top.
     y: above >= minTop ? above : below <= maxTop ? below : minTop,
   };
