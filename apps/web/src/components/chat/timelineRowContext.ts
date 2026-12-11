@@ -110,6 +110,7 @@ export interface TimelineRowSharedState {
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
   chatAvatars: ChatAvatarDisplayConfig | null;
+  isGuaguaManager?: boolean;
 }
 
 export interface TimelineRowActivityState {

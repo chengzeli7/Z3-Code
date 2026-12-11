@@ -469,6 +469,35 @@ export function summarizeGuaguaRelaySnapshot(
   return { pendingDecisionCount, coveredHandoffCutoffByThreadId };
 }
 
+const VIDEO_TAG_RE = /<video\b([^>]*)>(?:<\/video>)?/gi;
+const VIDEO_DURATION_ATTR_RE = /\bduration\s*=\s*["']([^"']+)["']/i;
+const IMAGE_TAG_RE = /<(?:image|img)\b[^>]*>(?:<\/(?:image|img)>)?/gi;
+const FILE_TAG_RE = /<file\b[^>]*>(?:<\/file>)?/gi;
+const AUDIO_TAG_RE = /<audio\b[^>]*>(?:<\/audio>)?/gi;
+const BARE_URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
+const TRAILING_URL_PUNCT_RE = /[.,;:!?)]+$/;
+
+/**
+ * Compacts raw media tags and long bare URLs in Feishu quotes so legacy or unformatted cards
+ * never overflow horizontally or clutter the quote block.
+ */
+export function compactGuaguaQuoteText(raw: string): string {
+  return raw
+    .replace(VIDEO_TAG_RE, (_match, attrs: string) => {
+      const duration = VIDEO_DURATION_ATTR_RE.exec(attrs)?.[1]?.trim();
+      return duration ? `<视频 ${duration}>` : "<视频>";
+    })
+    .replace(IMAGE_TAG_RE, "<图片>")
+    .replace(FILE_TAG_RE, "<文件>")
+    .replace(AUDIO_TAG_RE, "<语音>")
+    .replace(BARE_URL_RE, (url) => {
+      const trailing = TRAILING_URL_PUNCT_RE.exec(url)?.[0] ?? "";
+      return `<链接>${trailing}`;
+    })
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const SHADOW_MARKER_RE = /\[影子\]|（影子期）|\(影子期\)|影子仅记录|影子安全期/;
 const LEADING_DECORATOR_RE = /^(?:\[(?:影子|PR|飞书|完工|阻塞|P[0-2])\]\s*)+/;
 const TRAILING_MODE_SUFFIX_RE = /\s*[（(](?:影子期|实操期|试跑)[）)]\s*$/;
@@ -1047,7 +1076,7 @@ export function adaptGuaguaRelayModel(input: {
         code: nextCode("F"),
         targetLabel: readString(data, "targetLabel"),
         senderName: readString(data, "senderName") ?? "",
-        quote: readString(data, "quote") ?? "",
+        quote: compactGuaguaQuoteText(readString(data, "quote") ?? ""),
         summary: readString(data, "summary") ?? "",
         steadyDraft: readString(data, "steadyDraft") ?? "",
         shortDraft: readString(data, "shortDraft") ?? "",

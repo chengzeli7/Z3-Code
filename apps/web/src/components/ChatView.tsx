@@ -340,7 +340,6 @@ import {
   useThreadStatus,
   useThreadHistory,
   useQuietThreadShell,
-  useQuietThreadShells,
   useThreadCheckpointSummaries,
 } from "../state/entities";
 import { guaguaDraftQuestionPrefix, useGuaguaRailStore } from "../backgroundRelayStore";
@@ -363,13 +362,12 @@ import {
   type GuaguaAnswerInput,
   type GuaguaBringToChatInput,
 } from "./chat/BackgroundRelayRail";
+import { GuaguaDetailsPopover } from "./chat/GuaguaDetailsPopover";
+import { resolveModelAvatarBrand } from "./chat/chatAvatar.logic";
 import { dismissQuotedGuaguaCardAfterSend } from "./chat/guaguaCardQuote";
 import { guaguaCardQuoteBannerItem } from "./chat/GuaguaCardQuotePreview";
 import { isBackgroundRelayEnabledForThread } from "./chat/backgroundRelay.logic";
-import {
-  countGuaguaActionableNeeds,
-  summarizeGuaguaRelaySnapshot,
-} from "./chat/guaguaRelayAdapter";
+import { summarizeGuaguaRelaySnapshot } from "./chat/guaguaRelayAdapter";
 import {
   BranchRestoreConfirmHost,
   openBranchRestoreConfirm,
@@ -2507,13 +2505,13 @@ export default function ChatView(props: ChatViewProps) {
     },
   });
   const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
-  const [backgroundRelayPopoverOpen, setBackgroundRelayPopoverOpen] = useState(false);
+  const [guaguaDetailsPopoverOpen, setGuaguaDetailsPopoverOpen] = useState(false);
   const [backgroundRelayLastThreadKey, setBackgroundRelayLastThreadKey] = useState<string | null>(
     activeThreadKey,
   );
   if (backgroundRelayLastThreadKey !== activeThreadKey) {
     setBackgroundRelayLastThreadKey(activeThreadKey);
-    setBackgroundRelayPopoverOpen(false);
+    setGuaguaDetailsPopoverOpen(false);
   }
   const guaguaWorkflowsLive = useEnvironmentQuery(
     hideBackgroundRelayTurns && activeThread != null
@@ -2525,44 +2523,40 @@ export default function ChatView(props: ChatViewProps) {
       activeThread?.environmentId ?? environmentId,
     ),
   );
+  const canCancelGuaguaWorkflow = useAtomValue(
+    serverEnvironment.cancelWorkflowRun.permissionAtom(
+      activeThread?.environmentId ?? environmentId,
+    ),
+  );
   const answerGuaguaWorkflowCommand = useAtomCommand(serverEnvironment.answerWorkflowQuestion, {
     label: "guagua workflow answer",
     reportFailure: false,
   });
-  const guaguaThreadShells = useQuietThreadShells({ enabled: hideBackgroundRelayTurns });
-  const guaguaDismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
+  const cancelGuaguaWorkflowCommand = useAtomCommand(serverEnvironment.cancelWorkflowRun, {
+    label: "guagua workflow cancel",
+    reportFailure: false,
+  });
   const quotedGuaguaCard = useGuaguaRailStore(
     (state) => state.quotedCardByThreadKey[routeThreadKey] ?? null,
   );
   const guaguaSnapshotSummary = hideBackgroundRelayTurns
     ? summarizeGuaguaRelaySnapshot(guaguaWorkflowsLive.data)
     : null;
-  const backgroundRelayActiveCount = hideBackgroundRelayTurns
-    ? countGuaguaActionableNeeds({
-        snapshot: guaguaWorkflowsLive.data,
-        snapshotSummary: guaguaSnapshotSummary,
-        environmentId: activeThread?.environmentId ?? environmentId,
-        activeThreadId: activeThread?.id ?? null,
-        threads: guaguaThreadShells,
-        dismissedOrphans: guaguaDismissedOrphans,
-      })
-    : 0;
   const coveredBackgroundSenderCutoffs = guaguaSnapshotSummary?.coveredHandoffCutoffByThreadId;
-  const backgroundRelayHasUnread = backgroundRelayActiveCount > 0;
-  const backgroundRelayShortcutLabel =
-    typeof navigator !== "undefined" && /mac/i.test(navigator.platform) ? "⌥⌘R" : "Ctrl+Alt+R";
+  const guaguaAvatarPreviewBrand = hideBackgroundRelayTurns
+    ? resolveModelAvatarBrand({
+        model: activeUsageModel,
+        driverKind: activeProviderStatus?.driver ?? null,
+      })
+    : null;
   const toggleBackgroundRelayInlineCollapsedStable = useStableCallback(() => {
     setBackgroundRelayCollapsed((value) => !value);
   });
-  const closeBackgroundRelayPopoverStable = useStableCallback(() => {
-    setBackgroundRelayPopoverOpen(false);
+  const closeGuaguaDetailsPopoverStable = useStableCallback(() => {
+    setGuaguaDetailsPopoverOpen(false);
   });
-  const toggleBackgroundRelayControlStable = useStableCallback(() => {
-    if (threadPanelPresentation === "inline") {
-      setBackgroundRelayCollapsed((value) => !value);
-    } else {
-      setBackgroundRelayPopoverOpen((value) => !value);
-    }
+  const toggleGuaguaDetailsPopoverStable = useStableCallback(() => {
+    setGuaguaDetailsPopoverOpen((value) => !value);
   });
   const answerGuaguaQuestionStable = useStableCallback(
     async (input: GuaguaAnswerInput): Promise<boolean> => {
@@ -2575,6 +2569,16 @@ export default function ChatView(props: ChatViewProps) {
           choice: input.choice,
           ...(input.reason !== undefined && input.reason !== "" ? { reason: input.reason } : {}),
         },
+      });
+      return result._tag === "Success";
+    },
+  );
+  const cancelGuaguaWorkflowRunStable = useStableCallback(
+    async (runId: string): Promise<boolean> => {
+      if (!activeThread) return false;
+      const result = await cancelGuaguaWorkflowCommand({
+        environmentId: activeThread.environmentId,
+        input: { runId },
       });
       return result._tag === "Success";
     },
@@ -2617,11 +2621,11 @@ export default function ChatView(props: ChatViewProps) {
       if (event.code !== "KeyR" && event.key.toLowerCase() !== "r") return;
       event.preventDefault();
       event.stopPropagation();
-      toggleBackgroundRelayControlStable();
+      toggleBackgroundRelayInlineCollapsedStable();
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [hideBackgroundRelayTurns, toggleBackgroundRelayControlStable]);
+  }, [hideBackgroundRelayTurns, toggleBackgroundRelayInlineCollapsedStable]);
 
   const {
     showScrollToBottom,
@@ -4147,12 +4151,8 @@ export default function ChatView(props: ChatViewProps) {
   ) : null;
   const panelToggleControlProps = {
     showBackgroundRelayControl: hideBackgroundRelayTurns,
-    backgroundRelayOpen:
-      threadPanelPresentation === "inline" ? !backgroundRelayCollapsed : backgroundRelayPopoverOpen,
-    backgroundRelayBadgeCount: backgroundRelayActiveCount,
-    backgroundRelayHasUnread,
-    backgroundRelayShortcutLabel,
-    onToggleBackgroundRelay: toggleBackgroundRelayControlStable,
+    backgroundRelayOpen: guaguaDetailsPopoverOpen,
+    onToggleBackgroundRelay: toggleGuaguaDetailsPopoverStable,
     terminalAvailable: activeProject !== null,
     terminalOpen: terminalUiState.terminalOpen,
     terminalShortcutLabel: shortcutLabelForCommand(keybindings, "terminal.toggle"),
@@ -4255,6 +4255,7 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadEnvironmentId={activeThread.environmentId}
               activeThreadId={activeThread.id}
               isServerThread={isServerThread}
+              isGuaguaManager={hideBackgroundRelayTurns}
               activeThreadTitle={activeThread.title}
               activeThreadLinkOrigin={
                 activeThreadShell?.linkOrigin == null
@@ -4716,7 +4717,7 @@ export default function ChatView(props: ChatViewProps) {
                             data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
                             className="relative z-0"
                           >
-                            {showComposerContextStrip && (
+                            {showComposerContextStrip && !hideBackgroundRelayTurns && (
                               <div className="pointer-events-auto">
                                 <BranchToolbar
                                   forceNewWorktree={multipleModelSelections !== null}
@@ -4829,6 +4830,7 @@ export default function ChatView(props: ChatViewProps) {
                 />
 
                 <ThreadDetailsPanel
+                  isGuaguaManager={hideBackgroundRelayTurns}
                   anchor={threadPanelPopoverAnchorRef}
                   handle={threadPanelPopoverHandle}
                   forceNewWorktree={multipleModelSelections !== null}
@@ -4900,7 +4902,7 @@ export default function ChatView(props: ChatViewProps) {
                   }}
                   taskList={detailsTaskList}
                   belowCard={
-                    hideBackgroundRelayTurns && threadPanelPresentation === "inline" ? (
+                    hideBackgroundRelayTurns ? (
                       <BackgroundRelayRail
                         key={activeThreadKey}
                         environmentId={activeThread.environmentId}
@@ -4911,8 +4913,10 @@ export default function ChatView(props: ChatViewProps) {
                         mode="inline"
                         collapsed={backgroundRelayCollapsed}
                         canAnswer={canAnswerGuaguaWorkflow && isServerThread}
+                        canCancelWorkflow={canCancelGuaguaWorkflow && isServerThread}
                         onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
                         onAnswerQuestion={answerGuaguaQuestionStable}
+                        onCancelWorkflowRun={cancelGuaguaWorkflowRunStable}
                         onBringToChat={bringGuaguaCardToChatStable}
                         onOpenThread={onOpenRelatedThreadStable}
                       />
@@ -4921,24 +4925,15 @@ export default function ChatView(props: ChatViewProps) {
                   belowCardExpanded={!backgroundRelayCollapsed}
                 />
 
-                {hideBackgroundRelayTurns &&
-                threadPanelPresentation === "popover" &&
-                backgroundRelayPopoverOpen ? (
-                  <BackgroundRelayRail
-                    key={`${activeThreadKey}:popover`}
-                    environmentId={activeThread.environmentId}
-                    activeThreadId={activeThread.id}
-                    snapshot={guaguaWorkflowsLive.data}
-                    snapshotSummary={guaguaSnapshotSummary}
+                {hideBackgroundRelayTurns && guaguaDetailsPopoverOpen ? (
+                  <GuaguaDetailsPopover
+                    key={`${activeThreadKey}:details`}
+                    primaryEnvironmentId={activeThread.environmentId}
+                    primaryThreadId={activeThread.id}
                     timestampFormat={timestampFormat}
-                    mode="popover"
-                    collapsed={false}
-                    canAnswer={canAnswerGuaguaWorkflow && isServerThread}
-                    onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
-                    onClosePopover={closeBackgroundRelayPopoverStable}
-                    onAnswerQuestion={answerGuaguaQuestionStable}
-                    onBringToChat={bringGuaguaCardToChatStable}
+                    previewBrand={guaguaAvatarPreviewBrand}
                     onOpenThread={onOpenRelatedThreadStable}
+                    onClose={closeGuaguaDetailsPopoverStable}
                   />
                 ) : null}
 

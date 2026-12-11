@@ -7,6 +7,8 @@ import type {
   ProjectId,
   ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts";
+import { isGuaguaControlProject, isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import { resolveGuaguaLockedPinOrder } from "@t3tools/shared/pinOrderKey";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -1876,6 +1878,137 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+
+  const decodeGuaguaMainThreadFile = Schema.decodeUnknownEffect(
+    Schema.fromJsonString(
+      Schema.Struct({
+        thread_id: Schema.optional(TrimmedNonEmptyString),
+      }),
+    ),
+  );
+
+  const readGuaguaMainThreadId = Effect.fn("orchestrationV2.readGuaguaMainThreadId")(function* (
+    workspaceRoot: string,
+  ) {
+    const raw = yield* fileSystem
+      .readFileString(path.join(workspaceRoot, "state", "main_thread.json"))
+      .pipe(Effect.option);
+    if (Option.isNone(raw)) return null;
+    const parsed = yield* decodeGuaguaMainThreadFile(raw.value).pipe(Effect.option);
+    return Option.isSome(parsed) ? (parsed.value.thread_id ?? null) : null;
+  });
+
+  const inspectPinnedGuaguaState = Effect.fn("orchestrationV2.inspectPinnedGuaguaState")(
+    function* (input: {
+      readonly targetThread?: OrchestrationV2AppThread;
+      readonly now?: DateTime.Utc;
+    }) {
+      const activeIndex = yield* projectionStore.listActiveShellIndex();
+      const pinnedEntries = activeIndex.filter((entry) => entry.pinnedAt != null);
+      const projectIdSet = new Set<ProjectId>();
+      if (input.targetThread !== undefined) {
+        projectIdSet.add(input.targetThread.projectId);
+      }
+      for (const entry of pinnedEntries) {
+        projectIdSet.add(entry.projectId);
+      }
+      if (projectIdSet.size === 0) {
+        return {
+          primaryGuaguaThread: null as OrchestrationV2AppThread | null,
+          targetIsPrimaryGuagua: false,
+          pinnedEntries,
+        };
+      }
+      const projectRows = yield* projects.list({ projectIds: [...projectIdSet] });
+      const projectById = new Map(
+        projectRows.map((project) => [project.projectId, project] as const),
+      );
+      const controlProjects = projectRows.filter((project) => isGuaguaControlProject(project));
+      if (controlProjects.length === 0) {
+        return {
+          primaryGuaguaThread: null as OrchestrationV2AppThread | null,
+          targetIsPrimaryGuagua: false,
+          pinnedEntries,
+        };
+      }
+      const mainThreadIdByProjectId = new Map<ProjectId, string>();
+      for (const project of controlProjects) {
+        const mainThreadId = yield* readGuaguaMainThreadId(project.workspaceRoot);
+        if (mainThreadId !== null) {
+          mainThreadIdByProjectId.set(project.projectId, mainThreadId);
+        }
+      }
+      let primaryGuaguaThread: OrchestrationV2AppThread | null = null;
+      let primaryMatchesMainFile = false;
+      for (const entry of pinnedEntries) {
+        const project = projectById.get(entry.projectId);
+        if (!isGuaguaControlProject(project) || entry.lineage.relationshipToParent === "subagent") {
+          continue;
+        }
+        const candidate =
+          input.targetThread !== undefined && entry.id === input.targetThread.id
+            ? input.targetThread
+            : yield* projectionStore.findThread(entry.id);
+        if (candidate === null || candidate.archivedAt !== null || candidate.deletedAt !== null) {
+          continue;
+        }
+        const matchesMainFile = mainThreadIdByProjectId.get(candidate.projectId) === candidate.id;
+        const matchesManager = isGuaguaManagerThread({ project, thread: candidate });
+        if (!matchesMainFile && !matchesManager) {
+          continue;
+        }
+        if (primaryGuaguaThread === null) {
+          primaryGuaguaThread = candidate;
+          primaryMatchesMainFile = matchesMainFile;
+          continue;
+        }
+        if (matchesMainFile && !primaryMatchesMainFile) {
+          primaryGuaguaThread = candidate;
+          primaryMatchesMainFile = true;
+          continue;
+        }
+        if (
+          matchesMainFile === primaryMatchesMainFile &&
+          DateTime.toEpochMillis(candidate.updatedAt) >
+            DateTime.toEpochMillis(primaryGuaguaThread.updatedAt)
+        ) {
+          primaryGuaguaThread = candidate;
+        }
+      }
+
+      let targetIsPrimaryGuagua = false;
+      if (input.targetThread !== undefined) {
+        if (primaryGuaguaThread !== null && primaryGuaguaThread.id === input.targetThread.id) {
+          targetIsPrimaryGuagua = true;
+        } else {
+          const targetProject = projectById.get(input.targetThread.projectId);
+          if (
+            isGuaguaControlProject(targetProject) &&
+            input.targetThread.lineage.relationshipToParent !== "subagent"
+          ) {
+            const matchesMainFile =
+              mainThreadIdByProjectId.get(input.targetThread.projectId) === input.targetThread.id;
+            const matchesManagerWhenPinned =
+              primaryGuaguaThread === null &&
+              isGuaguaManagerThread({
+                project: targetProject,
+                thread: {
+                  ...input.targetThread,
+                  pinnedAt: input.targetThread.pinnedAt ?? input.now ?? DateTime.makeUnsafe(0),
+                },
+              });
+            targetIsPrimaryGuagua = matchesMainFile || matchesManagerWhenPinned;
+          }
+        }
+      }
+
+      return {
+        primaryGuaguaThread,
+        targetIsPrimaryGuagua,
+        pinnedEntries,
+      };
+    },
+  );
   const providerAdapters = yield* ProviderAdapterRegistryV2;
   const continuationRequests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
   const providerSessions = yield* ProviderSessionManagerV2;
@@ -4972,8 +5105,25 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is not active and cannot be reordered.`,
       });
     }
+    if (command.type === "thread.pull-request.link") {
+      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
+      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Pull requests cannot be linked to Guagua manager thread ${command.threadId}.`,
+        });
+      }
+    }
     if (command.type === "thread.pull-request.sync") {
       const project = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
+      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Pull requests cannot be synced to Guagua manager thread ${command.threadId}.`,
+        });
+      }
       const currentSequence = yield* eventSink.latestSequence({ threadId: command.threadId }).pipe(
         Effect.mapError(
           (cause) =>
@@ -5454,6 +5604,49 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       markUnreadVisitedAt = DateTime.subtract(latestRunCompletedAt, { milliseconds: 1 });
     }
+    let pinResolution: {
+      readonly targetOrderKey: string | null | undefined;
+      readonly guaguaRepair: {
+        readonly thread: OrchestrationV2AppThread;
+        readonly orderKey: string;
+      } | null;
+    } | null = null;
+    if (command.type === "thread.pin" || command.type === "thread.pin.reorder") {
+      const guaguaState = yield* inspectPinnedGuaguaState({ targetThread: thread, now }).pipe(
+        mapDispatchError(command),
+      );
+      const resolution = resolveGuaguaLockedPinOrder({
+        operation: command.type === "thread.pin" ? "pin" : "reorder",
+        targetId: thread.id,
+        targetAlreadyPinned: thread.pinnedAt != null,
+        targetCurrentOrderKey: thread.pinOrderKey ?? null,
+        requestedOrderKey: command.orderKey,
+        primaryGuagua:
+          guaguaState.primaryGuaguaThread === null
+            ? null
+            : {
+                id: guaguaState.primaryGuaguaThread.id,
+                pinOrderKey: guaguaState.primaryGuaguaThread.pinOrderKey ?? null,
+              },
+        targetIsPrimaryGuagua: guaguaState.targetIsPrimaryGuagua,
+        pinnedThreads: guaguaState.pinnedEntries.map((entry) => ({
+          id: entry.id,
+          pinOrderKey: entry.pinOrderKey ?? null,
+        })),
+      });
+      pinResolution = {
+        targetOrderKey: resolution.targetOrderKey,
+        guaguaRepair:
+          resolution.guaguaRepairOrderKey !== null &&
+          guaguaState.primaryGuaguaThread !== null &&
+          guaguaState.primaryGuaguaThread.id !== thread.id
+            ? {
+                thread: guaguaState.primaryGuaguaThread,
+                orderKey: resolution.guaguaRepairOrderKey,
+              }
+            : null,
+      };
+    }
     const updatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
@@ -5538,12 +5731,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.pin": {
           const alreadyPinned = thread.pinnedAt != null;
           const promotes = thread.settledOverride === "settled" || thread.snoozedUntil != null;
+          const resolvedOrderKey = pinResolution?.targetOrderKey;
+          const applyOrderKey =
+            resolvedOrderKey !== undefined &&
+            (!alreadyPinned || resolvedOrderKey !== (thread.pinOrderKey ?? null));
+          const keyChanged = applyOrderKey && resolvedOrderKey !== (thread.pinOrderKey ?? null);
           return {
             ...thread,
             pinnedAt: alreadyPinned ? thread.pinnedAt : now,
-            ...(alreadyPinned || command.orderKey === undefined
-              ? {}
-              : { pinOrderKey: command.orderKey }),
+            ...(applyOrderKey ? { pinOrderKey: resolvedOrderKey } : {}),
             settledOverride:
               thread.settledOverride === "settled" ? "active" : thread.settledOverride,
             settledAt: thread.settledOverride === "settled" ? null : thread.settledAt,
@@ -5551,7 +5747,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             snoozedUntil: null,
             snoozedAt: null,
             lastSnoozeWakeAt: thread.snoozedUntil == null ? thread.lastSnoozeWakeAt : now,
-            updatedAt: alreadyPinned && !promotes ? thread.updatedAt : now,
+            updatedAt: alreadyPinned && !promotes && !keyChanged ? thread.updatedAt : now,
           };
         }
         case "thread.unpin": {
@@ -5564,10 +5760,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
         }
         case "thread.pin.reorder": {
-          const keyUnchanged = thread.pinOrderKey === command.orderKey;
+          const resolvedOrderKey = pinResolution?.targetOrderKey ?? command.orderKey;
+          const keyUnchanged = thread.pinOrderKey === resolvedOrderKey;
           return {
             ...thread,
-            pinOrderKey: command.orderKey,
+            pinOrderKey: resolvedOrderKey,
             updatedAt: keyUnchanged ? thread.updatedAt : now,
           };
         }
@@ -6147,6 +6344,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           return "thread.provider-switched" as const;
       }
     })();
+    if (pinResolution?.guaguaRepair != null) {
+      const { thread: guaguaThread, orderKey: guaguaOrderKey } = pinResolution.guaguaRepair;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.pin-reordered",
+        threadId: guaguaThread.id,
+        providerInstanceId: guaguaThread.providerInstanceId,
+        occurredAt: now,
+        payload: {
+          ...guaguaThread,
+          pinOrderKey: guaguaOrderKey,
+          updatedAt: now,
+        },
+      });
+    }
     yield* emit(
       events,
       command,
@@ -18275,6 +18489,19 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       return yield* command.type === "thread.delete"
         ? threadDispatch.withDeletionLock(cascade)
         : cascade;
+    }
+    if (command.type === "thread.pin" || command.type === "thread.pin.reorder") {
+      const guaguaState = yield* inspectPinnedGuaguaState({}).pipe(
+        Effect.orElseSucceed(() => ({
+          primaryGuaguaThread: null,
+          targetIsPrimaryGuagua: false,
+          pinnedEntries: [] as const,
+        })),
+      );
+      const guaguaId = guaguaState.primaryGuaguaThread?.id ?? null;
+      return yield* guaguaId !== null && guaguaId !== command.threadId
+        ? threadDispatch.withLock(guaguaId, dispatch)
+        : dispatch;
     }
     // Taken before the lineage read, so a message whose read yields keeps its
     // place ahead of later messages to the same thread.

@@ -8,6 +8,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import {
   adaptGuaguaRelayModel,
+  compactGuaguaQuoteText,
   countGuaguaActionableNeeds,
   resolveGuaguaExecutionOutcome,
   summarizeGuaguaRelaySnapshot,
@@ -669,5 +670,13 @@ describe("guaguaRelayAdapter", () => {
     };
     const invalidSummary = summarizeGuaguaRelaySnapshot(invalidSnapshot);
     expect(invalidSummary.coveredHandoffCutoffByThreadId.has(invalidStartedAtThread)).toBe(false);
+  });
+
+  it("compacts media tags and bare URLs in quotes cleanly", () => {
+    expect(
+      compactGuaguaQuoteText(
+        '看下 <video key="x" duration="13s"/> <video key="y"/> <image key="1"/> <file name="doc"/> <audio key="a"/> https://example.com/a/b/c?x=1，谢谢',
+      ),
+    ).toBe("看下 <视频 13s> <视频> <图片> <文件> <语音> <链接>，谢谢");
   });
 });

@@ -828,3 +828,124 @@ describe("resolveSidebarFolderDot", () => {
     expect(resolveSidebarFolderDot([unread, limited])).toBe("attention");
   });
 });
+
+describe("planSidebarThreadDrop with Guagua pin-first lock", () => {
+  const envId = EnvironmentId.make("local");
+  const keyOf = (id: string) => scopedThreadKey(scopeThreadRef(envId, ThreadId.make(id)));
+
+  it("keeps dragged-to-top pinned rows strictly after pinnedFloorKey", () => {
+    const p2 = keyOf("p2");
+    const p3 = keyOf("p3");
+    const plan = planSidebarThreadDrop({
+      activeKey: p3,
+      activeSection: "pinned",
+      target: { section: "pinned", pinnedOrder: [p3, p2], activeOrder: [] },
+      pinnedOrder: [p2, p3],
+      pinnedKeysById: new Map([
+        [p2, "m"],
+        [p3, "t"],
+      ]),
+      reorderableKeys: new Set([p2, p3]),
+      activeOrder: [],
+      activeKeysById: new Map(),
+      pinnedFloorKey: "g",
+    });
+
+    expect(plan.kind).toBe("reorder-pinned");
+    if (plan.kind !== "reorder-pinned") return;
+    expect(plan.assignments).toEqual([{ id: p3, orderKey: pinOrderKeyBetween("g", "m") }]);
+    expect("g" < plan.assignments[0]!.orderKey && plan.assignments[0]!.orderKey < "m").toBe(true);
+  });
+
+  it("drops an active thread onto an empty pinned list strictly after pinnedFloorKey", () => {
+    const active = keyOf("active-a");
+    const plan = planSidebarThreadDrop({
+      activeKey: active,
+      activeSection: "active",
+      target: { section: "pinned", pinnedOrder: [active], activeOrder: [] },
+      pinnedOrder: [],
+      pinnedKeysById: new Map(),
+      reorderableKeys: new Set([active]),
+      activeOrder: [active],
+      activeKeysById: new Map([[active, "0aaaaan"]]),
+      pinnedFloorKey: "g",
+    });
+
+    expect(plan.kind).toBe("pin");
+    if (plan.kind !== "pin") return;
+    expect(plan.orderKey).toBe(pinOrderKeyBetween("g", null));
+    expect("g" < plan.orderKey!).toBe(true);
+  });
+
+  it("rewrites conflicting historical pinned keys strictly after pinnedFloorKey", () => {
+    const legacy = keyOf("legacy");
+    const moved = keyOf("moved");
+    const plan = planSidebarThreadDrop({
+      activeKey: moved,
+      activeSection: "pinned",
+      target: { section: "pinned", pinnedOrder: [moved, legacy], activeOrder: [] },
+      pinnedOrder: [legacy, moved],
+      pinnedKeysById: new Map([
+        [legacy, "d"],
+        [moved, "t"],
+      ]),
+      reorderableKeys: new Set([legacy, moved]),
+      activeOrder: [],
+      activeKeysById: new Map(),
+      pinnedFloorKey: "g",
+    });
+
+    expect(plan.kind).toBe("reorder-pinned");
+    if (plan.kind !== "reorder-pinned") return;
+    const assigned = new Map(plan.assignments.map((entry) => [entry.id, entry.orderKey]));
+    const movedKey = assigned.get(moved)!;
+    const legacyKey = assigned.get(legacy)!;
+    expect("g" < movedKey && movedKey < legacyKey).toBe(true);
+  });
+
+  it("clamps drops above lockedFirstPinnedKey to position #2 and blocks moving the head", () => {
+    const guagua = keyOf("guagua");
+    const p2 = keyOf("p2");
+    const p3 = keyOf("p3");
+
+    const dragOtherAbove = planSidebarThreadDrop({
+      activeKey: p3,
+      activeSection: "pinned",
+      target: { section: "pinned", pinnedOrder: [p3, guagua, p2], activeOrder: [] },
+      pinnedOrder: [guagua, p2, p3],
+      pinnedKeysById: new Map([
+        [guagua, "g"],
+        [p2, "m"],
+        [p3, "t"],
+      ]),
+      reorderableKeys: new Set([guagua, p2, p3]),
+      activeOrder: [],
+      activeKeysById: new Map(),
+      lockedFirstPinnedKey: guagua,
+    });
+
+    expect(dragOtherAbove.kind).toBe("reorder-pinned");
+    if (dragOtherAbove.kind !== "reorder-pinned") return;
+    expect(dragOtherAbove.order).toEqual([guagua, p3, p2]);
+    expect(dragOtherAbove.assignments).toEqual([
+      { id: p3, orderKey: pinOrderKeyBetween("g", "m") },
+    ]);
+
+    const dragGuaguaDown = planSidebarThreadDrop({
+      activeKey: guagua,
+      activeSection: "pinned",
+      target: { section: "pinned", pinnedOrder: [p2, guagua, p3], activeOrder: [] },
+      pinnedOrder: [guagua, p2, p3],
+      pinnedKeysById: new Map([
+        [guagua, "g"],
+        [p2, "m"],
+        [p3, "t"],
+      ]),
+      reorderableKeys: new Set([guagua, p2, p3]),
+      activeOrder: [],
+      activeKeysById: new Map(),
+      lockedFirstPinnedKey: guagua,
+    });
+    expect(dragGuaguaDown.kind).toBe("none");
+  });
+});

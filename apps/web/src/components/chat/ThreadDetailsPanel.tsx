@@ -56,8 +56,9 @@ import { Menu, MenuPopup } from "../ui/menu";
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
-  "anchor" | "handle" | "belowCard" | "belowCardExpanded"
+  "anchor" | "handle" | "aboveCard" | "aboveCardExpanded" | "belowCard" | "belowCardExpanded"
 > {
+  isGuaguaManager?: boolean;
   forceNewWorktree?: boolean;
   environmentId: EnvironmentId;
   threadId: ThreadId;
@@ -101,7 +102,9 @@ interface ThreadDetailsPanelProps extends Pick<
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+  const isGuaguaManager = props.isGuaguaManager === true;
   const visible = useClientSettings(resolveThreadDetailsVisibility);
+  const rawThreadDetailsItems = useClientSettings((settings) => settings.threadDetailsItems);
   const pinnedUsageProviders = useClientSettings(
     (settings) => settings.threadDetailsUsageProviders,
   );
@@ -169,11 +172,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
       anchor={props.anchor}
       handle={props.handle}
+      {...(props.aboveCard !== undefined ? { aboveCard: props.aboveCard } : {})}
+      {...(props.aboveCardExpanded !== undefined
+        ? { aboveCardExpanded: props.aboveCardExpanded }
+        : {})}
       {...(props.belowCard !== undefined ? { belowCard: props.belowCard } : {})}
       {...(props.belowCardExpanded !== undefined
         ? { belowCardExpanded: props.belowCardExpanded }
         : {})}
-      contentKey={`${order.join()}:${[
+      contentKey={`${isGuaguaManager ? "guagua:" : ""}${order.join()}:${[
         ...THREAD_DETAILS_ITEMS.filter((item) => visible[item.id]).map((item) => item.id),
         ...(visible.usage
           ? [`usage:${pinnedUsageProviders.join("|")}:${hiddenUsageSources.join("|")}`]
@@ -200,21 +207,25 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     >
       {(density) => {
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
+        const showUsage = isGuaguaManager ? rawThreadDetailsItems.usage !== false : visible.usage;
         const show = {
-          environment: density === "full" && visible.environment,
-          openIn: density !== "essential" && visible.openIn && props.showOpenInPicker,
-          scripts: visible.scripts && props.activeProjectScripts !== undefined,
-          branch: offersGit && folderIsRepo && visible.branch,
-          // Without a branch selector, linked pull requests still need somewhere to show.
-          pullRequests: !(offersGit && folderIsRepo) && visible.branch,
+          environment: !isGuaguaManager && density === "full" && visible.environment,
+          openIn:
+            !isGuaguaManager && density !== "essential" && visible.openIn && props.showOpenInPicker,
+          scripts: !isGuaguaManager && visible.scripts && props.activeProjectScripts !== undefined,
+          branch: !isGuaguaManager && offersGit && folderIsRepo && visible.branch,
+          // Without a branch selector, linked pull requests still need somewhere to show (never on Guagua).
+          pullRequests: !isGuaguaManager && !(offersGit && folderIsRepo) && visible.branch,
           // A plain folder that tracks repositories is not asked to become one itself.
           git:
+            !isGuaguaManager &&
             offersGit &&
             props.activeProjectName !== undefined &&
             (folderIsRepo || (!tracksFolders && taskFolder === null)) &&
             (visible.gitActions || (visible.changes && folderIsRepo)),
           // Also for a project that tracks nothing: a thread can change a submodule.
-          repositories: offersGit && density !== "essential" && visible.gitActions,
+          repositories:
+            !isGuaguaManager && offersGit && density !== "essential" && visible.gitActions,
         };
         const blocks: Record<ThreadDetailsBlockId, ReactNode> = {
           environment: show.environment ? (
@@ -324,7 +335,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             visible.tasks && props.taskList ? (
               <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
             ) : null,
-          usage: visible.usage ? (
+          usage: showUsage ? (
             <ThreadDetailsUsage {...props.usage} environmentId={props.environmentId} />
           ) : null,
           context:

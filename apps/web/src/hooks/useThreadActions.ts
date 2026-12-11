@@ -17,6 +17,8 @@ import {
   ThreadId,
   sessionGrantsScope,
 } from "@t3tools/contracts";
+import { isGuaguaManagerThread, type GuaguaProjectLike } from "@t3tools/shared/guaguaManagerThread";
+import { resolveGuaguaLockedPinOrder } from "@t3tools/shared/pinOrderKey";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
@@ -127,13 +129,112 @@ export class ThreadSnoozeBlockedError extends Schema.TaggedError<ThreadSnoozeBlo
   }
 }
 
-function topOfPinnedRunOrderKey(): string | undefined {
-  let firstKey: string | null = null;
-  for (const shell of readThreadShells()) {
-    if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
-    if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
+export interface PinOrderShellLike {
+  readonly id: string;
+  readonly environmentId: string;
+  readonly projectId: string;
+  readonly title: string;
+  readonly pinnedAt: string | null;
+  readonly pinOrderKey: string | null;
+  readonly archivedAt: string | null;
+  readonly updatedAt: string;
+  readonly lineage?:
+    | { readonly relationshipToParent?: string | null | undefined }
+    | null
+    | undefined;
+}
+
+export function resolveClientPinOrderKey(input: {
+  readonly target: ScopedThreadRef;
+  readonly targetShell: PinOrderShellLike | null;
+  readonly shells: ReadonlyArray<PinOrderShellLike>;
+  readonly getProject: (
+    environmentId: EnvironmentId,
+    projectId: string,
+  ) => GuaguaProjectLike | null;
+  readonly requestedOrderKey?: string | null | undefined;
+  readonly fallbackTopOrderKey?: (firstKey: string | null) => string | undefined;
+}): string | undefined {
+  const { target, targetShell, shells, getProject, requestedOrderKey, fallbackTopOrderKey } = input;
+  const targetKey = scopedThreadKey(target);
+
+  let primaryGuagua: PinOrderShellLike | null = null;
+  const envPinnedThreads: Array<{ readonly id: string; readonly pinOrderKey: string | null }> = [];
+  for (const shell of shells) {
+    if (shell.archivedAt !== null || shell.pinnedAt == null) continue;
+    if (shell.environmentId !== target.environmentId) continue;
+    const shellKey = scopedThreadKey(
+      scopeThreadRef(shell.environmentId as EnvironmentId, shell.id as ThreadId),
+    );
+    envPinnedThreads.push({ id: shellKey, pinOrderKey: shell.pinOrderKey ?? null });
+    const project = getProject(shell.environmentId as EnvironmentId, shell.projectId);
+    if (!isGuaguaManagerThread({ project, thread: shell })) continue;
+    if (primaryGuagua === null || shell.updatedAt > primaryGuagua.updatedAt) {
+      primaryGuagua = shell;
+    }
   }
-  return pinOrderKeyBetween(null, firstKey) ?? undefined;
+
+  const targetIsPrimaryGuagua =
+    primaryGuagua !== null
+      ? primaryGuagua.id === target.threadId
+      : targetShell !== null &&
+        targetShell.archivedAt === null &&
+        isGuaguaManagerThread({
+          project: getProject(target.environmentId, targetShell.projectId),
+          thread: { ...targetShell, pinnedAt: targetShell.pinnedAt ?? "pinned" },
+        });
+
+  if (primaryGuagua === null && !targetIsPrimaryGuagua) {
+    if (requestedOrderKey !== undefined) {
+      return requestedOrderKey ?? undefined;
+    }
+    let firstKey: string | null = null;
+    for (const shell of shells) {
+      if (shell.pinnedAt == null || shell.pinOrderKey == null) continue;
+      if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
+    }
+    return (fallbackTopOrderKey ?? ((key) => pinOrderKeyBetween(null, key) ?? undefined))(firstKey);
+  }
+
+  const resolution = resolveGuaguaLockedPinOrder({
+    operation: "pin",
+    targetId: targetKey,
+    targetAlreadyPinned: targetShell?.pinnedAt != null,
+    targetCurrentOrderKey: targetShell?.pinOrderKey ?? null,
+    requestedOrderKey,
+    primaryGuagua:
+      primaryGuagua === null
+        ? null
+        : {
+            id: scopedThreadKey(
+              scopeThreadRef(
+                primaryGuagua.environmentId as EnvironmentId,
+                primaryGuagua.id as ThreadId,
+              ),
+            ),
+            pinOrderKey: primaryGuagua.pinOrderKey ?? null,
+          },
+    targetIsPrimaryGuagua,
+    pinnedThreads: envPinnedThreads,
+  });
+  return resolution.targetOrderKey ?? undefined;
+}
+
+function topOfPinnedRunOrderKey(
+  target: ScopedThreadRef,
+  requestedOrderKey?: string | null,
+): string | undefined {
+  return resolveClientPinOrderKey({
+    target,
+    targetShell: readThreadShell(target),
+    shells: readThreadShells(),
+    getProject: (environmentId, projectId) =>
+      readProject(
+        scopeProjectRef(environmentId, projectId as Parameters<typeof scopeProjectRef>[1]),
+      ),
+    requestedOrderKey,
+    fallbackTopOrderKey: (firstKey) => pinOrderKeyBetween(null, firstKey) ?? undefined,
+  });
 }
 
 export class ThreadAutoSettleOptOutUnsupportedError extends Schema.TaggedError<ThreadAutoSettleOptOutUnsupportedError>()(
@@ -837,8 +938,7 @@ export function useThreadActions() {
         ),
       );
     }
-    const orderKey =
-      opts.orderKey === undefined ? topOfPinnedRunOrderKey() : (opts.orderKey ?? undefined);
+    const orderKey = topOfPinnedRunOrderKey(target, opts.orderKey);
     ThreadUndo.invalidate("pin", scopedThreadKey(target));
     // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
     ThreadUndo.invalidate("settle", scopedThreadKey(target));

@@ -57,6 +57,8 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             environmentId={ctx.activeThreadEnvironmentId}
             runId={row.message.runId}
             runs={ctx.runs}
+            isGuaguaManager={ctx.isGuaguaManager === true}
+            avatarShape={ctx.chatAvatars.shape}
           />
         ) : null}
         <div className="min-w-0 overflow-x-clip">

@@ -751,6 +751,10 @@
     "./turnFoldReplies": {
       "types": "./src/turnFoldReplies.ts",
       "import": "./src/turnFoldReplies.ts"
+    },
+    "./guaguaManagerThread": {
+      "types": "./src/guaguaManagerThread.ts",
+      "import": "./src/guaguaManagerThread.ts"
     }
   },
   "scripts": {

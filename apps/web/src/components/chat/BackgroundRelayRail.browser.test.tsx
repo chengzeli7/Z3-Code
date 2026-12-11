@@ -648,7 +648,7 @@ describe("BackgroundRelayRail", () => {
     const workingCard = screen.container.querySelector<HTMLElement>('[data-guagua-working="R1"]');
     expect(workingCard).not.toBeNull();
     expect(workingCard?.textContent).toContain("PR #1988 · CI 单测失败");
-    expect(workingCard?.textContent).toContain("Waiting for next recheck");
+    expect(workingCard?.textContent).toContain("Watching CI & reviews…");
     expect(workingCard?.textContent).not.toContain("guagua-pr-watch");
     expect(workingCard?.textContent).not.toContain("sleep recheck-wait");
 
@@ -763,7 +763,9 @@ describe("BackgroundRelayRail", () => {
     const trialPrimaryBtn = screen.container.querySelector<HTMLButtonElement>(
       '[data-guagua-primary-action="F1"]',
     )!;
-    expect(trialPrimaryBtn.textContent).toBe("Send (trial)");
+    // Trial badge and "(trial)" button suffix are retired globally.
+    expect(trialPrimaryBtn.textContent).toBe("Send");
+    expect(screen.container.textContent).not.toContain("Trial");
     await userEvent.click(trialPrimaryBtn);
     expect(
       screen.container.querySelector<HTMLElement>("[data-guagua-execution-banner]")?.dataset
@@ -1253,5 +1255,266 @@ describe("BackgroundRelayRail", () => {
         ?.ariaSelected,
     ).toBe("true");
     expect(briefScreen.container.textContent).toContain("No morning briefs or alerts right now.");
+  });
+
+  it("compacts raw media tags and URLs in Feishu quotes, removes trial badges/suffixes, and renders scenario-specific working labels", async () => {
+    using _reset = resetGuaguaStore();
+    const model: GuaguaRelayViewModel = {
+      needs: [
+        {
+          kind: "feishu",
+          key: "run-f-media:decide-0",
+          code: "F1",
+          runId: "run-f-media",
+          questionName: "decide-0",
+          workflow: "guagua-feishu-topic",
+          askedAt: "2026-12-10T02:00:00.000Z",
+          title: "私聊 · 林舟",
+          body: null,
+          choices: [{ value: "采用稳妥版", description: null, requireReason: false }],
+          links: [],
+          targetLabel: "私聊 · 林舟",
+          senderName: "林舟",
+          quote:
+            '看下这个 <video key="v1" duration="13s"/> 还有 <image key="i1"/> <file name="a.pdf"/> <audio key="a1"/> https://example.com/very/long/path/without/spaces/1234567890',
+          summary: "林舟发了录屏和文档",
+          steadyDraft: "收到，我这就看下。",
+          shortDraft: "",
+          shadowMode: true,
+          urgency: null,
+          steadyChoiceValue: "采用稳妥版",
+          shortChoiceValue: null,
+          editSendChoiceValue: null,
+          dismissChoiceValue: null,
+        },
+        {
+          kind: "pr",
+          key: "run-pr-clean:merge-0",
+          code: "P1",
+          runId: "run-pr-clean",
+          questionName: "merge-0",
+          workflow: "guagua-pr-watch",
+          askedAt: "2026-12-10T02:05:00.000Z",
+          title: "PR #2020 ready",
+          body: null,
+          choices: [
+            { value: "合并（试跑）", description: null, requireReason: false },
+            { value: "暂不合并", description: null, requireReason: false },
+          ],
+          links: [],
+          prNumber: 2020,
+          prTitle: "PR #2020 ready",
+          repository: "acme/mobile-app",
+          prUrl: "https://github.com/acme/mobile-app/pull/2020",
+          headSha: "abc1234",
+          statusSummary: null,
+          shadowMode: true,
+        },
+      ],
+      working: [
+        {
+          kind: "workflow-run",
+          key: "run:feishu-first",
+          code: "R1",
+          runId: "feishu-first",
+          workflow: "guagua-feishu-topic",
+          workflowKind: "feishu",
+          title: "私聊 · 张三",
+          subtitle: null,
+          detail: "drafting",
+          stepKind: "running",
+          statusTone: "info",
+          shadowMode: true,
+          status: "running",
+          updatedAt: "2026-12-10T02:10:00.000Z",
+          subjectUrl: null,
+        },
+        {
+          kind: "workflow-run",
+          key: "run:feishu-refresh",
+          code: "R2",
+          runId: "feishu-refresh",
+          workflow: "guagua-feishu-topic",
+          workflowKind: "feishu",
+          title: "群聊 · 发布群",
+          subtitle: null,
+          detail: "new-message refresh",
+          stepKind: "watching",
+          statusTone: "info",
+          shadowMode: false,
+          status: "waiting",
+          updatedAt: "2026-12-10T02:11:00.000Z",
+          subjectUrl: null,
+        },
+        {
+          kind: "workflow-run",
+          key: "run:pr-watch-1",
+          code: "R3",
+          runId: "pr-watch-1",
+          workflow: "guagua-pr-watch",
+          workflowKind: "pr_watch",
+          title: "PR #2021",
+          subtitle: null,
+          detail: "wait checks",
+          stepKind: "watching",
+          statusTone: "info",
+          shadowMode: true,
+          status: "waiting",
+          updatedAt: "2026-12-10T02:12:00.000Z",
+          subjectUrl: null,
+        },
+        {
+          kind: "child-thread",
+          key: "thread:child-1",
+          code: "R4",
+          threadId: ThreadId.make("child-work-1"),
+          environmentId: ENV_ID,
+          title: "修复登录态",
+          updatedAt: "2026-12-10T02:13:00.000Z",
+        },
+        {
+          kind: "workflow-run",
+          key: "run:other-1",
+          code: "R5",
+          runId: "other-1",
+          workflow: "guagua-custom-job",
+          workflowKind: "other",
+          title: "杂项任务",
+          subtitle: null,
+          detail: "wait",
+          stepKind: "watching",
+          statusTone: "info",
+          shadowMode: false,
+          status: "waiting",
+          updatedAt: "2026-12-10T02:14:00.000Z",
+          subjectUrl: null,
+        },
+      ],
+      briefs: [],
+      alerts: [],
+      counts: {
+        needs: 2,
+        workflowNeeds: 2,
+        orphanNeeds: 0,
+        working: 5,
+        brief: 0,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 7,
+      },
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const blockquote = screen.container.querySelector("blockquote");
+    expect(blockquote?.textContent).toBe("看下这个 <视频 13s> 还有 <图片> <文件> <语音> <链接>");
+    expect(blockquote?.className).toContain("overflow-x-hidden");
+    expect(blockquote?.className).toContain("break-words");
+
+    const prCard = screen.container.querySelector('[data-guagua-card="P1"]');
+    expect(prCard?.textContent).toContain("合并");
+    expect(prCard?.textContent).not.toContain("试跑");
+    expect(prCard?.textContent).not.toContain("Trial");
+
+    const workingTab = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-tab="working"]',
+    )!;
+    await userEvent.click(workingTab);
+
+    expect(screen.container.querySelector('[data-guagua-working="R1"]')?.textContent).toContain(
+      "Drafting reply…",
+    );
+    expect(screen.container.querySelector('[data-guagua-working="R2"]')?.textContent).toContain(
+      "New message arrived, updating draft…",
+    );
+    expect(screen.container.querySelector('[data-guagua-working="R3"]')?.textContent).toContain(
+      "Watching CI & reviews…",
+    );
+    expect(screen.container.querySelector('[data-guagua-working="R4"]')?.textContent).toContain(
+      "Working in background…",
+    );
+    expect(screen.container.querySelector('[data-guagua-working="R5"]')?.textContent).toContain(
+      "Processing in background…",
+    );
+    expect(screen.container.textContent).not.toContain("Watching in background");
+    expect(screen.container.textContent).not.toContain("Trial");
+  });
+
+  it("allows dismissing a paused workflow-run card from the In progress tab via Ignore", async () => {
+    using _reset = resetGuaguaStore();
+    const onCancelWorkflowRun = vi.fn<(runId: string) => Promise<boolean>>(async () => true);
+    const model: GuaguaRelayViewModel = {
+      needs: [],
+      working: [
+        {
+          key: "run-paused-demo",
+          code: "R1",
+          kind: "workflow-run",
+          runId: "run-paused-demo",
+          workflow: "guagua-feishu-topic",
+          workflowKind: "feishu",
+          title: "私聊 · 林舟",
+          subtitle: null,
+          detail: "paused",
+          stepKind: "paused",
+          statusTone: "warning",
+          subjectUrl: "https://example.com/client/chat/open?chatId=demo-chat",
+          updatedAt: "2026-12-10T09:28:00.000Z",
+        },
+      ],
+      briefs: [],
+      alerts: [],
+      counts: {
+        needs: 0,
+        workflowNeeds: 0,
+        orphanNeeds: 0,
+        working: 1,
+        brief: 0,
+        alerts: 0,
+        unlistedOpenQuestions: 0,
+        total: 1,
+      },
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        canCancelWorkflow
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onCancelWorkflowRun={onCancelWorkflowRun}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const ignoreBtn = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-cancel-working="R1"]',
+    );
+    expect(ignoreBtn).not.toBeNull();
+    await userEvent.click(ignoreBtn!);
+
+    expect(onCancelWorkflowRun).toHaveBeenCalledWith("run-paused-demo");
+    await expect
+      .poll(() => screen.container.querySelector('[data-guagua-working="R1"]'))
+      .toBeNull();
   });
 });

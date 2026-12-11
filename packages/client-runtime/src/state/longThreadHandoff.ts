@@ -1,5 +1,9 @@
 import type { OrchestrationV2Run, RunId, ThreadId } from "@t3tools/contracts";
 import {
+  isGuaguaControlProject,
+  type GuaguaProjectLike,
+} from "@t3tools/shared/guaguaManagerThread";
+import {
   cancelledBeforeStart,
   continuationParentRunId,
   isCountedActiveTurnRun,
@@ -31,33 +35,12 @@ export function isThreadHandoffRequest(text: string): boolean {
   return text.trim().startsWith(THREAD_HANDOFF_REQUEST_PREFIX);
 }
 
-const SUPPRESSED_AUTO_OFFER_PROJECT_DIR_NAMES = new Set([".z3-code-dot", ".ze-code-dot"]);
-const SUPPRESSED_AUTO_OFFER_PROJECT_TITLES = new Set(["Z3 Dot", "Ze Dot"]);
-
-export type LongThreadHandoffProject = {
-  readonly title?: string | null | undefined;
-  readonly workspaceRoot?: string | null | undefined;
-};
-
-function workspaceRootBasename(workspaceRoot: string | null | undefined): string | null {
-  if (typeof workspaceRoot !== "string") return null;
-  const trimmed = workspaceRoot.trim().replace(/[\\/]+$/, "");
-  if (trimmed.length === 0) return null;
-  const lastSeparator = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  const basename = lastSeparator === -1 ? trimmed : trimmed.slice(lastSeparator + 1);
-  return basename.length > 0 ? basename : null;
-}
+export type LongThreadHandoffProject = GuaguaProjectLike;
 
 export function isLongThreadHandoffAutoOfferSuppressedForProject(
   project: LongThreadHandoffProject | null | undefined,
 ): boolean {
-  if (project == null) return false;
-  const basename = workspaceRootBasename(project.workspaceRoot);
-  if (basename !== null && SUPPRESSED_AUTO_OFFER_PROJECT_DIR_NAMES.has(basename)) {
-    return true;
-  }
-  const title = project.title?.trim();
-  return title !== undefined && SUPPRESSED_AUTO_OFFER_PROJECT_TITLES.has(title);
+  return isGuaguaControlProject(project);
 }
 
 type HandoffEligibleThread = Pick<

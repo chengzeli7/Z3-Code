@@ -16,6 +16,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { serverEnvironment } from "../../state/server";
 import { getTriggerDisplayModelName } from "./providerIconUtils";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
+import { GuaguaAvatarWithModelBadge } from "./GuaguaAvatar";
 import type { HandoffTimelineRun } from "./V2LifecycleRow";
 import {
   displayAvatarInitials,
@@ -234,11 +235,15 @@ function AssistantTurnAvatarWithProvider({
   environmentId,
   providerInstanceId,
   modelSlug,
+  isGuaguaManager = false,
+  avatarShape = "circle",
   className,
 }: {
   readonly environmentId: EnvironmentId;
   readonly providerInstanceId: ProviderInstanceId;
   readonly modelSlug: string;
+  readonly isGuaguaManager?: boolean;
+  readonly avatarShape?: ChatAvatarShape;
   readonly className?: string | undefined;
 }) {
   const providersAtom = serverEnvironment.providersValueAtom(environmentId);
@@ -289,12 +294,23 @@ function AssistantTurnAvatarWithProvider({
         render={<span className="inline-flex" aria-hidden="true" />}
         label={tooltipLabel}
       >
-        <ModelAvatar
-          brand={brand}
-          driverKind={effectiveDriver}
-          displayName={providerDisplayName ?? providerInstanceId}
-          acpRegistryIconUrl={acpRegistryIconUrl}
-        />
+        {isGuaguaManager ? (
+          <GuaguaAvatarWithModelBadge
+            size="md"
+            shape={avatarShape}
+            brand={brand}
+            driverKind={effectiveDriver}
+            displayName={providerDisplayName ?? providerInstanceId}
+            acpRegistryIconUrl={acpRegistryIconUrl}
+          />
+        ) : (
+          <ModelAvatar
+            brand={brand}
+            driverKind={effectiveDriver}
+            displayName={providerDisplayName ?? providerInstanceId}
+            acpRegistryIconUrl={acpRegistryIconUrl}
+          />
+        )}
       </SharedTooltipTrigger>
     </div>
   );
@@ -304,11 +320,15 @@ export function AssistantTurnAvatar({
   environmentId,
   runId,
   runs,
+  isGuaguaManager = false,
+  avatarShape = "circle",
   className,
 }: {
   readonly environmentId: EnvironmentId;
   readonly runId: RunId | null;
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
+  readonly isGuaguaManager?: boolean;
+  readonly avatarShape?: ChatAvatarShape;
   readonly className?: string | undefined;
 }) {
   const run = resolveTurnRun(runId, runs);
@@ -322,7 +342,11 @@ export function AssistantTurnAvatar({
         aria-hidden="true"
         data-chat-avatar="assistant"
       >
-        <ModelAvatar brand={null} />
+        {isGuaguaManager ? (
+          <GuaguaAvatarWithModelBadge size="md" shape={avatarShape} brand={null} />
+        ) : (
+          <ModelAvatar brand={null} />
+        )}
       </div>
     );
   }
@@ -331,6 +355,8 @@ export function AssistantTurnAvatar({
       environmentId={environmentId}
       providerInstanceId={run.providerInstanceId}
       modelSlug={run.modelSelection.model}
+      isGuaguaManager={isGuaguaManager}
+      avatarShape={avatarShape}
       className={className}
     />
   );

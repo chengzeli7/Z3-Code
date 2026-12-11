@@ -278,6 +278,15 @@ import {
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { SidebarGuaguaEntry } from "./sidebar/SidebarGuaguaEntry";
+import {
+  guaguaShortcutLabel,
+  guaguaSidebarThreadKey,
+  isGuaguaControlProjectGroup,
+  isGuaguaShortcutEvent,
+  resolveGuaguaSidebarPartition,
+} from "./sidebar/guaguaSidebar.logic";
+import { isPreviewFocused } from "../lib/previewFocus";
 import { isSidebarUtilityPage } from "./sidebar/mainAppLocation";
 import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
@@ -1203,6 +1212,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
+  const { primaryGuaguaThread, mainListThreads } = resolveGuaguaSidebarPartition({
+    threads: listedThreads,
+    projectByKey,
+    preferredEnvironmentId: primaryEnvironmentId,
+    includeOpsThreads: false,
+  });
+  const primaryGuaguaThreadKey =
+    primaryGuaguaThread === null ? null : guaguaSidebarThreadKey(primaryGuaguaThread);
+  const guaguaJumpShortcutLabel = guaguaShortcutLabel(
+    typeof navigator !== "undefined" ? navigator.platform : "",
+  );
   const routeRowThreadKey =
     routeThreadRef === null
       ? null
@@ -1447,14 +1467,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     serverConfigs,
     connectedEnvironmentIds,
     optimisticDrop,
-    threads: listedThreads,
+    threads: mainListThreads,
     delegatedUnderParent,
     routeRowThreadKey,
     departingThreadKey,
     folderGroups: boringSidebarEnabled
       ? scopedProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
+          [...scopeGroups, ...projectGroups.filter((project) => project.archived)].filter(
+            (project) =>
+              primaryGuaguaThread === null ||
+              !isGuaguaControlProjectGroup(project) ||
+              mainListThreads.some((thread) =>
+                isGuaguaControlProjectGroup(
+                  projectByKey.get(`${thread.environmentId}:${thread.projectId}`),
+                ),
+              ),
+          )
         : scopedProjectGroups
       : null,
     keepEmptyFolders: (group) =>
@@ -1465,7 +1494,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // environment's list does not sit above another's better matches; rows
   // lock in place once multi-environment responses settle or the user navigates.
   const searchCandidates = isSearchingThreads
-    ? filterSearchableThreads(searchableThreads)
+    ? filterSearchableThreads(listedThreads)
     : searchableThreads;
   const searchProjectTitleOf = (thread: EnvironmentThreadShell) => {
     const project = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
@@ -2346,6 +2375,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             reorderableKeys,
             activeOrder: activeKeys,
             activeKeysById,
+            pinnedFloorKey:
+              primaryGuaguaThread !== null &&
+              primaryGuaguaThread.environmentId === source.environmentId &&
+              primaryGuaguaThreadKey !== draggedThreadKey
+                ? primaryGuaguaThread.pinOrderKey
+                : null,
           }).kind !== "none"
         );
       },
@@ -2380,6 +2415,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       reorderableKeys,
       activeOrder: activeKeys,
       activeKeysById,
+      pinnedFloorKey:
+        primaryGuaguaThread !== null &&
+        primaryGuaguaThread.environmentId === activeThread.environmentId &&
+        primaryGuaguaThreadKey !== activeKey
+          ? primaryGuaguaThread.pinOrderKey
+          : null,
     });
     if (plan.kind === "none") return;
     if (plan.kind === "settle" && settlingThreadKeysRef.current.has(activeKey)) return;
@@ -3228,6 +3269,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       handleThreadContextMenu(threadRef, position, source, true),
   );
 
+  const handleSelectGuaguaStable = useStableCallback(() => {
+    if (primaryGuaguaThread === null) return;
+    if (isSearchingThreads) clearThreadSearch();
+    openListedThread(scopeThreadRef(primaryGuaguaThread.environmentId, primaryGuaguaThread.id));
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown for thread navigation shortcuts using the current thread list
   useEffect(() => {
     const onWindowKeyDown = (event: KeyboardEvent, capture: boolean) => {
@@ -3235,6 +3282,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return;
       }
       if (isInsideKeybindingCapture(event.target)) return;
+      if (
+        !capture &&
+        primaryGuaguaThread !== null &&
+        !isPreviewFocused() &&
+        isGuaguaShortcutEvent(event, navigator.platform)
+      ) {
+        if (blockConfirmationShortcut(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        openListedThread(scopeThreadRef(primaryGuaguaThread.environmentId, primaryGuaguaThread.id));
+        return;
+      }
       const command = resolveShortcutCommand(event, keybindings, {
         platform: navigator.platform,
         matchCommand: (candidate) =>
@@ -3288,6 +3347,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     navigateToDraft,
     openListedThread,
     orderedRowKeys,
+    primaryGuaguaThread,
     routeRowKey,
     routeThreadRef,
     threadByKey,
@@ -3624,6 +3684,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            {primaryGuaguaThread !== null ? (
+              <SidebarGuaguaEntry
+                title={primaryGuaguaThread.title}
+                isActive={routeRowThreadKey === primaryGuaguaThreadKey}
+                shortcutLabel={guaguaJumpShortcutLabel}
+                thread={primaryGuaguaThread}
+                onSelect={handleSelectGuaguaStable}
+              />
+            ) : null}
           </SidebarGroup>
         }
       >

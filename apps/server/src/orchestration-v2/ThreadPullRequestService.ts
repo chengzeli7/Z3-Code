@@ -8,6 +8,7 @@ import {
   type ThreadLinkedPullRequest,
 } from "@t3tools/contracts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -157,13 +158,27 @@ export const make = Effect.gen(function* () {
   )(function* (
     thread: Pick<
       OrchestrationV2ThreadShell,
-      "id" | "worktreePath" | "branch" | "archivedAt" | "pullRequests" | "linkedPullRequest"
+      | "id"
+      | "title"
+      | "pinnedAt"
+      | "lineage"
+      | "worktreePath"
+      | "branch"
+      | "archivedAt"
+      | "pullRequests"
+      | "linkedPullRequest"
     >,
     project: OrchestrationProjectShell,
     refresh: boolean,
   ) {
     const tracked = project.trackedFolders ?? [];
-    if (tracked.length === 0 || thread.archivedAt !== null) return;
+    if (
+      tracked.length === 0 ||
+      thread.archivedAt !== null ||
+      isGuaguaManagerThread({ project, thread })
+    ) {
+      return;
+    }
     const { checkpointScopes } = yield* orchestrator.getThreadRecords(thread.id, [
       "checkpointScopes",
     ]);
@@ -269,6 +284,7 @@ export const make = Effect.gen(function* () {
     const threads = snapshotThreads.filter(
       (thread) =>
         thread.archivedAt === null &&
+        !isGuaguaManagerThread({ project: projects.get(thread.projectId), thread }) &&
         ((thread.settledOverride !== "settled" && thread.settledAt === null) ||
           request.threadId !== null ||
           pendingBackfill.has(thread.id)) &&

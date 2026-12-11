@@ -4,6 +4,7 @@ import {
   type RepositoryIdentity,
   type ThreadId,
 } from "@t3tools/contracts";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -75,6 +76,7 @@ export const linkCreatedPullRequest: <E>(input: {
       .pipe(Effect.map(Option.fromNullishOr));
     if (Option.isNone(thread)) return;
     const project = Option.getOrUndefined(yield* projects.getShell(thread.value.projectId));
+    if (isGuaguaManagerThread({ project, thread: thread.value })) return;
     const key = createdPullRequestKey(
       input.result,
       (yield* identities.resolve(input.cwd)) ?? project?.repositoryIdentity,

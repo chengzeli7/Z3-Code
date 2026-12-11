@@ -908,4 +908,80 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       );
     }),
   );
+
+  it.effect("skips git pull request discovery for pinned Guagua manager threads in Z3 Dot", () =>
+    Effect.gen(function* () {
+      const commands: Array<OrchestrationV2ServerCommand> = [];
+      let branchLookupCalls = 0;
+      const sweeps = yield* Queue.unbounded<void>();
+      const activation = yield* Deferred.make<void>();
+      const z3DotProject: OrchestrationProjectShell = {
+        id: ProjectId.make("project-z3-dot"),
+        title: "Z3 Dot",
+        workspaceRoot: "/Users/test/.z3-code-dot",
+        defaultModelSelection: null,
+        scripts: [],
+        createdAt: "2026-08-01T00:00:00.000Z",
+        updatedAt: "2026-08-01T00:00:00.000Z",
+      };
+      const guaguaThread = {
+        ...threadShell("mcp:launch:guagua-main"),
+        projectId: z3DotProject.id,
+        title: "呱呱",
+        branch: "main",
+        pinnedAt: DateTime.makeUnsafe("2026-12-07T08:09:23.953Z"),
+      };
+      const dependencies = Layer.mergeAll(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.never,
+          getPullRequestSnapshot: () =>
+            Queue.offer(sweeps, undefined).pipe(
+              Effect.as({ snapshotSequence: 1, threads: [guaguaThread] }),
+            ),
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: 1, storedEvents: [] };
+            }),
+        }),
+        Layer.mock(ProjectStore.ProjectStoreV2)({
+          listShells: () => Effect.succeed([z3DotProject]),
+          getShell: () => Effect.succeed(Option.some(z3DotProject)),
+        }),
+        Layer.mock(GitManager.GitManager)({
+          branchPullRequest: () =>
+            Effect.sync(() => {
+              branchLookupCalls += 1;
+              return null;
+            }),
+        }),
+        Layer.mock(PullRequestService.PullRequestService)({
+          notifyLinkedThreadsChanged: Effect.void,
+        }),
+        Layer.mock(RepositoryIdentityResolver.RepositoryIdentityResolver)({
+          resolve: () => Effect.succeed(null),
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunOpportunisticWork: Effect.succeed(true),
+        }),
+        Layer.succeed(ServerActivation.ServerActivation, Deferred.await(activation)),
+        Layer.succeed(
+          SecureRandom.SecureRandom,
+          SecureRandom.make((size) => new Uint8Array(size).fill(1)),
+        ),
+        FileSystem.layerNoop({}),
+        Path.layer,
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* ThreadPullRequestService.make;
+        yield* service.start();
+        yield* Deferred.succeed(activation, undefined);
+        yield* Queue.take(sweeps);
+        yield* service.drain;
+      }).pipe(Effect.provide(dependencies));
+
+      expect(branchLookupCalls).toBe(0);
+      expect(commands).toEqual([]);
+    }),
+  );
 });
