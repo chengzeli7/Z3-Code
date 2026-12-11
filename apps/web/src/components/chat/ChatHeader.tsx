@@ -98,7 +98,8 @@ export const ChatHeader = memo(function ChatHeader({
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const activeProjectName = activeProject
-    ? activeProject.isScratch
+    ? activeProject.isScratch &&
+      !(activeProject.hasCustomTitle && activeProject.title.trim().length > 0)
       ? gt`No project`
       : resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
     : undefined;

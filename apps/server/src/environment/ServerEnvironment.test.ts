@@ -1,6 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ORCHESTRATION_PROTOCOL_VERSION } from "@t3tools/contracts";
+import {
+  IssueTrackerAccountId,
+  IssueTrackerKind,
+  ORCHESTRATION_PROTOCOL_VERSION,
+} from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -18,6 +22,7 @@ import {
   RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
   RELAY_URL_SECRET,
 } from "../cloud/config.ts";
+import { issueTrackerSecretName } from "../issue/IssueTrackerHostLive.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "./ServerEnvironment.ts";
@@ -365,6 +370,51 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("ServerEnvironmen
         yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, encode("false"));
         const disabled = yield* serverEnvironment.getDescriptor;
         expect(disabled.capabilities.agentActivityPublishing).toBe(false);
+      }).pipe(Effect.provide(layerTest));
+    }),
+  );
+
+  it.effect("reports linearConfigured from stored primary and additional Linear credentials", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-server-environment-linear-test-",
+      });
+      const layerTest = Layer.mergeAll(
+        ServerEnvironment.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(ServerSettings.layerTest()),
+        ),
+        ServerSecretStore.layer,
+      ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)));
+
+      yield* Effect.gen(function* () {
+        const secrets = yield* ServerSecretStore.ServerSecretStore;
+        const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+        const encode = (value: string) => new TextEncoder().encode(value);
+        const linear = IssueTrackerKind.make("linear");
+        const primarySecret = issueTrackerSecretName(linear, null);
+        const secondarySecret = issueTrackerSecretName(
+          linear,
+          IssueTrackerAccountId.make("acct-2"),
+        );
+
+        expect((yield* serverEnvironment.getDescriptor).capabilities.linearConfigured).toBe(false);
+
+        yield* secrets.set(primarySecret, encode("   "));
+        expect((yield* serverEnvironment.getDescriptor).capabilities.linearConfigured).toBe(false);
+
+        yield* secrets.set(primarySecret, encode("lin_api_test_key"));
+        expect((yield* serverEnvironment.getDescriptor).capabilities.linearConfigured).toBe(true);
+
+        yield* secrets.remove(primarySecret);
+        expect((yield* serverEnvironment.getDescriptor).capabilities.linearConfigured).toBe(false);
+
+        yield* secrets.set(secondarySecret, encode("lin_api_secondary"));
+        expect((yield* serverEnvironment.getDescriptor).capabilities.linearConfigured).toBe(true);
+
+        yield* secrets.remove(secondarySecret);
+        expect((yield* serverEnvironment.getDescriptor).capabilities.linearConfigured).toBe(false);
       }).pipe(Effect.provide(layerTest));
     }),
   );

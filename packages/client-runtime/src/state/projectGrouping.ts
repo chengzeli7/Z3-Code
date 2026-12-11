@@ -530,11 +530,16 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
             candidates.filter((project) => project.environmentId === preferredEnvironmentId),
           )
         : undefined) ?? selectGroupDefaultProject(candidates)!;
+    const customScratchTitle =
+      representative.hasCustomTitle && representative.title.trim().length > 0
+        ? representative.title
+        : (projects.find((project) => project.hasCustomTitle && project.title.trim().length > 0)
+            ?.title ?? null);
     return {
       key,
       label:
         input.groupScratchProjects && representative.isScratch
-          ? resolve(msg("No project"))
+          ? (customScratchTitle ?? resolve(msg("No project")))
           : members.length > 1
             ? deriveProjectGroupLabel({
                 groupKey: key,

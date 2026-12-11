@@ -3996,3 +3996,65 @@ it.effect(
       assert.strictEqual(summaryReads, readsBeforeV3 + 1);
     }),
 );
+
+it.effect(
+  "omits archived projects from unscoped PR listings while keeping explicit external PR reads working",
+  () =>
+    Effect.gen(function* () {
+      const listedRepositories: string[] = [];
+      const summaryRepositories: string[] = [];
+      const service = yield* makeService({
+        projects: [
+          project({
+            id: "active",
+            title: "Z3 Code",
+            workspaceRoot: "/z3",
+            repository: "chengzeli7/Z3-Code",
+          }),
+          {
+            ...project({
+              id: "archived-ref",
+              title: "Reference Backend",
+              workspaceRoot: "/ref-backend",
+              repository: "acme/reference-backend",
+            }),
+            archivedAt: "2026-07-02T00:00:00Z",
+          },
+        ],
+        providers: [
+          fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+            listChangeRequests: ({ repository }) =>
+              Effect.sync(() => {
+                listedRepositories.push(repository);
+                return {
+                  items: [changeRequest(7, "2026-07-03T00:00:00Z")],
+                  truncated: false,
+                  continues: false,
+                };
+              }),
+            getChangeRequestSummary: ({ repository, number }) =>
+              Effect.sync(() => {
+                summaryRepositories.push(`${repository}#${number}`);
+                return changeRequest(number, "2026-07-03T00:00:00Z");
+              }),
+          }),
+        ],
+      });
+
+      const listed = yield* service.list({ state: "open" });
+      assert.deepStrictEqual(listedRepositories, ["chengzeli7/Z3-Code"]);
+      assert.deepStrictEqual(
+        listed.entries.map((entry) => entry.repository),
+        ["chengzeli7/Z3-Code"],
+      );
+
+      const externalSummary = yield* service.summary({
+        projectId: "active" as ProjectId,
+        host: "github.com",
+        repository: "pingdotgg/t3code",
+        number: 999,
+      });
+      assert.strictEqual(externalSummary.number, 999);
+      assert.deepStrictEqual(summaryRepositories, ["pingdotgg/t3code#999"]);
+    }),
+);

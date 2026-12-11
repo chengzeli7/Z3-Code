@@ -1157,6 +1157,13 @@ export const make = Effect.gen(function* () {
     for (const project of expanded) {
       if (filter.projectId !== undefined && project.id !== filter.projectId) continue;
       if (filter.projectIds !== undefined && !filter.projectIds.includes(project.id)) continue;
+      if (
+        filter.projectId === undefined &&
+        filter.projectIds === undefined &&
+        project.archivedAt != null
+      ) {
+        continue;
+      }
       const identity = project.repositoryIdentity;
       let kind = identity?.provider;
       const repository = sourceControlDefinitions.repositorySelector(project.repositoryIdentity);

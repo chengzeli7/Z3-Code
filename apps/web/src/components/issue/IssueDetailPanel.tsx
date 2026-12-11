@@ -26,6 +26,7 @@ import type {
   IssueListEntry,
   IssueReaction,
   IssueRef,
+  IssueState,
   PullRequestRef,
   ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -43,7 +44,7 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 
 import { RefreshIcon } from "~/components/ui/refresh-icon";
@@ -105,6 +106,11 @@ import {
   indexThreadsByIssue,
   issueThreadLookupKey,
 } from "./issuesSearch.logic";
+import {
+  recordLinearTeamWorkflowStates,
+  useOptimisticIssueStateChange,
+  useOptimisticIssueStateOverride,
+} from "./useLinearOptimisticState";
 
 function IssueReactionBar({
   reactions,
@@ -493,7 +499,13 @@ export function IssueDetailPanel({
 
   const loadComments = useAtomCommand(issueEnvironment.comments, { reportFailure: false });
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
-  const setState = useAtomCommand(issueEnvironment.setState, { reportFailure: false });
+  const changeIssueState = useOptimisticIssueStateChange();
+  const optimisticStateOverride = useOptimisticIssueStateOverride(environmentId, {
+    projectId: reference.projectId,
+    host: detail?.host ?? reference.host,
+    scope: detail?.scope ?? reference.scope,
+    key: detail?.key ?? reference.key,
+  });
   const openLink = useOpenLink(threadRef);
   const navigate = useNavigate();
   const newThread = useNewThreadHandler();
@@ -502,7 +514,6 @@ export function IssueDetailPanel({
   const [editing, setEditing] = useState<"title" | "body" | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [saving, setSaving] = useState(false);
-  const [changingState, setChangingState] = useState(false);
   const listPanelRef = useContext(PullRequestMarkdownPanelContext);
   const panelRef = threadRef ?? listPanelRef;
   const scrollKey =
@@ -532,6 +543,17 @@ export function IssueDetailPanel({
     });
   }, [scrollKey]);
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- seeds the shared team workflow state cache whenever an issue detail arrives with its team's states.
+  useEffect(() => {
+    if (detail === null || detail.states.length === 0) return;
+    recordLinearTeamWorkflowStates(
+      registry,
+      environmentId,
+      { host: detail.host, scope: detail.scope },
+      detail.states,
+    );
+  }, [registry, environmentId, detail]);
+
   if (detail === null) {
     if (detailQuery.error !== null && !detailQuery.isPending) {
       return (
@@ -542,15 +564,23 @@ export function IssueDetailPanel({
         />
       );
     }
-    return <IssueDetailGhost seed={listEntry} />;
+    const effectiveListEntry =
+      listEntry !== null && optimisticStateOverride !== null
+        ? { ...listEntry, state: optimisticStateOverride.state }
+        : listEntry;
+    return <IssueDetailGhost seed={effectiveListEntry} />;
   }
+
+  const effectiveState = optimisticStateOverride?.state ?? detail.state;
+  const effectiveDetail =
+    optimisticStateOverride !== null ? { ...detail, state: effectiveState } : detail;
 
   const timeline: ReadonlyArray<TimelineItem> = [
     ...comments.map((c): TimelineItem => ({ kind: "comment", at: c.createdAt, comment: c })),
     ...detail.events.map((e): TimelineItem => ({ kind: "event", at: e.createdAt, event: e })),
   ].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 
-  const access = issueWriteAccess(detail, canWrite, messages);
+  const access = issueWriteAccess(effectiveDetail, canWrite, messages);
   const { blocked } = access;
   const canComment = access.comment;
   const canEdit = access.edit;
@@ -559,7 +589,7 @@ export function IssueDetailPanel({
   const canReact = access.react;
   const otherStates = access.states;
   const tracker = issueTrackerPresentation(detail.tracker);
-  const currentState = issueStatePresentation(detail.state);
+  const currentState = issueStatePresentation(effectiveState);
   const linkedThread =
     threadRef === null
       ? (indexThreadsByIssue(visibleThreads).get(
@@ -661,26 +691,14 @@ export function IssueDetailPanel({
     else setEditing(null);
   };
 
-  const moveTo = async (state: string) => {
-    if (changingState) return;
-    setChangingState(true);
-    const result = await setState({
+  const moveTo = async (nextState: IssueState) => {
+    await changeIssueState({
       environmentId,
-      input: { ...reference, state },
+      reference,
+      currentState: effectiveState,
+      nextState,
+      ...(listEntry !== null ? { entrySnapshot: { ...listEntry, environmentId } } : {}),
     });
-    setChangingState(false);
-    if (result._tag === "Failure") {
-      toastManager.add({
-        type: "error",
-        title: m(msg("The state could not be changed")),
-        description: readableFailure(
-          squashAtomCommandFailure(result),
-          m(msg("The tracker refused it.")),
-        ),
-      });
-      return;
-    }
-    refreshIssueLists(environmentId);
   };
 
   const currentStateIcon = (
@@ -698,7 +716,6 @@ export function IssueDetailPanel({
               size="xs"
               variant="outline"
               aria-label={gt`Issue state, ${{ state: currentState.label }}`}
-              disabled={changingState}
             />
           }
         >
@@ -710,7 +727,7 @@ export function IssueDetailPanel({
           {otherStates.map((state) => {
             const presentation = issueStatePresentation(state);
             return (
-              <MenuItem key={state.name} onClick={() => void moveTo(state.name)}>
+              <MenuItem key={state.name} onClick={() => void moveTo(state)}>
                 <presentation.Icon
                   aria-hidden
                   className={cn("size-3.5 shrink-0", presentation.toneClassName)}

@@ -465,6 +465,18 @@ describe("LinearIssueTracker", () => {
         { stateId: "st_canceled" },
         { stateId: "st_todo" },
       ]);
+
+      const candidates = yield* live.listCandidates(target);
+      expect(candidates.states).toEqual([
+        { category: "open", name: "Todo", workflowType: "unstarted" },
+        { category: "closed", name: "Done", closeReason: "completed", workflowType: "completed" },
+        {
+          category: "closed",
+          name: "Canceled",
+          closeReason: "canceled",
+          workflowType: "canceled",
+        },
+      ]);
     }),
   );
 

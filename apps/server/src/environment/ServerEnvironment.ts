@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  IssueTrackerKind,
   ORCHESTRATION_PROTOCOL_VERSION,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   type ExecutionEnvironmentDescriptor,
@@ -25,6 +26,10 @@ import { readAgentActivityPublishingActive } from "../cloud/config.ts";
 import { resolveServerSelfUpdateCapability } from "../cloud/selfUpdate.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
+import {
+  decodeIssueTrackerCredential,
+  issueTrackerSecretName,
+} from "../issue/IssueTrackerHostLive.ts";
 import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -188,8 +193,41 @@ const makeIdentity = Effect.gen(function* () {
   });
 });
 
+const LINEAR_TRACKER_KIND = IssueTrackerKind.make("linear");
+const LINEAR_PRIMARY_SECRET = issueTrackerSecretName(LINEAR_TRACKER_KIND, null);
+const LINEAR_ACCOUNT_SECRET_PREFIX = `issue-tracker-${Buffer.from(LINEAR_TRACKER_KIND, "utf8").toString("base64url")}-account-`;
+const LINEAR_ACCOUNT_SECRET_SUFFIX = "-token.bin";
+
+const hasNonEmptyLinearToken = (secret: Option.Option<Uint8Array>): boolean =>
+  Option.isSome(secret) && decodeIssueTrackerCredential(secret.value).token.trim().length > 0;
+
+const readLinearConfigured = Effect.fn("ServerEnvironment.readLinearConfigured")(function* (
+  secrets: ServerSecretStore.ServerSecretStore["Service"],
+  fileSystem: FileSystem.FileSystem,
+) {
+  const primary = yield* secrets.get(LINEAR_PRIMARY_SECRET).pipe(Effect.orElseSucceed(Option.none));
+  if (hasNonEmptyLinearToken(primary)) return true;
+  if (secrets.directory === undefined) return false;
+  const entries = yield* fileSystem
+    .readDirectory(secrets.directory)
+    .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+  for (const entry of entries) {
+    if (
+      !entry.startsWith(LINEAR_ACCOUNT_SECRET_PREFIX) ||
+      !entry.endsWith(LINEAR_ACCOUNT_SECRET_SUFFIX)
+    ) {
+      continue;
+    }
+    const secretName = entry.slice(0, -".bin".length);
+    const stored = yield* secrets.get(secretName).pipe(Effect.orElseSucceed(Option.none));
+    if (hasNonEmptyLinearToken(stored)) return true;
+  }
+  return false;
+});
+
 /** @public */
 export const make = Effect.gen(function* () {
+  const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const secrets = yield* ServerSecretStore.ServerSecretStore;
@@ -333,9 +371,16 @@ export const make = Effect.gen(function* () {
   const readRuntimeFields = Effect.all({
     agentActivityPublishing: readAgentActivityPublishingActive(secrets),
     alwaysOn: readAlwaysOn(secrets),
+    linearConfigured: readLinearConfigured(secrets, fileSystem).pipe(
+      Effect.orElseSucceed(() => false),
+    ),
   });
   type RuntimeFields = Effect.Success<typeof readRuntimeFields>;
-  let lastRuntimeFields: RuntimeFields = { agentActivityPublishing: false, alwaysOn: undefined };
+  let lastRuntimeFields: RuntimeFields = {
+    agentActivityPublishing: false,
+    alwaysOn: undefined,
+    linearConfigured: false,
+  };
   let pendingRead: Deferred.Deferred<RuntimeFields> | undefined;
   const startRead = Effect.suspend(() => {
     if (pendingRead !== undefined) return Effect.succeed(pendingRead);
@@ -378,10 +423,13 @@ export const make = Effect.gen(function* () {
   return ServerEnvironment.of({
     getEnvironmentId: Effect.succeed(environmentId),
     getDescriptor: Effect.gen(function* () {
-      const [{ label: machineLabel, machine }, { agentActivityPublishing, alwaysOn }, name] =
-        yield* Effect.all([Fiber.join(hostMetadataFiber), runtimeFields, environmentName], {
-          concurrency: "unbounded",
-        });
+      const [
+        { label: machineLabel, machine },
+        { agentActivityPublishing, alwaysOn, linearConfigured },
+        name,
+      ] = yield* Effect.all([Fiber.join(hostMetadataFiber), runtimeFields, environmentName], {
+        concurrency: "unbounded",
+      });
       return {
         ...baseDescriptor,
         label: name || machineLabel,
@@ -391,7 +439,11 @@ export const make = Effect.gen(function* () {
           ...(machine === null ? {} : { machine }),
         },
         ...(alwaysOn === undefined ? {} : { alwaysOn }),
-        capabilities: { ...baseDescriptor.capabilities, agentActivityPublishing },
+        capabilities: {
+          ...baseDescriptor.capabilities,
+          agentActivityPublishing,
+          linearConfigured,
+        },
       };
     }),
   });
