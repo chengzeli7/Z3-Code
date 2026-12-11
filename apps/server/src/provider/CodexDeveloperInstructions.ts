@@ -25,7 +25,7 @@ const normalizeAvailability = (
 /** Instructions for unavailable tools would steer the model away from its remaining automation. */
 const toolInstructions = (tools: T3CodeToolAvailability): string =>
   [
-    tools.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS : "",
+    tools.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim() : "",
     tools.device ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS : "",
   ]
     .filter(Boolean)
@@ -48,7 +48,10 @@ export function buildCodexAdditionalContext(
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
-      t3CodeOrchestrationSections(availability.nativeSubagents).map((section, index) => [
+      t3CodeOrchestrationSections({
+        nativeSubagents: availability.nativeSubagents,
+        includeBrowserPreview: false,
+      }).map((section, index) => [
         `t3_code_orchestration_${String(index + 1).padStart(2, "0")}`,
         { kind: "application" as const, value: section },
       ]),

@@ -149,3 +149,61 @@ it.effect("lists a server several agents share once, with each file", () =>
     Effect.provide(AgentMcpServers.layer.pipe(Layer.provideMerge(NodeServices.layer))),
   ),
 );
+
+it.effect("scans Antigravity ~/.gemini/config/mcp_config.json and keeps legacy fallback", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const home = yield* fs.makeTempDirectoryScoped();
+    const linear = { url: "https://mcp.linear.app/mcp" };
+    const legacyOnly = { command: "legacy-mcp", args: [] };
+    yield* fs.makeDirectory(path.join(home, ".gemini", "config"), { recursive: true });
+    yield* fs.writeFileString(
+      path.join(home, ".gemini", "config", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { linear } }),
+    );
+    yield* fs.makeDirectory(path.join(home, ".gemini", "antigravity"), { recursive: true });
+    yield* fs.writeFileString(
+      path.join(home, ".gemini", "antigravity", "mcp_config.json"),
+      JSON.stringify({ mcpServers: { linear, legacyOnly } }),
+    );
+    const agentServers = yield* AgentMcpServers.AgentMcpServers;
+    const { servers } = yield* agentServers.list.pipe(
+      Effect.provideService(HostProcess.HomeDirectory, home),
+      Effect.provideService(HostProcess.Environment, {}),
+    );
+    assert.deepStrictEqual(
+      servers.map(({ name, sources }) => ({ name, sources })),
+      [
+        {
+          name: "linear",
+          sources: [
+            {
+              agent: "Antigravity",
+              driver: ProviderDriverKind.make("antigravity"),
+              file: "~/.gemini/config/mcp_config.json",
+            },
+            {
+              agent: "Antigravity",
+              driver: ProviderDriverKind.make("antigravity"),
+              file: "~/.gemini/antigravity/mcp_config.json",
+            },
+          ],
+        },
+        {
+          name: "legacyOnly",
+          sources: [
+            {
+              agent: "Antigravity",
+              driver: ProviderDriverKind.make("antigravity"),
+              file: "~/.gemini/antigravity/mcp_config.json",
+            },
+          ],
+        },
+      ],
+    );
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(AgentMcpServers.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+  ),
+);

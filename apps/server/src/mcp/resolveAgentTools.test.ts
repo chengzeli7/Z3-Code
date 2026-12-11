@@ -90,4 +90,38 @@ describe("listAgentTools", () => {
       resolveAgentTools(settings, projectId, overrides).servers.map((server) => server.name),
     ).toEqual(["github", "tracker"]);
   });
+
+  it("filters Z3-managed MCP servers by project override and thread override", () => {
+    const withProjectDisable: ServerSettings = {
+      ...settings,
+      mcpServers: {
+        ...settings.mcpServers,
+        linear: {
+          enabled: true,
+          transport: { type: "http", url: "https://mcp.linear.app/mcp", headers: [] },
+        },
+      },
+      projectSettingsOverrides: {
+        [projectId]: {
+          mcpServers: {
+            linear: { enabled: false },
+          },
+        },
+      },
+    };
+    // Default project keeps global linear enabled.
+    expect(
+      resolveAgentTools(withProjectDisable, null).servers.map((server) => server.name),
+    ).toEqual(["docs", "linear"]);
+    // Project override disables linear while leaving docs active.
+    expect(
+      resolveAgentTools(withProjectDisable, projectId).servers.map((server) => server.name),
+    ).toEqual(["docs"]);
+    // Thread override can re-enable linear for one thread or disable docs for a subagent/thread.
+    expect(
+      resolveAgentTools(withProjectDisable, projectId, {
+        mcpServers: { linear: true, docs: false },
+      }).servers.map((server) => server.name),
+    ).toEqual(["linear"]);
+  });
 });

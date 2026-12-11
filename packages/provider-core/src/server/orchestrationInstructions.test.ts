@@ -72,6 +72,22 @@ describe("T3 device instructions", () => {
     });
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
+    assert.notInclude(withProxy, "`device_*`");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+
+    const withoutBrowser = t3AcpPromptWithInstructions({
+      prompt: "Explain this function.",
+      state: { ...state, hasBrowserTools: false, toolExposure: "deferred-proxy" },
+    });
+    assert.notInclude(withoutBrowser, "## T3 Code browser");
+    assert.notInclude(withoutBrowser, "preview_*");
+    assert.include(withoutBrowser, "html_render");
+
+    const withBrowser = t3AcpPromptWithInstructions({
+      prompt: "Check the page.",
+      state: { ...state, hasBrowserTools: true },
+    });
+    assert.include(withBrowser, "## T3 Code browser");
+    assert.notInclude(withBrowser, "### Visuals and preview");
   });
 });

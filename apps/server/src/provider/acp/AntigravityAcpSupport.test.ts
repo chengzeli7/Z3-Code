@@ -587,4 +587,33 @@ it.layer(NodeServices.layer)("waitForAntigravityProfileMcpServers", (it) => {
       yield* Fiber.join(fiber);
     }),
   );
+
+  it.effect("returns immediately when mcpServers is empty or all entries are disabled", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(path.join(profile, "config"));
+      yield* fs.writeFileString(
+        path.join(profile, "config", "mcp_config.json"),
+        JSON.stringify({
+          mcpServers: {
+            offA: { command: "x", disabled: true },
+            offB: { command: "y", enabled: false },
+          },
+        }),
+      );
+      let statCalls = 0;
+      yield* waitForAntigravityProfileMcpServers(profile, spawnedAt).pipe(
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          stat: (target) => {
+            statCalls += 1;
+            return fs.stat(target);
+          },
+        }),
+      );
+      expect(statCalls).toBe(0);
+    }),
+  );
 });

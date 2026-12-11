@@ -759,7 +759,9 @@ const registerPreviewSnapshot = Effect.fn("McpHttpServer.registerPreviewSnapshot
   >();
   const built = yield* decodeAsAdvertised(PreviewSnapshotToolkit);
   const tool = PreviewSnapshotTool;
+  const services = yield* Effect.context<never>();
   yield* server.addTool({
+    services,
     tool: new McpSchema.Tool({
       name: tool.name,
       description: Tool.getDescription(tool),
@@ -961,7 +963,9 @@ const registerImageTool = Effect.fn("McpHttpServer.registerImageTool")(function*
   failureText: string | ((error: E) => string),
 ) {
   const server = yield* McpServer.McpServer;
+  const services = yield* Effect.context<never>();
   yield* server.addTool({
+    services,
     tool: new McpSchema.Tool({
       name: tool.name,
       description: Tool.getDescription(tool),
@@ -1551,6 +1555,20 @@ export const layerHtmlToolkit = Layer.mergeAll(
   imageToolRegistration(registerHtmlPreview(), HtmlHandlers.layerPreview),
 ).pipe(Layer.provide(HtmlRender.layer));
 
+/**
+ * Hides capability-gated thread tools from `tools/list` when the session lacks the capability.
+ * Direct `tools/call` still reaches handlers so they return actionable Settings guidance.
+ */
+const capabilityListingVisibility = (capability: McpInvocationContext.McpCapability) =>
+  McpServer.visibility(
+    Effect.fnUntraced(function* ({ method }: McpServer.MiddlewareOptions) {
+      if (method !== "tools/list") return true;
+      const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
+      const current = Option.getOrUndefined(scope);
+      return current?.thread === undefined || current.capabilities.has(capability);
+    }),
+  ).layer;
+
 const layerPreviewStandardToolkitRegistration = toolkitRegistration(
   PreviewStandardToolkit,
   PreviewHandlers.layerStandard,
@@ -1564,7 +1582,7 @@ const layerPreviewSnapshotRegistration = imageToolRegistration(
 export const layerPreviewToolkit = Layer.mergeAll(
   layerPreviewStandardToolkitRegistration,
   layerPreviewSnapshotRegistration,
-);
+).pipe(Layer.provide(capabilityListingVisibility("preview")));
 
 export const layerOrchestratorToolkit = toolkitRegistration(
   OrchestratorToolkit,
@@ -1581,10 +1599,10 @@ const layerWorktreeToolkitRegistration = toolkitRegistration(
   WorktreeHandlers.layer,
 ).pipe(Layer.provide(WorktreeMcpService.layer));
 
-const layerPreviewControlsRegistration = toolkitRegistration(
+export const layerPreviewControlsRegistration = toolkitRegistration(
   PreviewControlsToolkit,
   PreviewControlsHandlers.layer,
-);
+).pipe(Layer.provide(capabilityListingVisibility("preview")));
 
 const layerEnvironmentToolkit = toolkitRegistration(
   EnvironmentToolkit,
@@ -1633,7 +1651,7 @@ const layerDeviceScreenshotRegistration = imageToolRegistration(
 export const layerDeviceToolkit = Layer.mergeAll(
   layerDeviceStandardToolkitRegistration,
   layerDeviceScreenshotRegistration,
-);
+).pipe(Layer.provide(capabilityListingVisibility("device")));
 
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
@@ -1704,6 +1722,15 @@ const isToolRegistrationEnabled = (
   return enabledWhen(client?.initializePayload ?? enabledWhenFallbackClient);
 };
 
+const isToolSearchable = (annotations: Context.Context<never>): boolean => {
+  if (!isToolRegistrationEnabled(annotations)) return false;
+  const fiber = Fiber.getCurrent();
+  const scope = fiber
+    ? Context.getOrUndefined(fiber.context, McpInvocationContext.McpInvocationContext)
+    : undefined;
+  return McpInvocationContext.hasRequiredListingCapability(annotations, scope);
+};
+
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
@@ -1714,7 +1741,7 @@ const layerToolExposure = Layer.effect(
           name: tool.name,
           description: tool.description ?? "",
           inputSchema: tool.inputSchema,
-          isEnabled: () => isToolRegistrationEnabled(annotations),
+          isEnabled: () => isToolSearchable(annotations),
         })),
       () => server.notifications["notifications/tools/list_changed"]({}),
     );

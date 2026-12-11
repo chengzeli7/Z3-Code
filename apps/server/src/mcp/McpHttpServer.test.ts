@@ -2217,3 +2217,153 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
+
+it.effect(
+  "hides device and preview tools from tools/list and tool_search when their capabilities are disabled",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scopeFor = (
+          token: string,
+          capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+        ): McpInvocationContext.McpThreadInvocationScope => ({
+          environmentId,
+          requestNamespace: token,
+          thread: {
+            threadId: ThreadId.make(`thread-${token}`),
+            providerSessionId: token,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+          capabilities: new Set(capabilities),
+          issuedAt: 1,
+        });
+        const scopes = new Map([
+          ["none", scopeFor("none", ["orchestration"])],
+          ["deviceOnly", scopeFor("deviceOnly", ["orchestration", "device"])],
+          ["previewOnly", scopeFor("previewOnly", ["orchestration", "preview"])],
+          ["both", scopeFor("both", ["orchestration", "device", "preview"])],
+        ]);
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            McpHttpServer.layerDeviceToolkit,
+            McpHttpServer.layerPreviewToolkit,
+            McpHttpServer.layerPreviewControlsRegistration,
+            McpHttpServer.layerToolSearch,
+          ),
+        ).pipe(
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(Layer.mock(DeviceService.DeviceService)({})),
+          Layer.provide(Layer.mock(ProjectService.ProjectService)({})),
+          Layer.provide(Layer.mock(PreviewManager.PreviewManager)({})),
+          Layer.provide(Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({})),
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-capability-visibility-" }),
+          ),
+          Layer.provide(
+            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              resolve: (token) => Effect.succeed(scopes.get(token)),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const openSession = (token: string, exposure?: "deferred" | "deferred-proxy") =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              ...(exposure === undefined ? {} : { "t3-tool-exposure": exposure }),
+            };
+            const initialize = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const rpc = (method: string, params: object) =>
+              httpClient
+                .post("/mcp", {
+                  headers: {
+                    ...headers,
+                    "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                    "mcp-protocol-version": "2025-06-18",
+                  },
+                  body: HttpBody.text(
+                    JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                    "application/json",
+                  ),
+                })
+                .pipe(
+                  Effect.flatMap((response) => response.text),
+                  Effect.map((text): unknown =>
+                    text
+                      .split("\n")
+                      .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+                      .map((line) => JSON.parse(line.replace(/^data: /u, "")) as { id?: number })
+                      .find((message) => message.id === 2),
+                  ),
+                );
+            return {
+              listed: rpc("tools/list", {}).pipe(
+                Effect.map((body) =>
+                  (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools
+                    .map((listed) => listed.name)
+                    .sort(),
+                ),
+              ),
+              search: (query: string) =>
+                rpc("tools/call", { name: "tool_search", arguments: { query } }).pipe(
+                  Effect.map((body) =>
+                    (
+                      body as {
+                        result: {
+                          structuredContent: { tools: ReadonlyArray<{ name: string }> };
+                        };
+                      }
+                    ).result.structuredContent.tools
+                      .map((listed) => listed.name)
+                      .sort(),
+                  ),
+                ),
+            };
+          });
+
+        const deviceTools = ["device_close", "device_list", "device_open", "device_screenshot"];
+        const previewTools = [
+          ...Object.keys(PreviewToolkit.tools),
+          ...Object.keys(PreviewControlsToolkit.tools),
+        ].toSorted();
+        expect(previewTools).toHaveLength(14);
+
+        const none = yield* openSession("none");
+        const deviceOnly = yield* openSession("deviceOnly");
+        const previewOnly = yield* openSession("previewOnly");
+        const both = yield* openSession("both");
+        expect(yield* none.listed).toEqual([]);
+        expect(yield* deviceOnly.listed).toEqual(deviceTools);
+        expect(yield* previewOnly.listed).toEqual(previewTools);
+        expect(yield* both.listed).toEqual([...deviceTools, ...previewTools].toSorted());
+
+        const noneProxy = yield* openSession("none", "deferred-proxy");
+        const deviceProxy = yield* openSession("deviceOnly", "deferred-proxy");
+        const previewProxy = yield* openSession("previewOnly", "deferred-proxy");
+        const bothProxy = yield* openSession("both", "deferred-proxy");
+        expect(yield* noneProxy.search("device")).toEqual([]);
+        expect(yield* noneProxy.search("preview")).toEqual([]);
+        expect(yield* deviceProxy.search("device")).toEqual(deviceTools);
+        expect(yield* deviceProxy.search("preview")).toEqual([]);
+        expect(yield* previewProxy.search("device")).toEqual([]);
+        expect((yield* previewProxy.search("preview")).length).toBeGreaterThan(0);
+        expect((yield* previewProxy.search("preview")).every((n) => previewTools.includes(n))).toBe(
+          true,
+        );
+        expect(yield* bothProxy.search("device")).toEqual(deviceTools);
+        expect((yield* bothProxy.search("preview")).length).toBeGreaterThan(0);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
