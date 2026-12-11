@@ -2906,6 +2906,68 @@ function firstChangedIndex<T>(previous: ReadonlyArray<T>, next: ReadonlyArray<T>
   return index;
 }
 
+function isPendingSteerProjectedItem(row: OrchestrationV2ProjectedTurnItem): boolean {
+  const { item } = row;
+  return (
+    item.type === "user_message" &&
+    (item.inputIntent === "steer" || item.inputIntent === "promoted_queued_to_steer") &&
+    item.status === "pending"
+  );
+}
+
+function isProjectedTurnStart(row: OrchestrationV2ProjectedTurnItem): boolean {
+  const { item } = row;
+  return (
+    item.type === "user_message" &&
+    item.inputIntent !== "steer" &&
+    item.inputIntent !== "promoted_queued_to_steer"
+  );
+}
+
+/**
+ * While a mid-turn steer is still unread (`status === "pending"`), keep it after
+ * in-flight items of the same run/attempt (preserving relative order among
+ * consecutive unread steers) until the server moves it on read.
+ */
+function deferPendingSteerProjectedItems(
+  rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  resolveAttemptId: (item: OrchestrationV2TurnItem) => RunAttemptId | null,
+): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
+  let result: OrchestrationV2ProjectedTurnItem[] | null = null;
+  const readRows = (): ReadonlyArray<OrchestrationV2ProjectedTurnItem> => result ?? rows;
+
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const current = readRows()[index];
+    if (!current || !isPendingSteerProjectedItem(current)) continue;
+    const runId = current.item.runId;
+    if (runId === null) continue;
+    const steerAttemptId = resolveAttemptId(current.item);
+
+    let targetIndex = index;
+    for (let cursor = index + 1; cursor < readRows().length; cursor += 1) {
+      const candidate = readRows()[cursor]!;
+      if (isProjectedTurnStart(candidate)) break;
+      if (candidate.item.runId !== runId) break;
+      if (resolveAttemptId(candidate.item) !== steerAttemptId) break;
+      if (
+        candidate.item.type === "user_message" &&
+        (candidate.item.inputIntent === "steer" ||
+          candidate.item.inputIntent === "promoted_queued_to_steer")
+      ) {
+        break;
+      }
+      targetIndex = cursor;
+    }
+
+    if (targetIndex === index) continue;
+    if (result === null) result = [...rows];
+    const [moved] = result.splice(index, 1);
+    result.splice(targetIndex, 0, moved!);
+  }
+
+  return result ?? rows;
+}
+
 export function buildThreadFeed(
   visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   options?: {
@@ -2956,12 +3018,18 @@ export function buildThreadFeed(
     }
   }
 
+  const hasPendingSteer = visibleTurnItems.some(isPendingSteerProjectedItem);
+  const orderedRows = hasPendingSteer
+    ? deferPendingSteerProjectedItems(visibleTurnItems, resolveAttemptId)
+    : visibleTurnItems;
+
   const cache = options?.cache;
   const previous = cache?.feedBuild ?? null;
   let restartIndex = -1;
   if (
     previous !== null &&
     anchoredMessages.length === 0 &&
+    !hasPendingSteer &&
     previous.locale === locale &&
     previous.attempts === options?.attempts &&
     previous.nodes === options?.nodes &&
@@ -2986,7 +3054,7 @@ export function buildThreadFeed(
   // before its provider started has no such row, so it keeps the interrupted one.
   const compactPromptRunIds = new Set<RunId>();
   const compactedRunIds = new Set<RunId>();
-  for (const { item } of visibleTurnItems) {
+  for (const { item } of orderedRows) {
     if (item.runId === null) continue;
     if (item.type === "user_message" && isCompactionCommandMessage({ role: "user", ...item })) {
       compactPromptRunIds.add(item.runId);
@@ -2994,8 +3062,8 @@ export function buildThreadFeed(
       compactedRunIds.add(item.runId);
     }
   }
-  for (let index = restart?.row ?? 0; index < visibleTurnItems.length; index += 1) {
-    const row = visibleTurnItems[index]!;
+  for (let index = restart?.row ?? 0; index < orderedRows.length; index += 1) {
+    const row = orderedRows[index]!;
     const item = row.item;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
     if (item.type === "todo_list" || item.type === "checkpoint") continue;
@@ -3169,8 +3237,8 @@ export function buildThreadFeed(
   const grouped = groupAdjacentActivities(
     entries,
     delegatedChildrenByRun,
-    // Anchored messages shift entries away from their rows; such a build is not reused.
-    anchoredMessages.length > 0
+    // Anchored messages and deferred pending steers shift entries away from their rows; such a build is not reused.
+    anchoredMessages.length > 0 || hasPendingSteer
       ? undefined
       : (entryIndex, groupedLength) =>
           restarts.push({
@@ -3181,7 +3249,7 @@ export function buildThreadFeed(
   const feed = prefix.length === 0 ? grouped : prefix.concat(grouped);
   if (cache) {
     cache.feedBuild =
-      anchoredMessages.length > 0
+      anchoredMessages.length > 0 || hasPendingSteer
         ? null
         : {
             rows: visibleTurnItems,

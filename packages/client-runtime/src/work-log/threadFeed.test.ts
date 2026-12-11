@@ -3498,3 +3498,111 @@ it.each(["hideAll", "hideSuccessful"] as const)(
     expect(legacyCollapsed.some((row) => row.type === "run-fold")).toBe(false);
   },
 );
+
+describe("mid-turn pending steer ordering in thread feed", () => {
+  it("defers unread pending steers below in-flight prior replies while preserving completed steer order and cache safety", () => {
+    const cache = createThreadFeedCache();
+    const userA = userMessage("2026-06-20T00:00:00.000Z");
+    const steerB1: OrchestrationV2TurnItem = {
+      ...base("item-steer-b1", "2026-06-20T00:00:02.000Z", 2),
+      type: "user_message",
+      status: "pending",
+      completedAt: null,
+      messageId: MessageId.make("steer-b1"),
+      inputIntent: "steer",
+      text: "steer 1",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+    };
+    const steerB2: OrchestrationV2TurnItem = {
+      ...base("item-steer-b2", "2026-06-20T00:00:03.000Z", 3),
+      type: "user_message",
+      status: "pending",
+      completedAt: null,
+      messageId: MessageId.make("steer-b2"),
+      inputIntent: "promoted_queued_to_steer",
+      text: "steer 2",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+    };
+    const replyA: OrchestrationV2TurnItem = {
+      ...base("item-reply-a", "2026-06-20T00:00:05.000Z", 4),
+      type: "assistant_message",
+      messageId: MessageId.make("reply-a"),
+      phase: "final_answer",
+      text: "Closing reply for A.",
+      streaming: false,
+    };
+
+    // Frame 1: pending steers arrive before reply A lands (populates cache).
+    const beforeReply = buildThreadFeed(
+      [userA, steerB1, steerB2].map((item, position) => projected(item, position)),
+      { cache },
+    );
+    expect(
+      beforeReply.filter((entry) => entry.type === "message").map((entry) => entry.id),
+    ).toEqual(["message-user", "steer-b1", "steer-b2"]);
+
+    // Frame 2: reply A lands while B1 & B2 are still pending -> reply A must appear above B1 and B2.
+    const duringPending = buildThreadFeed(
+      [userA, steerB1, steerB2, replyA].map((item, position) => projected(item, position)),
+      { cache },
+    );
+    expect(
+      duringPending.filter((entry) => entry.type === "message").map((entry) => entry.id),
+    ).toEqual(["message-user", "reply-a", "steer-b1", "steer-b2"]);
+
+    // Frame 3: completed steers moved after reply A, followed by reply B -> exact server order.
+    const steerB1Read: OrchestrationV2TurnItem = {
+      ...steerB1,
+      ordinal: 5,
+      status: "completed",
+      completedAt: DateTime.makeUnsafe("2026-06-20T00:00:06.000Z"),
+    };
+    const steerB2Read: OrchestrationV2TurnItem = {
+      ...steerB2,
+      ordinal: 6,
+      status: "completed",
+      completedAt: DateTime.makeUnsafe("2026-06-20T00:00:06.000Z"),
+    };
+    const replyB: OrchestrationV2TurnItem = {
+      ...base("item-reply-b", "2026-06-20T00:00:08.000Z", 7),
+      type: "assistant_message",
+      messageId: MessageId.make("reply-b"),
+      phase: "final_answer",
+      text: "Reply for B.",
+      streaming: false,
+    };
+    const completed = buildThreadFeed(
+      [userA, replyA, steerB1Read, steerB2Read, replyB].map((item, position) =>
+        projected(item, position),
+      ),
+      { cache },
+    );
+    expect(completed.filter((entry) => entry.type === "message").map((entry) => entry.id)).toEqual([
+      "message-user",
+      "reply-a",
+      "steer-b1",
+      "steer-b2",
+      "reply-b",
+    ]);
+
+    // Frame 4 (Case 4): completed steer read immediately stays strictly above reply B.
+    const immediateReadSteer: OrchestrationV2TurnItem = {
+      ...steerB1,
+      ordinal: 2,
+      status: "completed",
+      completedAt: DateTime.makeUnsafe("2026-06-20T00:00:02.000Z"),
+    };
+    const immediate = buildThreadFeed(
+      [userA, immediateReadSteer, replyB].map((item, position) => projected(item, position)),
+    );
+    expect(immediate.filter((entry) => entry.type === "message").map((entry) => entry.id)).toEqual([
+      "message-user",
+      "steer-b1",
+      "reply-b",
+    ]);
+  });
+});

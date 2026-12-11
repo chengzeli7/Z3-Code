@@ -1257,7 +1257,7 @@ function deriveFoldRetainedAssistantEntryIds(
 ): ReadonlySet<string> {
   // Cards and events that never fold are still work in the response they sit in.
   const { groupsByRunId } = groupTimelineEntriesByTurn(
-    repositionDisplacedSteerEntries(timelineEntries),
+    deferPendingSteerEntries(timelineEntries),
     (entry, runlessKey, responseKey) =>
       timelineEntryFoldRunId(entry, runlessKey) ??
       (entry.kind === "work" || entry.kind === "message" ? null : responseKey),
@@ -1698,37 +1698,45 @@ function runningSubagentsAtRunTail(entries: ReadonlyArray<TimelineEntry>, runId:
   return running;
 }
 
-function repositionDisplacedSteerEntries(
+function timelineEntryIsPendingSteer(
+  entry: TimelineEntry,
+): entry is Extract<TimelineEntry, { readonly kind: "message" }> {
+  return (
+    entry.kind === "message" &&
+    timelineEntryIsSteer(entry) &&
+    entry.projectedItem?.item.type === "user_message" &&
+    entry.projectedItem.item.status === "pending"
+  );
+}
+
+/**
+ * Keep unread (`status === "pending"`) steers after in-flight items of the same
+ * run/attempt until the server moves them on read; completed steers keep server order.
+ */
+function deferPendingSteerEntries(
   entries: ReadonlyArray<TimelineEntry>,
 ): ReadonlyArray<TimelineEntry> {
   let result: TimelineEntry[] | null = null;
   const readEntries = (): ReadonlyArray<TimelineEntry> => result ?? entries;
 
-  for (let index = 1; index < entries.length; index += 1) {
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
     const current = readEntries()[index];
-    if (!current || current.kind !== "message" || !timelineEntryIsSteer(current)) continue;
+    if (!current || !timelineEntryIsPendingSteer(current)) continue;
     const runId = current.message.runId;
     if (runId === null) continue;
-    const steerMs = Date.parse(current.createdAt);
-    if (!Number.isFinite(steerMs)) continue;
     const steerAttemptId = current.attempt?.id ?? null;
 
     let targetIndex = index;
-    let sawDisplacedAssistant = false;
-    for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    for (let cursor = index + 1; cursor < readEntries().length; cursor += 1) {
       const candidate = readEntries()[cursor]!;
       if (timelineEntryStartsResponse(candidate)) break;
-      if (timelineEntryRunId(candidate) !== runId) break;
+      if (entryRunIdForBackgroundFilter(candidate) !== runId) break;
       if ((candidate.attempt?.id ?? null) !== steerAttemptId) break;
-      const candidateMs = Date.parse(candidate.createdAt);
-      if (!Number.isFinite(candidateMs) || candidateMs <= steerMs) break;
-      if (candidate.kind === "message" && candidate.message.role === "assistant") {
-        sawDisplacedAssistant = true;
-      }
+      if (candidate.kind === "message" && timelineEntryIsSteer(candidate)) break;
       targetIndex = cursor;
     }
 
-    if (!sawDisplacedAssistant || targetIndex === index) continue;
+    if (targetIndex === index) continue;
     if (result === null) result = [...entries];
     const [moved] = result.splice(index, 1);
     result.splice(targetIndex, 0, moved!);
@@ -1750,9 +1758,7 @@ function timelineRowEntries(
   >,
 ) {
   const visibility = input.toolCallVisibility ?? "showAll";
-  const entries = withoutSupersededBlankReplies(
-    repositionDisplacedSteerEntries(input.timelineEntries),
-  );
+  const entries = withoutSupersededBlankReplies(deferPendingSteerEntries(input.timelineEntries));
   let shown = entries;
   if (visibility === "zen") {
     const answering = input.isWorking && input.latestRun?.turnEnded !== true;
@@ -1968,7 +1974,7 @@ export function deriveMessagesTimelineRows(
   },
   resolve: MessageResolver = m,
 ): MessagesTimelineRow[] {
-  const normalizedEntries = repositionDisplacedSteerEntries(rawInput.timelineEntries);
+  const normalizedEntries = deferPendingSteerEntries(rawInput.timelineEntries);
   const stripped = rawInput.hideBackgroundRelayTurns
     ? stripBackgroundRelayTimelineEntries(
         normalizedEntries,

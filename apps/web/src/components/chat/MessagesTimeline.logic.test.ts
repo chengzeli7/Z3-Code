@@ -1,7 +1,9 @@
 import { ThreadId, type WorktreeSetupSnapshot } from "@t3tools/contracts";
 import {
   CheckpointRef,
+  EventId,
   NodeId,
+  ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderTurnId,
@@ -9,8 +11,10 @@ import {
   TurnItemId,
   RuntimeRequestId,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import { applyOrchestrationV2ProjectionEvent } from "@t3tools/client-runtime/state/orchestration-v2-projection";
 import * as DateTime from "effect/DateTime";
 import {
   deriveTimelineEntriesFromVisibleTurnItems,
@@ -4349,10 +4353,12 @@ describe("deferredTurn anchors under toolCallVisibility", () => {
   );
 });
 
-describe("displaced mid-turn steer chronological restoration", () => {
-  const runId = RunId.make("run-displaced-steer");
+describe("mid-turn steer timeline ordering", () => {
+  const threadId = ThreadId.make("thread-steer-ordering");
+  const runId = RunId.make("run-steer-ordering");
   const otherRunId = RunId.make("run-next-turn");
   const at = (second: number) => new Date(Date.UTC(2026, 11, 8, 6, 3, second)).toISOString();
+  const atDateTime = (second: number) => DateTime.makeUnsafe(at(second));
 
   const makeMessage = (
     id: string,
@@ -4361,104 +4367,294 @@ describe("displaced mid-turn steer chronological restoration", () => {
     options?: {
       readonly runId?: RunId;
       readonly inputIntent?: "turn_start" | "steer" | "promoted_queued_to_steer";
+      readonly status?: "pending" | "running" | "completed";
       readonly phase?: "final_answer" | "commentary";
+      readonly streaming?: boolean;
+      readonly text?: string;
+      readonly attemptId?: RunAttemptId;
+      readonly ordinal?: number;
     },
-  ): TimelineEntry => ({
-    kind: "message",
-    id,
-    createdAt: at(second),
-    ...(role === "assistant" && options?.phase
-      ? {
-          projectedItem: {
-            position: second,
-            visibility: "local",
-            sourceThreadId: ThreadId.make("thread-displaced-steer"),
-            sourceItemId: TurnItemId.make(`item:${id}`),
-            item: {
-              id: TurnItemId.make(`item:${id}`),
-              type: "assistant_message",
-              runId: options.runId ?? runId,
-              phase: options.phase,
-              text: id,
-              streaming: false,
-            },
-          } as never,
-        }
-      : {}),
-    message: {
-      id: MessageId.make(id),
-      role,
-      text: id,
-      runId: options?.runId ?? runId,
-      ...(options?.inputIntent ? { inputIntent: options.inputIntent } : {}),
-      createdAt: at(second),
-      updatedAt: at(second),
-      streaming: false,
-    },
-  });
-
-  const makeWork = (id: string, second: number, workRunId = runId): TimelineEntry => ({
-    kind: "work",
-    id,
-    createdAt: at(second),
-    entry: {
+  ): TimelineEntry => {
+    const effectiveRunId = options?.runId ?? runId;
+    const text = options?.text ?? id;
+    const streaming = options?.streaming ?? false;
+    const status = options?.status ?? (streaming ? "running" : "completed");
+    const ordinal = options?.ordinal ?? second;
+    return {
+      kind: "message",
       id,
       createdAt: at(second),
-      runId: workRunId,
-      label: id,
-      tone: "tool",
-      itemType: "command_execution",
-      toolLifecycleStatus: "completed",
-    },
-  });
-
-  it("restores a single steer displaced after an assistant reply back to its chronological position in the same run", () => {
-    const rows = deriveMessagesTimelineRows({
-      timelineEntries: [
-        makeMessage("user-a", "user", 8, { inputIntent: "turn_start" }),
-        makeWork("work-before-steer", 20),
-        makeWork("work-after-steer", 40),
-        // Assistant started at +70s, AFTER the user sent steer at +30s, but moveTurnItemToEnd
-        // persisted the steer after the assistant reply.
-        makeMessage("assistant-combined", "assistant", 70, { phase: "final_answer" }),
-        makeMessage("user-b-steer", "user", 30, { inputIntent: "steer" }),
-        makeMessage("assistant-tail", "assistant", 86),
-      ],
-      latestRun: {
-        runId,
-        status: "completed",
-        startedAt: at(8),
-        completedAt: at(87),
+      ...(options?.attemptId
+        ? {
+            attempt: {
+              id: options.attemptId,
+              runId: effectiveRunId,
+              rootNodeId: NodeId.make(`node:${options.attemptId}`),
+              reason: "initial",
+              status: "running",
+              startedAt: atDateTime(0),
+              completedAt: null,
+            } as never,
+          }
+        : {}),
+      projectedItem: {
+        position: ordinal,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make(`item:${id}`),
+        item:
+          role === "user"
+            ? {
+                id: TurnItemId.make(`item:${id}`),
+                threadId,
+                runId: effectiveRunId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal,
+                status,
+                title: null,
+                startedAt: atDateTime(second),
+                completedAt: status === "completed" ? atDateTime(second) : null,
+                updatedAt: atDateTime(second),
+                type: "user_message",
+                messageId: MessageId.make(id),
+                inputIntent: options?.inputIntent ?? "turn_start",
+                text,
+                attachments: [],
+                createdBy: "user",
+                creationSource: "web",
+              }
+            : {
+                id: TurnItemId.make(`item:${id}`),
+                threadId,
+                runId: effectiveRunId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal,
+                status,
+                title: null,
+                startedAt: atDateTime(second),
+                completedAt: status === "completed" ? atDateTime(second) : null,
+                updatedAt: atDateTime(second),
+                type: "assistant_message",
+                messageId: MessageId.make(id),
+                ...(options?.phase ? { phase: options.phase } : {}),
+                text,
+                streaming,
+              },
+      } as OrchestrationV2ProjectedTurnItem,
+      message: {
+        id: MessageId.make(id),
+        role,
+        text,
+        runId: effectiveRunId,
+        ...(options?.inputIntent ? { inputIntent: options.inputIntent } : {}),
+        createdAt: at(second),
+        updatedAt: at(second),
+        streaming,
       },
+    };
+  };
+
+  const makeWork = (
+    id: string,
+    second: number,
+    options?: {
+      readonly runId?: RunId;
+      readonly itemType?: "reasoning" | "command_execution";
+      readonly attemptId?: RunAttemptId;
+      readonly status?: "running" | "completed";
+    },
+  ): TimelineEntry => {
+    const effectiveRunId = options?.runId ?? runId;
+    const itemType = options?.itemType ?? "command_execution";
+    const status = options?.status ?? "completed";
+    return {
+      kind: "work",
+      id,
+      createdAt: at(second),
+      ...(options?.attemptId
+        ? {
+            attempt: {
+              id: options.attemptId,
+              runId: effectiveRunId,
+              rootNodeId: NodeId.make(`node:${options.attemptId}`),
+              reason: "initial",
+              status: "running",
+              startedAt: atDateTime(0),
+              completedAt: null,
+            } as never,
+          }
+        : {}),
+      entry: {
+        id,
+        createdAt: at(second),
+        runId: effectiveRunId,
+        label: id,
+        tone: itemType === "reasoning" ? "thinking" : "tool",
+        itemType,
+        ...(itemType === "reasoning" ? { detail: id } : {}),
+        toolLifecycleStatus: status === "running" ? "inProgress" : "completed",
+      },
+    };
+  };
+
+  it("Case 1: keeps prior reply above unread steer while pending, and preserves server order once read", () => {
+    // Phase 1a (live, unread): steer B is pending at ordinal 3, A's closing reply lands at ordinal 4 (+5s > +3s).
+    const livePendingRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", text: "ok", ordinal: 1 }),
+        makeWork("thought-a", 1, { itemType: "reasoning" }),
+        makeMessage("steer-b", "user", 3, {
+          inputIntent: "steer",
+          status: "pending",
+          text: "report status",
+          ordinal: 3,
+        }),
+        makeMessage("assistant-a", "assistant", 5, {
+          text: "Got it, let me know anytime.",
+          phase: "final_answer",
+          ordinal: 4,
+        }),
+      ],
+      latestRun: { runId, status: "running", startedAt: at(0), completedAt: null },
+      runningRunId: runId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    expect(livePendingRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "assistant-a",
+      "steer-b",
+    ]);
+
+    // Phase 1b (after read): server moveTurnItemToEnd moves steer B to ordinal 5 (keeping createdAt +3s),
+    // then model thinks (+7s) and answers B (+9s).
+    const completedRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", text: "ok", ordinal: 1 }),
+        makeWork("thought-a", 1, { itemType: "reasoning" }),
+        makeMessage("assistant-a", "assistant", 5, {
+          text: "Got it, let me know anytime.",
+          phase: "final_answer",
+          ordinal: 4,
+        }),
+        makeMessage("steer-b", "user", 3, {
+          inputIntent: "steer",
+          status: "completed",
+          text: "report status",
+          ordinal: 5,
+        }),
+        makeWork("thought-b", 7, { itemType: "reasoning" }),
+        makeMessage("assistant-b", "assistant", 9, {
+          text: "Here is the status report.",
+          phase: "final_answer",
+          ordinal: 7,
+        }),
+      ],
+      latestRun: { runId, status: "completed", startedAt: at(0), completedAt: at(10) },
       isWorking: false,
       turnDiffSummaries: [],
       supportsConversationRollback: false,
     });
 
-    const ids = rows.map((row) => row.id);
-    expect(ids.indexOf("user-b-steer")).toBeGreaterThan(ids.indexOf("user-a"));
-    expect(ids.indexOf("user-b-steer")).toBeLessThan(ids.indexOf("assistant-combined"));
-    expect(ids.indexOf("assistant-combined")).toBeLessThan(ids.indexOf("assistant-tail"));
-    expect(ids).toContain(`turn-fold:${runId}:steer:user-b-steer`);
+    const completedIds = completedRows.map((row) => row.id);
+    expect(completedRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "assistant-a",
+      "steer-b",
+      "assistant-b",
+    ]);
+    expect(completedIds.indexOf("assistant-a")).toBeLessThan(completedIds.indexOf("steer-b"));
+    expect(completedIds.indexOf("steer-b")).toBeLessThan(
+      completedIds.indexOf(`turn-fold:${runId}:steer:steer-b`),
+    );
+    expect(completedIds.indexOf(`turn-fold:${runId}:steer:steer-b`)).toBeLessThan(
+      completedIds.indexOf("assistant-b"),
+    );
   });
 
-  it("preserves relative order of multiple consecutive displaced steers and never crosses run boundaries", () => {
-    const rows = deriveMessagesTimelineRows({
+  it("Case 2: keeps prior reply above consecutive steers, preserves B1/B2 order, and never crosses runs", () => {
+    // Phase 2a (live, both pending): B1 (+2s) and B2 (+4s) sent before A's reply (+6s).
+    const pendingRows = deriveMessagesTimelineRows({
       timelineEntries: [
-        makeMessage("user-a", "user", 0, { inputIntent: "turn_start" }),
-        makeWork("work-mid", 25),
-        makeMessage("assistant-reply", "assistant", 60),
-        makeMessage("steer-1", "user", 10, { inputIntent: "steer" }),
-        makeMessage("steer-2", "user", 15, { inputIntent: "steer" }),
-        makeMessage("steer-3", "user", 20, { inputIntent: "promoted_queued_to_steer" }),
-        // A later turn with a normal post-reply steer stays intact.
-        makeMessage("user-next", "user", 100, { runId: otherRunId, inputIntent: "turn_start" }),
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", ordinal: 1 }),
+        makeWork("work-a", 1),
+        makeMessage("steer-b1", "user", 2, {
+          inputIntent: "steer",
+          status: "pending",
+          ordinal: 3,
+        }),
+        makeMessage("steer-b2", "user", 4, {
+          inputIntent: "promoted_queued_to_steer",
+          status: "pending",
+          ordinal: 4,
+        }),
+        makeMessage("assistant-a", "assistant", 6, { phase: "final_answer", ordinal: 5 }),
+      ],
+      latestRun: { runId, status: "running", startedAt: at(0), completedAt: null },
+      runningRunId: runId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    const pendingMessages = pendingRows.filter((row) => row.kind === "message");
+    expect(pendingMessages.map((row) => row.id)).toEqual([
+      "user-a",
+      "assistant-a",
+      "steer-b1",
+      "steer-b2",
+    ]);
+    expect(pendingMessages[3]?.continuesSteer).toBe(true);
+
+    // Phase 2b (completed + next run): server moved B1, B2 after assistant-a, then assistant-b answered.
+    const completedRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", ordinal: 1 }),
+        makeWork("work-a", 1),
+        makeMessage("assistant-a", "assistant", 6, { phase: "final_answer", ordinal: 5 }),
+        makeMessage("steer-b1", "user", 2, {
+          inputIntent: "steer",
+          status: "completed",
+          ordinal: 6,
+        }),
+        makeMessage("steer-b2", "user", 4, {
+          inputIntent: "promoted_queued_to_steer",
+          status: "completed",
+          ordinal: 7,
+        }),
+        makeMessage("assistant-b", "assistant", 10, { phase: "final_answer", ordinal: 8 }),
+        // Next run with its own unread steer must remain isolated to its run.
+        makeMessage("user-next", "user", 100, {
+          runId: otherRunId,
+          inputIntent: "turn_start",
+          ordinal: 100,
+        }),
         makeMessage("assistant-next-1", "assistant", 110, {
           runId: otherRunId,
           phase: "final_answer",
+          ordinal: 101,
         }),
-        makeMessage("steer-next-late", "user", 120, { runId: otherRunId, inputIntent: "steer" }),
-        makeMessage("assistant-next-2", "assistant", 130, { runId: otherRunId }),
+        makeMessage("steer-next", "user", 120, {
+          runId: otherRunId,
+          inputIntent: "steer",
+          status: "completed",
+          ordinal: 102,
+        }),
+        makeMessage("assistant-next-2", "assistant", 130, {
+          runId: otherRunId,
+          phase: "final_answer",
+          ordinal: 103,
+        }),
       ],
       latestRun: {
         runId: otherRunId,
@@ -4471,16 +4667,537 @@ describe("displaced mid-turn steer chronological restoration", () => {
       supportsConversationRollback: false,
     });
 
-    expect(rows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+    expect(completedRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
       "user-a",
-      "steer-1",
-      "steer-2",
-      "steer-3",
-      "assistant-reply",
+      "assistant-a",
+      "steer-b1",
+      "steer-b2",
+      "assistant-b",
       "user-next",
       "assistant-next-1",
-      "steer-next-late",
+      "steer-next",
       "assistant-next-2",
+    ]);
+  });
+
+  it("Case 3: keeps a mid-stream reply intact above steer B whether A started before or raced with B", () => {
+    // Subcase 3a: A already streaming (ordinal 2) when steer B arrives (ordinal 3, pending).
+    const midStreamRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", ordinal: 1 }),
+        makeMessage("assistant-a", "assistant", 2, {
+          text: "First half of reply...",
+          streaming: true,
+          ordinal: 2,
+        }),
+        makeMessage("steer-b", "user", 3, {
+          inputIntent: "steer",
+          status: "pending",
+          ordinal: 3,
+        }),
+      ],
+      latestRun: { runId, status: "running", startedAt: at(0), completedAt: null },
+      runningRunId: runId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(midStreamRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "assistant-a",
+      "steer-b",
+    ]);
+
+    // Subcase 3b: race where A's streaming reply flushed after B (ordinal 4 > ordinal 3) while B is pending.
+    const racedStreamRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", ordinal: 1 }),
+        makeMessage("steer-b", "user", 3, {
+          inputIntent: "steer",
+          status: "pending",
+          ordinal: 3,
+        }),
+        makeMessage("assistant-a", "assistant", 4, {
+          text: "First half... and second half.",
+          streaming: true,
+          ordinal: 4,
+        }),
+      ],
+      latestRun: { runId, status: "running", startedAt: at(0), completedAt: null },
+      runningRunId: runId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(racedStreamRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "assistant-a",
+      "steer-b",
+    ]);
+
+    // After A finishes and model reads B and emits B's reply: A stays whole above B, B's reply stays below B.
+    const settledRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", ordinal: 1 }),
+        makeMessage("assistant-a", "assistant", 4, {
+          text: "First half... and second half.",
+          phase: "final_answer",
+          ordinal: 4,
+        }),
+        makeMessage("steer-b", "user", 3, {
+          inputIntent: "steer",
+          status: "completed",
+          ordinal: 5,
+        }),
+        makeMessage("assistant-b", "assistant", 8, {
+          text: "Follow-up reply for B.",
+          phase: "final_answer",
+          ordinal: 6,
+        }),
+      ],
+      latestRun: { runId, status: "completed", startedAt: at(0), completedAt: at(9) },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(settledRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "assistant-a",
+      "steer-b",
+      "assistant-b",
+    ]);
+  });
+
+  it("Case 4: keeps a reply generated after immediately reading steer B strictly below steer B", () => {
+    const attempt1 = RunAttemptId.make("attempt-1");
+    const attempt2 = RunAttemptId.make("attempt-2");
+
+    // Model had no reply for A, immediately read steer B (completed at ordinal 3), then replied at +6s (ordinal 5).
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", ordinal: 1 }),
+        makeWork("thought-a", 1, { itemType: "reasoning" }),
+        makeMessage("steer-b", "user", 3, {
+          inputIntent: "steer",
+          status: "completed",
+          ordinal: 3,
+        }),
+        makeWork("thought-b", 4, { itemType: "reasoning" }),
+        makeMessage("assistant-b", "assistant", 6, {
+          text: "Answering steer B directly.",
+          phase: "final_answer",
+          ordinal: 5,
+        }),
+      ],
+      latestRun: { runId, status: "completed", startedAt: at(0), completedAt: at(7) },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    const ids = rows.map((row) => row.id);
+    expect(rows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "steer-b",
+      "assistant-b",
+    ]);
+    expect(ids.indexOf("steer-b")).toBeLessThan(ids.indexOf("assistant-b"));
+
+    // Pending steer in attempt 1 must never cross into attempt 2's output.
+    const crossAttemptRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", ordinal: 1 }),
+        makeMessage("steer-att1", "user", 2, {
+          inputIntent: "steer",
+          status: "pending",
+          attemptId: attempt1,
+          ordinal: 2,
+        }),
+        makeWork("work-att1", 3, { attemptId: attempt1 }),
+        makeMessage("assistant-att2", "assistant", 5, {
+          attemptId: attempt2,
+          phase: "final_answer",
+          ordinal: 4,
+        }),
+      ],
+      latestRun: { runId, status: "running", startedAt: at(0), completedAt: null },
+      runningRunId: runId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    expect(crossAttemptRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "steer-att1",
+      "assistant-att2",
+    ]);
+  });
+
+  it("Case 5: separates tool-only prior work from post-steer tools and reply cleanly", () => {
+    // Live while B is pending and A runs a second pre-steer tool before reading B.
+    const livePendingToolRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", ordinal: 1 }),
+        makeWork("tool-a1", 1),
+        makeMessage("steer-b", "user", 2, {
+          inputIntent: "steer",
+          status: "pending",
+          ordinal: 3,
+        }),
+        makeWork("tool-a2", 3, { status: "running" }),
+      ],
+      latestRun: { runId, status: "running", startedAt: at(0), completedAt: null },
+      runningRunId: runId,
+      isWorking: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const pendingSteerIdx = livePendingToolRows.findIndex((row) => row.id === "steer-b");
+    const lastWorkIdx = livePendingToolRows.findLastIndex(
+      (row) => row.kind === "work" || row.kind === "work-live" || row.kind === "work-toggle",
+    );
+    expect(lastWorkIdx).toBeGreaterThanOrEqual(0);
+    expect(lastWorkIdx).toBeLessThan(pendingSteerIdx);
+
+    // Completed: tool-a1/tool-a2 fold above steer B, tool-b1 folds under steer B, assistant-b below that.
+    const completedToolRows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        makeMessage("user-a", "user", 0, { inputIntent: "turn_start", ordinal: 1 }),
+        makeWork("tool-a1", 1),
+        makeWork("tool-a2", 3),
+        makeMessage("steer-b", "user", 2, {
+          inputIntent: "steer",
+          status: "completed",
+          ordinal: 5,
+        }),
+        makeWork("tool-b1", 6),
+        makeMessage("assistant-b", "assistant", 8, {
+          text: "Done after tool-b1.",
+          phase: "final_answer",
+          ordinal: 7,
+        }),
+      ],
+      latestRun: { runId, status: "completed", startedAt: at(0), completedAt: at(9) },
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    const ids = completedToolRows.map((row) => row.id);
+    expect(completedToolRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "steer-b",
+      "assistant-b",
+    ]);
+    expect(ids.indexOf(`turn-fold:${runId}`)).toBeGreaterThan(ids.indexOf("user-a"));
+    expect(ids.indexOf(`turn-fold:${runId}`)).toBeLessThan(ids.indexOf("steer-b"));
+    expect(ids.indexOf("steer-b")).toBeLessThan(ids.indexOf(`turn-fold:${runId}:steer:steer-b`));
+    expect(ids.indexOf(`turn-fold:${runId}:steer:steer-b`)).toBeLessThan(
+      ids.indexOf("assistant-b"),
+    );
+  });
+
+  it("Case 6: produces identical timeline rows between live streaming updates and reloaded history projection", () => {
+    const instanceId = ProviderInstanceId.make("antigravity");
+    const makeEmptyProjection = (): OrchestrationV2ThreadProjection => ({
+      thread: {
+        id: threadId,
+        projectId: ProjectId.make("project-steer-ordering"),
+        title: "Steer ordering",
+        providerInstanceId: instanceId,
+        modelSelection: { instanceId, model: "gemini-4-neon" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        branchPullRequest: null,
+        activeOrderKey: null,
+        activeProviderThreadId: null,
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+        forkedFrom: null,
+        createdBy: "user",
+        creationSource: "web",
+        createdAt: atDateTime(0),
+        updatedAt: atDateTime(0),
+        archivedAt: null,
+        settledOverride: null,
+        settledAt: null,
+        lastVisitedAt: null,
+        deletedAt: null,
+      },
+      providerThreads: [],
+      providerSessions: [],
+      runs: [
+        {
+          id: runId,
+          threadId,
+          ordinal: 1,
+          status: "running",
+          providerInstanceId: instanceId,
+          modelSelection: { instanceId, model: "gemini-4-neon" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdAt: atDateTime(0),
+          startedAt: atDateTime(0),
+          completedAt: null,
+          updatedAt: atDateTime(0),
+          failure: null,
+        } as never,
+      ],
+      attempts: [],
+      providerTurns: [],
+      nodes: [],
+      subagents: [],
+      messages: [],
+      turnItems: [],
+      visibleTurnItems: [],
+      runtimeRequests: [],
+      plans: [],
+      checkpoints: [],
+      checkpointScopes: [],
+      contextHandoffs: [],
+      contextTransfers: [],
+      updatedAt: atDateTime(0),
+    });
+
+    const userAItem: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("item:user-a"),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 1,
+      status: "completed",
+      title: null,
+      startedAt: atDateTime(0),
+      completedAt: atDateTime(0),
+      updatedAt: atDateTime(0),
+      type: "user_message",
+      messageId: MessageId.make("user-a"),
+      inputIntent: "turn_start",
+      text: "ok",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+    };
+    const thoughtAItem: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("item:thought-a"),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 2,
+      status: "completed",
+      title: "Thought",
+      startedAt: atDateTime(1),
+      completedAt: atDateTime(2),
+      updatedAt: atDateTime(2),
+      type: "reasoning",
+      text: "Thinking about A",
+      streaming: false,
+    };
+    const steerBPendingItem: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("item:steer-b"),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 3,
+      status: "pending",
+      title: null,
+      startedAt: atDateTime(3),
+      completedAt: null,
+      updatedAt: atDateTime(3),
+      type: "user_message",
+      messageId: MessageId.make("steer-b"),
+      inputIntent: "steer",
+      text: "report status",
+      attachments: [],
+      createdBy: "user",
+      creationSource: "web",
+    };
+    const assistantAItem: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("item:assistant-a"),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 4,
+      status: "completed",
+      title: null,
+      startedAt: atDateTime(5),
+      completedAt: atDateTime(6),
+      updatedAt: atDateTime(6),
+      type: "assistant_message",
+      messageId: MessageId.make("assistant-a"),
+      phase: "final_answer",
+      text: "Got it, let me know anytime.",
+      streaming: false,
+    };
+    // Server moveTurnItemToEnd moves steer B to ordinal 5 while preserving startedAt (+3s).
+    const steerBReadItem: OrchestrationV2TurnItem = {
+      ...steerBPendingItem,
+      ordinal: 5,
+      status: "completed",
+      completedAt: atDateTime(7),
+      updatedAt: atDateTime(7),
+    };
+    const thoughtBItem: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("item:thought-b"),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 6,
+      status: "completed",
+      title: "Thought",
+      startedAt: atDateTime(7),
+      completedAt: atDateTime(8),
+      updatedAt: atDateTime(8),
+      type: "reasoning",
+      text: "Preparing report for B",
+      streaming: false,
+    };
+    const assistantBItem: OrchestrationV2TurnItem = {
+      id: TurnItemId.make("item:assistant-b"),
+      threadId,
+      runId,
+      nodeId: null,
+      providerThreadId: null,
+      providerTurnId: null,
+      nativeItemRef: null,
+      parentItemId: null,
+      ordinal: 7,
+      status: "completed",
+      title: null,
+      startedAt: atDateTime(9),
+      completedAt: atDateTime(10),
+      updatedAt: atDateTime(10),
+      type: "assistant_message",
+      messageId: MessageId.make("assistant-b"),
+      phase: "final_answer",
+      text: "Status report ready.",
+      streaming: false,
+    };
+
+    let eventSeq = 0;
+    const applyItem = (
+      projection: OrchestrationV2ThreadProjection,
+      item: OrchestrationV2TurnItem,
+      second: number,
+    ): OrchestrationV2ThreadProjection =>
+      applyOrchestrationV2ProjectionEvent(projection, {
+        id: EventId.make(`event:${++eventSeq}`),
+        type: "turn-item.updated",
+        threadId,
+        occurredAt: atDateTime(second),
+        payload: item,
+      })!;
+
+    const deriveRowsFromProjection = (
+      projection: OrchestrationV2ThreadProjection,
+      isWorking: boolean,
+    ) => {
+      const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: projection.visibleTurnItems,
+        optimisticMessages: [],
+      });
+      return deriveMessagesTimelineRows({
+        timelineEntries,
+        latestRun: {
+          runId,
+          status: isWorking ? "running" : "completed",
+          startedAt: at(0),
+          completedAt: isWorking ? null : at(10),
+        },
+        runningRunId: isWorking ? runId : null,
+        isWorking,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      });
+    };
+
+    // 1. Live stream through pending window -> check consistency with mid-turn reload.
+    let live = makeEmptyProjection();
+    live = applyItem(live, userAItem, 0);
+    live = applyItem(live, thoughtAItem, 2);
+    live = applyItem(live, steerBPendingItem, 3);
+    live = applyItem(live, assistantAItem, 6);
+
+    const pendingReloaded: OrchestrationV2ThreadProjection = {
+      ...makeEmptyProjection(),
+      turnItems: [userAItem, thoughtAItem, steerBPendingItem, assistantAItem],
+      visibleTurnItems: [userAItem, thoughtAItem, steerBPendingItem, assistantAItem].map(
+        (item, position) => ({
+          position,
+          visibility: "local" as const,
+          sourceThreadId: threadId,
+          sourceItemId: item.id,
+          item,
+        }),
+      ),
+    };
+
+    const livePendingRows = deriveRowsFromProjection(live, true);
+    const reloadedPendingRows = deriveRowsFromProjection(pendingReloaded, true);
+    expect(livePendingRows.map((row) => `${row.kind}:${row.id}`)).toEqual(
+      reloadedPendingRows.map((row) => `${row.kind}:${row.id}`),
+    );
+    expect(livePendingRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "assistant-a",
+      "steer-b",
+    ]);
+
+    // 2. Live stream completes after steer B is read -> check 100% consistency with reloaded history.
+    live = applyItem(live, steerBReadItem, 7);
+    live = applyItem(live, thoughtBItem, 8);
+    live = applyItem(live, assistantBItem, 10);
+
+    const finalItemsOrdered = [
+      userAItem,
+      thoughtAItem,
+      assistantAItem,
+      steerBReadItem,
+      thoughtBItem,
+      assistantBItem,
+    ];
+    const completedReloaded: OrchestrationV2ThreadProjection = {
+      ...makeEmptyProjection(),
+      turnItems: finalItemsOrdered,
+      visibleTurnItems: finalItemsOrdered.map((item, position) => ({
+        position,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: item.id,
+        item,
+      })),
+    };
+
+    const liveCompletedRows = deriveRowsFromProjection(live, false);
+    const reloadedCompletedRows = deriveRowsFromProjection(completedReloaded, false);
+    expect(liveCompletedRows.map((row) => `${row.kind}:${row.id}`)).toEqual(
+      reloadedCompletedRows.map((row) => `${row.kind}:${row.id}`),
+    );
+    expect(liveCompletedRows.filter((row) => row.kind === "message").map((row) => row.id)).toEqual([
+      "user-a",
+      "assistant-a",
+      "steer-b",
+      "assistant-b",
     ]);
   });
 });
