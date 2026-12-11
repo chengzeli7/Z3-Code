@@ -232,7 +232,7 @@ export function AssistantSelectionToolbar({
       ref={toolbarRef}
       role="toolbar"
       aria-label={gt`Selection actions`}
-      className="fixed z-50 flex flex-wrap items-center gap-1 rounded-xl border border-foreground/20 bg-popover p-1 text-popover-foreground shadow-xl ring-1 ring-foreground/10 ring-inset backdrop-blur-md dark:bg-secondary dark:text-secondary-foreground"
+      className="fixed z-50 flex flex-wrap items-center gap-1 rounded-xl border border-foreground/20 bg-popover/95 p-1 text-popover-foreground shadow-xl ring-1 ring-foreground/10 ring-inset backdrop-blur-md dark:bg-secondary/95 dark:text-secondary-foreground"
       onPointerDown={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         event.stopPropagation();
@@ -246,7 +246,7 @@ export function AssistantSelectionToolbar({
         <Button
           type="button"
           size="sm"
-          variant="default"
+          variant="outline"
           disabled={tooLong}
           aria-label={tooLong ? gt`Selection is too long to cite` : gt`Cite selection in composer`}
           onClick={cite}
