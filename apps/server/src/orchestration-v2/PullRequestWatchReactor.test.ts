@@ -1,5 +1,7 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  EnvironmentId,
   EventId,
   ProjectId,
   SourceControlProviderKind,
@@ -18,7 +20,9 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -26,6 +30,7 @@ import { TestClock } from "effect/testing";
 
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as Orchestrator from "./Orchestrator.ts";
@@ -621,5 +626,207 @@ describe("PullRequestWatchReactor", () => {
         assert.isTrue(observed.has(269));
         assert.isAbove(sweepCount, sweepsBeforeRelease);
       }),
+  );
+
+  it.effect(
+    "ends watches without reading the host for cross-machine delegated threads and Guagua manager threads while keeping normal forks sweeping",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pr-reactor-role-" });
+          const dotWorkspace = path.join(tempRoot, ".z3-code-dot");
+          yield* fs.makeDirectory(path.join(dotWorkspace, "state"), { recursive: true });
+
+          const dotProjectId = ProjectId.make("proj-dot-reactor");
+          const managerThreadId = ThreadId.make("thread-manager-reactor");
+          const remoteSubagentId = ThreadId.make("thread-remote-subagent-reactor");
+          const forkThreadId = ThreadId.make("thread-fork-reactor");
+          yield* fs.writeFileString(
+            path.join(dotWorkspace, "state", "main_thread.json"),
+            JSON.stringify({ thread_id: managerThreadId }),
+          );
+
+          const makeWatchedLink = (number: number): ThreadPullRequestLink => ({
+            host: "github.com",
+            repository: "pingdotgg/t3code",
+            number,
+            url: `https://github.com/pingdotgg/t3code/pull/${number}`,
+            source: "agent",
+            linkedAt: STARTED_AT,
+            snapshot: null,
+            stack: null,
+            watch: makeWatch(),
+          });
+
+          const stopped = yield* Queue.unbounded<{
+            readonly threadId: ThreadId;
+            readonly number: number;
+          }>();
+          const detailReads = yield* Queue.unbounded<number>();
+
+          const managerThread: ProjectionStore.ProjectionThreadPullRequests = {
+            id: managerThreadId,
+            projectId: dotProjectId,
+            title: "Renamed Console",
+            pinnedAt: TEST_NOW,
+            archivedAt: null,
+            lineage: {
+              rootThreadId: managerThreadId,
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+            settledOverride: null,
+            settledAt: null,
+            pullRequests: [makeWatchedLink(301)],
+          };
+          const remoteSubagentThread: ProjectionStore.ProjectionThreadPullRequests = {
+            id: remoteSubagentId,
+            projectId: PROJECT_ID,
+            title: "Remote child",
+            pinnedAt: null,
+            archivedAt: null,
+            lineage: {
+              rootThreadId: remoteSubagentId,
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("env-laptop"),
+              threadId: ThreadId.make("parent-laptop"),
+              title: "Laptop Parent",
+            },
+            settledOverride: null,
+            settledAt: null,
+            pullRequests: [makeWatchedLink(302)],
+          };
+          const forkThread: ProjectionStore.ProjectionThreadPullRequests = {
+            id: forkThreadId,
+            projectId: PROJECT_ID,
+            title: "Normal fork",
+            pinnedAt: null,
+            archivedAt: null,
+            lineage: {
+              rootThreadId: ThreadId.make("root-1"),
+              parentThreadId: ThreadId.make("root-1"),
+              relationshipToParent: "fork",
+            },
+            settledOverride: null,
+            settledAt: null,
+            pullRequests: [makeWatchedLink(303)],
+          };
+
+          const hostPowerLayer = Layer.succeed(
+            HostPowerMonitor.HostPowerMonitor,
+            HostPowerMonitor.HostPowerMonitor.of({
+              snapshot: Effect.succeed(baseHostPower),
+              report: () => Effect.void,
+              streamChanges: Stream.empty,
+            }),
+          );
+          const backgroundPolicyLayer = BackgroundPolicy.layer.pipe(
+            Layer.provide(Layer.merge(hostPowerLayer, ServerSettings.layerTest({}))),
+          );
+
+          const layer = Layer.mergeAll(
+            NodeServices.layer,
+            Layer.succeed(SecureRandom.SecureRandom, testCrypto),
+            backgroundPolicyLayer,
+            Layer.mock(ProjectStore.ProjectStoreV2)({
+              list: () =>
+                Effect.succeed([
+                  {
+                    projectId: dotProjectId,
+                    title: "Z3 Dot",
+                    hasCustomTitle: false,
+                    workspaceRoot: dotWorkspace,
+                    defaultModelSelection: null,
+                    defaultThreadEnvMode: null,
+                    autoPull: false,
+                    faviconPath: null,
+                    projectIcon: null,
+                    scripts: [],
+                    trackedFolders: [],
+                    pinnedAt: null,
+                    archivedAt: null,
+                    createdAt: STARTED_AT,
+                    updatedAt: STARTED_AT,
+                    deletedAt: null,
+                  },
+                  {
+                    projectId: PROJECT_ID,
+                    title: "App",
+                    hasCustomTitle: false,
+                    workspaceRoot: "/workspace/app",
+                    defaultModelSelection: null,
+                    defaultThreadEnvMode: null,
+                    autoPull: false,
+                    faviconPath: null,
+                    projectIcon: null,
+                    scripts: [],
+                    trackedFolders: [],
+                    pinnedAt: null,
+                    archivedAt: null,
+                    createdAt: STARTED_AT,
+                    updatedAt: STARTED_AT,
+                    deletedAt: null,
+                  },
+                ]),
+            }),
+            Layer.mock(Orchestrator.OrchestratorV2)({
+              streamDomainEvents: Stream.empty,
+              dispatch: (command) =>
+                Effect.gen(function* () {
+                  if (command.type === "thread.pull-request-watch.sync" && command.watch === null) {
+                    yield* Queue.offer(stopped, {
+                      threadId: command.threadId,
+                      number: command.number,
+                    });
+                  }
+                  return { sequence: 1, storedEvents: [] };
+                }),
+            }),
+            Layer.mock(ProjectionStore.ProjectionStoreV2)({
+              getThreadsWithPullRequests: () =>
+                Effect.succeed([managerThread, remoteSubagentThread, forkThread]),
+              findThread: (id) =>
+                Effect.succeed(
+                  id === managerThreadId ? ({ ...managerThread, deletedAt: null } as never) : null,
+                ),
+            }),
+            Layer.mock(PullRequestService.PullRequestService)({
+              watchFingerprint: () => Effect.succeed({ status: "open-green", remarks: "0  0  0" }),
+              invalidate: () => Effect.void,
+              detail: ({ number }) =>
+                Queue.offer(detailReads, number).pipe(Effect.as(makeDetail({ number }))),
+              activity: () =>
+                Effect.succeed({
+                  comments: [],
+                  commentCount: 0,
+                  commentsTruncated: false,
+                  reviewThreads: [],
+                  commits: [],
+                }),
+              changes: () => Stream.never,
+            }),
+          );
+
+          const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(layer));
+          yield* reactor.start();
+
+          // Only the normal fork's PR is read from the host; manager and remote
+          // delegated child watches are ended immediately without host reads.
+          const stoppedItems = [yield* Queue.take(stopped), yield* Queue.take(stopped)];
+          assert.deepEqual(
+            stoppedItems.toSorted((left, right) => left.number - right.number),
+            [
+              { threadId: managerThreadId, number: 301 },
+              { threadId: remoteSubagentId, number: 302 },
+            ],
+          );
+          assert.equal(yield* Queue.take(detailReads), 303);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

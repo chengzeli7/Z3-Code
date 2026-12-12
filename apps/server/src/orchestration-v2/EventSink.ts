@@ -221,6 +221,16 @@ export interface EventSinkV2Shape {
     };
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** Atomically marks a remote delegation intent recorded/recovered inside the same SQLite transaction. */
+    readonly completeRemoteDelegationIntent?: {
+      readonly intentId: string;
+      readonly status: "recorded" | "recovered";
+      readonly claimRequestNamespace?: string | undefined;
+      readonly remoteThreadId: ThreadId;
+      readonly remoteRunId: RunId | null;
+      readonly taskId: NodeId;
+      readonly updatedAt: DateTime.Utc;
+    };
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -887,6 +897,48 @@ const layerBase: Layer.Layer<
             error: null,
           };
           yield* commandReceipts.upsert(receipt);
+          if (input.completeRemoteDelegationIntent !== undefined) {
+            const intent = input.completeRemoteDelegationIntent;
+            if (intent.claimRequestNamespace !== undefined) {
+              const targetRows = yield* sql<{
+                readonly environment_id: string;
+                readonly operation_key: string;
+                readonly request_namespace: string;
+              }>`
+                SELECT environment_id, operation_key, request_namespace
+                FROM remote_delegation_intents
+                WHERE intent_id = ${intent.intentId}
+                LIMIT 1
+              `;
+              const targetRow = targetRows[0];
+              if (
+                targetRow !== undefined &&
+                targetRow.request_namespace !== intent.claimRequestNamespace
+              ) {
+                yield* sql`
+                  DELETE FROM remote_delegation_intents
+                  WHERE environment_id = ${targetRow.environment_id}
+                    AND request_namespace = ${intent.claimRequestNamespace}
+                    AND operation_key = ${targetRow.operation_key}
+                    AND intent_id != ${intent.intentId}
+                    AND status IN ('rejected', 'not_launched', 'stopped')
+                `;
+              }
+            }
+            yield* sql`
+              UPDATE remote_delegation_intents
+              SET status = ${intent.status},
+                  request_namespace = COALESCE(${intent.claimRequestNamespace ?? null}, request_namespace),
+                  remote_thread_id = ${intent.remoteThreadId},
+                  remote_run_id = ${intent.remoteRunId},
+                  task_id = ${intent.taskId},
+                  last_error_code = NULL,
+                  last_error_message = NULL,
+                  updated_at = ${DateTime.formatIso(intent.updatedAt)}
+              WHERE intent_id = ${intent.intentId}
+                AND status IN ('pending', 'stopping', 'unknown')
+            `;
+          }
           const cancelledEffectIds =
             input.cancelUnsettledEffects === undefined
               ? []

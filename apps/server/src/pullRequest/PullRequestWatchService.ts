@@ -6,7 +6,8 @@ import {
   type PullRequestUnavailableError,
   type PullRequestWatchUntil,
 } from "@t3tools/contracts";
-import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import { evaluateThreadPullRequestWatchEligibility } from "@t3tools/shared/guaguaManagerThread";
+import { makeGuaguaManagerRoleResolver } from "../orchestration-v2/guaguaManagerRole.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -95,6 +96,7 @@ const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const pullRequests = yield* PullRequestService.PullRequestService;
   const random = yield* SecureRandom.SecureRandom;
+  const guaguaRole = yield* makeGuaguaManagerRoleResolver;
   // Calls are ordered as they arrive. A start must not register its watch after a later stop
   // for the same thread and pull request, or it would undo a stop that already returned.
   let lastCall = 0;
@@ -142,7 +144,18 @@ const make = Effect.gen(function* () {
     const project = yield* pullRequests
       .addressedProject(thread.projectId)
       .pipe(Effect.mapError((cause) => new PullRequestWatchFailedError({ cause })));
-    if (watching && isGuaguaManagerThread({ project, thread })) {
+    const watchEligibility = watching
+      ? evaluateThreadPullRequestWatchEligibility({
+          project,
+          thread,
+          managerIdentity: yield* guaguaRole.resolveManagerIdentity({
+            project,
+            thread,
+            findThread: (id) => engine.getThreadShell(id),
+          }),
+        })
+      : ({ eligible: true } as const);
+    if (watching && !watchEligibility.eligible && watchEligibility.reason === "guagua-manager") {
       return yield* new PullRequestWatchFromGuaguaManagerError();
     }
     const target = yield* resolveTarget(input.target, project);
@@ -152,7 +165,12 @@ const make = Effect.gen(function* () {
       threadPullRequestsOf(shell).find(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
       );
-    if (watching && thread.lineage.relationshipToParent === "subagent") {
+    if (
+      watching &&
+      !watchEligibility.eligible &&
+      (watchEligibility.reason === "subagent" ||
+        watchEligibility.reason === "provider-native-subagent")
+    ) {
       return yield* new PullRequestWatchFromSubagentError();
     }
     const before = watchedLink(thread);

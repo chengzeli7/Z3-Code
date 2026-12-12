@@ -50,6 +50,8 @@ export class PeerMcpClient extends Context.Service<
       readonly limits: PeerCallLimits;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      /** If set, refuses to send unless the resolved credential still matches this pairing identity. */
+      readonly expectedPairingIdentity?: string | undefined;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -108,6 +110,11 @@ export const transportFailure = {
       message: `The linked environment's address answered HTTP ${status} instead of T3 Code. That is usually a tunnel or proxy in front of it reporting that T3 Code there is down, restarting, or took too long. ${toolRequestSent ? OUTCOME_UNKNOWN : NOTHING_SENT}`,
     }),
 };
+
+/** Returns true only when transport failure occurred strictly before `tools/call` left this host. */
+export const isDefinitePreSendTransportFailure = (error: OrchestratorMcpFailure): boolean =>
+  error.code === "orchestration_error" &&
+  error.message.toLowerCase().includes("the call did not run there");
 
 /** The handshake's own transport failure, kept apart from one after the tool request left. */
 class PeerSessionNotStarted extends Schema.TaggedError<PeerSessionNotStarted>()(
@@ -251,6 +258,15 @@ const make = Effect.gen(function* () {
   const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
     function* (input) {
       const resolved = yield* links.resolve(input.environmentId);
+      if (
+        input.expectedPairingIdentity !== undefined &&
+        resolved.pairingIdentity !== input.expectedPairingIdentity
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `The link to ${input.environmentId} was re-paired under a new authorization session.`,
+        });
+      }
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -274,7 +290,7 @@ const make = Effect.gen(function* () {
           `${PeerLinks.LINK_CLIENT_NAME_PREFIX}${(yield* environment.getDescriptor).label}`.toWellFormed(),
         ),
       };
-      const sessionKey = `${input.environmentId} ${resolved.url}`;
+      const sessionKey = `${input.environmentId} ${resolved.url} ${resolved.pairingIdentity}`;
       const callOnce = (sessionId: string) =>
         post(
           resolved.url,

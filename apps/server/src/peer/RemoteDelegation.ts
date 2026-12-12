@@ -1,6 +1,7 @@
 import {
   CommandId,
   type EnvironmentId,
+  type ModelSelection,
   NodeId,
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
@@ -19,14 +20,18 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
@@ -52,6 +57,8 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import { forkParked } from "../serverActivation.ts";
 import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
+import { isDefinitePreSendTransportFailure } from "./PeerMcpClient.ts";
+import * as RemoteDelegationIntentStore from "./RemoteDelegationIntentStore.ts";
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
@@ -60,6 +67,10 @@ const PENDING_WAIT_MS = 15 * 1_000;
 const FOLLOW_MAX_BACKOFF = Duration.minutes(5);
 /** A follower that hits this many defects in a row fails its task instead of retrying. */
 const FOLLOW_MAX_DEFECTS = 3;
+/** How long an unresolved outbound delegation intent remains open for reconciliation before marking unknown. */
+const INTENT_RECONCILE_TTL = Duration.hours(24);
+/** How long background recovery retries an empty lookup on an uncertain sent launch before marking unknown. */
+const IN_FLIGHT_RECONCILE_GRACE = Duration.seconds(30);
 /** How a follower retries; tests step it by hand. */
 export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>(
   "t3/peer/RemoteDelegation/FollowRetrySchedule",
@@ -71,6 +82,11 @@ export const FollowRetrySchedule = Context.Reference<Schedule.Schedule<unknown>>
         ),
       ),
   },
+);
+/** How long an outbound intent stays eligible for transient retries; tests can shorten it. */
+export const IntentDeadlineDuration = Context.Reference<Duration.Duration>(
+  "t3/peer/RemoteDelegation/IntentDeadlineDuration",
+  { defaultValue: () => INTENT_RECONCILE_TTL },
 );
 
 type ThreadScope = McpInvocationContext.McpThreadInvocationScope;
@@ -136,8 +152,15 @@ export class RemoteDelegation extends Context.Service<
     /**
      * Follows every open remote task until it ends, including after a
      * restart, and a finished one again when a Stop here owes it a stop there.
+     * Also reconciles persisted outbound delegation intents that crashed before recording.
      */
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
+    /** Lists unresolved outbound delegation intents (`pending`, `stopping`, or `unknown`). */
+    readonly listUnresolvedIntents: (input?: {
+      readonly parentThreadId?: ThreadId | undefined;
+    }) => Effect.Effect<ReadonlyArray<RemoteDelegationIntentStore.RemoteDelegationIntent>>;
+    /** Emits an intent id whenever an outbound delegation intent reconciliation pass completes. */
+    readonly streamIntentReconciliations: Stream.Stream<string>;
   }
 >()("t3/peer/RemoteDelegation") {}
 
@@ -158,8 +181,11 @@ const isFinal = (error: OrchestratorMcpFailure) =>
 
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
+  const intentDeadline = yield* IntentDeadlineDuration;
   const forwarding = yield* PeerForwarding.PeerForwarding;
   const links = yield* PeerLinks.PeerLinks;
+  const intents = yield* RemoteDelegationIntentStore.RemoteDelegationIntentStore;
+  const digest = yield* Digest.Digest;
   const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -171,6 +197,735 @@ const make = Effect.gen(function* () {
   );
   // Followers live as long as this service, so shutting down stops them.
   const followers = yield* Scope.Scope;
+  // Lock hierarchy: operationLocks (outer, per parent+env+clientKey) -> intentLocks (inner, per intentId).
+  // Background reconciliation only acquires intentLocks, so deadlock is structurally impossible.
+  const operationLocks = yield* KeyedLock.make<string>();
+  const intentLocks = yield* KeyedLock.make<string>();
+  const activeReconcilers = new Set<string>();
+  const intentReconciliations = yield* PubSub.unbounded<string>();
+
+  const taskDigestRef = (task: string) =>
+    digest.digest(Digest.sha256, new TextEncoder().encode(task)).pipe(
+      Effect.map((bytes) => `sha256:${Hex.encode(bytes).slice(0, 16)}:len=${task.length}`),
+      Effect.orDie,
+    );
+
+  const intentCommandId = (
+    intent: Pick<
+      RemoteDelegationIntentStore.RemoteDelegationIntent,
+      "requestNamespace" | "clientRequestId"
+    >,
+  ) =>
+    CommandId.make(
+      `command:mcp:${encodeURIComponent(intent.requestNamespace)}:remote-delegate:${encodeURIComponent(intent.clientRequestId)}`,
+    );
+
+  const intentLookupScope = (
+    intent: Pick<RemoteDelegationIntentStore.RemoteDelegationIntent, "requestNamespace">,
+  ): McpInvocationContext.McpInvocationScope => ({
+    environmentId: hereId,
+    requestNamespace: intent.requestNamespace,
+    thread: undefined,
+    client: undefined,
+    capabilities: new Set(["orchestration"]),
+    issuedAt: 0,
+  });
+
+  const orphanStopScope = (
+    intent: Pick<RemoteDelegationIntentStore.RemoteDelegationIntent, "intentId">,
+  ): McpInvocationContext.McpInvocationScope => ({
+    environmentId: hereId,
+    requestNamespace: `remote-delegation-stop:${intent.intentId}`,
+    thread: undefined,
+    client: undefined,
+    capabilities: new Set(["orchestration"]),
+    issuedAt: 0,
+  });
+
+  const unknownStatusMessage = (environmentId: EnvironmentId, detail: string) =>
+    `Remote execution status is unknown for linked environment ${environmentId}: ${detail}`;
+
+  const isDeterministicPreLaunchRefusal = (error: OrchestratorMcpFailure) =>
+    error.code !== "orchestration_error";
+
+  const isParentThreadNotFound = (error: unknown): boolean => {
+    if (error instanceof ProjectionStore.ProjectionStoreThreadNotFoundError) return true;
+    if (typeof error === "object" && error !== null) {
+      const tagged = error as { readonly _tag?: unknown; readonly cause?: unknown };
+      if (tagged._tag === "ProjectionStoreThreadNotFoundError") return true;
+      if (tagged._tag === "OrchestratorProjectionError" && tagged.cause !== undefined) {
+        return isParentThreadNotFound(tagged.cause);
+      }
+    }
+    return false;
+  };
+
+  const isDefinitiveParentStopError = (error: unknown): boolean => {
+    if (isParentThreadNotFound(error)) return true;
+    if (typeof error === "object" && error !== null) {
+      const tagged = error as { readonly _tag?: unknown; readonly cause?: unknown };
+      if (
+        tagged._tag === "OrchestratorDispatchError" &&
+        typeof tagged.cause === "string" &&
+        (tagged.cause.includes("is not active.") || tagged.cause.includes("is stopping."))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const isPermanentLookupFailure = Effect.fn("RemoteDelegation.isPermanentLookupFailure")(
+    function* (environmentId: EnvironmentId, error: OrchestratorMcpFailure) {
+      if (error.code === "capability_denied" || error.code === "thread_not_found") return true;
+      const link = yield* links.get(environmentId).pipe(Effect.orElseSucceed(() => Option.none()));
+      if (Option.isNone(link)) return true;
+      if (DateTime.isLessThanOrEqualTo(link.value.expiresAt, yield* DateTime.now)) return true;
+      return false;
+    },
+  );
+
+  interface RecordRemoteTaskFailure {
+    readonly failure: OrchestratorMcpFailure;
+    readonly definitiveParentInactive: boolean;
+  }
+
+  const recordRemoteTask = Effect.fn("RemoteDelegation.recordRemoteTask")(function* (input: {
+    readonly intent: RemoteDelegationIntentStore.RemoteDelegationIntent;
+    readonly intentStatus: "recorded" | "recovered";
+    readonly claimRequestNamespace?: string | undefined;
+    readonly parentRunId: RunId;
+    readonly parentNodeId: NodeId;
+    readonly task: string;
+    readonly title: string | undefined;
+    readonly remoteTitle?: string | undefined;
+    readonly modelSelection: ModelSelection;
+    readonly remoteThreadId: ThreadId;
+    readonly remoteRunId: RunId | null;
+    readonly completionWake: "always" | "settled_only";
+  }): Effect.fn.Return<
+    { readonly taskId: NodeId; readonly remoteChild: OrchestrationV2RemoteTaskChild },
+    RecordRemoteTaskFailure
+  > {
+    const link = yield* links.get(input.intent.environmentId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    const remoteChild: OrchestrationV2RemoteTaskChild = {
+      environmentId: input.intent.environmentId,
+      threadId: input.remoteThreadId,
+      label: link?.label ?? input.intent.environmentId,
+      title: input.remoteTitle ?? input.title ?? input.intent.title ?? input.remoteThreadId,
+      ...(input.remoteRunId === null ? {} : { runId: input.remoteRunId }),
+    };
+    const recorded = yield* threads
+      .dispatch({
+        type: "delegated_task.remote.request",
+        commandId: intentCommandId(input.intent),
+        parentThreadId: input.intent.parentThreadId,
+        parentRunId: input.parentRunId,
+        parentNodeId: input.parentNodeId,
+        task: input.task,
+        ...(input.title === undefined ? {} : { title: input.title }),
+        // The driver runs there; this side only labels the task with it.
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection: input.modelSelection,
+        remoteChild,
+        completionWake: input.completionWake,
+        intentId: input.intent.intentId,
+        intentStatus: input.intentStatus,
+        ...(input.claimRequestNamespace !== undefined &&
+        input.claimRequestNamespace !== input.intent.requestNamespace
+          ? { claimRequestNamespace: input.claimRequestNamespace }
+          : {}),
+      })
+      .pipe(
+        // The cause goes to the log; the caller learns only that recording failed.
+        Effect.tapError((cause) =>
+          Effect.logWarning("remote-delegation.record-failed", {
+            parentThreadId: input.intent.parentThreadId,
+            intentId: input.intent.intentId,
+            cause,
+          }),
+        ),
+        Effect.mapError((cause): RecordRemoteTaskFailure => ({
+          failure: new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message: "Unable to record the delegated task.",
+          }),
+          definitiveParentInactive: isDefinitiveParentStopError(cause),
+        })),
+      );
+    const taskEvent = recorded.storedEvents.find(
+      (stored) => stored.event.type === "subagent.updated",
+    );
+    const taskId =
+      taskEvent?.event.type === "subagent.updated"
+        ? taskEvent.event.payload.id
+        : // A replayed request recorded the task the first time.
+          yield* threads.getThreadRecords(input.intent.parentThreadId, ["subagents"]).pipe(
+            Effect.map(
+              ({ subagents }) =>
+                subagents.find((task) => task.remoteChild?.threadId === input.remoteThreadId)?.id,
+            ),
+            Effect.mapError((cause): RecordRemoteTaskFailure => ({
+              failure: new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Unable to read the recorded delegated task.",
+              }),
+              definitiveParentInactive: isParentThreadNotFound(cause),
+            })),
+          );
+    if (taskId === undefined) {
+      return yield* Effect.fail<RecordRemoteTaskFailure>({
+        failure: new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: "The delegated task was not recorded.",
+        }),
+        definitiveParentInactive: false,
+      });
+    }
+    // Replayed command receipts skip EventSink's fresh commit path; atomically complete & claim intent.
+    if (taskEvent === undefined) {
+      yield* intents
+        .updateStatus({
+          intentId: input.intent.intentId,
+          status: input.intentStatus,
+          expectedStatuses: ["pending", "stopping", "unknown"],
+          ...(input.claimRequestNamespace !== undefined &&
+          input.claimRequestNamespace !== input.intent.requestNamespace
+            ? { requestNamespace: input.claimRequestNamespace }
+            : {}),
+          remoteThreadId: input.remoteThreadId,
+          remoteRunId: input.remoteRunId,
+          taskId,
+          lastErrorCode: null,
+          lastErrorMessage: null,
+        })
+        .pipe(
+          Effect.mapError((): RecordRemoteTaskFailure => ({
+            failure: new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Unable to atomically finalize remote delegation intent.",
+            }),
+            definitiveParentInactive: false,
+          })),
+        );
+    }
+    yield* followOne(input.intent.parentThreadId, taskId).pipe(Effect.forkIn(followers));
+    return { taskId, remoteChild };
+  });
+
+  const stopOrphanedIntentRemote = Effect.fn("RemoteDelegation.stopOrphanedIntentRemote")(
+    function* (
+      intent: RemoteDelegationIntentStore.RemoteDelegationIntent,
+      remoteThreadId: ThreadId,
+      remoteRunId: RunId | null,
+    ) {
+      const link = yield* links.get(intent.environmentId).pipe(
+        Effect.map(Option.getOrUndefined),
+        Effect.orElseSucceed(() => undefined),
+      );
+      const remoteChild: OrchestrationV2RemoteTaskChild = {
+        environmentId: intent.environmentId,
+        threadId: remoteThreadId,
+        label: link?.label ?? intent.environmentId,
+        title: intent.title ?? remoteThreadId,
+        ...(remoteRunId === null ? {} : { runId: remoteRunId }),
+      };
+      yield* intents
+        .updateStatus({
+          intentId: intent.intentId,
+          status: "stopping",
+          expectedStatuses: ["pending", "stopping", "unknown"],
+          remoteThreadId,
+          remoteRunId,
+        })
+        .pipe(Effect.ignoreCause({ log: true }));
+      const stopResult = yield* forwarding
+        .interruptThread(
+          orphanStopScope(intent),
+          remoteChild.environmentId,
+          {
+            threadId: remoteChild.threadId,
+            stop: true,
+            clientRequestId: `stop-intent:${intent.intentId}:${remoteChild.threadId}`,
+          },
+          {
+            expectedPairingIdentity: intent.linkIdentity ?? undefined,
+            systemRecovery: true,
+          },
+        )
+        .pipe(
+          Effect.as("stopped" as const),
+          Effect.catch((error: OrchestratorMcpFailure) =>
+            Effect.gen(function* () {
+              if (error.code === "thread_not_found" || error.code === "run_not_found") {
+                return "stopped" as const;
+              }
+              if (yield* isPermanentLookupFailure(intent.environmentId, error)) {
+                yield* intents
+                  .updateStatus({
+                    intentId: intent.intentId,
+                    status: "unknown",
+                    expectedStatuses: ["pending", "stopping", "unknown"],
+                    remoteThreadId,
+                    remoteRunId,
+                    lastErrorCode: error.code,
+                    lastErrorMessage: unknownStatusMessage(intent.environmentId, error.message),
+                  })
+                  .pipe(Effect.ignoreCause({ log: true }));
+                return "unknown" as const;
+              }
+              yield* intents
+                .updateStatus({
+                  intentId: intent.intentId,
+                  status: "stopping",
+                  expectedStatuses: ["pending", "stopping", "unknown"],
+                  remoteThreadId,
+                  remoteRunId,
+                  lastErrorCode: error.code,
+                  lastErrorMessage: unknownStatusMessage(intent.environmentId, error.message),
+                })
+                .pipe(Effect.ignoreCause({ log: true }));
+              return yield* error;
+            }),
+          ),
+        );
+      if (stopResult === "stopped") {
+        yield* intents
+          .updateStatus({
+            intentId: intent.intentId,
+            status: "stopped",
+            expectedStatuses: ["pending", "stopping", "unknown"],
+            remoteThreadId,
+            remoteRunId,
+            lastErrorCode: null,
+            lastErrorMessage: null,
+          })
+          .pipe(Effect.ignoreCause({ log: true }));
+      }
+      return stopResult;
+    },
+  );
+
+  const reconcileIntentOnce = Effect.fn("RemoteDelegation.reconcileIntentOnce")(function* (
+    intentId: string,
+    adoptContext?: {
+      readonly parentRunId: RunId;
+      readonly parentNodeId: NodeId;
+      readonly task: string;
+      readonly title: string | undefined;
+      readonly remoteTitle?: string | undefined;
+      readonly completionWake: "always" | "settled_only";
+      readonly requestNamespace: string;
+    },
+  ): Effect.fn.Return<
+    | { readonly outcome: "recorded"; readonly taskId: NodeId }
+    | { readonly outcome: "not_launched" }
+    | { readonly outcome: "stopped" }
+    | { readonly outcome: "unknown"; readonly message: string },
+    OrchestratorMcpFailure
+  > {
+    return yield* intentLocks.withLock(
+      intentId,
+      Effect.gen(function* () {
+        const intent = yield* intents.findById(intentId).pipe(
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Transient local error reading remote delegation intent.",
+              }),
+          ),
+        );
+        if (intent === null) {
+          return { outcome: "not_launched" as const };
+        }
+        if (
+          (intent.status === "recorded" || intent.status === "recovered") &&
+          intent.taskId !== null
+        ) {
+          if (adoptContext !== undefined && intent.status === "recovered") {
+            yield* intents
+              .updateStatus({
+                intentId: intent.intentId,
+                status: "recorded",
+                expectedStatuses: ["recovered"],
+                ...(adoptContext.requestNamespace !== intent.requestNamespace
+                  ? { requestNamespace: adoptContext.requestNamespace }
+                  : {}),
+              })
+              .pipe(
+                Effect.mapError(
+                  () =>
+                    new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: "Unable to atomically claim recovered remote delegation intent.",
+                    }),
+                ),
+              );
+          }
+          yield* followOne(intent.parentThreadId, intent.taskId).pipe(Effect.forkIn(followers));
+          return { outcome: "recorded" as const, taskId: intent.taskId };
+        }
+        if (intent.status === "not_launched" || intent.status === "rejected") {
+          return { outcome: "not_launched" as const };
+        }
+        if (intent.status === "stopped") {
+          return { outcome: "stopped" as const };
+        }
+        const link = yield* links.get(intent.environmentId).pipe(
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Transient local error reading linked environment record.",
+              }),
+          ),
+        );
+        const currentLinkIdentity = yield* links.getPairingIdentity(intent.environmentId).pipe(
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "Transient local error reading linked environment pairing identity.",
+              }),
+          ),
+        );
+        if (Option.isNone(link) || Option.isNone(currentLinkIdentity)) {
+          const message = unknownStatusMessage(
+            intent.environmentId,
+            "the link was revoked or removed.",
+          );
+          yield* intents
+            .updateStatus({
+              intentId: intent.intentId,
+              status: "unknown",
+              expectedStatuses: ["pending", "stopping", "unknown"],
+              lastErrorCode: "link_revoked",
+              lastErrorMessage: message,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+          return { outcome: "unknown" as const, message };
+        }
+        if (intent.linkIdentity !== null && currentLinkIdentity.value !== intent.linkIdentity) {
+          const message = unknownStatusMessage(
+            intent.environmentId,
+            "the link was re-paired under a new authorization session, so the prior remote operation cannot be verified.",
+          );
+          yield* intents
+            .updateStatus({
+              intentId: intent.intentId,
+              status: "unknown",
+              expectedStatuses: ["pending", "stopping", "unknown"],
+              lastErrorCode: "link_repaired",
+              lastErrorMessage: message,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+          return { outcome: "unknown" as const, message };
+        }
+        if (intent.status === "stopping" && intent.remoteThreadId !== null) {
+          const stopResult = yield* stopOrphanedIntentRemote(
+            intent,
+            intent.remoteThreadId,
+            intent.remoteRunId,
+          );
+          if (stopResult === "stopped") return { outcome: "stopped" as const };
+          return {
+            outcome: "unknown" as const,
+            message: unknownStatusMessage(
+              intent.environmentId,
+              "could not verify stop because authorization failed.",
+            ),
+          };
+        }
+        const lookedUp = yield* forwarding
+          .lookupRemoteLaunch(
+            intentLookupScope(intent),
+            intent.environmentId,
+            { clientRequestId: intent.operationKey },
+            {
+              expectedPairingIdentity: intent.linkIdentity ?? undefined,
+              systemRecovery: true,
+            },
+          )
+          .pipe(
+            Effect.catch((error: OrchestratorMcpFailure) =>
+              Effect.gen(function* () {
+                const now = yield* DateTime.now;
+                const expired = DateTime.isGreaterThanOrEqualTo(
+                  now,
+                  DateTime.makeUnsafe(intent.expiresAt),
+                );
+                if ((yield* isPermanentLookupFailure(intent.environmentId, error)) || expired) {
+                  const message = unknownStatusMessage(
+                    intent.environmentId,
+                    expired ? `reconciliation deadline exceeded (${error.message})` : error.message,
+                  );
+                  yield* intents
+                    .updateStatus({
+                      intentId: intent.intentId,
+                      status: "unknown",
+                      expectedStatuses: ["pending", "stopping", "unknown"],
+                      lastErrorCode: error.code,
+                      lastErrorMessage: message,
+                    })
+                    .pipe(Effect.ignoreCause({ log: true }));
+                  return { kind: "unknown" as const, message };
+                }
+                yield* intents
+                  .updateStatus({
+                    intentId: intent.intentId,
+                    status: intent.status === "unknown" ? "unknown" : "pending",
+                    expectedStatuses: ["pending", "unknown"],
+                    lastErrorCode: error.code,
+                    lastErrorMessage: unknownStatusMessage(intent.environmentId, error.message),
+                  })
+                  .pipe(Effect.ignoreCause({ log: true }));
+                return yield* error;
+              }),
+            ),
+          );
+        if ("kind" in lookedUp) {
+          return { outcome: "unknown" as const, message: lookedUp.message };
+        }
+        if (!lookedUp.found || lookedUp.threadId === null) {
+          if (intent.dispatchState === "unsent") {
+            yield* intents
+              .updateStatus({
+                intentId: intent.intentId,
+                status: "not_launched",
+                expectedStatuses: ["pending", "unknown"],
+                lastErrorCode: null,
+                lastErrorMessage: null,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+            return { outcome: "not_launched" as const };
+          }
+          // Outbound launch may already have left the machine; a peer that has not committed yet
+          // must never be misclassified as `not_launched` (which would permit blind relaunch).
+          const now = yield* DateTime.now;
+          const graceDeadline = DateTime.add(DateTime.makeUnsafe(intent.createdAt), {
+            milliseconds: Duration.toMillis(IN_FLIGHT_RECONCILE_GRACE),
+          });
+          const graceElapsed = DateTime.isGreaterThanOrEqualTo(now, graceDeadline);
+          const message = unknownStatusMessage(
+            intent.environmentId,
+            "no launch receipt was found after an uncertain send; an in-flight launch may still commit.",
+          );
+          if (adoptContext !== undefined) {
+            if (graceElapsed) {
+              yield* intents
+                .updateStatus({
+                  intentId: intent.intentId,
+                  status: "unknown",
+                  expectedStatuses: ["pending", "unknown"],
+                  lastErrorCode: "remote_outcome_unknown",
+                  lastErrorMessage: message,
+                })
+                .pipe(Effect.ignoreCause({ log: true }));
+            }
+            return { outcome: "unknown" as const, message };
+          }
+          if (!graceElapsed) {
+            yield* intents
+              .updateStatus({
+                intentId: intent.intentId,
+                status: "pending",
+                expectedStatuses: ["pending"],
+                lastErrorCode: "remote_outcome_unknown",
+                lastErrorMessage: message,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message,
+            });
+          }
+          yield* intents
+            .updateStatus({
+              intentId: intent.intentId,
+              status: "unknown",
+              expectedStatuses: ["pending", "unknown"],
+              lastErrorCode: "remote_outcome_unknown",
+              lastErrorMessage: message,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+          return { outcome: "unknown" as const, message };
+        }
+        // Remote confirmed this operation key already launched a thread.
+        const remoteThreadId = lookedUp.threadId;
+        const remoteRunId = lookedUp.runId;
+        const modelSelection = lookedUp.modelSelection ?? {
+          instanceId: intent.providerInstanceId,
+          model: intent.model,
+        };
+        const parentRead = yield* threads
+          .getThreadRecords(intent.parentThreadId, ["runs", "subagents"])
+          .pipe(
+            Effect.map((records) => ({ found: true as const, records })),
+            Effect.catch((error) => {
+              if (isParentThreadNotFound(error)) {
+                return Effect.succeed({ found: false as const, records: undefined });
+              }
+              return intents
+                .updateStatus({
+                  intentId: intent.intentId,
+                  status: intent.status === "unknown" ? "unknown" : "pending",
+                  expectedStatuses: ["pending", "unknown"],
+                  remoteThreadId,
+                  remoteRunId,
+                  lastErrorCode: "orchestration_error",
+                  lastErrorMessage:
+                    "Transient local error reading parent thread while reconciling remote delegation intent.",
+                })
+                .pipe(
+                  Effect.ignoreCause({ log: true }),
+                  Effect.andThen(
+                    Effect.fail(
+                      new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message:
+                          "Transient local error reading parent thread while reconciling remote delegation intent.",
+                      }),
+                    ),
+                  ),
+                );
+            }),
+          );
+        const parent = parentRead.records;
+        const targetIntentStatus: "recorded" | "recovered" =
+          adoptContext === undefined ? "recovered" : "recorded";
+        const existingTask = parent?.subagents.find(
+          (task) =>
+            task.remoteChild?.environmentId === intent.environmentId &&
+            task.remoteChild.threadId === remoteThreadId,
+        );
+        if (existingTask !== undefined) {
+          yield* intents
+            .updateStatus({
+              intentId: intent.intentId,
+              status: targetIntentStatus,
+              expectedStatuses: ["pending", "stopping", "unknown"],
+              ...(adoptContext !== undefined &&
+              adoptContext.requestNamespace !== intent.requestNamespace
+                ? { requestNamespace: adoptContext.requestNamespace }
+                : {}),
+              remoteThreadId,
+              remoteRunId,
+              taskId: existingTask.id,
+              lastErrorCode: null,
+              lastErrorMessage: null,
+            })
+            .pipe(Effect.ignoreCause({ log: true }));
+          yield* followOne(intent.parentThreadId, existingTask.id).pipe(Effect.forkIn(followers));
+          return { outcome: "recorded" as const, taskId: existingTask.id };
+        }
+        const activeParentRun =
+          adoptContext !== undefined
+            ? { id: adoptContext.parentRunId, rootNodeId: adoptContext.parentNodeId }
+            : (() => {
+                const candidate = parent?.runs.find((run) => run.id === intent.parentRunId);
+                return candidate !== undefined &&
+                  ThreadManagement.isActiveRun(candidate) &&
+                  candidate.rootNodeId !== null
+                  ? { id: candidate.id, rootNodeId: candidate.rootNodeId }
+                  : undefined;
+              })();
+        if (activeParentRun !== undefined) {
+          const adoptionResult = yield* recordRemoteTask({
+            intent,
+            intentStatus: targetIntentStatus,
+            claimRequestNamespace: adoptContext?.requestNamespace,
+            parentRunId: activeParentRun.id,
+            parentNodeId: activeParentRun.rootNodeId,
+            task:
+              adoptContext?.task ??
+              intent.title ??
+              `Recovered remote delegated task (${intent.taskRef})`,
+            title: adoptContext?.title ?? intent.title ?? undefined,
+            remoteTitle: adoptContext?.remoteTitle ?? intent.title ?? parent?.thread.title,
+            modelSelection,
+            remoteThreadId,
+            remoteRunId,
+            completionWake: adoptContext?.completionWake ?? intent.completionWake,
+          }).pipe(Effect.result);
+          if (adoptionResult._tag === "Success") {
+            return { outcome: "recorded" as const, taskId: adoptionResult.success.taskId };
+          }
+          if (!adoptionResult.failure.definitiveParentInactive) {
+            // Transient local error while recording: keep intent pending and retry without stopping the remote thread.
+            yield* intents
+              .updateStatus({
+                intentId: intent.intentId,
+                status: intent.status === "unknown" ? "unknown" : "pending",
+                expectedStatuses: ["pending", "unknown"],
+                remoteThreadId,
+                remoteRunId,
+                lastErrorCode: adoptionResult.failure.failure.code,
+                lastErrorMessage: adoptionResult.failure.failure.message,
+              })
+              .pipe(Effect.ignoreCause({ log: true }));
+            return yield* Effect.fail(adoptionResult.failure.failure);
+          }
+        }
+        // Parent run is definitively gone or stopping: stop the remote thread so it never leaks as an orphan.
+        const stopResult = yield* stopOrphanedIntentRemote(intent, remoteThreadId, remoteRunId);
+        if (stopResult === "stopped") return { outcome: "stopped" as const };
+        return {
+          outcome: "unknown" as const,
+          message: unknownStatusMessage(
+            intent.environmentId,
+            "the remote thread could not be stopped after parent completion.",
+          ),
+        };
+      }).pipe(Effect.ensuring(PubSub.publish(intentReconciliations, intentId).pipe(Effect.asVoid))),
+    );
+  });
+
+  const reconcileIntentWithRetry = (intentId: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      let defects = 0;
+      const noDefect = Effect.sync(() => {
+        defects = 0;
+      });
+      return reconcileIntentOnce(intentId).pipe(
+        Effect.tap(noDefect),
+        Effect.asVoid,
+        Effect.tapError(() => noDefect),
+        Effect.tapDefect(() =>
+          Effect.sync(() => {
+            defects += 1;
+          }),
+        ),
+        failOnDefect,
+        Effect.retry({ schedule: followRetry, while: () => defects < FOLLOW_MAX_DEFECTS }),
+        Effect.ignoreCause({ log: true }),
+      );
+    });
+
+  const scheduleIntentReconciliation = (
+    intentId: string,
+    options?: { readonly delayFirst?: boolean | undefined },
+  ): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      if (activeReconcilers.has(intentId)) return Effect.void;
+      activeReconcilers.add(intentId);
+      const run = Effect.gen(function* () {
+        if (options?.delayFirst) {
+          yield* Effect.sleep(Duration.seconds(2));
+        }
+        yield* reconcileIntentWithRetry(intentId);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            activeReconcilers.delete(intentId);
+          }),
+        ),
+      );
+      return run.pipe(Effect.forkIn(followers), Effect.asVoid);
+    });
 
   // One follower runs per open task and holds what it read across a wait of
   // up to FOLLOW_WAIT_MS, so it reads its own task, never the parent's whole
@@ -302,166 +1057,447 @@ const make = Effect.gen(function* () {
             'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
         });
       }
-      // The provider and model inherit as they do for a task here. Another
-      // provider there has no model to inherit, so the caller names one.
-      const inherited = parent.thread.modelSelection;
-      const instanceId =
-        target.driverKind === undefined
-          ? (target.providerInstanceId ?? inherited.instanceId)
-          : yield* resolveRemoteInstance(scope, target.environmentId, {
-              driverKind: target.driverKind,
-              providerInstanceId: target.providerInstanceId,
-              inheritedInstanceId: inherited.instanceId,
-            });
-      const model =
-        target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
-      if (model === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "target_required",
-          message: "Pass target.model from orchestrator_capabilities with this environmentId.",
-        });
-      }
-      const inheritedOptions =
-        instanceId === inherited.instanceId && model === inherited.model
-          ? inherited.options
-          : undefined;
-      // Only full access may pick an agent's own mode there, and the other side cannot see
-      // that this thread already runs in one. Below that the task starts in the agent's default.
-      const options =
-        target.options ??
-        (inheritedOptions === undefined ||
-        (parent.thread.runtimeMode === "full-access" &&
-          (yield* links.get(target.environmentId).pipe(
-            Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
-            Effect.orElseSucceed(() => false),
-          )))
-          ? inheritedOptions
-          : withoutAgentModePicks(
-              inheritedOptions,
-              providerOptionDescriptors(
-                (yield* providerRegistry.getProviders).find(
-                  (provider) => provider.instanceId === instanceId,
-                ),
-              ),
-            ));
-      // Modes asked for are checked against this thread. Omitted ones are left
-      // to the other side, which inherits this thread's modes capped by the
-      // link's access, so a narrower link still takes the task.
-      const runtimeMode =
-        input.runtimeMode === undefined || input.runtimeMode === "inherit"
-          ? undefined
-          : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
-      const interactionMode =
-        input.interactionMode === undefined || input.interactionMode === "inherit"
-          ? undefined
-          : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
-      const projectId = yield* resolveRemoteProject(
-        scope,
-        target.environmentId,
-        parent.thread.projectId,
-        target.projectId,
-      );
       // One key for the launch there and the record here, so a retry finds both.
       // Both are scoped to the provider session, as every key a caller passes is:
       // the forwarder scopes the launch's, and the record's names it.
       const key = input.clientRequestId ?? (yield* random.uuidV4());
+      const operationKey = `delegate:${scope.thread.threadId}:${key}`;
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
-      const launched = yield* forwarding.call(
-        scope,
-        ProjectToolkit.tools.t3_thread_launch,
-        target.environmentId,
-        {
-          projectId,
-          title,
-          modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
-          ...(runtimeMode === undefined ? {} : { runtimeMode }),
-          ...(interactionMode === undefined ? {} : { interactionMode }),
-          message: task,
-          clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
-          // The thread there shows it is this thread's subagent, with a way back.
-          delegatedFrom: {
-            environmentId: hereId,
-            threadId: parent.thread.id,
-            title: parent.thread.title,
-          },
-        },
-      );
-      const link = yield* links.get(target.environmentId).pipe(
-        Effect.map(Option.getOrUndefined),
-        Effect.orElseSucceed(() => undefined),
-      );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
-      const remoteChild: OrchestrationV2RemoteTaskChild = {
-        environmentId: target.environmentId,
-        threadId: launched.threadId,
-        label: link?.label ?? target.environmentId,
-        title,
-        ...(launched.runId === null ? {} : { runId: launched.runId }),
-      };
-      const recorded = yield* threads
-        .dispatch({
-          type: "delegated_task.remote.request",
-          commandId,
-          parentThreadId: scope.thread.threadId,
-          parentRunId: parentRun.id,
-          parentNodeId,
-          task,
-          ...(input.title === undefined ? {} : { title: input.title }),
-          // The driver runs there; this side only labels the task with it.
-          driver: ProviderDriverKind.make("remote"),
-          modelSelection: launched.modelSelection,
-          remoteChild,
-          completionWake: input.mode === "wait" ? "settled_only" : "always",
-        })
-        .pipe(
-          // The cause goes to the log; the caller learns only that recording failed.
-          Effect.tapError((cause) =>
-            Effect.logWarning("remote-delegation.record-failed", {
-              parentThreadId: scope.thread.threadId,
-              cause,
-            }),
-          ),
-          Effect.mapError(
-            () =>
-              new OrchestratorMcpFailure({
-                code: "orchestration_error",
-                message: "Unable to record the delegated task.",
-              }),
-          ),
-          // Nothing here follows a thread the task was never recorded for, so stop it there.
-          // A crash between the launch and this record still leaves it running there
-          // until a retry with the same clientRequestId records it.
-          Effect.tapError(() =>
-            stopThere(followScope(scope.thread, remoteChild), remoteChild, "stop").pipe(
-              Effect.ignoreCause({ log: true }),
-            ),
-          ),
-        );
-      const taskEvent = recorded.storedEvents.find(
-        (stored) => stored.event.type === "subagent.updated",
-      );
-      const taskId =
-        taskEvent?.event.type === "subagent.updated"
-          ? taskEvent.event.payload.id
-          : // A replayed request recorded the task the first time.
-            yield* threads.getThreadRecords(scope.thread.threadId, ["subagents"]).pipe(
-              Effect.map(
-                ({ subagents }) =>
-                  subagents.find((task) => task.remoteChild?.threadId === launched.threadId)?.id,
+      const completionWake: "always" | "settled_only" =
+        input.mode === "wait" ? "settled_only" : "always";
+
+      // Serialize concurrent requests for the same (parentThreadId, environmentId, clientKey) so
+      // an in-flight launch cannot race with a retry or background recovery probing before launch finishes.
+      const operationLockKey = `${scope.thread.threadId}\0${target.environmentId}\0${key}`;
+      return yield* operationLocks.withLock(
+        operationLockKey,
+        Effect.gen(function* () {
+          // Check existing same-session intent or any unresolved/recovered cross-session intent BEFORE
+          // hitting remote discovery endpoints, so revoked/re-paired links or offline peers still surface unknown status.
+          const existingSameSession = yield* intents
+            .findByOperationKey({
+              environmentId: target.environmentId,
+              requestNamespace: scope.requestNamespace,
+              operationKey,
+            })
+            .pipe(
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Unable to read persisted remote delegation intent.",
+                  }),
               ),
-              Effect.orElseSucceed(() => undefined),
             );
-      if (taskId === undefined) {
-        return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: "The delegated task was not recorded.",
-        });
-      }
-      yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
-      return { taskId };
+          const existingUnresolved =
+            existingSameSession !== null &&
+            existingSameSession.status !== "recorded" &&
+            existingSameSession.status !== "rejected" &&
+            existingSameSession.status !== "not_launched" &&
+            existingSameSession.status !== "stopped"
+              ? existingSameSession
+              : input.clientRequestId === undefined
+                ? null
+                : yield* intents
+                    .findUnresolvedOrRecoveredByClientKey({
+                      parentThreadId: scope.thread.threadId,
+                      environmentId: target.environmentId,
+                      clientRequestId: key,
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        () =>
+                          new OrchestratorMcpFailure({
+                            code: "orchestration_error",
+                            message: "Unable to query unresolved remote delegation intents.",
+                          }),
+                      ),
+                    );
+
+          if (
+            existingSameSession !== null &&
+            (existingSameSession.status === "recorded" ||
+              existingSameSession.status === "recovered") &&
+            existingSameSession.taskId !== null
+          ) {
+            const { task: storedTask } = yield* readTask(
+              scope.thread.threadId,
+              existingSameSession.taskId,
+            ).pipe(
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: "Unable to read existing delegated task for this request key.",
+                  }),
+              ),
+            );
+            if (storedTask !== undefined) {
+              if (existingSameSession.status === "recovered") {
+                yield* intents
+                  .updateStatus({
+                    intentId: existingSameSession.intentId,
+                    status: "recorded",
+                    expectedStatuses: ["recovered"],
+                  })
+                  .pipe(Effect.ignoreCause({ log: true }));
+              }
+              yield* followOne(scope.thread.threadId, existingSameSession.taskId).pipe(
+                Effect.forkIn(followers),
+              );
+              return { taskId: existingSameSession.taskId };
+            }
+          }
+
+          if (existingUnresolved !== null) {
+            if (existingUnresolved.status === "recovered" && existingUnresolved.taskId !== null) {
+              const claimedTaskId = existingUnresolved.taskId;
+              return yield* intentLocks.withLock(
+                existingUnresolved.intentId,
+                Effect.gen(function* () {
+                  const { task: storedTask } = yield* readTask(
+                    scope.thread.threadId,
+                    claimedTaskId,
+                  ).pipe(
+                    Effect.mapError(
+                      () =>
+                        new OrchestratorMcpFailure({
+                          code: "orchestration_error",
+                          message: unknownStatusMessage(
+                            target.environmentId,
+                            "Unable to read recovered delegated task. Refusing to start a duplicate remote thread.",
+                          ),
+                        }),
+                    ),
+                  );
+                  if (storedTask === undefined) {
+                    return yield* new OrchestratorMcpFailure({
+                      code: "orchestration_error",
+                      message: unknownStatusMessage(
+                        target.environmentId,
+                        "Recovered delegated task record is missing. Refusing to start a duplicate remote thread.",
+                      ),
+                    });
+                  }
+                  yield* intents
+                    .updateStatus({
+                      intentId: existingUnresolved.intentId,
+                      status: "recorded",
+                      expectedStatuses: ["recovered"],
+                      ...(existingUnresolved.requestNamespace !== scope.requestNamespace
+                        ? { requestNamespace: scope.requestNamespace }
+                        : {}),
+                    })
+                    .pipe(
+                      Effect.mapError(
+                        () =>
+                          new OrchestratorMcpFailure({
+                            code: "orchestration_error",
+                            message: unknownStatusMessage(
+                              target.environmentId,
+                              "Unable to atomically claim recovered delegated task. Refusing to start a duplicate remote thread.",
+                            ),
+                          }),
+                      ),
+                    );
+                  yield* followOne(scope.thread.threadId, claimedTaskId).pipe(
+                    Effect.forkIn(followers),
+                  );
+                  return { taskId: claimedTaskId };
+                }),
+              );
+            }
+            const reconciled = yield* reconcileIntentOnce(existingUnresolved.intentId, {
+              parentRunId: parentRun.id,
+              parentNodeId,
+              task,
+              title: input.title,
+              remoteTitle: title,
+              completionWake,
+              requestNamespace: scope.requestNamespace,
+            }).pipe(
+              Effect.mapError(
+                (error) =>
+                  new OrchestratorMcpFailure({
+                    code: "orchestration_error",
+                    message: unknownStatusMessage(
+                      target.environmentId,
+                      `${error.message} Refusing to start a duplicate remote thread.`,
+                    ),
+                  }),
+              ),
+            );
+            if (reconciled.outcome === "recorded") {
+              return { taskId: reconciled.taskId };
+            }
+            if (reconciled.outcome === "unknown") {
+              return yield* new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: `${reconciled.message} Refusing to start a duplicate remote thread.`,
+              });
+            }
+            // If `not_launched` or `stopped`, fall through to launch cleanly (at most one active remote thread).
+          }
+
+          // The provider and model inherit as they do for a task here. Another
+          // provider there has no model to inherit, so the caller names one.
+          const inherited = parent.thread.modelSelection;
+          const instanceId =
+            target.driverKind === undefined
+              ? (target.providerInstanceId ?? inherited.instanceId)
+              : yield* resolveRemoteInstance(scope, target.environmentId, {
+                  driverKind: target.driverKind,
+                  providerInstanceId: target.providerInstanceId,
+                  inheritedInstanceId: inherited.instanceId,
+                });
+          const model =
+            target.model ?? (instanceId === inherited.instanceId ? inherited.model : undefined);
+          if (model === undefined) {
+            return yield* new OrchestratorMcpFailure({
+              code: "target_required",
+              message: "Pass target.model from orchestrator_capabilities with this environmentId.",
+            });
+          }
+          const inheritedOptions =
+            instanceId === inherited.instanceId && model === inherited.model
+              ? inherited.options
+              : undefined;
+          // Only full access may pick an agent's own mode there, and the other side cannot see
+          // that this thread already runs in one. Below that the task starts in the agent's default.
+          const options =
+            target.options ??
+            (inheritedOptions === undefined ||
+            (parent.thread.runtimeMode === "full-access" &&
+              (yield* links.get(target.environmentId).pipe(
+                Effect.map((link) => Option.getOrUndefined(link)?.access === "full-access"),
+                Effect.orElseSucceed(() => false),
+              )))
+              ? inheritedOptions
+              : withoutAgentModePicks(
+                  inheritedOptions,
+                  providerOptionDescriptors(
+                    (yield* providerRegistry.getProviders).find(
+                      (provider) => provider.instanceId === instanceId,
+                    ),
+                  ),
+                ));
+          // Modes asked for are checked against this thread. Omitted ones are left
+          // to the other side, which inherits this thread's modes capped by the
+          // link's access, so a narrower link still takes the task.
+          const runtimeMode =
+            input.runtimeMode === undefined || input.runtimeMode === "inherit"
+              ? undefined
+              : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
+          const interactionMode =
+            input.interactionMode === undefined || input.interactionMode === "inherit"
+              ? undefined
+              : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
+          const projectId = yield* resolveRemoteProject(
+            scope,
+            target.environmentId,
+            parent.thread.projectId,
+            target.projectId,
+          );
+
+          // Persist lightweight outbound intent BEFORE calling remote `t3_thread_launch` (no secrets or raw body).
+          const linkIdentityOption = yield* links.getPairingIdentity(target.environmentId).pipe(
+            Effect.mapError(
+              () =>
+                new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Unable to read link pairing identity before launching.",
+                }),
+            ),
+          );
+          const linkIdentity = Option.getOrNull(linkIdentityOption);
+          const now = yield* DateTime.now;
+          const expiresAt = DateTime.formatIso(
+            DateTime.add(now, { milliseconds: Duration.toMillis(intentDeadline) }),
+          );
+          const taskRef = yield* taskDigestRef(task);
+          const intentId =
+            existingSameSession !== null
+              ? existingSameSession.intentId
+              : `intent:${yield* random.uuidV4()}`;
+
+          return yield* intentLocks.withLock(
+            intentId,
+            Effect.gen(function* () {
+              const intent = yield* intents
+                .createPending({
+                  intentId,
+                  parentThreadId: scope.thread.threadId,
+                  parentRunId: parentRun.id,
+                  parentNodeId,
+                  environmentId: target.environmentId,
+                  linkIdentity,
+                  targetProjectId: projectId,
+                  operationKey,
+                  clientRequestId: key,
+                  requestNamespace: scope.requestNamespace,
+                  providerInstanceId: instanceId,
+                  model,
+                  title: input.title ?? null,
+                  taskRef,
+                  completionWake,
+                  expiresAt,
+                })
+                .pipe(
+                  Effect.tapError((cause) =>
+                    Effect.logWarning("remote-delegation.intent-persist-failed", {
+                      parentThreadId: scope.thread.threadId,
+                      cause,
+                    }),
+                  ),
+                  Effect.mapError(
+                    () =>
+                      new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message: "Unable to persist the remote delegation intent before launching.",
+                      }),
+                  ),
+                );
+
+              // Mark `sent` immediately before wire dispatch so a crash or dropped reply after the
+              // request leaves can never be misclassified as `not_launched` on a premature empty lookup.
+              yield* intents
+                .updateStatus({
+                  intentId: intent.intentId,
+                  status: "pending",
+                  expectedStatuses: ["pending"],
+                  dispatchState: "sent",
+                })
+                .pipe(
+                  Effect.mapError(
+                    () =>
+                      new OrchestratorMcpFailure({
+                        code: "orchestration_error",
+                        message: "Unable to mark remote delegation intent before wire dispatch.",
+                      }),
+                  ),
+                );
+
+              const launched = yield* forwarding
+                .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
+                  projectId,
+                  title,
+                  modelSelection: {
+                    instanceId,
+                    model,
+                    ...(options === undefined ? {} : { options }),
+                  },
+                  ...(runtimeMode === undefined ? {} : { runtimeMode }),
+                  ...(interactionMode === undefined ? {} : { interactionMode }),
+                  message: task,
+                  clientRequestId: operationKey,
+                  // The thread there shows it is this thread's subagent, with a way back.
+                  delegatedFrom: {
+                    environmentId: hereId,
+                    threadId: parent.thread.id,
+                    title: parent.thread.title,
+                  },
+                })
+                .pipe(
+                  Effect.tapError((error) =>
+                    isDeterministicPreLaunchRefusal(error)
+                      ? intents
+                          .updateStatus({
+                            intentId: intent.intentId,
+                            status: "rejected",
+                            expectedStatuses: ["pending"],
+                            dispatchState: "unsent",
+                            lastErrorCode: error.code,
+                            lastErrorMessage: error.message,
+                          })
+                          .pipe(Effect.ignoreCause({ log: true }))
+                      : isDefinitePreSendTransportFailure(error)
+                        ? intents
+                            .updateStatus({
+                              intentId: intent.intentId,
+                              status: "pending",
+                              expectedStatuses: ["pending"],
+                              dispatchState: "unsent",
+                              lastErrorCode: "not_sent",
+                              lastErrorMessage: error.message,
+                            })
+                            .pipe(
+                              Effect.ignoreCause({ log: true }),
+                              Effect.andThen(
+                                scheduleIntentReconciliation(intent.intentId, { delayFirst: true }),
+                              ),
+                            )
+                        : intents
+                            .updateStatus({
+                              intentId: intent.intentId,
+                              status: "pending",
+                              expectedStatuses: ["pending"],
+                              dispatchState: "sent",
+                              lastErrorCode: error.code,
+                              lastErrorMessage: unknownStatusMessage(
+                                target.environmentId,
+                                error.message,
+                              ),
+                            })
+                            .pipe(
+                              Effect.ignoreCause({ log: true }),
+                              Effect.andThen(
+                                scheduleIntentReconciliation(intent.intentId, { delayFirst: true }),
+                              ),
+                            ),
+                  ),
+                );
+
+              const recorded = yield* recordRemoteTask({
+                intent,
+                intentStatus: "recorded",
+                parentRunId: parentRun.id,
+                parentNodeId,
+                task,
+                title: input.title,
+                remoteTitle: title,
+                modelSelection: launched.modelSelection,
+                remoteThreadId: launched.threadId,
+                remoteRunId: launched.runId,
+                completionWake,
+              }).pipe(
+                Effect.catch((recordFailure) =>
+                  Effect.gen(function* () {
+                    if (recordFailure.definitiveParentInactive) {
+                      // Parent definitively stopped/completed while launch was in flight: stop the remote thread.
+                      // If the immediate stop attempt hits a transient error, schedule background retries.
+                      const stopAttempt = yield* stopOrphanedIntentRemote(
+                        intent,
+                        launched.threadId,
+                        launched.runId,
+                      ).pipe(Effect.result);
+                      if (stopAttempt._tag === "Failure") {
+                        yield* scheduleIntentReconciliation(intent.intentId, { delayFirst: true });
+                      }
+                    } else {
+                      // Transient local recording error: keep intent pending with remote coords and reconcile in background.
+                      yield* intents
+                        .updateStatus({
+                          intentId: intent.intentId,
+                          status: "pending",
+                          expectedStatuses: ["pending"],
+                          remoteThreadId: launched.threadId,
+                          remoteRunId: launched.runId,
+                          lastErrorCode: recordFailure.failure.code,
+                          lastErrorMessage: recordFailure.failure.message,
+                        })
+                        .pipe(Effect.ignoreCause({ log: true }));
+                      yield* scheduleIntentReconciliation(intent.intentId, { delayFirst: true });
+                    }
+                    return yield* Effect.fail(recordFailure.failure);
+                  }),
+                ),
+              );
+              return { taskId: recorded.taskId };
+            }),
+          );
+        }),
+      );
     },
   );
 
@@ -1143,6 +2179,12 @@ const make = Effect.gen(function* () {
           Effect.ignoreCause({ log: true }),
           Effect.forkIn(followers, { startImmediately: true }),
         );
+        const recoverableIntents = yield* intents
+          .listRecoverable()
+          .pipe(Effect.orElseSucceed(() => [] as const));
+        for (const intent of recoverableIntents) {
+          yield* scheduleIntentReconciliation(intent.intentId, { delayFirst: false });
+        }
         const open = yield* projections.getOpenRemoteDelegatedTasks;
         yield* Effect.forEach(
           open,
@@ -1155,7 +2197,25 @@ const make = Effect.gen(function* () {
       }).pipe(Effect.ignoreCause({ log: true })),
     );
 
-  return RemoteDelegation.of({ delegate, followUp, cancel, runStatus, start });
+  const listUnresolvedIntents: RemoteDelegation["Service"]["listUnresolvedIntents"] = (input) =>
+    intents.listUnresolved(input).pipe(Effect.orElseSucceed(() => [] as const));
+
+  const streamIntentReconciliations: RemoteDelegation["Service"]["streamIntentReconciliations"] =
+    Stream.unwrap(
+      Effect.map(PubSub.subscribe(intentReconciliations), (subscription) =>
+        Stream.concat(Stream.succeed("initial"), Stream.fromSubscription(subscription)),
+      ),
+    );
+
+  return RemoteDelegation.of({
+    delegate,
+    followUp,
+    cancel,
+    runStatus,
+    start,
+    listUnresolvedIntents,
+    streamIntentReconciliations,
+  });
 });
 
 /** A defect, logged, as a failure, so a retry covers it. */
@@ -1176,4 +2236,6 @@ const isTerminal = (status: string) =>
 const terminalStatus = (status: string): "completed" | "failed" | "cancelled" | "interrupted" =>
   status === "completed" || status === "failed" || status === "interrupted" ? status : "cancelled";
 
-export const layer = Layer.effect(RemoteDelegation, make);
+export const layer = Layer.effect(RemoteDelegation, make).pipe(
+  Layer.provide(RemoteDelegationIntentStore.layer),
+);

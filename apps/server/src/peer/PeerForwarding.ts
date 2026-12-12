@@ -4,6 +4,8 @@ import {
   type OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpThreadInterruptInput,
   OrchestratorMcpThreadInterruptResult,
+  OrchestratorMcpThreadLaunchLookupInput,
+  OrchestratorMcpThreadLaunchLookupResult,
   OrchestratorMcpThreadReadInput,
   OrchestratorMcpThreadReadResult,
   OrchestratorMcpThreadWaitInput,
@@ -65,6 +67,10 @@ export class PeerForwarding extends Context.Service<
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadInterruptInput,
+      options?: {
+        readonly expectedPairingIdentity?: string | undefined;
+        readonly systemRecovery?: boolean | undefined;
+      },
     ) => Effect.Effect<OrchestratorMcpThreadInterruptResult, OrchestratorMcpFailure>;
     /** `t3_thread_wait` there, bounded like a local wait. */
     readonly waitForThread: (
@@ -72,6 +78,16 @@ export class PeerForwarding extends Context.Service<
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
+    /** Read-only `t3_thread_launch_lookup` there for reconciling an outbound delegation intent. */
+    readonly lookupRemoteLaunch: (
+      scope: Scope,
+      environmentId: EnvironmentId,
+      input: OrchestratorMcpThreadLaunchLookupInput,
+      options?: {
+        readonly expectedPairingIdentity?: string | undefined;
+        readonly systemRecovery?: boolean | undefined;
+      },
+    ) => Effect.Effect<OrchestratorMcpThreadLaunchLookupResult, OrchestratorMcpFailure>;
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
       scope: Scope,
@@ -170,8 +186,22 @@ const make = Effect.gen(function* () {
     success: Schema.Top,
     environmentId: EnvironmentId,
     params: unknown,
+    options?: {
+      readonly expectedPairingIdentity?: string | undefined;
+      readonly systemRecovery?: boolean | undefined;
+    },
   ) {
-    const { caller, limits } = yield* forwardingCaller(scope);
+    const { caller, limits } =
+      options?.systemRecovery === true
+        ? {
+            caller: undefined,
+            // Server-internal intent reconciliation/orphan-stop: peer still caps by link access.
+            limits: {
+              runtimeMode: "full-access" as const,
+              interactionMode: "default" as const,
+            },
+          }
+        : yield* forwardingCaller(scope);
     const encoded = (yield* Schema.encodeUnknownEffect(parameters as Schema.Encoder<unknown>)(
       params,
     ).pipe(Effect.mapError(unavailable))) as Record<string, unknown>;
@@ -202,6 +232,9 @@ const make = Effect.gen(function* () {
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
+      ...(options?.expectedPairingIdentity === undefined
+        ? {}
+        : { expectedPairingIdentity: options.expectedPairingIdentity }),
       success: success as Schema.Decoder<A>,
     });
   });
@@ -220,6 +253,7 @@ const make = Effect.gen(function* () {
     scope,
     environmentId,
     input,
+    options,
   ) =>
     forward<OrchestratorMcpThreadInterruptResult>(
       scope,
@@ -228,6 +262,7 @@ const make = Effect.gen(function* () {
       OrchestratorMcpThreadInterruptResult,
       environmentId,
       input,
+      options,
     );
 
   const waitForThread: PeerForwarding["Service"]["waitForThread"] = (scope, environmentId, input) =>
@@ -244,6 +279,22 @@ const make = Effect.gen(function* () {
           Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
         ),
       },
+    );
+
+  const lookupRemoteLaunch: PeerForwarding["Service"]["lookupRemoteLaunch"] = (
+    scope,
+    environmentId,
+    input,
+    options,
+  ) =>
+    forward<OrchestratorMcpThreadLaunchLookupResult>(
+      scope,
+      "t3_thread_launch_lookup",
+      OrchestratorMcpThreadLaunchLookupInput,
+      OrchestratorMcpThreadLaunchLookupResult,
+      environmentId,
+      input,
+      options,
     );
 
   // While the beta is off, agents start nothing over links. Tasks already running there keep
@@ -314,6 +365,7 @@ const make = Effect.gen(function* () {
     readThread,
     interruptThread,
     waitForThread,
+    lookupRemoteLaunch,
     links: listLinks,
   });
 });

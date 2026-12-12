@@ -467,6 +467,24 @@ export const OrchestratorMcpThreadReadInput = Schema.Struct({
 });
 export type OrchestratorMcpThreadReadInput = typeof OrchestratorMcpThreadReadInput.Type;
 
+export const OrchestratorMcpThreadLaunchLookupInput = Schema.Struct({
+  environmentId: OrchestratorMcpEnvironmentTarget,
+  clientRequestId: OrchestratorMcpClientRequestId,
+});
+export type OrchestratorMcpThreadLaunchLookupInput =
+  typeof OrchestratorMcpThreadLaunchLookupInput.Type;
+
+export const OrchestratorMcpThreadLaunchLookupResult = Schema.Struct({
+  found: Schema.Boolean,
+  threadId: Schema.NullOr(ThreadId),
+  projectId: Schema.NullOr(ProjectId),
+  modelSelection: Schema.NullOr(ModelSelection),
+  runId: Schema.NullOr(RunId),
+  status: Schema.NullOr(OrchestrationV2RunStatus),
+});
+export type OrchestratorMcpThreadLaunchLookupResult =
+  typeof OrchestratorMcpThreadLaunchLookupResult.Type;
+
 export const OrchestratorMcpThreadDetail = Schema.Struct({
   threadId: ThreadId,
   projectId: ProjectId,

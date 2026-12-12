@@ -1,4 +1,6 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  EnvironmentId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -14,7 +16,9 @@ import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -110,6 +114,7 @@ function makeLink(
 
 interface HarnessOptions {
   readonly thread?: PullRequestTestThread | null;
+  readonly extraThreads?: ReadonlyArray<PullRequestTestThread>;
   readonly project?: OrchestrationProjectShell | null;
   readonly readFailure?: PullRequestService.PullRequestError;
   readonly readState?: PullRequestSummary["state"];
@@ -128,6 +133,11 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
 ) {
   const commands = yield* Ref.make<ReadonlyArray<OrchestrationCommand>>([]);
   const thread = options.thread === undefined ? makeThread([]) : options.thread;
+  const threadsById = new Map<ThreadId, PullRequestTestThread>();
+  if (thread !== null) threadsById.set(thread.id, thread);
+  for (const extra of options.extraThreads ?? []) {
+    threadsById.set(extra.id, extra);
+  }
   const project = options.project === undefined ? makeProject() : options.project;
   let projectLookups = 0;
   const { holdReadsUntil } = options;
@@ -135,8 +145,10 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
   const readsArrived = yield* Deferred.make<void>();
   const dependencies = Layer.mergeAll(
     Layer.mock(Orchestrator.OrchestratorV2)({
-      getThreadShell: (id) =>
-        Effect.succeed(id === thread?.id ? v2PullRequestThread(thread) : null),
+      getThreadShell: (id) => {
+        const match = threadsById.get(id);
+        return Effect.succeed(match === undefined ? null : v2PullRequestThread(match));
+      },
       dispatch: (command) =>
         Ref.update(commands, (recorded) => [...recorded, command]).pipe(
           Effect.as({ sequence: 1, storedEvents: [] }),
@@ -337,5 +349,123 @@ describe("PullRequestWatchService", () => {
           { type: "thread.pull-request.watch", number: 1, watching: false },
         ]);
       }),
+  );
+
+  it.effect(
+    "refuses watching on a cross-machine delegated thread (delegatedFrom) with the same subagent error while preserving unwatch",
+    () =>
+      Effect.gen(function* () {
+        const harness = yield* makeHarness({
+          thread: {
+            ...makeThread([makeLink(5, { headBranch: "remote-task" })]),
+            lineage: {
+              rootThreadId: THREAD_ID,
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+            delegatedFrom: {
+              environmentId: EnvironmentId.make("env-laptop"),
+              threadId: ThreadId.make("laptop-parent"),
+              title: "Laptop Parent",
+            },
+          },
+        });
+        const error = yield* harness
+          .setWatching(true, { repository: "t3tools/t3code", number: 5 })
+          .pipe(Effect.flip);
+        expect(error).toMatchObject({ _tag: "PullRequestWatchFromSubagentError" });
+        expect(yield* Ref.get(harness.commands)).toEqual([]);
+
+        const unwatched = yield* harness.setWatching(false, {
+          repository: "t3tools/t3code",
+          number: 5,
+        });
+        expect(unwatched.watching).toBe(false);
+        expect(yield* Ref.get(harness.commands)).toMatchObject([
+          { type: "thread.pull-request.watch", number: 5, watching: false },
+        ]);
+      }),
+  );
+
+  it.effect("allows watching on a normal forked thread", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        thread: {
+          ...makeThread([makeLink(7, { headBranch: "fork-branch" })]),
+          lineage: {
+            rootThreadId: ThreadId.make("root-thread"),
+            parentThreadId: ThreadId.make("root-thread"),
+            relationshipToParent: "fork",
+          },
+        },
+      });
+      const result = yield* harness.setWatching(true, {
+        repository: "t3tools/t3code",
+        number: 7,
+      });
+      expect(result.number).toBe(7);
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        { type: "thread.pull-request.watch", number: 7, watching: true },
+      ]);
+    }),
+  );
+
+  it.effect(
+    "identifies a renamed Guagua manager thread by state/main_thread.json ID and honors role switches",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pr-watch-guagua-" });
+          const dotWorkspace = path.join(tempRoot, ".z3-code-dot");
+          yield* fs.makeDirectory(path.join(dotWorkspace, "state"), { recursive: true });
+          const mainFile = path.join(dotWorkspace, "state", "main_thread.json");
+          const guaguaProject = {
+            ...makeProject(),
+            title: "Z3 Dot",
+            workspaceRoot: dotWorkspace,
+          };
+
+          // Point main_thread.json to THREAD_ID even though its title has no Guagua keywords.
+          yield* fs.writeFileString(mainFile, JSON.stringify({ thread_id: THREAD_ID }));
+          const renamedManager = {
+            ...makeThread([]),
+            title: "Operations Console",
+            pinnedAt: "2026-12-07T08:09:23.953Z",
+          };
+          const harness = yield* makeHarness({
+            project: guaguaProject,
+            thread: renamedManager,
+          });
+          const blocked = yield* harness
+            .setWatching(true, { url: "https://github.com/t3tools/t3code/pull/11" })
+            .pipe(Effect.flip);
+          expect(blocked).toMatchObject({ _tag: "PullRequestWatchFromGuaguaManagerError" });
+
+          // Switch manager role in main_thread.json to another pinned thread: THREAD_ID becomes eligible.
+          const replacementId = ThreadId.make("thread-new-manager");
+          yield* fs.writeFileString(mainFile, JSON.stringify({ thread_id: replacementId }));
+          const switchedHarness = yield* makeHarness({
+            project: guaguaProject,
+            thread: { ...renamedManager, title: "呱呱 · 已迁出旧线程" },
+            extraThreads: [
+              {
+                ...makeThread([]),
+                id: replacementId,
+                title: "New Console",
+                pinnedAt: "2026-12-08T00:00:00.000Z",
+              },
+            ],
+          });
+          const allowed = yield* switchedHarness.setWatching(true, {
+            url: "https://github.com/t3tools/t3code/pull/11",
+          });
+          expect(allowed.number).toBe(11);
+          expect(yield* Ref.get(switchedHarness.commands)).toMatchObject([
+            { type: "thread.pull-request.watch", number: 11, watching: true },
+          ]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
   );
 });

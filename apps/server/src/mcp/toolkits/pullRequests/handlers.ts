@@ -18,7 +18,12 @@ import {
   type ThreadPullRequestLink,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
-import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import {
+  evaluateThreadPullRequestLinkEligibility,
+  evaluateThreadPullRequestWatchEligibility,
+  isDelegatedThread,
+} from "@t3tools/shared/guaguaManagerThread";
+import { makeGuaguaManagerRoleResolver } from "../../../orchestration-v2/guaguaManagerRole.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -386,6 +391,7 @@ const make = Effect.gen(function* () {
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
+  const guaguaRole = yield* makeGuaguaManagerRoleResolver;
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = (yield* ServerSettings.ServerSettingsService).managedPolicy?.limits
     ?.maxRuntimeMode;
@@ -501,8 +507,26 @@ const make = Effect.gen(function* () {
           (yield* pullRequests
             .addressedProject(thread.value.projectId)
             .pipe(Effect.orElseSucceed(() => undefined)));
-        if (isGuaguaManagerThread({ project, thread: thread.value })) {
-          return yield* new PullRequestWatchService.PullRequestWatchFromGuaguaManagerError();
+        const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+          project,
+          thread: thread.value,
+          findThread: (id) => engine.getThreadShell(id),
+        });
+        const eligibility = evaluateThreadPullRequestWatchEligibility({
+          project,
+          thread: thread.value,
+          managerIdentity,
+        });
+        if (!eligibility.eligible) {
+          if (eligibility.reason === "guagua-manager") {
+            return yield* new PullRequestWatchService.PullRequestWatchFromGuaguaManagerError();
+          }
+          if (
+            eligibility.reason === "subagent" ||
+            eligibility.reason === "provider-native-subagent"
+          ) {
+            return yield* new PullRequestWatchService.PullRequestWatchFromSubagentError();
+          }
         }
       }
     }
@@ -893,7 +917,12 @@ const make = Effect.gen(function* () {
     const project = Option.getOrUndefined(
       yield* projects.getShell(thread.projectId).pipe(Effect.orElseSucceed(() => Option.none())),
     );
-    if (isGuaguaManagerThread({ project, thread })) {
+    const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+      project,
+      thread,
+      findThread: (id) => engine.getThreadShell(id),
+    });
+    if (!evaluateThreadPullRequestLinkEligibility({ project, thread, managerIdentity }).eligible) {
       return;
     }
     if (
@@ -921,13 +950,21 @@ const make = Effect.gen(function* () {
     link_pull_request: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
-        const next =
-          thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {};
+        const next = isDelegatedThread(thread) ? { next: CHILD_PULL_REQUEST_REPORT_NEXT } : {};
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         const guaguaProject = yield* resolveGuaguaProject(thread, project);
-        if (isGuaguaManagerThread({ project: guaguaProject, thread })) {
+        const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+          project: guaguaProject,
+          thread,
+          findThread: (id) => engine.getThreadShell(id),
+        });
+        if (
+          !evaluateThreadPullRequestLinkEligibility({
+            project: guaguaProject,
+            thread,
+            managerIdentity,
+          }).eligible
+        ) {
           const detail =
             "Pull requests cannot be linked to the Guagua manager thread. Pass the target task thread's threadId instead.";
           return yield* new PullRequestLinkFailedError({
@@ -965,7 +1002,18 @@ const make = Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
         const guaguaProject = yield* resolveGuaguaProject(thread, project);
-        if (isGuaguaManagerThread({ project: guaguaProject, thread })) {
+        const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+          project: guaguaProject,
+          thread,
+          findThread: (id) => engine.getThreadShell(id),
+        });
+        if (
+          !evaluateThreadPullRequestLinkEligibility({
+            project: guaguaProject,
+            thread,
+            managerIdentity,
+          }).eligible
+        ) {
           const detail =
             "Pull requests cannot be linked to the Guagua manager thread. Pass the target task thread's threadId instead.";
           return yield* new PullRequestLinkFailedError({
@@ -1013,9 +1061,7 @@ const make = Effect.gen(function* () {
           alreadyLinked: byRepository(alreadyLinked),
           linkedCount: targets.length,
           ...(invalidUrls.length > 0 ? { invalidUrls } : {}),
-          ...(thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {}),
+          ...(isDelegatedThread(thread) ? { next: CHILD_PULL_REQUEST_REPORT_NEXT } : {}),
         };
       }),
     ),
@@ -1392,9 +1438,7 @@ const make = Effect.gen(function* () {
           headBranch: created.headBranch,
           created: created.status === "created",
           ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
-          ...(thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {}),
+          ...(isDelegatedThread(thread) ? { next: CHILD_PULL_REQUEST_REPORT_NEXT } : {}),
         };
       }),
     ),

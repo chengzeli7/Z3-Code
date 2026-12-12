@@ -74,6 +74,7 @@ const probeThrough = Effect.fn(function* (
                   lastReachedAt: null,
                   lastError: null,
                 },
+                pairingIdentity: "secret-fixture:1970-01-01T00:00:00.000Z",
                 url: "https://peer.example",
                 token: "fixture",
                 capabilities: box.capabilities,
@@ -276,6 +277,7 @@ it.effect("renews a missing peer session once and reuses its replacement", () =>
                     lastReachedAt: null,
                     lastError: null,
                   },
+                  pairingIdentity: "secret-fixture:1970-01-01T00:00:00.000Z",
                   url: "https://peer.example",
                   token: "fixture",
                   capabilities: box.capabilities,
@@ -423,4 +425,62 @@ it.effect.each([
     // A lost transport says nothing lasting about the link, so the listing stays clean.
     expect(outcomes).toEqual([]);
   }),
+);
+
+it.effect(
+  "refuses to send with a mismatched expectedPairingIdentity before touching the network",
+  () =>
+    Effect.gen(function* () {
+      let httpCalls = 0;
+      const http = HttpClient.make((request) => {
+        httpCalls += 1;
+        return Effect.succeed(
+          HttpClientResponse.fromWeb(request, new Response("", { status: 200 })),
+        );
+      });
+      const box = descriptorOf("environment-box", "Box");
+      const context = yield* Layer.build(
+        PeerMcpClient.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(HttpClient.HttpClient, http),
+              layerHere,
+              Layer.mock(PeerLinks.PeerLinks)({
+                resolve: () =>
+                  Effect.succeed({
+                    link: {
+                      environmentId: box.environmentId,
+                      label: box.label,
+                      urls: ["https://peer.example"],
+                      access: "auto",
+                      linkedAt: DateTime.makeUnsafe(0),
+                      expiresAt: DateTime.makeUnsafe(1),
+                      lastReachedAt: null,
+                      lastError: null,
+                    },
+                    pairingIdentity: "secret-new:2026-12-12T12:00:00.000Z",
+                    url: "https://peer.example",
+                    token: "fixture-new",
+                    capabilities: box.capabilities,
+                  }),
+                recordOutcome: () => Effect.void,
+              }),
+            ),
+          ),
+        ),
+      );
+      const failed = yield* Context.get(context, PeerMcpClient.PeerMcpClient)
+        .call({
+          environmentId: box.environmentId,
+          tool: "t3_thread_launch_lookup",
+          arguments: { clientRequestId: "op-1" },
+          limits: { runtimeMode: "auto", interactionMode: "default" },
+          expectedPairingIdentity: "secret-old:2026-12-12T11:00:00.000Z",
+          success: Result,
+        })
+        .pipe(Effect.flip);
+      expect(failed.code).toBe("capability_denied");
+      expect(failed.message).toContain("re-paired");
+      expect(httpCalls).toBe(0);
+    }),
 );

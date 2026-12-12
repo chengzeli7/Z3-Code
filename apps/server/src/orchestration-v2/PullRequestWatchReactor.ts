@@ -12,6 +12,12 @@ import {
   type ThreadId,
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts";
+import {
+  evaluateThreadPullRequestWatchEligibility,
+  isGuaguaControlProject,
+  type GuaguaManagerIdentity,
+  type GuaguaProjectLike,
+} from "@t3tools/shared/guaguaManagerThread";
 import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
 import {
   changeRequestsClosedBy,
@@ -43,8 +49,10 @@ import {
   type ProviderChangeRequestWatchFingerprint,
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
@@ -135,8 +143,10 @@ type WatchEndReason =
   | "unreadable"
   | "comment-limit"
   | "settled"
+  | "archived"
   | "moved"
   | "subagent"
+  | "guagua-manager"
   | "stopped";
 
 interface WatchLife {
@@ -254,6 +264,8 @@ export const make = Effect.gen(function* () {
   const pullRequests = yield* PullRequestService.PullRequestService;
   const random = yield* SecureRandom.SecureRandom;
   const backgroundPolicy = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy);
+  const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const guaguaRole = yield* makeGuaguaManagerRoleResolver;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
 
@@ -583,15 +595,44 @@ export const make = Effect.gen(function* () {
         });
   };
 
+  const resolveProjectsAndManagers = Effect.fn(
+    "PullRequestWatchReactor.resolveProjectsAndManagers",
+  )(function* (targets: ReadonlyArray<WatchTarget>) {
+    const projectById = new Map<string, GuaguaProjectLike>();
+    const managerByProjectId = new Map<string, GuaguaManagerIdentity | null>();
+    if (targets.length === 0 || Option.isNone(projectStore)) {
+      return { projectById, managerByProjectId };
+    }
+    const projectIds = [...new Set(targets.map((target) => target.thread.projectId))];
+    const rows = yield* projectStore.value
+      .list({ projectIds })
+      .pipe(Effect.catchCause(() => Effect.succeed([] as const)));
+    for (const row of rows) {
+      projectById.set(row.projectId, row);
+      if (isGuaguaControlProject(row)) {
+        const identity = yield* guaguaRole.resolveManagerIdentity({
+          project: row,
+          findThread: (id) => projections.findThread(id),
+        });
+        managerByProjectId.set(row.projectId, identity);
+      }
+    }
+    return { projectById, managerByProjectId };
+  });
+
   // A merged snapshot still gets one read, so the wake can name the merge commit.
-  const endsWithoutRead = ({ thread }: WatchTarget): WatchEndReason | undefined =>
-    thread.handoff?.state === "departed"
-      ? "moved"
-      : thread.settledOverride === "settled" || thread.settledAt !== null
-        ? "settled"
-        : thread.lineage.relationshipToParent === "subagent"
-          ? "subagent"
-          : undefined;
+  const eligibilityOf = (
+    { thread }: WatchTarget,
+    context: {
+      readonly projectById: ReadonlyMap<string, GuaguaProjectLike>;
+      readonly managerByProjectId: ReadonlyMap<string, GuaguaManagerIdentity | null>;
+    },
+  ) =>
+    evaluateThreadPullRequestWatchEligibility({
+      project: context.projectById.get(thread.projectId),
+      thread,
+      managerIdentity: context.managerByProjectId.get(thread.projectId),
+    });
 
   const eachTarget = <E>(
     group: WatchGroup,
@@ -809,16 +850,25 @@ export const make = Effect.gen(function* () {
       );
     }
     for (const target of targets) lifeOf(target);
+    const roleContext = yield* resolveProjectsAndManagers(targets);
     const byPullRequest = new Map<string, Array<WatchTarget>>();
     const ending: Array<readonly [WatchTarget, WatchEndReason]> = [];
     for (const target of targets) {
-      const reason = endsWithoutRead(target);
-      if (reason !== undefined) {
+      const eligibility = eligibilityOf(target, roleContext);
+      if (!eligibility.eligible) {
+        if (!eligibility.endsWatch) {
+          // The watch must survive a failed handoff, but it cannot wake the source during the move.
+          continue;
+        }
+        const reason: WatchEndReason =
+          eligibility.reason === "provider-native-subagent"
+            ? "subagent"
+            : eligibility.reason === "departing"
+              ? "moved"
+              : eligibility.reason;
         ending.push([target, reason]);
         continue;
       }
-      // The watch must survive a failed handoff, but it cannot wake the source during the move.
-      if (target.thread.handoff?.state === "departing") continue;
       // Group by project because checkout access differs; one failure must not end another project's watches.
       const key = `${target.thread.projectId} ${threadPullRequestKeyOf(target.link)}`;
       byPullRequest.set(key, [...(byPullRequest.get(key) ?? []), target]);

@@ -4340,6 +4340,12 @@ const OrchestrationV2InternalCommand = Schema.Union([
     completionWake: Schema.optional(Schema.Literals(["always", "settled_only"])),
     /** Its run there is queued: the task is pending until `delegated_task.remote.start`. */
     queued: Schema.optional(Schema.Boolean),
+    /** Outbound remote delegation intent completed atomically in the same local transaction. */
+    intentId: Schema.optional(TrimmedNonEmptyString),
+    /** `'recovered'` when adopted by background recovery before any caller retry claimed it. */
+    intentStatus: Schema.optional(Schema.Literals(["recorded", "recovered"])),
+    /** When a switched provider session adopts an intent, atomically migrates its namespace. */
+    claimRequestNamespace: Schema.optional(TrimmedNonEmptyString),
   }),
   /** The queued run there of a pending remote task started: the task runs. */
   Schema.Struct({

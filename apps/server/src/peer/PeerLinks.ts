@@ -79,6 +79,8 @@ const certificateErrorCode = (error: unknown) => {
 /** A usable link: where to reach the peer and the token to send there. */
 export interface ResolvedPeerLink {
   readonly link: PeerLink;
+  /** Non-secret pairing identity bound to this exact resolved credential. */
+  readonly pairingIdentity: string;
   /** The first address that answered as this peer. */
   readonly url: string;
   readonly token: string;
@@ -118,6 +120,10 @@ export class PeerLinks extends Context.Service<
     readonly get: (
       environmentId: EnvironmentId,
     ) => Effect.Effect<Option.Option<PeerLink>, PeerLinkError>;
+    /** Non-secret pairing identity that changes whenever the peer is unlinked and re-paired. */
+    readonly getPairingIdentity: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<Option.Option<string>, PeerLinkError>;
     /** Forgets the link here, then asks the peer to end the link's session. */
     readonly unlink: (
       environmentId: EnvironmentId,
@@ -687,6 +693,11 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const getPairingIdentity: PeerLinks["Service"]["getPairingIdentity"] = (environmentId) =>
+    readRow(environmentId).pipe(
+      Effect.map(Option.map((row) => `${row.secret_name}:${row.linked_at}`)),
+    );
+
   /** Best effort: a peer that is gone or too old to revoke lets its session expire instead. */
   const revokeAtPeer = Effect.fn("PeerLinks.revokeAtPeer")(
     function* (environmentId: EnvironmentId, urlsJson: string, token: string) {
@@ -806,6 +817,7 @@ const make = Effect.gen(function* () {
       }
       return {
         link: yield* withLabel(link, peer.label),
+        pairingIdentity: `${row.value.secret_name}:${row.value.linked_at}`,
         url,
         token: new TextDecoder().decode(stored.value),
         capabilities: peer.capabilities,
@@ -844,6 +856,7 @@ const make = Effect.gen(function* () {
     list,
     names,
     get,
+    getPairingIdentity,
     unlink,
     resolve,
     recordOutcome,

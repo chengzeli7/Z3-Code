@@ -7,7 +7,14 @@ import type {
   ProjectId,
   ServerSettings as ServerSettingsValue,
 } from "@t3tools/contracts";
-import { isGuaguaControlProject, isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import {
+  evaluateThreadPullRequestLinkEligibility,
+  evaluateThreadPullRequestWatchEligibility,
+  isDelegatedThread,
+  isGuaguaControlProject,
+  isGuaguaManagerThread,
+} from "@t3tools/shared/guaguaManagerThread";
+import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import { resolveGuaguaLockedPinOrder } from "@t3tools/shared/pinOrderKey";
 import {
   latestExecutedRun,
@@ -201,6 +208,7 @@ import {
   applyToProjection,
   emptyProjection,
   threadShellFromProjection,
+  ProjectionStoreThreadNotFoundError,
   ProjectionStoreV2,
   type ProjectionRecordField,
   type ProjectionTimelinePage,
@@ -1357,13 +1365,14 @@ function isStalePullRequestWatchStamp(
 function isStalePullRequestWatchWake(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "messages">,
   run: OrchestrationV2Run,
+  options?: { readonly watchEligible?: boolean },
 ): boolean {
   const stamps = monitorPullRequestStamps(
     projection.messages.find((message) => message.id === run.userMessageId)?.notification?.source,
   );
-  return (
-    stamps.length > 0 && stamps.every((stamp) => isStalePullRequestWatchStamp(projection, stamp))
-  );
+  if (stamps.length === 0) return false;
+  if (options?.watchEligible === false) return true;
+  return stamps.every((stamp) => isStalePullRequestWatchStamp(projection, stamp));
 }
 
 /**
@@ -1890,25 +1899,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const guaguaRole = yield* makeGuaguaManagerRoleResolver;
 
-  const decodeGuaguaMainThreadFile = Schema.decodeUnknownEffect(
-    Schema.fromJsonString(
-      Schema.Struct({
-        thread_id: Schema.optional(TrimmedNonEmptyString),
-      }),
-    ),
+  const resolveThreadPullRequestRole = Effect.fn("orchestrationV2.resolveThreadPullRequestRole")(
+    function* (
+      thread: Pick<
+        OrchestrationV2AppThread,
+        | "id"
+        | "projectId"
+        | "title"
+        | "pinnedAt"
+        | "archivedAt"
+        | "deletedAt"
+        | "settledOverride"
+        | "settledAt"
+        | "handoff"
+        | "lineage"
+        | "delegatedFrom"
+        | "creationSource"
+      >,
+      projectIdOverride?: ProjectId,
+    ) {
+      const projectOption = yield* projects
+        .get(projectIdOverride ?? thread.projectId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new OrchestratorProjectionError({ threadId: thread.id, cause }),
+          ),
+        );
+      const project = Option.getOrUndefined(projectOption);
+      const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+        project,
+        thread,
+        findThread: (id) => projectionStore.findThread(id),
+      });
+      return { project, thread, managerIdentity } as const;
+    },
   );
-
-  const readGuaguaMainThreadId = Effect.fn("orchestrationV2.readGuaguaMainThreadId")(function* (
-    workspaceRoot: string,
-  ) {
-    const raw = yield* fileSystem
-      .readFileString(path.join(workspaceRoot, "state", "main_thread.json"))
-      .pipe(Effect.option);
-    if (Option.isNone(raw)) return null;
-    const parsed = yield* decodeGuaguaMainThreadFile(raw.value).pipe(Effect.option);
-    return Option.isSome(parsed) ? (parsed.value.thread_id ?? null) : null;
-  });
 
   const inspectPinnedGuaguaState = Effect.fn("orchestrationV2.inspectPinnedGuaguaState")(
     function* (input: {
@@ -1945,7 +1972,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const mainThreadIdByProjectId = new Map<ProjectId, string>();
       for (const project of controlProjects) {
-        const mainThreadId = yield* readGuaguaMainThreadId(project.workspaceRoot);
+        const mainThreadId = yield* guaguaRole.readMainThreadId(project.workspaceRoot);
         if (mainThreadId !== null) {
           mainThreadIdByProjectId.set(project.projectId, mainThreadId);
         }
@@ -1954,7 +1981,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       let primaryMatchesMainFile = false;
       for (const entry of pinnedEntries) {
         const project = projectById.get(entry.projectId);
-        if (!isGuaguaControlProject(project) || entry.lineage.relationshipToParent === "subagent") {
+        if (!isGuaguaControlProject(project) || isDelegatedThread(entry)) {
           continue;
         }
         const candidate =
@@ -1964,8 +1991,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (candidate === null || candidate.archivedAt !== null || candidate.deletedAt !== null) {
           continue;
         }
-        const matchesMainFile = mainThreadIdByProjectId.get(candidate.projectId) === candidate.id;
-        const matchesManager = isGuaguaManagerThread({ project, thread: candidate });
+        const mainThreadId = mainThreadIdByProjectId.get(candidate.projectId) ?? null;
+        const matchesMainFile = mainThreadId === candidate.id;
+        const matchesManager = isGuaguaManagerThread({
+          project,
+          thread: candidate,
+          ...(matchesMainFile
+            ? { managerIdentity: { projectId: candidate.projectId, threadId: mainThreadId } }
+            : {}),
+        });
         if (!matchesMainFile && !matchesManager) {
           continue;
         }
@@ -1994,12 +2028,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           targetIsPrimaryGuagua = true;
         } else {
           const targetProject = projectById.get(input.targetThread.projectId);
-          if (
-            isGuaguaControlProject(targetProject) &&
-            input.targetThread.lineage.relationshipToParent !== "subagent"
-          ) {
-            const matchesMainFile =
-              mainThreadIdByProjectId.get(input.targetThread.projectId) === input.targetThread.id;
+          if (isGuaguaControlProject(targetProject) && !isDelegatedThread(input.targetThread)) {
+            const mainThreadId = mainThreadIdByProjectId.get(input.targetThread.projectId) ?? null;
+            const matchesMainFile = mainThreadId === input.targetThread.id;
             const matchesManagerWhenPinned =
               primaryGuaguaThread === null &&
               isGuaguaManagerThread({
@@ -2008,6 +2039,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   ...input.targetThread,
                   pinnedAt: input.targetThread.pinnedAt ?? input.now ?? DateTime.makeUnsafe(0),
                 },
+                ...(matchesMainFile
+                  ? {
+                      managerIdentity: {
+                        projectId: input.targetThread.projectId,
+                        threadId: mainThreadId,
+                      },
+                    }
+                  : {}),
               });
             targetIsPrimaryGuagua = matchesMainFile || matchesManagerWhenPinned;
           }
@@ -2939,10 +2978,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : projection.runs.find(
               (run) => run.id === options.queuedRunId && run.status === "queued",
             );
-      while (
-        storedQueuedRun !== undefined &&
-        isStalePullRequestWatchWake(projection, storedQueuedRun)
-      ) {
+      let cachedWatchEligible: boolean | undefined;
+      const isQueuedRunWatchEligible = Effect.fn("orchestrationV2.isQueuedRunWatchEligible")(
+        function* (currentThread: OrchestrationV2AppThread) {
+          if (cachedWatchEligible !== undefined) return cachedWatchEligible;
+          const role = yield* resolveThreadPullRequestRole(currentThread);
+          cachedWatchEligible = evaluateThreadPullRequestWatchEligibility(role).eligible;
+          return cachedWatchEligible;
+        },
+      );
+      while (storedQueuedRun !== undefined) {
+        const queuedMessage = projection.messages.find(
+          (message) => message.id === storedQueuedRun!.userMessageId,
+        );
+        const isMonitorWake =
+          monitorPullRequestStamps(queuedMessage?.notification?.source).length > 0;
+        const watchEligible = isMonitorWake
+          ? yield* isQueuedRunWatchEligible(projection.thread)
+          : true;
+        if (!isStalePullRequestWatchWake(projection, storedQueuedRun, { watchEligible })) {
+          break;
+        }
         yield* writeSystemEvents(
           queuedRunCancellationEvents(projection, storedQueuedRun, yield* DateTime.now),
         );
@@ -4745,13 +4801,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         return { entry, key, link };
       });
-      const inactive =
-        thread.archivedAt !== null ||
-        thread.settledOverride === "settled" ||
-        thread.settledAt !== null ||
-        thread.handoff?.state === "departing" ||
-        thread.handoff?.state === "departed" ||
-        isProviderNativeSubagentThread(thread);
+      const role = yield* resolveThreadPullRequestRole(thread);
+      const watchEligibility = evaluateThreadPullRequestWatchEligibility(role);
+      const inactive = !watchEligibility.eligible;
       // An idle thread dispatches immediately, bypassing queued-wake validation.
       const outdated = entries.map(
         ({ entry, link }) =>
@@ -4759,9 +4811,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           entry.watch !== null &&
           pullRequestSnapshotEndsWatch(link?.snapshot ?? null, entry.startedAt),
       );
+      const updatesActiveWatch = entries.some(({ entry }) => entry.watch !== null);
       if (
         entries.some(({ entry, link }) => link?.watch?.startedAt !== entry.startedAt) ||
         (wake && inactive) ||
+        (updatesActiveWatch && !watchEligibility.eligible && watchEligibility.endsWatch) ||
         // One wake cannot drop the news of just some of its pull requests; the sender splits it.
         (entries.length > 1 && outdated.some(Boolean))
       ) {
@@ -4965,40 +5019,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Thread ${command.threadId} is deleted.`,
       });
     }
-    if (
-      command.type === "thread.pull-request.watch" &&
-      command.watching &&
-      isProviderNativeSubagentThread(thread)
-    ) {
-      return yield* new OrchestratorSubagentThreadReadOnlyError({
-        commandId: command.commandId,
-        threadId: command.threadId,
-      });
-    }
-    if (
-      command.type === "thread.pull-request.watch" &&
-      command.watching &&
-      (thread.settledOverride === "settled" ||
-        thread.settledAt !== null ||
-        thread.archivedAt !== null)
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is settled or archived and cannot watch pull requests.`,
-      });
-    }
-    // Child tasks report to their parent, which owns PR monitoring; child watches would cause unrelated wakes.
-    if (
-      command.type === "thread.pull-request.watch" &&
-      command.watching &&
-      thread.lineage.relationshipToParent === "subagent"
-    ) {
-      return yield* new OrchestratorDispatchError({
-        commandId: command.commandId,
-        commandType: command.type,
-        cause: `Thread ${command.threadId} is a subagent; its parent thread watches pull requests.`,
-      });
+    if (command.type === "thread.pull-request.watch" && command.watching) {
+      const role = yield* resolveThreadPullRequestRole(thread);
+      const watchEligibility = evaluateThreadPullRequestWatchEligibility(role);
+      if (!watchEligibility.eligible) {
+        switch (watchEligibility.reason) {
+          case "provider-native-subagent":
+            return yield* new OrchestratorSubagentThreadReadOnlyError({
+              commandId: command.commandId,
+              threadId: command.threadId,
+            });
+          case "guagua-manager":
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Pull requests cannot be linked or watched on Guagua manager thread ${command.threadId}. Pass the target task threadId instead.`,
+            });
+          case "subagent":
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Thread ${command.threadId} is a subagent; its parent thread watches pull requests.`,
+            });
+          case "archived":
+          case "settled":
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Thread ${command.threadId} is settled or archived and cannot watch pull requests.`,
+            });
+          case "moved":
+          case "departing":
+            return yield* new OrchestratorDispatchError({
+              commandId: command.commandId,
+              commandType: command.type,
+              cause: `Thread ${command.threadId} is moving or moved and cannot watch pull requests.`,
+            });
+        }
+      }
     }
     // Agent watches use the latest executed run to catch calls racing Stop; users can still watch.
     if (
@@ -5118,8 +5176,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (command.type === "thread.pull-request.link") {
-      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
-      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
+      const role = yield* resolveThreadPullRequestRole(thread);
+      if (!evaluateThreadPullRequestLinkEligibility(role).eligible) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -5127,22 +5185,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
     }
-    if (
-      command.type === "thread.pull-request.watch" &&
-      (command.watching || command.link !== undefined)
-    ) {
-      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
-      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
-        return yield* new OrchestratorDispatchError({
-          commandId: command.commandId,
-          commandType: command.type,
-          cause: `Pull requests cannot be linked or watched on Guagua manager thread ${command.threadId}. Pass the target task threadId instead.`,
-        });
-      }
-    }
     if (command.type === "thread.metadata.update" && command.linkedPullRequest != null) {
-      const project = yield* projects.get(thread.projectId).pipe(mapDispatchError(command));
-      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
+      const effectiveThread =
+        command.title === undefined ? thread : { ...thread, title: command.title };
+      const role = yield* resolveThreadPullRequestRole(effectiveThread);
+      if (!evaluateThreadPullRequestLinkEligibility(role).eligible) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -5152,7 +5199,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (command.type === "thread.pull-request.sync") {
       const project = yield* projects.get(command.projectId).pipe(mapDispatchError(command));
-      if (Option.isSome(project) && isGuaguaManagerThread({ project: project.value, thread })) {
+      const managerIdentity = Option.isSome(project)
+        ? yield* guaguaRole.resolveManagerIdentity({
+            project: project.value,
+            thread,
+            findThread: (id) => projectionStore.findThread(id),
+          })
+        : null;
+      if (
+        Option.isSome(project) &&
+        !evaluateThreadPullRequestLinkEligibility({
+          project: project.value,
+          thread,
+          managerIdentity,
+        }).eligible
+      ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -5682,7 +5743,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             : null,
       };
     }
-    const updatedThread: OrchestrationV2AppThread = (() => {
+    const baseUpdatedThread: OrchestrationV2AppThread = (() => {
       switch (command.type) {
         case "thread.archive":
           return {
@@ -6286,6 +6347,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           };
       }
     })();
+    // Identity changes (pinning, renaming, title regeneration, workspace moves) can turn an
+    // ordinary thread into an ineligible role such as the Guagua manager; end active watches.
+    const updatedThread: OrchestrationV2AppThread =
+      (command.type === "thread.pin" ||
+        command.type === "thread.metadata.update" ||
+        command.type === "thread.title.regeneration.complete" ||
+        command.type === "thread.workspace.move") &&
+      threadPullRequestsOf(baseUpdatedThread).some((link) => link.watch !== undefined)
+        ? yield* resolveThreadPullRequestRole(baseUpdatedThread).pipe(
+            Effect.map((role) => {
+              const eligibility = evaluateThreadPullRequestWatchEligibility(role);
+              return !eligibility.eligible && eligibility.endsWatch
+                ? {
+                    ...baseUpdatedThread,
+                    pullRequests: baseUpdatedThread.pullRequests?.map((link) =>
+                      withPullRequestWatch(link, undefined),
+                    ),
+                    updatedAt: now,
+                  }
+                : baseUpdatedThread;
+            }),
+          )
+        : baseUpdatedThread;
     if (command.type === "thread.pull-request-watch.checks-reopen") {
       if (updatedThread === thread) return;
       yield* emit(
@@ -18227,10 +18311,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
       Effect.catch((cause) =>
         Effect.gen(function* () {
-          // Refusals depend on modes the user can change; a recorded rejection would block the retry.
+          // Refusals depend on modes the user can change, and transient projection read failures
+          // must remain retryable rather than poisoning the commandId with a permanent rejection receipt.
           if (
             cause._tag === "OrchestratorThreadAboveModeLimitError" ||
-            cause._tag === "OrchestratorRuntimeModeAboveCeilingError"
+            cause._tag === "OrchestratorRuntimeModeAboveCeilingError" ||
+            (cause._tag === "OrchestratorProjectionError" &&
+              !(cause.cause instanceof ProjectionStoreThreadNotFoundError))
           ) {
             return yield* cause;
           }
@@ -18354,6 +18441,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(plan.updateDelegatedCompletionOnlyRunId === undefined
           ? {}
           : { updateDelegatedCompletionOnlyRunId: plan.updateDelegatedCompletionOnlyRunId }),
+        ...(command.type === "delegated_task.remote.request" && command.intentId !== undefined
+          ? {
+              completeRemoteDelegationIntent: {
+                intentId: command.intentId,
+                status: command.intentStatus ?? ("recorded" as const),
+                ...(command.claimRequestNamespace === undefined
+                  ? {}
+                  : { claimRequestNamespace: command.claimRequestNamespace }),
+                remoteThreadId: command.remoteChild.threadId,
+                remoteRunId: command.remoteChild.runId ?? null,
+                taskId: idAllocator.derive.delegatedTaskNode({ commandId: command.commandId }),
+                updatedAt: acceptedAt,
+              },
+            }
+          : {}),
       })
       .pipe(
         Effect.mapError(

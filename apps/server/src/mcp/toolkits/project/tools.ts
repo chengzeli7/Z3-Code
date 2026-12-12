@@ -23,6 +23,8 @@ import {
   SourceControlCloneRepositoryResult,
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
+  OrchestratorMcpThreadLaunchLookupInput,
+  OrchestratorMcpThreadLaunchLookupResult,
 } from "@t3tools/contracts";
 import * as FileSystem from "effect/FileSystem";
 import * as DocumentText from "../../../provider/DocumentText.ts";
@@ -197,6 +199,18 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+const ThreadLaunchLookupTool = Tool.make("t3_thread_launch_lookup", {
+  ...shared,
+  description:
+    "Read-only lookup of a previously launched thread by its `clientRequestId` for the calling linked environment.",
+  parameters: OrchestratorMcpThreadLaunchLookupInput,
+  success: OrchestratorMcpThreadLaunchLookupResult,
+  dependencies: [...shared.dependencies, Digest.Digest],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 const ThreadImportTool = Tool.make("t3_thread_import", {
   ...shared,
   description:
@@ -219,6 +233,7 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
 
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
+  ThreadLaunchLookupTool,
   ThreadImportTool,
   ProjectListTool,
   ProjectReadTool,
