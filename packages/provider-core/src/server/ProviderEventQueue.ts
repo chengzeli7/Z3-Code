@@ -29,6 +29,8 @@ export interface ProviderEventQueueUsage {
   readonly totalBytes: number;
   readonly coalescedSnapshots: number;
   readonly coalescedDeltas: number;
+  readonly truncatedRegularEvents: number;
+  readonly oversizedControlEvents: number;
   readonly peakRegularBytes: number;
   readonly peakTotalBytes: number;
 }
@@ -117,6 +119,219 @@ function splitStringByJsonBytes(input: string, maxJsonBytes: number): ReadonlyAr
     chunks.push(current);
   }
   return chunks;
+}
+
+const TRUNCATION_MARKER = "\n… [truncated to fit event queue budget]";
+const OMITTED_PAYLOAD_MARKER = "[omitted: payload exceeded event queue byte budget]";
+const BINARY_OR_REF_KEYS = new Set([
+  "data",
+  "base64",
+  "mimeType",
+  "url",
+  "uri",
+  "viewedImagePath",
+  "imageUrl",
+  "image_url",
+]);
+const STRUCTURAL_KEYS = new Set([
+  "id",
+  "type",
+  "threadId",
+  "runId",
+  "nodeId",
+  "itemId",
+  "requestId",
+  "kind",
+  "role",
+  "status",
+  "ordinal",
+  "createdAt",
+  "updatedAt",
+  "toolName",
+  "callId",
+  "sessionScoped",
+]);
+
+function truncateStringToJsonBytes(value: string, maxJsonBytes: number): string {
+  if (jsonStringPayloadBytes(value) <= maxJsonBytes) return value;
+  const markerBytes = jsonStringPayloadBytes(TRUNCATION_MARKER);
+  const keepBudget = Math.max(0, maxJsonBytes - markerBytes);
+  let out = "";
+  let used = 0;
+  for (const ch of value) {
+    const cb = jsonStringPayloadBytes(ch);
+    if (used + cb > keepBudget) break;
+    out += ch;
+    used += cb;
+  }
+  return maxJsonBytes >= markerBytes ? `${out}${TRUNCATION_MARKER}` : out;
+}
+
+function isBinaryOrDataUri(key: string | null, value: string): boolean {
+  if (key !== null && BINARY_OR_REF_KEYS.has(key)) return true;
+  return value.startsWith("data:") && value.includes(";base64,");
+}
+
+function compactValueForBudget(
+  value: unknown,
+  bytesToTrim: number,
+  key: string | null = null,
+  depth = 0,
+): { readonly value: unknown; readonly trimmedBytes: number } {
+  if (bytesToTrim <= 0 || depth > 8 || value === null || value === undefined) {
+    return { value, trimmedBytes: 0 };
+  }
+  if (typeof value === "string") {
+    const currentBytes = jsonStringPayloadBytes(value);
+    if (isBinaryOrDataUri(key, value)) {
+      // Never slice Base64 bytes mid-stream; omit the oversized binary blob cleanly instead.
+      if (currentBytes <= 256) return { value, trimmedBytes: 0 };
+      const saved = Math.max(0, currentBytes - jsonStringPayloadBytes(OMITTED_PAYLOAD_MARKER));
+      return { value: OMITTED_PAYLOAD_MARKER, trimmedBytes: saved };
+    }
+    if (currentBytes <= 64) return { value, trimmedBytes: 0 };
+    const targetBytes = Math.max(32, currentBytes - bytesToTrim);
+    const next = truncateStringToJsonBytes(value, targetBytes);
+    const saved = Math.max(0, currentBytes - jsonStringPayloadBytes(next));
+    return { value: next, trimmedBytes: saved };
+  }
+  if (Array.isArray(value)) {
+    let remaining = bytesToTrim;
+    let totalSaved = 0;
+    let working = value;
+    // Cap massive arrays (e.g., thousands of short strings or structured items) first.
+    if (working.length > 32) {
+      const beforeBytes = Buffer.byteLength(JSON.stringify(working));
+      const kept = [...working.slice(0, 16), OMITTED_PAYLOAD_MARKER, ...working.slice(-8)];
+      const afterBytes = Buffer.byteLength(JSON.stringify(kept));
+      const saved = Math.max(0, beforeBytes - afterBytes);
+      if (saved > 0) {
+        working = kept;
+        remaining -= saved;
+        totalSaved += saved;
+      }
+    }
+    let changed = working !== value;
+    const next = working.map((item) => {
+      if (remaining <= 0) return item;
+      const res = compactValueForBudget(item, remaining, null, depth + 1);
+      if (res.trimmedBytes > 0) {
+        changed = true;
+        remaining -= res.trimmedBytes;
+        totalSaved += res.trimmedBytes;
+      }
+      return res.value;
+    });
+    return { value: changed ? next : value, trimmedBytes: totalSaved };
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    let remaining = bytesToTrim;
+    let totalSaved = 0;
+    let changed = false;
+    const next: Record<string, unknown> = { ...record };
+    const entries = Object.entries(record).toSorted((a, b) => {
+      const aBytes =
+        typeof a[1] === "string" ? a[1].length : Array.isArray(a[1]) ? a[1].length * 32 : 0;
+      const bBytes =
+        typeof b[1] === "string" ? b[1].length : Array.isArray(b[1]) ? b[1].length * 32 : 0;
+      return bBytes - aBytes;
+    });
+    for (const [entryKey, fieldValue] of entries) {
+      if (remaining <= 0) break;
+      if (STRUCTURAL_KEYS.has(entryKey)) continue;
+      const res = compactValueForBudget(fieldValue, remaining, entryKey, depth + 1);
+      if (res.trimmedBytes > 0) {
+        changed = true;
+        next[entryKey] = res.value;
+        remaining -= res.trimmedBytes;
+        totalSaved += res.trimmedBytes;
+      }
+    }
+    return { value: changed ? next : value, trimmedBytes: totalSaved };
+  }
+  return { value, trimmedBytes: 0 };
+}
+
+function minimalBudgetSafeRegularEvent(
+  event: ProviderAdapterV2Event,
+  maxRegularBytes: number,
+): ProviderAdapterV2Event {
+  switch (event.type) {
+    case "message.updated": {
+      const base = {
+        ...event,
+        message: {
+          ...event.message,
+          text: "",
+        },
+      };
+      const remaining = Math.max(0, maxRegularBytes - estimateProviderEventBytes(base));
+      return {
+        ...base,
+        message: {
+          ...base.message,
+          text: truncateStringToJsonBytes(event.message.text, remaining),
+        },
+      };
+    }
+    case "turn_item.updated": {
+      const turnItem = event.turnItem as Record<string, unknown>;
+      const stripped: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(turnItem)) {
+        if (
+          STRUCTURAL_KEYS.has(k) ||
+          typeof v === "boolean" ||
+          typeof v === "number" ||
+          v === null
+        ) {
+          stripped[k] = v;
+        }
+      }
+      if ("text" in turnItem) stripped.text = OMITTED_PAYLOAD_MARKER;
+      if ("output" in turnItem) stripped.output = OMITTED_PAYLOAD_MARKER;
+      if ("content" in turnItem) stripped.content = OMITTED_PAYLOAD_MARKER;
+      if ("detail" in turnItem) stripped.detail = OMITTED_PAYLOAD_MARKER;
+      return {
+        ...event,
+        turnItem: stripped as unknown as typeof event.turnItem,
+      };
+    }
+    case "plan.updated":
+      return {
+        ...event,
+        plan:
+          event.plan.kind === "todo_list"
+            ? { ...event.plan, steps: [] }
+            : { ...event.plan, markdown: OMITTED_PAYLOAD_MARKER },
+      };
+    default:
+      return event;
+  }
+}
+
+function compactOversizedRegularEvent(
+  event: ProviderAdapterV2Event,
+  maxRegularBytes: number,
+): { readonly event: ProviderAdapterV2Event; readonly truncated: boolean } {
+  const bytes = estimateProviderEventBytes(event);
+  if (bytes <= maxRegularBytes) {
+    return { event, truncated: false };
+  }
+  const excess = bytes - maxRegularBytes;
+  const trimmed = compactValueForBudget(event, excess + 64);
+  let candidate = trimmed.trimmedBytes > 0 ? (trimmed.value as ProviderAdapterV2Event) : event;
+  let truncated = trimmed.trimmedBytes > 0;
+  // Re-verify against maxRegularBytes; if structured/short-string payloads still exceed budget,
+  // fall back to a minimal type-safe summary envelope for that regular event type.
+  if (estimateProviderEventBytes(candidate) > maxRegularBytes) {
+    const minimal = minimalBudgetSafeRegularEvent(event, maxRegularBytes);
+    if (estimateProviderEventBytes(minimal) < estimateProviderEventBytes(candidate)) {
+      candidate = minimal;
+      truncated = true;
+    }
+  }
+  return { event: candidate, truncated };
 }
 
 function expandOversizedEvent(
@@ -304,6 +519,8 @@ export const makeProviderEventQueue = <E = never>(
     let controlBytes = 0;
     let coalescedSnapshots = 0;
     let coalescedDeltas = 0;
+    let truncatedRegularEvents = 0;
+    let oversizedControlEvents = 0;
     let peakRegularBytes = 0;
     let peakTotalBytes = 0;
     let nextOfferSeq = 0;
@@ -490,10 +707,15 @@ export const makeProviderEventQueue = <E = never>(
       }
 
       // Control / critical lane has independent guaranteed capacity.
+      // Never drop approval or terminal events: when the control lane is empty, admit a single
+      // irreducible oversized control event and record it in `oversizedControlEvents`.
       if (
         controlItems < maxControlItems &&
         (controlItems === 0 || controlBytes + classified.bytes <= maxControlBytes)
       ) {
+        if (classified.bytes > maxControlBytes) {
+          oversizedControlEvents += 1;
+        }
         entries.splice(insertIndex, 0, {
           lane: "control",
           kind: "control",
@@ -563,8 +785,16 @@ export const makeProviderEventQueue = <E = never>(
         }
         const expanded = expandOversizedEvent(event, maxRegularBytes);
         if (expanded.length === 1) {
-          const single = expanded[0]!;
-          const classified = classifyProviderEvent(single);
+          let single = expanded[0]!;
+          let classified = classifyProviderEvent(single);
+          if (classified.lane === "regular" && classified.bytes > maxRegularBytes) {
+            const compacted = compactOversizedRegularEvent(single, maxRegularBytes);
+            if (compacted.truncated) {
+              single = compacted.event;
+              classified = classifyProviderEvent(single);
+              truncatedRegularEvents += 1;
+            }
+          }
           const offerSeq = (nextOfferSeq += 1);
           let segmentId: number;
           if (classified.lane === "control") {
@@ -623,10 +853,19 @@ export const makeProviderEventQueue = <E = never>(
       if (ended || interrupted || terminalFailure !== undefined) {
         return "closed";
       }
-      const classified = classifyProviderEvent(event);
+      let candidate = event;
+      let classified = classifyProviderEvent(candidate);
+      if (classified.lane === "regular" && classified.bytes > maxRegularBytes) {
+        const compacted = compactOversizedRegularEvent(candidate, maxRegularBytes);
+        if (compacted.truncated) {
+          candidate = compacted.event;
+          classified = classifyProviderEvent(candidate);
+          truncatedRegularEvents += 1;
+        }
+      }
       const tentativeSeq = nextOfferSeq + 1;
       const tentativeSegmentId = classified.lane === "control" ? nextSegmentId + 1 : nextSegmentId;
-      const outcome = tryOfferWithTicket(event, classified, tentativeSeq, tentativeSegmentId);
+      const outcome = tryOfferWithTicket(candidate, classified, tentativeSeq, tentativeSegmentId);
       if (outcome === "accepted") {
         nextOfferSeq = tentativeSeq;
         if (classified.lane === "control") {
@@ -814,6 +1053,8 @@ export const makeProviderEventQueue = <E = never>(
       totalBytes: regularBytes + controlBytes,
       coalescedSnapshots,
       coalescedDeltas,
+      truncatedRegularEvents,
+      oversizedControlEvents,
       peakRegularBytes,
       peakTotalBytes,
     }));
