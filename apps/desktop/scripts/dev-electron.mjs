@@ -17,6 +17,7 @@ import {
   resolveDevProtocolClient,
   resolveElectronLaunchCommand,
 } from "./electron-launcher.mjs";
+import * as DevAppCleanup from "./dev-app-cleanup.ts";
 import { waitForResources } from "./wait-for-resources.mjs";
 
 const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
@@ -57,6 +58,16 @@ const watchedDirectories = [
 ];
 const forcedShutdownTimeoutMs = 1_500;
 const restartDebounceMs = 120;
+// An app that exits on its own this soon after starting (a crash, or a copy that lost the
+// single-instance lock to a window still running) is retried with backoff, then left stopped
+// until the next rebuild, so the supervisor never respawns it in a loop.
+const quickExitWindowMs = 10_000;
+const maxQuickExits = 3;
+const quickExitBackoffMs = 1_000;
+// Tags our launches; the app's second-instance handler does not focus the running window for them.
+const devSupervisedLaunchFlag = "--t3code-dev-supervised";
+// DesktopLifecycle exits with this code in development to ask us for a relaunch.
+const devRelaunchExitCode = 75;
 const childTreeGracePeriodMs = 1_200;
 const remoteDebuggingPort = process.env.T3CODE_DESKTOP_REMOTE_DEBUGGING_PORT?.trim();
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone dev script has no Effect runtime.
@@ -106,11 +117,22 @@ let currentApp = null;
 let currentAppRecord = null;
 const ownedChildRecords = new Set();
 const rejectedPids = new Set();
+let quickExits = 0;
+// Bumped by each rebuild, so a crash recovery that started before it stands down.
+let rebuildGeneration = 0;
 let restartQueue = Promise.resolve();
 let restartRequest = 0;
 let launchedFingerprint = null;
 const expectedExits = new WeakSet();
 const watchers = [];
+
+function log(message) {
+  if (typeof console.error === "function") {
+    console.error(`[dev-electron] ${message}`);
+  } else if (typeof console.warn === "function") {
+    console.warn(`[dev-electron] ${message}`);
+  }
+}
 
 function snapshotProcessTable() {
   return listProcesses({
@@ -118,6 +140,20 @@ function snapshotProcessTable() {
     hostPlatform,
     env: process.env,
   });
+}
+
+// Read-only diagnostic lookup of possible single-instance lock holders; results are NEVER fed into any signal/kill function.
+function findDevAppsDiagnostic() {
+  if (
+    hostPlatform === "win32" ||
+    typeof DevAppCleanup?.runDevAppCleanup !== "function" ||
+    typeof DevAppCleanup?.findDevApps !== "function"
+  ) {
+    return Promise.resolve([]);
+  }
+  return Promise.resolve(
+    DevAppCleanup.runDevAppCleanup(DevAppCleanup.findDevApps(desktopDir)),
+  ).catch(() => []);
 }
 
 function sendSignalToPid(pid, signal) {
@@ -272,6 +308,7 @@ function startApp() {
   const instanceFlag = `${DEV_INSTANCE_FLAG_PREFIX}${instanceId}`;
 
   const electronArgs = [
+    devSupervisedLaunchFlag,
     ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []),
     instanceFlag,
   ];
@@ -328,7 +365,20 @@ function startApp() {
     });
   }
 
-  app.once("error", (error) => {
+  let settled = false;
+  const stableTimer = setTimeout(() => {
+    quickExits = 0;
+  }, quickExitWindowMs);
+  if (stableTimer && typeof stableTimer.unref === "function") {
+    stableTimer.unref();
+  }
+
+  const onUnexpectedEnd = (reason) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    clearTimeout(stableTimer);
     record.exited = true;
     ownedChildRecords.delete(record);
     clearOwnerRecord(instanceId);
@@ -336,26 +386,54 @@ function startApp() {
       currentApp = null;
       currentAppRecord = null;
     }
-
-    if (!shuttingDown) {
-      scheduleRestart(`spawn failed: ${error.message}`, { force: true });
+    if (shuttingDown || expectedExits.has(app) || reason === null) {
+      return;
     }
+    void restartAfterUnexpectedExit(reason);
+  };
+
+  app.once("error", (error) => {
+    onUnexpectedEnd(`failed to start (${error?.message ?? error})`);
   });
 
   app.once("exit", (code, signal) => {
-    record.exited = true;
-    ownedChildRecords.delete(record);
-    clearOwnerRecord(instanceId);
-    if (currentApp === app) {
-      currentApp = null;
-      currentAppRecord = null;
+    if (code === devRelaunchExitCode) {
+      onUnexpectedEnd(null);
+      if (!shuttingDown && !expectedExits.has(app)) {
+        quickExits = 0;
+        scheduleRestart("Electron requested relaunch", { force: true });
+      }
+      return;
     }
-
     const exitedAbnormally = signal !== null || code !== 0;
-    if (!shuttingDown && !expectedExits.has(app) && exitedAbnormally) {
-      scheduleRestart(`Electron exited (code=${code}, signal=${signal})`, { force: true });
-    }
+    onUnexpectedEnd(exitedAbnormally ? `exited (${signal ?? `code ${code}`})` : null);
   });
+}
+
+async function restartAfterUnexpectedExit(reason) {
+  // The stable timer resets quickExits once an app has run quickExitWindowMs, so a nonzero count
+  // here means this app died soon after starting.
+  quickExits += 1;
+  const generation = rebuildGeneration;
+  const holders = await findDevAppsDiagnostic();
+  // A rebuild during discovery owns the restart now.
+  if (generation !== rebuildGeneration || shuttingDown) {
+    return;
+  }
+  const holderNote =
+    holders.length > 0
+      ? `; T3 Code (Dev) pid ${holders.join(", ")} is still running and holds the single-instance lock`
+      : "";
+  if (quickExits >= maxQuickExits) {
+    log(
+      `T3 Code (Dev) ${reason} ${quickExits} times within ${quickExitWindowMs / 1000}s of starting${holderNote}. ` +
+        "Not relaunching until the next rebuild.",
+    );
+    return;
+  }
+  const delay = quickExitBackoffMs * 2 ** (quickExits - 1);
+  log(`T3 Code (Dev) ${reason}${holderNote}; relaunching in ${delay / 1000}s`);
+  scheduleRestart(`unexpected exit: ${reason}`, { force: true, delayMs: delay });
 }
 
 async function stopApp() {
@@ -402,7 +480,7 @@ async function stopApp() {
   });
 }
 
-function scheduleRestart(reason, { force = false } = {}) {
+function scheduleRestart(reason = "rebuild", { force = false, delayMs = restartDebounceMs } = {}) {
   if (shuttingDown) {
     return;
   }
@@ -434,7 +512,7 @@ function scheduleRestart(reason, { force = false } = {}) {
       .catch((error) => {
         console.warn("[dev-electron] Restart deferred:", error);
       });
-  }, restartDebounceMs);
+  }, delayMs);
 }
 
 function startWatchers() {
@@ -447,6 +525,9 @@ function startWatchers() {
           return;
         }
 
+        // A rebuild may fix whatever made the app exit early, so it gets a fresh set of tries.
+        quickExits = 0;
+        rebuildGeneration += 1;
         scheduleRestart(`${eventType}: ${directory}/${filename}`);
       },
     );
@@ -515,9 +596,10 @@ async function shutdown(exitCode) {
   process.exit(exitCode);
 }
 
-startWatchers();
+// Reconcile verified stale owner records before starting watchers/app so a rebuild cannot race startup.
 reconcileStaleDevElectronRecord();
 startApp();
+startWatchers();
 
 process.once("SIGINT", () => {
   void shutdown(130);

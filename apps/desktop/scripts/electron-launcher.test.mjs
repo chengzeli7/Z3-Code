@@ -1,3 +1,4 @@
+import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
@@ -7,6 +8,7 @@ import * as NodeVM from "node:vm";
 
 import { assert, describe, it } from "vite-plus/test";
 
+import { devAppPattern } from "./dev-app-cleanup.ts";
 import {
   collectVerifiedDescendants,
   DEV_ELECTRON_OWNER_FILE,
@@ -132,6 +134,7 @@ async function runDevElectronStartup({
   desktopDir = "/repo/apps/desktop",
   spawnSync,
   spawn,
+  findDevApps,
   ...context
 }) {
   const source = NodeFS.readFileSync(new URL("./dev-electron.mjs", import.meta.url), "utf8");
@@ -165,6 +168,10 @@ async function runDevElectronStartup({
       },
       NodeOS: { platform: () => "linux", homedir: () => "/home/dev" },
       NodePath,
+      DevAppCleanup: {
+        findDevApps: (dir) => (findDevApps ? findDevApps(dir) : []),
+        runDevAppCleanup: async (value) => value,
+      },
       collectVerifiedDescendants,
       DEV_ELECTRON_OWNER_FILE,
       DEV_INSTANCE_FLAG_PREFIX,
@@ -176,7 +183,7 @@ async function runDevElectronStartup({
       resolveDevProtocolClient: () => null,
       resolveElectronLaunchCommand: (args) => ({ electronPath: "electron", args }),
       waitForResources: async () => undefined,
-      console: { info() {}, warn() {} },
+      console: { info() {}, warn() {}, error() {} },
       URL,
       ...makeFakeClock(),
       process: baseProcess,
@@ -625,9 +632,9 @@ describe("dev-electron ownership and state path isolation", () => {
     const firstFlag = launched[0].args.find((arg) => arg.startsWith(DEV_INSTANCE_FLAG_PREFIX));
     assert.isString(firstFlag);
 
-    // Simulate abnormal crash of Electron.
+    // Simulate abnormal crash of Electron (first backoff is 1s).
     launched[0].emit("exit", 1, null);
-    await clock.advance(500);
+    await clock.advance(1_500);
 
     assert.lengthOf(launched, 2);
     const secondFlag = launched[1].args.find((arg) => arg.startsWith(DEV_INSTANCE_FLAG_PREFIX));
@@ -846,4 +853,137 @@ describe("dev-electron ownership and state path isolation", () => {
     assert.deepEqual(signalled, []);
     assert.isTrue(warnings.some((entry) => entry.includes("start-time-mismatch")));
   });
+
+  it("backs off repeated quick exits with diagnostic holder note and stops until rebuild", async () => {
+    const clock = makeFakeClock();
+    const launched = [];
+    const errors = [];
+    const signalled = [];
+    let watchListener = null;
+
+    await runDevElectronStartup({
+      ...clock,
+      findDevApps: () => [9999],
+      console: {
+        info() {},
+        warn() {},
+        error(message) {
+          errors.push(String(message));
+        },
+      },
+      NodeFS: {
+        watch(directory, _options, listener) {
+          if (directory.endsWith("/dist-electron")) watchListener = listener;
+          return { close: () => undefined };
+        },
+        existsSync: () => false,
+        mkdirSync: () => undefined,
+        readFileSync: () => "v1",
+        writeFileSync: () => undefined,
+        rmSync: () => undefined,
+      },
+      spawn: (_electronPath, args) => {
+        const app = new NodeEvents.EventEmitter();
+        app.pid = 7500 + launched.length;
+        app.args = args;
+        app.kill = (signal) => {
+          signalled.push({ pid: app.pid, signal });
+          app.emit("exit", null, signal);
+        };
+        launched.push(app);
+        return app;
+      },
+      process: {
+        env: { VITE_DEV_SERVER_URL: "http://127.0.0.1:5733" },
+        execPath: "node",
+        pid: 7400,
+        ppid: 1,
+        once: () => undefined,
+        kill: (pid, signal) => {
+          signalled.push({ pid, signal });
+          return true;
+        },
+        exit: () => undefined,
+      },
+    });
+
+    assert.lengthOf(launched, 1);
+    launched[0].emit("exit", 1, null);
+    await clock.advance(1_100);
+    assert.lengthOf(launched, 2);
+
+    launched[1].emit("exit", 1, null);
+    await clock.advance(2_100);
+    assert.lengthOf(launched, 3);
+
+    // Third quick exit hits maxQuickExits=3: stops relaunching and never kills holder 9999.
+    launched[2].emit("exit", 1, null);
+    await clock.advance(10_000);
+    assert.lengthOf(launched, 3);
+    assert.deepEqual(signalled, []);
+    assert.isTrue(errors.some((line) => line.includes("9999") && line.includes("Not relaunching")));
+
+    // A rebuild resets quickExits and relaunches cleanly.
+    assert.isFunction(watchListener);
+    watchListener("change", "main.cjs");
+    await clock.advance(500);
+    assert.lengthOf(launched, 4);
+  });
+});
+
+it
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Native pgrep is unavailable on Windows.
+  .skipIf(NodeOS.platform() === "win32")
+  .each([
+    "/tmp/t3-feature.one/apps/desktop",
+    "/tmp/t3-feature.one [two](three)+?^${four}|back\\slash*/apps/desktop",
+  ])("dev cleanup matches only the literal root argument: %s", async (desktopDir) => {
+  const pattern = devAppPattern(desktopDir);
+  const flag = `--t3code-dev-root=${desktopDir}`;
+  const argvCases = [
+    [flag],
+    [flag, "main.cjs"],
+    [flag.replace(".one", "Xone")],
+    [`${flag}-two`],
+    [`prefix${flag}`],
+    [`--t3code-dev-root=/other${desktopDir}`],
+  ];
+  const children = [];
+  try {
+    for (const args of argvCases) {
+      const child = NodeChildProcess.spawn(
+        process.execPath,
+        ["-e", "process.send('ready'); setInterval(() => {}, 1000)", "--", ...args],
+        { stdio: ["ignore", "ignore", "inherit", "ipc"] },
+      );
+      children.push(child);
+      await Promise.race([
+        NodeEvents.once(child, "message"),
+        NodeEvents.once(child, "exit").then(() => {
+          throw new Error("Fixture exited before readiness");
+        }),
+      ]);
+    }
+    // Use the native ERE engine, but never execute the launcher's signal-producing command.
+    const result = NodeChildProcess.spawnSync(
+      "pgrep",
+      ["-P", String(process.pid), "-f", "--", pattern],
+      { encoding: "utf8" },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const matches = result.stdout.trim().split(/\s+/).map(Number);
+    assert.sameMembers(
+      matches,
+      children.slice(0, 2).map((child) => child.pid),
+    );
+  } finally {
+    await Promise.all(
+      children.map(async (child) => {
+        if (child.exitCode !== null || child.signalCode !== null) return;
+        const exited = NodeEvents.once(child, "exit");
+        child.kill("SIGTERM");
+        await exited;
+      }),
+    );
+  }
 });
