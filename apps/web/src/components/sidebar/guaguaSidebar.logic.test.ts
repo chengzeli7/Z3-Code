@@ -102,6 +102,34 @@ describe("guaguaSidebar.logic", () => {
     expect(partition.mainListThreads.map((t) => t.id)).toEqual(["repo-1", "ops-noon"]);
   });
 
+  it("prefers stable managerIdentity over title fallback so renamed manager wins and Guagua-titled thread stays ordinary", () => {
+    const renamedManager = makeThread({
+      id: "mcp:launch:real-main",
+      projectId: "proj-z3-dot",
+      title: "主控台",
+      pinnedAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-10T01:00:00.000Z",
+    });
+    const ordinaryGuaguaUi = makeThread({
+      id: "thread-ui-fix",
+      projectId: "proj-z3-dot",
+      title: "修呱呱 UI",
+      pinnedAt: "2026-12-02T00:00:00.000Z",
+      updatedAt: "2026-12-10T08:00:00.000Z",
+      source: { createdBy: "user", creationSource: "web" },
+    });
+
+    const partition = resolveGuaguaSidebarPartition({
+      threads: [renamedManager, ordinaryGuaguaUi],
+      projectByKey,
+      preferredEnvironmentId: "local",
+      managerIdentity: { projectId: "proj-z3-dot", threadId: "mcp:launch:real-main" },
+    });
+
+    expect(partition.primaryGuaguaThread?.id).toBe("mcp:launch:real-main");
+    expect(partition.mainListThreads.map((t) => t.id)).toEqual(["thread-ui-fix"]);
+  });
+
   it("matches Cmd+0 on macOS and Ctrl+0 on non-macOS", () => {
     expect(guaguaShortcutLabel("MacIntel")).toBe("⌘0");
     expect(guaguaShortcutLabel("Linux x86_64")).toBe("Ctrl+0");

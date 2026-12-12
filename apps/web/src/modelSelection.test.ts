@@ -11,8 +11,15 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { deriveEffectiveComposerModelState } from "./composerDraftStore";
 import { getComposerProviderState } from "./components/chat/composerProviderState";
 import { resolveComposerProviderSelection } from "./components/ChatView.logic";
-import { NO_PROVIDER_MODEL_SELECTION, providerInstanceEntriesFor } from "./providerInstances";
 import {
+  NO_PROVIDER_MODEL_SELECTION,
+  providerInstanceEntriesFor,
+  resolveProjectDefaultProviderModelSelection,
+} from "./providerInstances";
+import { resolveModelPickerSelectedModel } from "./components/chat/ModelPickerContent";
+import { deriveProviderInstanceEntries } from "./providerInstances";
+import {
+  getAppModelOptionsForInstance,
   resolveAppModelSelectionForInstance,
   resolveAppModelSelectionState,
   resolveEffectiveDefaultModelSelection,
@@ -237,6 +244,63 @@ describe("instance-scoped model selection", () => {
     });
 
     expect(state.selectedModel).toBe("gpt-6.2-sol");
+  });
+
+  it("keeps a started thread's saved model after the user hides it", () => {
+    const instanceId = ProviderInstanceId.make("codex");
+    const driver = ProviderDriverKind.make("codex");
+    const stored = createModelSelection(instanceId, "gpt-6.1-sol", [
+      { id: "effort", value: "xhigh" },
+    ]);
+    const codex = provider({
+      provider: driver,
+      instanceId,
+      models: ["gpt-6.1-sol", "gpt-6-astra"],
+    });
+    const providers = [
+      {
+        ...codex,
+        models: codex.models.map((model) => ({
+          ...model,
+          isDefault: model.slug === "gpt-6-astra",
+        })),
+      },
+    ];
+    const settings: UnifiedSettings = {
+      ...settingsWithProviderInstances(),
+      providerModelPreferences: {
+        [instanceId]: { hiddenModels: ["gpt-6.1-sol"], modelOrder: [] },
+      },
+    };
+    const state = deriveEffectiveComposerModelState({
+      threadStarted: true,
+      draft: null,
+      providers,
+      selectedProvider: driver,
+      selectedInstanceId: instanceId,
+      threadModelSelection: stored,
+      projectModelSelection: null,
+      settings,
+    });
+
+    expect(state.selectedModel).toBe("gpt-6.1-sol");
+    expect(state.modelOptions?.[instanceId]).toEqual(stored.options);
+    // ChatComposer builds the picker's options this way; the trigger label reads them.
+    const entry = deriveProviderInstanceEntries(providers)[0]!;
+    const pickerLabel = resolveModelPickerSelectedModel({
+      driverKind: driver,
+      model: state.selectedModel,
+      options: getAppModelOptionsForInstance(settings, entry, state.selectedModel, {
+        keepHiddenSelection: true,
+      }),
+    });
+    expect(pickerLabel?.slug).toBe("gpt-6.1-sol");
+    // A thread that has not picked the hidden model does not see it.
+    expect(
+      getAppModelOptionsForInstance(settings, entry, "gpt-6-astra", {
+        keepHiddenSelection: true,
+      }).map((option) => option.slug),
+    ).toEqual(["gpt-6-astra"]);
   });
 
   it("preserves an explicit draft OpenCode selection while the catalog is empty", () => {
@@ -696,5 +760,174 @@ describe("composer fallback to another instance of the same driver", () => {
     expect(state.selectedModel).toBe("claude-opus-5-5");
     expect(traits.promptEffort).toBe("medium");
     expect(traits.modelOptionsForDispatch).toBeUndefined();
+  });
+});
+
+describe("Z3 default model selection policy", () => {
+  it("prefers Antigravity gemini-4-neon (high) and falls back to Codex gpt-6.3-astra (high + default tier)", () => {
+    const antigravityId = ProviderInstanceId.make("antigravity");
+    const codexId = ProviderInstanceId.make("codex");
+    const antigravityProvider: ServerProvider = {
+      ...provider({ provider: ProviderDriverKind.make("antigravity"), instanceId: "antigravity" }),
+      models: [
+        {
+          slug: "gemini-4-neon",
+          name: "Gemini 4 Neon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "thought_level",
+                label: "Thought Level",
+                type: "select",
+                currentValue: "high",
+                options: [
+                  { id: "medium", label: "Medium" },
+                  { id: "high", label: "High", isDefault: true },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const codexProvider: ServerProvider = {
+      ...provider({ provider: ProviderDriverKind.make("codex"), instanceId: "codex" }),
+      models: [
+        {
+          slug: "gpt-6.3-astra",
+          name: "GPT-6.3 Astra",
+          isCustom: false,
+          isDefault: true,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                label: "Reasoning",
+                type: "select",
+                currentValue: "high",
+                options: [
+                  { id: "medium", label: "Medium" },
+                  { id: "high", label: "High", isDefault: true },
+                  { id: "xhigh", label: "Extra High" },
+                ],
+              },
+              {
+                id: "serviceTier",
+                label: "Service Tier",
+                type: "select",
+                currentValue: "default",
+                options: [
+                  { id: "default", label: "Standard", isDefault: true },
+                  { id: "priority", label: "Fast" },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const enabledSettings: UnifiedSettings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        ...DEFAULT_UNIFIED_SETTINGS.providerInstances,
+        [antigravityId]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
+        [codexId]: { driver: ProviderDriverKind.make("codex"), enabled: true },
+      },
+    };
+
+    // Even if Codex appears first in the provider snapshot, Antigravity Neon high wins.
+    const primary = resolveProjectDefaultProviderModelSelection(
+      [codexProvider, antigravityProvider],
+      enabledSettings,
+      null,
+    );
+    expect(primary).toEqual({
+      instanceId: antigravityId,
+      model: "gemini-4-neon",
+      options: [{ id: "thought_level", value: "high" }],
+    });
+
+    // When Antigravity is unavailable, fall back to Codex gpt-6.3-astra with high + default tier.
+    const fallback = resolveProjectDefaultProviderModelSelection(
+      [
+        codexProvider,
+        { ...antigravityProvider, availability: "unavailable", status: "error", enabled: false },
+      ],
+      enabledSettings,
+      null,
+    );
+    expect(fallback).toEqual({
+      instanceId: codexId,
+      model: "gpt-6.3-astra",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "serviceTier", value: "default" },
+      ],
+    });
+
+    // When Antigravity is online but lacks gemini-4-neon or thought_level: high, fall back to Codex Astra.
+    const antigravityWithoutNeon = {
+      ...antigravityProvider,
+      models: [
+        {
+          slug: "gemini-4-carbon",
+          name: "Gemini 4 Carbon",
+          isCustom: false,
+          isDefault: true,
+          capabilities: null,
+        },
+      ],
+    };
+    expect(
+      resolveProjectDefaultProviderModelSelection(
+        [antigravityWithoutNeon, codexProvider],
+        enabledSettings,
+        null,
+      ),
+    ).toEqual({
+      instanceId: codexId,
+      model: "gpt-6.3-astra",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "serviceTier", value: "default" },
+      ],
+    });
+
+    const antigravityWithoutHigh = {
+      ...antigravityProvider,
+      models: [
+        {
+          ...antigravityProvider.models[0]!,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "thought_level",
+                label: "Thought Level",
+                type: "select" as const,
+                currentValue: "medium",
+                options: [{ id: "medium", label: "Medium", isDefault: true }],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    expect(
+      resolveProjectDefaultProviderModelSelection(
+        [antigravityWithoutHigh, codexProvider],
+        enabledSettings,
+        null,
+      ),
+    ).toEqual({
+      instanceId: codexId,
+      model: "gpt-6.3-astra",
+      options: [
+        { id: "reasoningEffort", value: "high" },
+        { id: "serviceTier", value: "default" },
+      ],
+    });
   });
 });

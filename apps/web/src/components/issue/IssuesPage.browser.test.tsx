@@ -697,4 +697,45 @@ describe("IssuesPage (Linear)", () => {
       .element(screen.getByRole("button", { name: "Change status: Backlog" }))
       .toBeVisible();
   });
+
+  it("copies the open issue link on Cmd/Ctrl+Shift+C with feedback", async () => {
+    using setupState = setup();
+    setupState.registry.set(openAnswers, [
+      [
+        environmentId,
+        linearResult([
+          linearEntry({
+            key: "APP-7",
+            title: "Selected issue",
+            url: "https://linear.app/acme/issue/APP-7",
+          }),
+        ]),
+      ],
+    ]);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    using _clipboard = vi.spyOn(navigator.clipboard, "writeText").mockImplementation(writeText);
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    const ui = () => (
+      <RegistryContext value={setupState.registry}>
+        <IssuesPage />
+      </RegistryContext>
+    );
+    await using screen = await render(ui());
+    const row = screen.getByRole("button", { name: /Selected issue/ });
+    await act(() => (row.element() as HTMLButtonElement).click());
+
+    await act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "C",
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    expect(writeText).toHaveBeenCalledWith("https://linear.app/acme/issue/APP-7");
+  });
 });

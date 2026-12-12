@@ -79,6 +79,7 @@ it("starting without a project moves focus to the newly mounted No project trigg
     expect(trigger?.textContent).toBe("No project");
     expect(document.activeElement).toBe(trigger);
   });
+  await expect.element(page.getByRole("combobox", { name: "No project" })).toHaveFocus();
 });
 
 it("renders three starter prompt chips on an empty project draft and fills the composer on click", async () => {

@@ -30,6 +30,7 @@ const RIGHT_PANEL_KINDS = [
   "terminal",
   "pull-request",
   "pull-requests",
+  "subagents",
   "issue",
   "thread",
   "linked-thread",
@@ -93,6 +94,7 @@ export type RightPanelSurface =
       detailTab?: PullRequestDetailTab;
     }
   | { id: "pull-requests"; kind: "pull-requests" }
+  | { id: "subagents"; kind: "subagents" }
   /**
    * An issue opened in the issues list's shared panel, or beside a thread. Like `pull-request`,
    * the reference lives in the id so several issues can stay open as peer tabs.
@@ -294,14 +296,7 @@ interface RightPanelStoreState {
   show: (ref: ScopedThreadRef) => void;
   close: (ref: ScopedThreadRef) => void;
   setMaximized: (ref: ScopedThreadRef, maximized: boolean) => void;
-  toggleVisibility: (ref: ScopedThreadRef) => void;
-  toggle: (
-    ref: ScopedThreadRef,
-    kind: Exclude<
-      RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
-    >,
-  ) => void;
+  toggleVisibility: (ref: ScopedThreadRef, inPopout?: boolean) => void;
   setThreadPanelOpen: (
     ref: ScopedThreadRef,
     presentation: ThreadPanelPresentation,
@@ -347,6 +342,8 @@ const singletonSurface = (
       return { id: "files", kind };
     case "pull-requests":
       return { id: "pull-requests", kind };
+    case "subagents":
+      return { id: "subagents", kind };
     case "device":
       return { id: "device", kind };
   }
@@ -622,8 +619,8 @@ const userActionOnThread = (
   threadKey: string,
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
   closesView: boolean,
-): Partial<RightPanelStoreState> => ({
-  ...updateThread(state, threadKey, (current) => {
+): Partial<RightPanelStoreState> => {
+  const updated = updateThread(state, threadKey, (current) => {
     const next = updater(current);
     if (next === current) return current;
     const removedDevices = current.surfaces.filter(
@@ -640,20 +637,34 @@ const userActionOnThread = (
         ]),
       ],
     };
-  }),
-  userActionRevisionByThreadKey: {
-    ...state.userActionRevisionByThreadKey,
-    [threadKey]: (state.userActionRevisionByThreadKey[threadKey] ?? 0) + 1,
-  },
-  ...(closesView
-    ? {
-        closeRevisionByThreadKey: {
-          ...state.closeRevisionByThreadKey,
-          [threadKey]: (state.closeRevisionByThreadKey[threadKey] ?? 0) + 1,
-        },
-      }
-    : {}),
-});
+  });
+  const nextThread = updated.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
+  const threadPanelVisibilityByThreadKey =
+    nextThread.isOpen && !closesView
+      ? updateThreadPanelVisibilityMap(
+          updated.threadPanelVisibilityByThreadKey,
+          threadKey,
+          (visibility) =>
+            visibility.popoverOpen ? { ...visibility, popoverOpen: false } : visibility,
+        )
+      : updated.threadPanelVisibilityByThreadKey;
+  return {
+    byThreadKey: updated.byThreadKey,
+    threadPanelVisibilityByThreadKey,
+    userActionRevisionByThreadKey: {
+      ...state.userActionRevisionByThreadKey,
+      [threadKey]: (state.userActionRevisionByThreadKey[threadKey] ?? 0) + 1,
+    },
+    ...(closesView
+      ? {
+          closeRevisionByThreadKey: {
+            ...state.closeRevisionByThreadKey,
+            [threadKey]: (state.closeRevisionByThreadKey[threadKey] ?? 0) + 1,
+          },
+        }
+      : {}),
+  };
+};
 
 const withoutTerminal = (
   current: ThreadRightPanelState,
@@ -971,19 +982,46 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) => {
           const threadKey = scopedThreadKey(ref);
           const current = selectThreadRightPanelState(state.byThreadKey, ref);
+          const activeSurface = current.surfaces.find(
+            (surface) => surface.id === current.activeSurfaceId,
+          );
           // Automatic triggers must never open a closed right panel or hijack an unrelated tab.
-          // Only retargeting an already-open panel (activateExisting) is allowed.
+          // Only retargeting an already-open pull-request surface (activateExisting) is allowed.
           if (
             !activateExisting ||
             !current.isOpen ||
+            !activeSurface ||
+            (activeSurface.kind !== "pull-request" && activeSurface.kind !== "pull-requests") ||
             (state.userActionRevisionByThreadKey[threadKey] ?? 0) !== expectedUserActionRevision
           ) {
             return state;
           }
           opened = true;
-          return automaticUpdate(state, threadKey, (threadState) =>
-            threadState.isOpen ? upsertSurface(threadState, request) : threadState,
-          );
+          return automaticUpdate(state, threadKey, (threadState) => {
+            if (!threadState.isOpen) return threadState;
+            // When retargeting an already-open PR detail tab to a different PR, replace it
+            // in-place instead of accumulating duplicate PR tabs.
+            if (
+              activeSurface.kind === "pull-request" &&
+              request.kind === "pull-request" &&
+              activeSurface.id !== request.id
+            ) {
+              const withoutDuplicate = threadState.surfaces.filter(
+                (surface) => surface.id !== request.id,
+              );
+              const replaced = withoutDuplicate.map((surface) =>
+                surface.id === activeSurface.id ? request : surface,
+              );
+              const hasRequest = replaced.some((surface) => surface.id === request.id);
+              return {
+                ...threadState,
+                isOpen: true,
+                activeSurfaceId: request.id,
+                surfaces: hasRequest ? replaced : [...replaced, request],
+              };
+            }
+            return upsertSurface(threadState, request);
+          });
         });
         return opened;
       },
@@ -1479,29 +1517,30 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         });
         if (next.byThreadKey !== state.byThreadKey) set(next);
       },
-      reconcileFileSurfaces: (ref, workspaceAvailable) =>
-        set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) => {
-            if (workspaceAvailable) return current;
-            const surfaces = current.surfaces.filter(
-              (surface) =>
-                surface.kind !== "files" &&
-                (surface.kind !== "file" || surface.attachment !== undefined),
-            );
-            if (surfaces.length === current.surfaces.length) return current;
-            const activeStillExists = surfaces.some(
-              (surface) => surface.id === current.activeSurfaceId,
-            );
-            return {
-              ...current,
-              isOpen: surfaces.length > 0 ? current.isOpen : false,
-              surfaces,
-              activeSurfaceId: activeStillExists
-                ? current.activeSurfaceId
-                : (surfaces.at(-1)?.id ?? null),
-            };
-          }),
-        ),
+      reconcileFileSurfaces: (ref, workspaceAvailable) => {
+        if (workspaceAvailable) return;
+        const state = get();
+        const next = automaticUpdate(state, scopedThreadKey(ref), (current) => {
+          const surfaces = current.surfaces.filter(
+            (surface) =>
+              surface.kind !== "files" &&
+              (surface.kind !== "file" || surface.attachment !== undefined),
+          );
+          if (surfaces.length === current.surfaces.length) return current;
+          const activeStillExists = surfaces.some(
+            (surface) => surface.id === current.activeSurfaceId,
+          );
+          return {
+            ...current,
+            isOpen: surfaces.length > 0 ? current.isOpen : false,
+            surfaces,
+            activeSurfaceId: activeStillExists
+              ? current.activeSurfaceId
+              : (surfaces.at(-1)?.id ?? null),
+          };
+        });
+        if (next.byThreadKey !== state.byThreadKey) set(next);
+      },
       reconcileTerminalSurfaces: (ref, serverIds, snapshotId) => {
         const state = get();
         const threadKey = scopedThreadKey(ref);
@@ -1559,27 +1598,19 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return maximized ? { ...rest, maximized: true } : rest;
           }),
         ),
-      toggleVisibility: (ref) =>
-        set((state) =>
-          userAction(state, scopedThreadKey(ref), (current) => ({
-            ...current,
-            isOpen: !current.isOpen,
-          })),
-        ),
-      toggle: (ref, kind) =>
+      toggleVisibility: (ref, inPopout) =>
         set((state) =>
           userAction(state, scopedThreadKey(ref), (current) => {
-            const active = current.surfaces.find(
-              (surface) => surface.id === current.activeSurfaceId,
-            );
-            if (current.isOpen && active?.kind === kind) {
-              return { ...current, isOpen: false };
+            // With only hidden tabs, explicitly opening the panel shows the launcher.
+            if (
+              inPopout &&
+              current.activeSurfaceId !== null &&
+              current.surfaces.every(isConversationSurface)
+            ) {
+              const { maximized: _maximized, ...rest } = current;
+              return { ...rest, isOpen: true, activeSurfaceId: null };
             }
-            if (kind === "preview") {
-              const existing = current.surfaces.find((surface) => surface.kind === "preview");
-              return upsertSurface(current, existing ?? browserSurface(null));
-            }
-            return upsertSurface(current, singletonSurface(kind));
+            return { ...current, isOpen: !current.isOpen };
           }),
         ),
       setThreadPanelOpen: (ref, presentation, open) =>
@@ -1708,6 +1739,27 @@ useRightPanelStore.subscribe((next, previous) => {
     }
   }
 });
+
+function isConversationSurface(surface: RightPanelSurface) {
+  return surface.kind === "thread" || surface.kind === "linked-thread";
+}
+
+/**
+ * A panel as a thread pop-out shows it: without the tabs that hold another conversation. A
+ * pop-out has one conversation, and the stored tabs wait for the thread to return.
+ */
+export function withoutConversationSurfaces(state: ThreadRightPanelState): ThreadRightPanelState {
+  const surfaces = state.surfaces.filter((surface) => !isConversationSurface(surface));
+  if (surfaces.length === state.surfaces.length) return state;
+  if (
+    state.activeSurfaceId === null ||
+    surfaces.some((surface) => surface.id === state.activeSurfaceId)
+  ) {
+    return { ...state, surfaces };
+  }
+  const fallback = surfaces[0];
+  return fallback ? { ...state, surfaces, activeSurfaceId: fallback.id } : EMPTY_THREAD_STATE;
+}
 
 export function selectThreadRightPanelState(
   byThreadKey: Record<string, ThreadRightPanelState>,

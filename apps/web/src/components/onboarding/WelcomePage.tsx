@@ -318,7 +318,7 @@ export function WelcomePage({
               isPrimary={isPrimary}
               setupInstanceId={setupInstanceId}
               onImportSourceEnabled={() => scans[0]?.refresh()}
-              onStartChat={agentReady && !isImporting ? start : undefined}
+              {...(agentReady && !isImporting ? { onStartChat: start } : {})}
             />
             {projectsOpen ? (
               <div id={`projects:${environmentId}`}>
@@ -1155,7 +1155,7 @@ function ProjectsSection({
                 variant="ghost"
                 size="xs"
                 disabled={selected.length === 0}
-                onClick={() => setSelectedKeys(new Set())}
+                onClick={() => setSelectedKeys(new Set(), { optedOut: true })}
               >
                 <T>Select none</T>
               </Button>

@@ -279,18 +279,140 @@ export function resolveDefaultProviderModelSelection(
   return model ? { instanceId, model } : null;
 }
 
+const PREFERRED_ANTIGRAVITY_DEFAULT_MODEL = "gemini-4-neon";
+const PREFERRED_CODEX_DEFAULT_MODEL = "gpt-6.3-astra";
+
+function buildPreferredModelOptions(
+  entry: ProviderInstanceEntry,
+  modelSlug: string,
+): ModelSelection["options"] | undefined {
+  const model = entry.models.find((candidate) => candidate.slug === modelSlug);
+  const descriptors = model?.capabilities?.optionDescriptors;
+  if (!descriptors || descriptors.length === 0) return undefined;
+
+  const options: Array<{ readonly id: string; readonly value: string }> = [];
+  if (entry.driverKind === "antigravity") {
+    const thought = descriptors.find(
+      (descriptor) => descriptor.id === "thought_level" && descriptor.type === "select",
+    );
+    if (thought && thought.type === "select" && thought.options.some((opt) => opt.id === "high")) {
+      options.push({ id: "thought_level", value: "high" });
+    }
+  } else if (entry.driverKind === "codex") {
+    const reasoning = descriptors.find(
+      (descriptor) => descriptor.id === "reasoningEffort" && descriptor.type === "select",
+    );
+    if (
+      reasoning &&
+      reasoning.type === "select" &&
+      reasoning.options.some((opt) => opt.id === "high")
+    ) {
+      options.push({ id: "reasoningEffort", value: "high" });
+    }
+    const serviceTier = descriptors.find(
+      (descriptor) => descriptor.id === "serviceTier" && descriptor.type === "select",
+    );
+    if (
+      serviceTier &&
+      serviceTier.type === "select" &&
+      serviceTier.options.some((opt) => opt.id === "default")
+    ) {
+      options.push({ id: "serviceTier", value: "default" });
+    }
+  }
+  return options.length > 0 ? options : undefined;
+}
+
+function supportsRequiredSelectOption(
+  model: ServerProvider["models"][number],
+  optionId: string,
+  requiredValue: string,
+): boolean {
+  const descriptors = model.capabilities?.optionDescriptors;
+  if (!descriptors || descriptors.length === 0) return true;
+  const descriptor = descriptors.find((candidate) => candidate.id === optionId);
+  if (!descriptor) return false;
+  return descriptor.type === "select" && descriptor.options.some((opt) => opt.id === requiredValue);
+}
+
+function resolveStrictPreferredSelection(
+  entries: ReadonlyArray<ProviderInstanceEntry>,
+  driverKind: "antigravity" | "codex",
+): ModelSelection | null {
+  const targetSlug =
+    driverKind === "antigravity"
+      ? PREFERRED_ANTIGRAVITY_DEFAULT_MODEL
+      : PREFERRED_CODEX_DEFAULT_MODEL;
+  const candidates = entries.filter((candidate) => {
+    if (candidate.driverKind !== driverKind) return false;
+    const model = candidate.models.find((item) => !item.isCustom && item.slug === targetSlug);
+    if (!model) return false;
+    if (driverKind === "antigravity") {
+      return supportsRequiredSelectOption(model, "thought_level", "high");
+    }
+    return (
+      supportsRequiredSelectOption(model, "reasoningEffort", "high") &&
+      supportsRequiredSelectOption(model, "serviceTier", "default")
+    );
+  });
+  const selected = resolveSelectableProviderInstanceEntry(candidates, undefined);
+  if (!selected) return null;
+  const options = buildPreferredModelOptions(selected, targetSlug);
+  return options
+    ? { instanceId: selected.instanceId, model: targetSlug, options }
+    : { instanceId: selected.instanceId, model: targetSlug };
+}
+
+function resolvePreferredModelForEntry(
+  providers: ReadonlyArray<ServerProvider>,
+  entry: ProviderInstanceEntry,
+): ModelSelection | null {
+  let model: string | undefined;
+  if (entry.driverKind === "antigravity") {
+    model =
+      entry.models.find(
+        (candidate) =>
+          !candidate.isCustom && candidate.slug === PREFERRED_ANTIGRAVITY_DEFAULT_MODEL,
+      )?.slug ?? getDefaultProviderInstanceModel(providers, entry.instanceId);
+  } else if (entry.driverKind === "codex") {
+    model =
+      entry.models.find(
+        (candidate) => !candidate.isCustom && candidate.slug === PREFERRED_CODEX_DEFAULT_MODEL,
+      )?.slug ?? getDefaultProviderInstanceModel(providers, entry.instanceId);
+  } else {
+    model = getDefaultProviderInstanceModel(providers, entry.instanceId);
+  }
+  if (!model) return null;
+  const options = buildPreferredModelOptions(entry, model);
+  return options
+    ? { instanceId: entry.instanceId, model, options }
+    : { instanceId: entry.instanceId, model };
+}
+
 export function resolveProjectDefaultProviderModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   settings: ServerSettings,
   projectId: ProjectId | null,
 ): ModelSelection | null {
   const entries = providerInstanceEntriesFor(providers, settings, projectId);
-  // Matches resolveComposerProviderSelection: the first driver group wins before any other.
+  // 1. Primary default: Antigravity with gemini-4-neon (thought_level: high).
+  const preferredAntigravity = resolveStrictPreferredSelection(entries, "antigravity");
+  if (preferredAntigravity) {
+    return preferredAntigravity;
+  }
+  // 2. Fallback default: Codex with gpt-6.3-astra (reasoningEffort: high, serviceTier: default).
+  const preferredCodex = resolveStrictPreferredSelection(entries, "codex");
+  if (preferredCodex) {
+    return preferredCodex;
+  }
+  // 3. Otherwise pick the first selectable provider instance that exposes a non-empty model catalog
+  //    (do not let an empty-catalog instance preempt one with real models via static fallback slugs).
+  const entriesWithModels = entries.filter((candidate) => candidate.models.length > 0);
+  const candidatePool = entriesWithModels.length > 0 ? entriesWithModels : entries;
   const entry =
     resolveSelectableProviderInstanceEntry(
-      entries.filter((candidate) => candidate.driverKind === entries[0]?.driverKind),
+      candidatePool.filter((candidate) => candidate.driverKind === candidatePool[0]?.driverKind),
       undefined,
-    ) ?? resolveSelectableProviderInstanceEntry(entries, undefined);
-  const model = entry ? getDefaultProviderInstanceModel(providers, entry.instanceId) : undefined;
-  return entry && model ? { instanceId: entry.instanceId, model } : null;
+    ) ?? resolveSelectableProviderInstanceEntry(candidatePool, undefined);
+  return entry ? resolvePreferredModelForEntry(providers, entry) : null;
 }

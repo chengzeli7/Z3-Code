@@ -10,6 +10,7 @@ import {
   issuePicksAfterFailedWrite,
   issuePicksFor,
   issueWriteAfterPicks,
+  matchingIssueLabels,
   noIssuePicks,
 } from "@t3tools/client-runtime/issue-selection";
 import { isSelected, toggleSelection } from "@t3tools/client-runtime/pull-request-selection";
@@ -67,6 +68,7 @@ import { Button, InlineButton } from "../ui/button";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { cn } from "~/lib/utils";
+import { textDirection } from "~/textDirection";
 import { LRUCache } from "~/lib/lruCache";
 import { PullRequestMetaRow, PullRequestSection } from "../pullRequest/PullRequestSummaryTab";
 import { holdScrollTop } from "../pullRequest/holdLinkedNodeInView";
@@ -170,13 +172,7 @@ function IssueLabelPicker({
   );
   const update = useAtomCommand(issueEnvironment.update, { reportFailure: false });
   const applied = new Set(detail.labels.map((label) => label.name));
-  const needle = query.trim().toLowerCase();
-  const candidates = (candidatesQuery.data?.labels ?? []).filter(
-    (label) =>
-      needle.length === 0 ||
-      label.name.toLowerCase().includes(needle) ||
-      (label.description ?? "").toLowerCase().includes(needle),
-  );
+  const candidates = matchingIssueLabels(candidatesQuery.data?.labels ?? [], query);
   const onOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
@@ -397,7 +393,9 @@ function LinkedPullRequestRow({
   const body = (
     <>
       <PullRequestStateGlyph state={link.state} isDraft={link.isDraft} />
-      <span className="min-w-0 flex-1 truncate text-sm">{link.title}</span>
+      <span className="min-w-0 flex-1 truncate text-sm" dir={textDirection(link.title)}>
+        {link.title}
+      </span>
       <PullRequestMetaLine className="shrink-0 text-xs text-muted-foreground">
         {link.closesIssue ? (
           <span>
@@ -890,7 +888,10 @@ export function IssueDetailPanel({
             </form>
           ) : (
             <PullRequestDetailTitleRow className="group mt-1 gap-1">
-              <h2 className="min-w-0 flex-1 text-base font-semibold leading-snug">
+              <h2
+                className="min-w-0 flex-1 text-base font-semibold leading-snug"
+                dir={textDirection(detail.title)}
+              >
                 {detail.title}
               </h2>
               {canEdit ? (
@@ -934,70 +935,6 @@ export function IssueDetailPanel({
               issue: { ...reference, host: reference.host ?? detail.host },
             }}
           />
-
-          <div className="mt-4 space-y-2">
-            {detail.priority !== undefined ? (
-              <PullRequestMetaRow icon={<SignalIcon className="size-3.5" />} label={gt`Priority`}>
-                <span className="inline-flex items-center gap-1.5 text-foreground">
-                  <IssuePriorityGlyph priority={detail.priority} />
-                  <span>{issuePriorityLabel(detail.priority, messages)}</span>
-                </span>
-              </PullRequestMetaRow>
-            ) : null}
-            <PullRequestMetaRow icon={<TagIcon className="size-3.5" />} label={gt`Labels`}>
-              <span className="flex min-w-0 flex-wrap items-center gap-1">
-                {detail.labels.length === 0 ? (
-                  <span className="text-muted-foreground">
-                    <T context="no labels">None</T>
-                  </span>
-                ) : (
-                  detail.labels.map((label) => (
-                    <PullRequestLabelChip
-                      key={label.name}
-                      label={label}
-                      size="default"
-                      className="max-w-48"
-                    />
-                  ))
-                )}
-                {detail.capabilities.labels ? (
-                  <IssueLabelPicker
-                    environmentId={environmentId}
-                    reference={reference}
-                    detail={detail}
-                    allowed={canLabel}
-                    disabledReason={
-                      blocked ?? gt`Changing labels needs triage access on this tracker.`
-                    }
-                  />
-                ) : null}
-              </span>
-            </PullRequestMetaRow>
-            <PullRequestMetaRow icon={<UsersIcon className="size-3.5" />} label={gt`Assignees`}>
-              <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                {detail.assignees.length === 0 ? (
-                  <span className="text-muted-foreground">
-                    <T context="no assignees">None</T>
-                  </span>
-                ) : (
-                  detail.assignees.map((actor) => (
-                    <PullRequestActorLabel key={actor.login} actor={actor} />
-                  ))
-                )}
-                {detail.capabilities.assignees ? (
-                  <IssueAssigneePicker
-                    environmentId={environmentId}
-                    reference={reference}
-                    detail={detail}
-                    allowed={canAssign}
-                    disabledReason={
-                      blocked ?? gt`Changing assignees needs triage access on this tracker.`
-                    }
-                  />
-                ) : null}
-              </span>
-            </PullRequestMetaRow>
-          </div>
         </div>
 
         <PullRequestSection
@@ -1047,6 +984,70 @@ export function IssueDetailPanel({
             ) : null}
           </div>
         </PullRequestSection>
+
+        <div className="space-y-2 px-4 pb-3">
+          {detail.priority !== undefined ? (
+            <PullRequestMetaRow icon={<SignalIcon className="size-3.5" />} label={gt`Priority`}>
+              <span className="inline-flex items-center gap-1.5 text-foreground">
+                <IssuePriorityGlyph priority={detail.priority} />
+                <span>{issuePriorityLabel(detail.priority, messages)}</span>
+              </span>
+            </PullRequestMetaRow>
+          ) : null}
+          <PullRequestMetaRow icon={<TagIcon className="size-3.5" />} label={gt`Labels`}>
+            <span className="flex min-w-0 flex-wrap items-center gap-1">
+              {detail.labels.length === 0 ? (
+                <span className="text-muted-foreground">
+                  <T context="no labels">None</T>
+                </span>
+              ) : (
+                detail.labels.map((label) => (
+                  <PullRequestLabelChip
+                    key={label.name}
+                    label={label}
+                    size="default"
+                    className="max-w-48"
+                  />
+                ))
+              )}
+              {detail.capabilities.labels ? (
+                <IssueLabelPicker
+                  environmentId={environmentId}
+                  reference={reference}
+                  detail={detail}
+                  allowed={canLabel}
+                  disabledReason={
+                    blocked ?? gt`Changing labels needs triage access on this tracker.`
+                  }
+                />
+              ) : null}
+            </span>
+          </PullRequestMetaRow>
+          <PullRequestMetaRow icon={<UsersIcon className="size-3.5" />} label={gt`Assignees`}>
+            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {detail.assignees.length === 0 ? (
+                <span className="text-muted-foreground">
+                  <T context="no assignees">None</T>
+                </span>
+              ) : (
+                detail.assignees.map((actor) => (
+                  <PullRequestActorLabel key={actor.login} actor={actor} />
+                ))
+              )}
+              {detail.capabilities.assignees ? (
+                <IssueAssigneePicker
+                  environmentId={environmentId}
+                  reference={reference}
+                  detail={detail}
+                  allowed={canAssign}
+                  disabledReason={
+                    blocked ?? gt`Changing assignees needs triage access on this tracker.`
+                  }
+                />
+              ) : null}
+            </span>
+          </PullRequestMetaRow>
+        </div>
 
         {detail.linkedPullRequests.length > 0 ? (
           <PullRequestSection

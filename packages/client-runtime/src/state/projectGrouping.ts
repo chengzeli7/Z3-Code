@@ -13,6 +13,9 @@ import { normalizeProjectPathForComparison, preferredPathSeparator } from "./pro
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
+/** The English title the server gives a new scratch project; shown translated. */
+export const SCRATCH_PROJECT_TITLE = "No project";
+
 const SCRATCH_PROJECT_SCOPE_KEY = "\0no-project";
 
 export interface ProjectGroupingSettings {
@@ -531,22 +534,32 @@ export function buildProjectGroups<TProject extends EnvironmentProject>(
           )
         : undefined) ?? selectGroupDefaultProject(candidates)!;
     const customScratchTitle =
-      representative.hasCustomTitle && representative.title.trim().length > 0
+      representative.hasCustomTitle &&
+      representative.title.trim().length > 0 &&
+      representative.title !== SCRATCH_PROJECT_TITLE
         ? representative.title
-        : (projects.find((project) => project.hasCustomTitle && project.title.trim().length > 0)
-            ?.title ?? null);
+        : (projects.find(
+            (project) =>
+              project.hasCustomTitle &&
+              project.title.trim().length > 0 &&
+              project.title !== SCRATCH_PROJECT_TITLE,
+          )?.title ?? null);
     return {
       key,
       label:
-        input.groupScratchProjects && representative.isScratch
+        representative.isScratch && input.groupScratchProjects
           ? (customScratchTitle ?? resolve(msg("No project")))
-          : members.length > 1
-            ? deriveProjectGroupLabel({
-                groupKey: key,
-                representative,
-                members: entries.map(memberWithResolvedIdentity),
-              })
-            : representative.title,
+          : representative.isScratch &&
+              (representative.hasCustomTitle !== true ||
+                representative.title === SCRATCH_PROJECT_TITLE)
+            ? resolve(msg("No project"))
+            : members.length > 1
+              ? deriveProjectGroupLabel({
+                  groupKey: key,
+                  representative,
+                  members: entries.map(memberWithResolvedIdentity),
+                })
+              : representative.title,
       representative,
       members,
       memberProjectRefs: projectRefsByLogicalKey.get(key) ?? [],

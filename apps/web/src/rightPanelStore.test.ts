@@ -12,6 +12,7 @@ import {
   withPullRequestUrlHost,
   selectActiveRightPanel,
   selectActiveRightPanelSurface,
+  selectThreadPanelOpen,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "./rightPanelStore";
@@ -258,8 +259,55 @@ describe("rightPanelStore", () => {
     store.reconcileFileSurfaces(refA, false);
 
     expect(store.openProactive(refA, relinkedPullRequest, revision, true)).toBe(true);
+    const updatedState = selectThreadRightPanelState(
+      useRightPanelStore.getState().byThreadKey,
+      refA,
+    );
     expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual(
       relinkedPullRequest,
+    );
+    expect(updatedState.surfaces.filter((surface) => surface.kind === "pull-request")).toEqual([
+      relinkedPullRequest,
+    ]);
+  });
+
+  it("never opens the right panel proactively when closed, and keeps subagents manual-only", () => {
+    const store = useRightPanelStore.getState();
+    const activePanel = () =>
+      selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA);
+    const rev = () => store.getUserActionRevision(refA);
+
+    expect(store.openProactive(refA, pullRequestSurface(linkedPullRequest), rev(), true)).toBe(
+      false,
+    );
+    expect(activePanel()).toBeNull();
+
+    // Manually opening subagents works, and closing it leaves the panel closed.
+    store.open(refA, "subagents");
+    expect(activePanel()).toBe("subagents");
+    store.close(refA);
+    expect(activePanel()).toBeNull();
+    expect(store.openProactive(refA, pullRequestSurface(linkedPullRequest), rev(), true)).toBe(
+      false,
+    );
+    expect(activePanel()).toBeNull();
+  });
+
+  it("closes an open thread details popover when opening a thread tab while the panel is open", () => {
+    const store = useRightPanelStore.getState();
+    const popoverOpen = () =>
+      selectThreadPanelOpen(
+        useRightPanelStore.getState().threadPanelVisibilityByThreadKey,
+        refA,
+        "popover",
+      );
+    store.open(refA, "subagents");
+    store.setThreadPanelOpen(refA, "popover", true);
+    expect(popoverOpen()).toBe(true);
+    store.openThread(refA, ThreadId.make("child-1"));
+    expect(popoverOpen()).toBe(false);
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)?.id).toBe(
+      "thread:child-1",
     );
   });
 
@@ -751,6 +799,27 @@ describe("rightPanelStore", () => {
     store.reconcileBrowserSurfaces(refB, []);
     unsubscribe();
     expect(writes).toBe(0);
+  });
+
+  it("skips the store write when file reconciliation changes nothing", () => {
+    const store = useRightPanelStore.getState();
+    store.open(refA, "diff");
+    store.openFile(refA, "src/app.ts");
+    let writes = 0;
+    const unsubscribe = useRightPanelStore.subscribe(() => {
+      writes += 1;
+    });
+    store.reconcileFileSurfaces(refA, true);
+    store.reconcileFileSurfaces(refA, false);
+    store.reconcileFileSurfaces(refA, false);
+    store.reconcileFileSurfaces(refB, false);
+    unsubscribe();
+    expect(writes).toBe(1);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "diff",
+      surfaces: [{ id: "diff", kind: "diff" }],
+    });
   });
 
   it("drops panel terminals the server stopped listing, even behind another tab", () => {

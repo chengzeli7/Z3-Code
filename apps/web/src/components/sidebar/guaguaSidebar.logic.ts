@@ -2,6 +2,7 @@ import {
   isGuaguaControlProject,
   isGuaguaManagerThread,
   isGuaguaOpsThread,
+  type GuaguaManagerIdentity,
   type GuaguaProjectLike,
   type GuaguaThreadLike,
 } from "@t3tools/shared/guaguaManagerThread";
@@ -25,6 +26,10 @@ export function resolveGuaguaSidebarPartition<TThread extends GuaguaSidebarThrea
   readonly projectByKey: ReadonlyMap<string, GuaguaProjectLike>;
   readonly preferredEnvironmentId?: string | null | undefined;
   readonly includeOpsThreads?: boolean | undefined;
+  readonly managerIdentity?: GuaguaManagerIdentity | null | undefined;
+  readonly managerIdentityByEnvironmentId?:
+    | ReadonlyMap<string, GuaguaManagerIdentity | null>
+    | undefined;
 }): {
   readonly primaryGuaguaThread: TThread | null;
   readonly opsThreads: ReadonlyArray<TThread>;
@@ -36,7 +41,11 @@ export function resolveGuaguaSidebarPartition<TThread extends GuaguaSidebarThrea
   for (const thread of input.threads) {
     if (thread.archivedAt != null) continue;
     const project = input.projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
-    if (!isGuaguaManagerThread({ project, thread })) continue;
+    const managerIdentity =
+      input.managerIdentityByEnvironmentId?.get(thread.environmentId) ??
+      input.managerIdentity ??
+      null;
+    if (!isGuaguaManagerThread({ project, thread, managerIdentity })) continue;
     const isPreferred =
       input.preferredEnvironmentId != null && thread.environmentId === input.preferredEnvironmentId;
     if (primaryGuaguaThread === null) {
