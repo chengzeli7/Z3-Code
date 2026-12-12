@@ -1,11 +1,21 @@
-import { isGuaguaControlProject, isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import {
+  isGuaguaControlProject,
+  isGuaguaManagerThread,
+  type GuaguaManagerIdentity,
+} from "@t3tools/shared/guaguaManagerThread";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { resolveGuaguaManagerIdentity } from "../../orchestration-v2/guaguaManagerRole.ts";
+
 interface StoredThreadPayload {
   readonly id?: string;
+  readonly projectId?: string | null;
   readonly title?: string | null;
   readonly pinnedAt?: string | null;
+  readonly archivedAt?: string | null;
+  readonly deletedAt?: string | null;
+  readonly delegatedFrom?: unknown;
   readonly lineage?: { readonly relationshipToParent?: string | null } | null;
   readonly pullRequests?: ReadonlyArray<unknown> | null;
   readonly linkedPullRequest?: unknown;
@@ -13,15 +23,38 @@ interface StoredThreadPayload {
   readonly [key: string]: unknown;
 }
 
+function parseStoredPayload(payloadJson: string): StoredThreadPayload | null {
+  try {
+    const parsed: unknown = JSON.parse(payloadJson);
+    return parsed !== null && typeof parsed === "object" ? (parsed as StoredThreadPayload) : null;
+  } catch {
+    return null;
+  }
+}
+
 function stripPullRequestBindings(
-  payloadJson: string,
+  payload: StoredThreadPayload,
+  threadId: string,
   project: {
+    readonly id: string;
     readonly title: string;
     readonly workspaceRoot: string;
   },
+  managerIdentity: GuaguaManagerIdentity | null,
 ): string | undefined {
-  const payload = JSON.parse(payloadJson) as StoredThreadPayload;
-  if (!isGuaguaManagerThread({ project, thread: payload })) return undefined;
+  if (
+    !isGuaguaManagerThread({
+      project,
+      thread: {
+        ...payload,
+        id: payload.id ?? threadId,
+        projectId: payload.projectId ?? project.id,
+      },
+      managerIdentity,
+    })
+  ) {
+    return undefined;
+  }
   const hasPullRequests = Array.isArray(payload.pullRequests) && payload.pullRequests.length > 0;
   const hasLinked = payload.linkedPullRequest != null;
   const hasBranch = payload.branchPullRequest != null;
@@ -55,7 +88,10 @@ export default Effect.gen(function* () {
       .filter((row) =>
         isGuaguaControlProject({ title: row.title, workspaceRoot: row.workspace_root }),
       )
-      .map((row) => [row.project_id, { title: row.title, workspaceRoot: row.workspace_root }]),
+      .map((row) => [
+        row.project_id,
+        { id: row.project_id, title: row.title, workspaceRoot: row.workspace_root },
+      ]),
   );
 
   if (guaguaProjects.size === 0) return;
@@ -70,18 +106,43 @@ export default Effect.gen(function* () {
       FROM orchestration_v2_projection_threads
       WHERE project_id = ${projectId}
         AND deleted_at IS NULL
-        AND (title LIKE '%呱呱%' OR title LIKE '%总管%')
         AND json_valid(payload_json)
     `;
 
+    const parsedRows = new Map<string, StoredThreadPayload>();
     for (const row of threadRows) {
-      const updatedPayload = stripPullRequestBindings(row.payload_json, project);
+      const payload = parseStoredPayload(row.payload_json);
+      if (payload !== null) {
+        parsedRows.set(row.thread_id, payload);
+      }
+    }
+
+    // Prefer authoritative `<workspaceRoot>/state/main_thread.json` identity when available so
+    // renamed manager threads are cleaned and ordinary pinned threads mentioning Guagua are spared.
+    const managerIdentity = yield* resolveGuaguaManagerIdentity({
+      project,
+      findThread: (candidateId) => {
+        const candidate = parsedRows.get(candidateId);
+        return Effect.succeed(
+          candidate === undefined
+            ? null
+            : {
+                ...candidate,
+                id: candidate.id ?? candidateId,
+                projectId: candidate.projectId ?? projectId,
+              },
+        );
+      },
+    });
+
+    for (const [threadId, payload] of parsedRows) {
+      const updatedPayload = stripPullRequestBindings(payload, threadId, project, managerIdentity);
       if (updatedPayload === undefined) continue;
-      cleanedThreadIds.push(row.thread_id);
+      cleanedThreadIds.push(threadId);
       yield* sql`
         UPDATE orchestration_v2_projection_threads
         SET payload_json = ${updatedPayload}
-        WHERE thread_id = ${row.thread_id}
+        WHERE thread_id = ${threadId}
       `;
     }
   }

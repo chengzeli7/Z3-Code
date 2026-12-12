@@ -59,6 +59,7 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
       );
       const db = new NodeSqlite.DatabaseSync(databasePath);
       db.exec("CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)");
+      db.exec("CREATE TABLE scheduled_tasks (task_id TEXT PRIMARY KEY, gate_script TEXT)");
       const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
       for (const [id, name] of migrationManifest) insert.run(id, name);
       const preflight = () =>
@@ -122,5 +123,71 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         BUILD_MIGRATION_HEAD,
       );
     }),
+  );
+
+  it.effect(
+    "allows valid legacy Z3 L134/L135 tails and blocks incomplete or mixed Z3 histories",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-preflight-z3-" });
+
+        const seedBase = (dbFile: string) => {
+          const db = new NodeSqlite.DatabaseSync(dbFile);
+          db.exec(
+            "CREATE TABLE effect_sql_migrations (migration_id INTEGER PRIMARY KEY, name TEXT)",
+          );
+          const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
+          for (const [id, name] of migrationManifest.filter(([id]) => id <= 133)) {
+            insert.run(id, name);
+          }
+          return { db, insert };
+        };
+
+        // Exact L134 is ready.
+        const l134Path = path.join(dir, "l134.sqlite");
+        {
+          const { db, insert } = seedBase(l134Path);
+          insert.run(134, "ClearGuaguaManagerThreadPullRequests");
+          db.close();
+        }
+        expect(
+          runServicePreflight({
+            databasePath: l134Path,
+            launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+          }).status,
+        ).toBe("ready");
+
+        // L135 without remote delegation tables is blocked.
+        const l135BrokenPath = path.join(dir, "l135-broken.sqlite");
+        {
+          const { db, insert } = seedBase(l135BrokenPath);
+          insert.run(134, "ClearGuaguaManagerThreadPullRequests");
+          insert.run(135, "RemoteDelegationIntents");
+          db.close();
+        }
+        expect(
+          runServicePreflight({
+            databasePath: l135BrokenPath,
+            launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+          }).status,
+        ).toBe("blocked");
+
+        // Mixed U134 + L135 is blocked.
+        const mixedPath = path.join(dir, "mixed.sqlite");
+        {
+          const { db, insert } = seedBase(mixedPath);
+          insert.run(134, "RefreshLinkLabelSearchText");
+          insert.run(135, "RemoteDelegationIntents");
+          db.close();
+        }
+        expect(
+          runServicePreflight({
+            databasePath: mixedPath,
+            launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
+          }).status,
+        ).toBe("blocked");
+      }),
   );
 });

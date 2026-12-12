@@ -10,6 +10,13 @@ import {
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
 } from "@t3tools/shared/databaseMigrationLog";
 import { reconcileV2PreviewMigration } from "./reconcileV2PreviewMigration.ts";
+import {
+  adoptLegacyZ3Migrations,
+  inspectZ3Database,
+  runPendingZ3LocalMigrations,
+  verifyUpstreamGateScriptColumn,
+} from "./z3LocalMigrations.ts";
+import { findSkippedV2Migrations, planZ3Migrations } from "./z3MigrationPlan.ts";
 
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
 import Migration0002 from "./Migrations/002_OrchestrationCommandReceipts.ts";
@@ -144,8 +151,8 @@ import Migration0130 from "./Migrations/130_CleanMessageSearchIndex.ts";
 import Migration0131 from "./Migrations/131_WorkflowRunResultPreviews.ts";
 import Migration0132 from "./Migrations/132_DropCommandReceiptSequenceIndex.ts";
 import Migration0133 from "./Migrations/133_StripStoredToolOutputImageBytes.ts";
-import Migration0134 from "./Migrations/134_ClearGuaguaManagerThreadPullRequests.ts";
-import Migration0135 from "./Migrations/135_RemoteDelegationIntents.ts";
+import Migration0134 from "./Migrations/134_RefreshLinkLabelSearchText.ts";
+import Migration0135 from "./Migrations/135_ScheduledTaskGateScript.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -282,8 +289,8 @@ const migrationEntries = [
   [131, "WorkflowRunResultPreviews", Migration0131],
   [132, "DropCommandReceiptSequenceIndex", Migration0132],
   [133, "StripStoredToolOutputImageBytes", Migration0133],
-  [134, "ClearGuaguaManagerThreadPullRequests", Migration0134],
-  [135, "RemoteDelegationIntents", Migration0135],
+  [134, "RefreshLinkLabelSearchText", Migration0134],
+  [135, "ScheduledTaskGateScript", Migration0135],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -303,18 +310,7 @@ export function skippedV2Migrations(
   recorded: ReadonlyArray<{ readonly id: number; readonly name: string }>,
   throughId?: number,
 ): string[] {
-  const latestRecordedId = Math.max(0, ...recorded.map((row) => row.id));
-  const recordedNames = new Map(recorded.map((row) => [row.id, row.name]));
-  return migrationManifest.flatMap(([id, name]) => {
-    if (
-      id < FIRST_V2_MIGRATION_ID ||
-      id > latestRecordedId ||
-      (throughId !== undefined && id > throughId)
-    )
-      return [];
-    const recordedName = recordedNames.get(id);
-    return recordedName === name ? [] : [`${id}_${name} (recorded: ${recordedName ?? "nothing"})`];
-  });
+  return findSkippedV2Migrations(migrationManifest, recorded, throughId);
 }
 
 // Migrators skip ids up to the highest recorded; reject collisions that would skip V2 schema.
@@ -342,24 +338,42 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
   });
 });
 
-const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
-
-// Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
-export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const tables = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  if (tables.length === 0) return true;
-  const rows = yield* sql<{ readonly latestId: number | null; readonly previewRows: number }>`
-    SELECT
-      MAX(migration_id) AS latestId,
-      SUM(name = 'OrchestrationV2' AND migration_id IN (53, 54)) AS previewRows
-    FROM effect_sql_migrations
-  `;
-  const row = rows[0];
-  return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
+// Read-only probe covering upstream pending, V2 preview reconciliation, legacy Z3 adoption,
+// and unapplied Z3 local migrations without issuing any DDL or taking write locks.
+export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* (
+  options: RunMigrationsOptions = {},
+) {
+  const state = yield* inspectZ3Database();
+  const plan = planZ3Migrations({
+    ...state,
+    upstreamManifest: migrationManifest,
+    toMigrationInclusive: options.toMigrationInclusive,
+  });
+  return plan.failure === null && plan.hasWork;
 });
+
+/**
+ * Validates the current migration history without performing any writes or DDL.
+ * Returns `{ needsWrite: false }` when the database is already current and valid,
+ * or `{ needsWrite: true }` if a concurrent check reveals pending work that requires a write lock.
+ */
+export const verifyMigrationsCurrentReadOnly = Effect.fn("verifyMigrationsCurrentReadOnly")(
+  function* (options: RunMigrationsOptions = {}) {
+    const state = yield* inspectZ3Database();
+    const plan = planZ3Migrations({
+      ...state,
+      upstreamManifest: migrationManifest,
+      toMigrationInclusive: options.toMigrationInclusive,
+    });
+    if (plan.failure !== null) {
+      return yield* new Migrator.MigrationError({
+        kind: "BadState",
+        message: `This database's migration history is invalid or incompatible: ${plan.failure}`,
+      });
+    }
+    return { needsWrite: plan.hasWork } as const;
+  },
+);
 
 const run = Migrator.make({});
 
@@ -371,35 +385,63 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
+  const initialState = yield* inspectZ3Database();
+  const initialPlan = planZ3Migrations({
+    ...initialState,
+    upstreamManifest: migrationManifest,
+    toMigrationInclusive,
+  });
+  if (initialPlan.failure !== null) {
+    const latestRecordedId = Math.max(0, ...initialState.history.map((row) => row.id));
+    return yield* new Migrator.MigrationError({
+      kind: "BadState",
+      message: `This database's migration history would skip or conflict with required schema migrations: ${initialPlan.failure}. The migrator skips every id up to the highest recorded id (${latestRecordedId}), regardless of name. It was probably written by a different build. Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+    });
+  }
+
   // The desktop waits past its readiness budget until the finished line follows this one.
-  const hasPending = yield* hasPendingMigrations();
+  const hasPending = initialPlan.hasWork;
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
-  // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
-  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
-  if (includesV2) {
-    yield* assertV2MigrationsCanRun(toMigrationInclusive);
-  }
   const sql = yield* SqlClient.SqlClient;
-  const ledger = yield* sql`
-    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
-  `;
-  const [latest] =
-    ledger.length === 0
-      ? []
-      : yield* sql<{
-          readonly id: number | null;
-        }>`SELECT MAX(migration_id) AS id FROM effect_sql_migrations`;
-  const latestRecordedId = latest?.id ?? 0;
-  const pending = migrationEntries.filter(
-    ([id]) =>
-      id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
-  );
-  // One transaction per migration: an index build on a large database can take minutes, and a
-  // restart then resumes after the last finished migration instead of rolling all of them back.
-  const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
-  yield* Effect.gen(function* () {
+
+  const { executedMigrations, adoptedLegacy, executedLocal } = yield* Effect.gen(function* () {
+    // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
+    const previewMigrations =
+      includesV2 && initialPlan.hasPreviewReconciliation
+        ? yield* reconcileV2PreviewMigration()
+        : [];
+
+    // T0: Atomically adopt an exact legacy Z3 tail ([L134] or [L134, L135]) before upstream checks.
+    const adopted =
+      includesV2 && toMigrationInclusive === undefined && initialPlan.adopt.length > 0
+        ? yield* adoptLegacyZ3Migrations(migrationManifest)
+        : [];
+
+    if (includesV2) {
+      yield* assertV2MigrationsCanRun(toMigrationInclusive);
+    }
+
+    const ledger = yield* sql`
+      SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+    `;
+    const [latest] =
+      ledger.length === 0
+        ? []
+        : yield* sql<{
+            readonly id: number | null;
+          }>`SELECT MAX(migration_id) AS id FROM effect_sql_migrations`;
+    const latestRecordedId = latest?.id ?? 0;
+    const pending = migrationEntries.filter(
+      ([id]) =>
+        id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
+    );
+
+    // One transaction per migration: an index build on a large database can take minutes, and a
+    // restart then resumes after the last finished migration instead of rolling all of them back.
+    const executed: Array<readonly [id: number, name: string]> = [...previewMigrations];
     for (const [index, [id, name]] of pending.entries()) {
       if (Option.isSome(progress)) {
         yield* Ref.set(progress.value.current, { current: index + 1, total: pending.length });
@@ -414,15 +456,44 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
           }),
         );
       }
-      executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
+      executed.push(...(yield* run({ loader: makeMigrationLoader(id) })));
     }
+
+    if (
+      includesV2 &&
+      (executed.some(([id]) => id === 135) ||
+        (toMigrationInclusive === undefined && latestRecordedId >= 135))
+    ) {
+      yield* verifyUpstreamGateScriptColumn();
+    }
+
+    // T3/T4: Run unapplied Z3 local migrations only on the full startup path after upstream 135.
+    const local =
+      includesV2 && toMigrationInclusive === undefined
+        ? yield* runPendingZ3LocalMigrations(migrationManifest)
+        : [];
+
+    return {
+      executedMigrations: executed,
+      adoptedLegacy: adopted,
+      executedLocal: local,
+    };
   }).pipe(
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
+
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
-  yield* migrations.length === 0
+  const didAnyMigrationWork =
+    hasPending || migrations.length > 0 || adoptedLegacy.length > 0 || executedLocal.length > 0;
+  yield* !didAnyMigrationWork
     ? Effect.logDebug("Database schema is current")
-    : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
+    : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(
+        Effect.annotateLogs({
+          migrations,
+          ...(adoptedLegacy.length > 0 ? { adoptedLegacyMigrations: adoptedLegacy } : {}),
+          ...(executedLocal.length > 0 ? { localMigrations: executedLocal } : {}),
+        }),
+      );
 
   const recorded = yield* sql<{
     readonly migration_id: number;
