@@ -33,6 +33,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Tool from "effect/ai/Tool";
@@ -59,6 +60,10 @@ import * as PeerForwarding from "./PeerForwarding.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import { isDefinitePreSendTransportFailure } from "./PeerMcpClient.ts";
 import * as RemoteDelegationIntentStore from "./RemoteDelegationIntentStore.ts";
+
+const isProjectionStoreThreadNotFoundError = Schema.is(
+  ProjectionStore.ProjectionStoreThreadNotFoundError,
+);
 
 /** How long one follow of a remote task waits on its thread there before checking again. */
 const FOLLOW_WAIT_MS = 10 * 60 * 1_000;
@@ -249,7 +254,7 @@ const make = Effect.gen(function* () {
     error.code !== "orchestration_error";
 
   const isParentThreadNotFound = (error: unknown): boolean => {
-    if (error instanceof ProjectionStore.ProjectionStoreThreadNotFoundError) return true;
+    if (isProjectionStoreThreadNotFoundError(error)) return true;
     if (typeof error === "object" && error !== null) {
       const tagged = error as { readonly _tag?: unknown; readonly cause?: unknown };
       if (tagged._tag === "ProjectionStoreThreadNotFoundError") return true;
@@ -531,6 +536,9 @@ const make = Effect.gen(function* () {
       intentId,
       Effect.gen(function* () {
         const intent = yield* intents.findById(intentId).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("remote-delegation.intent-read-failed", { intentId, cause }),
+          ),
           Effect.mapError(
             () =>
               new OrchestratorMcpFailure({
@@ -557,6 +565,12 @@ const make = Effect.gen(function* () {
                   : {}),
               })
               .pipe(
+                Effect.tapError((cause) =>
+                  Effect.logWarning("remote-delegation.intent-claim-failed", {
+                    intentId: intent.intentId,
+                    cause,
+                  }),
+                ),
                 Effect.mapError(
                   () =>
                     new OrchestratorMcpFailure({
@@ -576,6 +590,13 @@ const make = Effect.gen(function* () {
           return { outcome: "stopped" as const };
         }
         const link = yield* links.get(intent.environmentId).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("remote-delegation.link-read-failed", {
+              intentId: intent.intentId,
+              environmentId: intent.environmentId,
+              cause,
+            }),
+          ),
           Effect.mapError(
             () =>
               new OrchestratorMcpFailure({
@@ -585,6 +606,13 @@ const make = Effect.gen(function* () {
           ),
         );
         const currentLinkIdentity = yield* links.getPairingIdentity(intent.environmentId).pipe(
+          Effect.tapError((cause) =>
+            Effect.logWarning("remote-delegation.link-identity-read-failed", {
+              intentId: intent.intentId,
+              environmentId: intent.environmentId,
+              cause,
+            }),
+          ),
           Effect.mapError(
             () =>
               new OrchestratorMcpFailure({
@@ -867,7 +895,7 @@ const make = Effect.gen(function* () {
                 lastErrorMessage: adoptionResult.failure.failure.message,
               })
               .pipe(Effect.ignoreCause({ log: true }));
-            return yield* Effect.fail(adoptionResult.failure.failure);
+            return yield* adoptionResult.failure.failure;
           }
         }
         // Parent run is definitively gone or stopping: stop the remote thread so it never leaks as an orphan.
@@ -1027,6 +1055,7 @@ const make = Effect.gen(function* () {
       const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
         Effect.mapError(
           () =>
+            // oxlint-disable-next-line t3code/require-error-cause -- MCP wire failure with no cause field; any failed read is reported as thread not found
             new OrchestratorMcpFailure({
               code: "thread_not_found",
               message: "The calling thread was not found.",
@@ -1082,6 +1111,13 @@ const make = Effect.gen(function* () {
               operationKey,
             })
             .pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("remote-delegation.intent-lookup-failed", {
+                  environmentId: target.environmentId,
+                  operationKey,
+                  cause,
+                }),
+              ),
               Effect.mapError(
                 () =>
                   new OrchestratorMcpFailure({
@@ -1106,6 +1142,13 @@ const make = Effect.gen(function* () {
                       clientRequestId: key,
                     })
                     .pipe(
+                      Effect.tapError((cause) =>
+                        Effect.logWarning("remote-delegation.intent-unresolved-query-failed", {
+                          parentThreadId: scope.thread.threadId,
+                          environmentId: target.environmentId,
+                          cause,
+                        }),
+                      ),
                       Effect.mapError(
                         () =>
                           new OrchestratorMcpFailure({
@@ -1125,6 +1168,13 @@ const make = Effect.gen(function* () {
               scope.thread.threadId,
               existingSameSession.taskId,
             ).pipe(
+              Effect.tapError((cause) =>
+                Effect.logWarning("remote-delegation.existing-task-read-failed", {
+                  parentThreadId: scope.thread.threadId,
+                  taskId: existingSameSession.taskId,
+                  cause,
+                }),
+              ),
               Effect.mapError(
                 () =>
                   new OrchestratorMcpFailure({
@@ -1160,6 +1210,13 @@ const make = Effect.gen(function* () {
                     scope.thread.threadId,
                     claimedTaskId,
                   ).pipe(
+                    Effect.tapError((cause) =>
+                      Effect.logWarning("remote-delegation.recovered-task-read-failed", {
+                        parentThreadId: scope.thread.threadId,
+                        taskId: claimedTaskId,
+                        cause,
+                      }),
+                    ),
                     Effect.mapError(
                       () =>
                         new OrchestratorMcpFailure({
@@ -1190,6 +1247,13 @@ const make = Effect.gen(function* () {
                         : {}),
                     })
                     .pipe(
+                      Effect.tapError((cause) =>
+                        Effect.logWarning("remote-delegation.recovered-task-claim-failed", {
+                          intentId: existingUnresolved.intentId,
+                          taskId: claimedTaskId,
+                          cause,
+                        }),
+                      ),
                       Effect.mapError(
                         () =>
                           new OrchestratorMcpFailure({
@@ -1302,6 +1366,12 @@ const make = Effect.gen(function* () {
 
           // Persist lightweight outbound intent BEFORE calling remote `t3_thread_launch` (no secrets or raw body).
           const linkIdentityOption = yield* links.getPairingIdentity(target.environmentId).pipe(
+            Effect.tapError((cause) =>
+              Effect.logWarning("remote-delegation.link-identity-prelaunch-failed", {
+                environmentId: target.environmentId,
+                cause,
+              }),
+            ),
             Effect.mapError(
               () =>
                 new OrchestratorMcpFailure({
@@ -1311,6 +1381,12 @@ const make = Effect.gen(function* () {
             ),
           );
           const linkIdentity = Option.getOrNull(linkIdentityOption);
+          if (linkIdentity === null || linkIdentity.trim().length === 0) {
+            return yield* new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "Linked environment has no active pairing identity; refusing remote launch.",
+            });
+          }
           const now = yield* DateTime.now;
           const expiresAt = DateTime.formatIso(
             DateTime.add(now, { milliseconds: Duration.toMillis(intentDeadline) }),
@@ -1361,7 +1437,7 @@ const make = Effect.gen(function* () {
 
               // Mark `sent` immediately before wire dispatch so a crash or dropped reply after the
               // request leaves can never be misclassified as `not_launched` on a premature empty lookup.
-              yield* intents
+              const markedSent = yield* intents
                 .updateStatus({
                   intentId: intent.intentId,
                   status: "pending",
@@ -1369,6 +1445,12 @@ const make = Effect.gen(function* () {
                   dispatchState: "sent",
                 })
                 .pipe(
+                  Effect.tapError((cause) =>
+                    Effect.logWarning("remote-delegation.intent-dispatch-mark-failed", {
+                      intentId: intent.intentId,
+                      cause,
+                    }),
+                  ),
                   Effect.mapError(
                     () =>
                       new OrchestratorMcpFailure({
@@ -1377,27 +1459,39 @@ const make = Effect.gen(function* () {
                       }),
                   ),
                 );
+              if (!markedSent) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "orchestration_error",
+                  message: "Remote delegation intent is no longer pending before wire dispatch.",
+                });
+              }
 
               const launched = yield* forwarding
-                .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
-                  projectId,
-                  title,
-                  modelSelection: {
-                    instanceId,
-                    model,
-                    ...(options === undefined ? {} : { options }),
+                .call(
+                  scope,
+                  ProjectToolkit.tools.t3_thread_launch,
+                  target.environmentId,
+                  {
+                    projectId,
+                    title,
+                    modelSelection: {
+                      instanceId,
+                      model,
+                      ...(options === undefined ? {} : { options }),
+                    },
+                    ...(runtimeMode === undefined ? {} : { runtimeMode }),
+                    ...(interactionMode === undefined ? {} : { interactionMode }),
+                    message: task,
+                    clientRequestId: operationKey,
+                    // The thread there shows it is this thread's subagent, with a way back.
+                    delegatedFrom: {
+                      environmentId: hereId,
+                      threadId: parent.thread.id,
+                      title: parent.thread.title,
+                    },
                   },
-                  ...(runtimeMode === undefined ? {} : { runtimeMode }),
-                  ...(interactionMode === undefined ? {} : { interactionMode }),
-                  message: task,
-                  clientRequestId: operationKey,
-                  // The thread there shows it is this thread's subagent, with a way back.
-                  delegatedFrom: {
-                    environmentId: hereId,
-                    threadId: parent.thread.id,
-                    title: parent.thread.title,
-                  },
-                })
+                  { expectedPairingIdentity: linkIdentity },
+                )
                 .pipe(
                   Effect.tapError((error) =>
                     isDeterministicPreLaunchRefusal(error)
@@ -1489,7 +1583,7 @@ const make = Effect.gen(function* () {
                         .pipe(Effect.ignoreCause({ log: true }));
                       yield* scheduleIntentReconciliation(intent.intentId, { delayFirst: true });
                     }
-                    return yield* Effect.fail(recordFailure.failure);
+                    return yield* recordFailure.failure;
                   }),
                 ),
               );
@@ -1666,7 +1760,9 @@ const make = Effect.gen(function* () {
 
   /**
    * Stops the task there. A follow-up whose run there is still queued shares the thread with
-   * other runs, so only that run is cancelled; anything else is stopped as `stopThere` does.
+   * other runs, so only that run is cancelled, as is one too old to be listed that is not the
+   * thread's active run; anything else is stopped as `stopThere` does.
+   * A run whose status cannot be read fails the stop rather than stopping the whole thread.
    */
   const stopTaskThere = (
     scope: ThreadScope,
@@ -1683,12 +1779,14 @@ const make = Effect.gen(function* () {
         runLimit: 50,
       })
       .pipe(
-        Effect.map((read) =>
-          read.recentRuns.some((run) => run.runId === runId && run.status === "queued"),
+        Effect.map(
+          (read) =>
+            read.recentRuns.find((run) => run.runId === runId)?.status === "queued" ||
+            (read.thread.activeRunId !== runId &&
+              !read.recentRuns.some((run) => run.runId === runId)),
         ),
-        Effect.orElseSucceed(() => false),
-        Effect.flatMap((queued) =>
-          queued
+        Effect.flatMap((runScoped) =>
+          runScoped
             ? forwarding
                 .interruptThread(scope, remote.environmentId, {
                   threadId: remote.threadId,
@@ -1987,9 +2085,9 @@ const make = Effect.gen(function* () {
       return yield* settled(parentThreadId, taskId);
     }
     if (!isTerminal(waited.status)) return false;
-    // A later run's answer there may be another open follow-up's, or its restart, which no run id
-    // here names; concurrent sends may record here out of their order there. Then this task's
-    // answer is its own run's latest restart, the one waited on.
+    // A peer without `runScopedThreadWait` names the thread's latest answer, which may be another
+    // open follow-up's run or its restart, and no run id here names a restart. While another task
+    // shares the thread, this task's answer is then its own run's latest restart, the one waited on.
     const sharedThread =
       waited.resultRun !== undefined &&
       waited.resultRun.runId !== waited.runId &&
@@ -2007,7 +2105,11 @@ const make = Effect.gen(function* () {
                 DateTime.isGreaterThan(other.completedAt, recordedAt)),
           );
         }),
-      ));
+      )) &&
+      // A lookup that fails is retried with the wait rather than read as an older peer.
+      !(yield* links
+        .resolve(remote.environmentId)
+        .pipe(Effect.map((peer) => peer.capabilities.runScopedThreadWait === true)));
     const resultRun =
       waited.resultRun !== undefined && !sharedThread
         ? waited.resultRun

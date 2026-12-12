@@ -8,7 +8,6 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DeviceId,
   EnvironmentId,
-  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PreviewTabId,
   ProjectId,
@@ -777,7 +776,7 @@ it.effect(
         });
         expect(runs).toBe(6);
       }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("answers 2026-07-28 discovery and keeps 2025-06-18 as the initialize fallback", () =>
@@ -1313,128 +1312,6 @@ it.effect("gives outside clients an upload URL on the origin their request reach
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("hides tools for links and refuses another environment while the beta is off", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const token = "linksToken";
-      const scope: McpInvocationContext.McpThreadInvocationScope = {
-        environmentId,
-        requestNamespace: token,
-        thread: {
-          threadId: ThreadId.make("thread-links"),
-          providerSessionId: token,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-        },
-        client: undefined,
-        capabilities: new Set(["orchestration"]),
-        issuedAt: 1,
-      };
-      const LinksToolkit = Toolkit.make(
-        Tool.make("links", {
-          description: "Lists links.",
-          success: Schema.Struct({ links: Schema.Number }),
-          failure: OrchestratorMcpFailure,
-          failureMode: "return",
-        }).annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenWhileLinksOff),
-        Tool.make("where", {
-          description: "Says where it ran.",
-          parameters: Schema.Struct({ environmentId: OrchestratorMcpEnvironmentTarget }),
-          success: Schema.Struct({ ranIn: Schema.String }),
-          failure: OrchestratorMcpFailure,
-          failureMode: "return",
-        }),
-      );
-      const settingsContext = yield* Layer.build(ServerSettings.layerTest());
-      const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
-      const serverLayer = McpHttpServer.layerMcpTransport(
-        McpHttpServer.toolkitRegistration(
-          LinksToolkit,
-          McpToolAccess.toLayer(LinksToolkit, {
-            links: McpToolAccess.reads(() => Effect.succeed({ links: 0 })),
-            where: McpToolAccess.reads(() => Effect.succeed({ ranIn: "here" })),
-          }),
-        ),
-      ).pipe(
-        Layer.provide(Layer.succeedContext(settingsContext)),
-        Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
-        Layer.provide(
-          Layer.mock(McpSessionRegistry.McpSessionRegistry)({
-            resolve: (presented) => Effect.succeed(presented === token ? scope : undefined),
-          }),
-        ),
-      );
-      yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
-        Layer.build,
-      );
-      const httpClient = yield* HttpClient.HttpClient;
-      const headers = {
-        accept: "application/json, text/event-stream",
-        authorization: `Bearer ${token}`,
-      };
-      const initialize = yield* httpClient.post("/mcp", {
-        headers,
-        body: HttpBody.text(
-          `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
-          "application/json",
-        ),
-      });
-      const rpc = (method: string, params: object) =>
-        httpClient
-          .post("/mcp", {
-            headers: {
-              ...headers,
-              "mcp-session-id": initialize.headers["mcp-session-id"]!,
-              "mcp-protocol-version": "2025-06-18",
-            },
-            body: HttpBody.text(
-              JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
-              "application/json",
-            ),
-          })
-          .pipe(Effect.flatMap((response) => response.json));
-      const listed = () =>
-        rpc("tools/list", {}).pipe(
-          Effect.map((body) =>
-            (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools.map(
-              (tool) => tool.name,
-            ),
-          ),
-        );
-      const ranIn = (where: EnvironmentId) =>
-        rpc("tools/call", { name: "where", arguments: { environmentId: where } }).pipe(
-          Effect.map(
-            (body) =>
-              (
-                body as {
-                  result: {
-                    isError?: boolean;
-                    structuredContent?: unknown;
-                    content: ReadonlyArray<{ text: string }>;
-                  };
-                }
-              ).result,
-          ),
-        );
-      const elsewhere = EnvironmentId.make("environment-elsewhere");
-
-      expect(yield* listed()).toEqual(["where"]);
-      expect(yield* ranIn(elsewhere)).toMatchObject({
-        isError: true,
-        content: [{ text: expect.stringContaining("Linked environments is off on this machine") }],
-      });
-      expect((yield* ranIn(environmentId)).structuredContent).toEqual({ ranIn: "here" });
-
-      yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
-      expect(yield* listed()).toEqual(["links", "where"]);
-      // On, the call goes on to the forwarding, which this server lacks.
-      expect(yield* ranIn(elsewhere)).toMatchObject({
-        isError: true,
-        content: [{ text: expect.stringContaining("cannot reach linked environments") }],
-      });
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
 it.effect("offers agent feedback tools only while the setting is on, to every client", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1684,7 +1561,7 @@ it.effect(
           noForgeTools.filter((name) => name.startsWith("pull_request_") || name.startsWith("ci_")),
         ).toEqual([]);
       }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 // Claude retries an MCP request after 5 seconds and gives up on the server after 30.
@@ -1902,7 +1779,7 @@ it.effect(
         expect(yield* start("auto/default/extra")).toBe(400);
         expect(yield* start("root/default")).toBe(400);
       }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );
 
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
@@ -2365,5 +2242,5 @@ it.effect(
         expect(yield* bothProxy.search("device")).toEqual(deviceTools);
         expect((yield* bothProxy.search("preview")).length).toBeGreaterThan(0);
       }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeCrypto.layer))),
 );

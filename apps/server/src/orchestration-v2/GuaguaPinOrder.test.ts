@@ -16,6 +16,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
@@ -65,13 +66,13 @@ const providerInstance = {
 } satisfies ProviderInstance;
 
 const layerPlatformTest = Layer.mergeAll(
-  Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
+  Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
     runForThread: () => Effect.succeed({ status: "no-script" }),
-  }),
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
-  Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+  } as unknown as ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]),
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
+  Layer.succeed(SourceControlProviderRegistry.SourceControlProviderRegistry, {
     resolveLink: () => Effect.die("unused"),
-  }),
+  } as unknown as SourceControlProviderRegistry.SourceControlProviderRegistry["Service"]),
 );
 
 const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
@@ -84,7 +85,7 @@ const layerVcsDriverRegistryTest = VcsDriverRegistry.layer.pipe(
   Layer.provide(layerPlatformTest),
 );
 
-const layerTest = Layer.mergeAll(RuntimeLayer.layer, ProjectStore.layer, NodeServices.layer).pipe(
+const layerTest = Layer.mergeAll(RuntimeLayer.layer, ProjectStore.layer).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(SqlitePersistence.layerMemory),
@@ -106,19 +107,19 @@ const layerTest = Layer.mergeAll(RuntimeLayer.layer, ProjectStore.layer, NodeSer
   ),
   Layer.provide(
     Layer.merge(
-      Layer.mock(GitWorkflow.GitWorkflowService)({
+      Layer.succeed(GitWorkflow.GitWorkflowService, {
         pruneWorktrees: () => Effect.void,
         createWorktree: () => Effect.succeed({} as never),
-      }),
+      } as unknown as GitWorkflow.GitWorkflowService["Service"]),
       layerNoTaskFolders,
     ),
   ),
   Layer.provide(
-    Layer.mock(ProjectService.ProjectService)({
+    Layer.succeed(ProjectService.ProjectService, {
       getById: () => Effect.succeedNone,
-    }),
+    } as unknown as ProjectService.ProjectService["Service"]),
   ),
-  Layer.provide(layerPlatformTest),
+  Layer.provideMerge(layerPlatformTest),
 );
 
 const seedProject = (input: {
@@ -562,6 +563,16 @@ it.effect(
       );
       assert.strictEqual(metaError._tag, "OrchestratorDispatchError");
 
+      const groupError = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("group-set-guagua"),
+          threadId: guagua,
+          group: { id: "grp-test", name: "Grouped" },
+        }),
+      );
+      assert.strictEqual(groupError._tag, "OrchestratorDispatchError");
+
       // Unwatching remains permitted so any legacy watch can still be cleared.
       yield* orchestrator.dispatch({
         type: "thread.pull-request.watch",
@@ -577,5 +588,6 @@ it.effect(
       assert.isNotNull(shell);
       assert.deepEqual(shell?.pullRequests ?? [], []);
       assert.isNull(shell?.linkedPullRequest ?? null);
+      assert.isNull(shell?.group ?? null);
     }).pipe(Effect.provide(layerTest)),
 );

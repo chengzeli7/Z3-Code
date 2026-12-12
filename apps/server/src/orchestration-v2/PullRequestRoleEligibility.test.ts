@@ -18,6 +18,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
@@ -69,13 +70,13 @@ const providerInstance = {
 } satisfies ProviderInstance;
 
 const layerPlatformTest = Layer.mergeAll(
-  Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
+  Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
     runForThread: () => Effect.succeed({ status: "no-script" }),
-  }),
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
-  Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+  } as unknown as ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]),
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
+  Layer.succeed(SourceControlProviderRegistry.SourceControlProviderRegistry, {
     resolveLink: () => Effect.die("unused"),
-  }),
+  } as unknown as SourceControlProviderRegistry.SourceControlProviderRegistry["Service"]),
 );
 
 const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
@@ -92,7 +93,6 @@ const layerTest = Layer.mergeAll(
   RuntimeLayer.layer,
   RuntimeLayer.layerEventSink,
   ProjectStore.layer,
-  NodeServices.layer,
 ).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
@@ -115,19 +115,19 @@ const layerTest = Layer.mergeAll(
   ),
   Layer.provide(
     Layer.merge(
-      Layer.mock(GitWorkflow.GitWorkflowService)({
+      Layer.succeed(GitWorkflow.GitWorkflowService, {
         pruneWorktrees: () => Effect.void,
         createWorktree: () => Effect.succeed({} as never),
-      }),
+      } as unknown as GitWorkflow.GitWorkflowService["Service"]),
       layerNoTaskFolders,
     ),
   ),
   Layer.provide(
-    Layer.mock(ProjectService.ProjectService)({
+    Layer.succeed(ProjectService.ProjectService, {
       getById: () => Effect.succeedNone,
-    }),
+    } as unknown as ProjectService.ProjectService["Service"]),
   ),
-  Layer.provide(layerPlatformTest),
+  Layer.provideMerge(layerPlatformTest),
 );
 
 const seedProject = (input: {
@@ -764,8 +764,10 @@ describe("PullRequestRoleEligibility", () => {
               threadId,
               title: "呱呱 · 主线",
               linkedPullRequest: {
+                projectId: dotProject,
+                repository: "acme/app",
+                number: 52,
                 url: "https://github.com/acme/app/pull/52",
-                source: "agent",
               },
             })
             .pipe(Effect.flip);
