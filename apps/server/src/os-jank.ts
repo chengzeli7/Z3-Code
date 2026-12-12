@@ -12,6 +12,13 @@ import {
   setWindowsPath,
   WindowsShellEnvironment,
 } from "@t3tools/shared/shell";
+import {
+  COMPAT_T3_HOME_DIR_NAME,
+  expandHomePathPure,
+  LEGACY_HOME_DIR_NAME,
+  normalizeConfiguredHomeDir,
+  resolveDefaultHomeBaseDirEffect,
+} from "@t3tools/shared/statePaths";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -290,19 +297,21 @@ export const refreshWindowsPath = Effect.fn("refreshWindowsPath")(function* () {
 export const expandHomePath = Effect.fn(function* (input: string) {
   const { join } = yield* Path.Path;
   const home = yield* HostProcess.HomeDirectory;
-  if (input === "~") {
-    return home;
-  }
-  if (input.startsWith("~/") || input.startsWith("~\\")) {
-    return join(home, input.slice(2));
-  }
-  return input;
+  return expandHomePathPure(input, home, join);
 });
 
-export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
+export const resolveBaseDir = Effect.fn(function* (
+  raw: string | undefined,
+  options?: { readonly legacyDirNames?: ReadonlyArray<string> | undefined },
+) {
   const { join, resolve } = yield* Path.Path;
-  if (!raw || raw.trim().length === 0) {
-    return join(yield* HostProcess.HomeDirectory, ".t3");
+  const normalized = normalizeConfiguredHomeDir(raw);
+  if (normalized === undefined) {
+    return yield* resolveDefaultHomeBaseDirEffect({
+      homeDirectory: yield* HostProcess.HomeDirectory,
+      joinPath: join,
+      legacyDirNames: options?.legacyDirNames ?? [LEGACY_HOME_DIR_NAME, COMPAT_T3_HOME_DIR_NAME],
+    });
   }
-  return resolve(yield* expandHomePath(raw.trim()));
+  return resolve(yield* expandHomePath(normalized));
 });

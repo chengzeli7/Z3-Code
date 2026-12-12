@@ -205,10 +205,17 @@ export interface GitCommitOptions {
   };
 }
 
+export interface GitRemoveWorktreeInput extends VcsRemoveWorktreeInput {
+  /** When true (and `!force`), also refuse removal if ignored files are present. */
+  readonly rejectIgnoredFiles?: boolean | undefined;
+}
+
 export interface GitDeleteLocalBranchInput {
   readonly cwd: string;
   readonly refName: string;
   readonly force?: boolean;
+  /** When set, atomically verifies `refs/heads/<refName>` still points at this commit before deleting. */
+  readonly expectedCommitSha?: string | undefined;
 }
 
 export interface GitPushResult {
@@ -584,7 +591,7 @@ export class GitVcsDriver extends Context.Service<
       input: GitWriteConfigValueInput,
     ) => Effect.Effect<void, GitCommandError>;
     readonly removeWorktree: (
-      input: VcsRemoveWorktreeInput,
+      input: GitRemoveWorktreeInput,
     ) => Effect.Effect<void, GitCommandError>;
     readonly pruneWorktrees: (input: {
       readonly cwd: string;

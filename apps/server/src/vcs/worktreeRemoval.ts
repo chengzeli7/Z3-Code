@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
 import type * as GitVcsDriver from "./GitVcsDriver.ts";
+import { detectHiddenIndexFlagReason } from "./abandonedWorktreeInspection.ts";
 
 const INDEX_LIST_MAX_BYTES = 64 * 1024 * 1024;
 // Git's own removal and the checks that mirror it share one bound.
@@ -62,6 +63,8 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
   readonly cwd: string;
   readonly worktreePath: string;
   readonly force: boolean;
+  /** When true (and `!force`), also refuse removal if ignored files exist inside the worktree. */
+  readonly rejectIgnoredFiles?: boolean | undefined;
   readonly execute: GitVcsDriver.GitVcsDriver["Service"]["execute"];
   readonly run: (args: ReadonlyArray<string>, cwd: string) => Effect.Effect<A, E, R>;
 }) {
@@ -229,13 +232,27 @@ export const removeLinkedWorktree = Effect.fn("WorktreeRemoval.removeLinkedWorkt
     }
     const status = yield* gitOutput(
       worktreePath,
-      [...statusConfig, "status", "--porcelain", "--ignore-submodules=none"],
+      [
+        ...statusConfig,
+        "status",
+        "--porcelain",
+        ...(input.rejectIgnoredFiles === true ? ["--ignored=matching"] : []),
+        "--ignore-submodules=none",
+      ],
       boundEnv,
     );
     if (status !== "")
       return yield* refuse(
         `'${worktreePath}' contains modified or untracked files, use --force to delete it`,
       );
+    const hiddenFlagReason = yield* detectHiddenIndexFlagReason({
+      cwd: worktreePath,
+      boundEnv,
+      execute: input.execute,
+      timeoutMs: WORKTREE_REMOVE_TIMEOUT_MS,
+    }).pipe(Effect.mapError((cause) => refuse(`failed to inspect '${worktreePath}'`, cause)));
+    if (hiddenFlagReason !== null)
+      return yield* refuse(`'${worktreePath}' ${hiddenFlagReason}, use --force to delete it`);
   }
 
   // A file held open can stop the delete partway, so `.git` goes last and a retry still

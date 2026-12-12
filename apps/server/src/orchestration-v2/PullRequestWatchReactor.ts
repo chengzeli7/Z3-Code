@@ -31,6 +31,7 @@ import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -992,16 +993,82 @@ export const make = Effect.gen(function* () {
       }
     });
     // A watch's first read is its baseline, so it reads now: CI that finishes before the next
-    // sweep would otherwise be taken as old news and never wake the thread.
+    // sweep would otherwise be taken as old news and never wake the thread. Keep the domain
+    // subscription callback lightweight and non-blocking by coalescing keys into a bounded worker
+    // queue, falling back to a full reconcile sweep if the pending key cap overflows.
+    const maxPendingWatchRefreshKeys = 64;
+    const pendingWatchRefreshKeys = new Set<string>();
+    let needsFullWatchReconcile = false;
+    const watchRefreshWake = yield* Queue.sliding<void>(1);
+
+    const enqueueWatchRefresh = (keys: Iterable<string>) =>
+      Effect.suspend(() => {
+        let enqueuedAny = false;
+        for (const key of keys) {
+          if (needsFullWatchReconcile) {
+            enqueuedAny = true;
+            break;
+          }
+          if (pendingWatchRefreshKeys.has(key)) {
+            continue;
+          }
+          if (pendingWatchRefreshKeys.size >= maxPendingWatchRefreshKeys) {
+            pendingWatchRefreshKeys.clear();
+            needsFullWatchReconcile = true;
+            enqueuedAny = true;
+            break;
+          }
+          pendingWatchRefreshKeys.add(key);
+          enqueuedAny = true;
+        }
+        return enqueuedAny
+          ? Queue.offer(watchRefreshWake, undefined).pipe(Effect.asVoid)
+          : Effect.void;
+      });
+
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) => {
-        if (event.type !== "thread.pull-request-synced") return Effect.void;
+      Effect.forever(
+        Effect.gen(function* () {
+          yield* Queue.take(watchRefreshWake);
+          for (;;) {
+            if (needsFullWatchReconcile) {
+              needsFullWatchReconcile = false;
+              pendingWatchRefreshKeys.clear();
+              yield* sweep;
+              yield* follow;
+              continue;
+            }
+            const nextKey = pendingWatchRefreshKeys.values().next();
+            if (nextKey.done) {
+              break;
+            }
+            pendingWatchRefreshKeys.delete(nextKey.value);
+            yield* readOnChange(nextKey.value);
+          }
+        }),
+      ).pipe(Effect.catchCause(logFailure("pull request watch refresh worker failed", {}))),
+    );
+
+    const pullRequestSyncedEvents =
+      engine.streamDomainEventsByType !== undefined
+        ? engine.streamDomainEventsByType("thread.pull-request-synced")
+        : engine.streamDomainEvents.pipe(
+            Stream.filter(
+              (
+                event,
+              ): event is Orchestrator.OrchestrationV2DomainEventByType<"thread.pull-request-synced"> =>
+                event.type === "thread.pull-request-synced",
+            ),
+          );
+
+    yield* forkParked(
+      Stream.runForEach(pullRequestSyncedEvents, (event) => {
         const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
           link.watch === undefined || lives.has(lifeKeyOf(event.threadId, link, link.watch))
             ? []
             : [threadPullRequestKeyOf(link)],
         );
-        return Effect.forEach(new Set(unread), readOnChange, { discard: true });
+        return unread.length === 0 ? Effect.void : enqueueWatchRefresh(unread);
       }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
     );
     yield* forkParked(

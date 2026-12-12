@@ -1,9 +1,11 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  EventId,
   ProjectId,
   SourceControlProviderKind,
   ThreadId,
   type HostPowerSnapshot,
+  type OrchestrationV2DomainEvent,
   type OrchestrationV2InternalCommand,
   type PullRequestActivity,
   type PullRequestComment,
@@ -445,6 +447,179 @@ describe("PullRequestWatchReactor", () => {
         const secondWake = yield* Queue.take(harness.wakeEvents);
         assert.include(secondWake.text, "reviewer: CHANGES_REQUESTED");
         assert.lengthOf(harness.wakes, 2);
+      }),
+  );
+
+  it.effect(
+    "keeps domain event subscription non-blocking while PR host is frozen, coalesces duplicate keys, and reconciles on overflow",
+    () =>
+      Effect.gen(function* () {
+        const domainEvents = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const syncSubscribed = yield* Deferred.make<void>();
+        const syncedEventsSeen = yield* Queue.unbounded<string>();
+        const firstReadEntered = yield* Deferred.make<void>();
+        const releaseHost = yield* Deferred.make<void>();
+        const readNumbers = yield* Queue.unbounded<number>();
+        const syncedLinks: Array<ThreadPullRequestLink> = [];
+        let hostFrozen = true;
+        let activeReadCount = 0;
+
+        const makeLinkFor = (number: number): ThreadPullRequestLink => ({
+          host: "github.com",
+          repository: "pingdotgg/t3code",
+          number,
+          url: `https://github.com/pingdotgg/t3code/pull/${number}`,
+          source: "agent",
+          linkedAt: STARTED_AT,
+          snapshot: {
+            state: "open",
+            title: `PR #${number}`,
+            headBranch: `feature-${number}`,
+            baseBranch: "main",
+            isDraft: false,
+            reviewDecision: null,
+            updatedAt: STARTED_AT,
+            syncedAt: STARTED_AT,
+          },
+          stack: null,
+          watch: makeWatch(),
+        });
+
+        const hostPowerLayer = Layer.succeed(
+          HostPowerMonitor.HostPowerMonitor,
+          HostPowerMonitor.HostPowerMonitor.of({
+            snapshot: Effect.succeed(baseHostPower),
+            report: () => Effect.void,
+            streamChanges: Stream.empty,
+          }),
+        );
+        const backgroundPolicyLayer = BackgroundPolicy.layer.pipe(
+          Layer.provide(Layer.merge(hostPowerLayer, ServerSettings.layerTest({}))),
+        );
+
+        let sweepCount = 0;
+        const layer = Layer.mergeAll(
+          Layer.succeed(SecureRandom.SecureRandom, testCrypto),
+          backgroundPolicyLayer,
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            streamDomainEvents: Stream.fromPubSub(domainEvents),
+            streamDomainEventsByType: <Type extends OrchestrationV2DomainEvent["type"]>(
+              eventType: Type,
+            ) =>
+              Stream.unwrap(
+                PubSub.subscribe(domainEvents).pipe(
+                  Effect.tap(() => Deferred.succeed(syncSubscribed, undefined)),
+                  Effect.map((subscription) =>
+                    Stream.fromSubscription(subscription).pipe(
+                      Stream.filter(
+                        (event): event is Orchestrator.OrchestrationV2DomainEventByType<Type> =>
+                          event.type === eventType,
+                      ),
+                      Stream.tap((event) => Queue.offer(syncedEventsSeen, event.id)),
+                    ),
+                  ),
+                ),
+              ),
+            dispatch: () => Effect.succeed({ sequence: 1, storedEvents: [] }),
+          }),
+          Layer.mock(ProjectionStore.ProjectionStoreV2)({
+            getThreadsWithPullRequests: () =>
+              Effect.sync(() => {
+                sweepCount += 1;
+                return syncedLinks.length === 0
+                  ? []
+                  : [
+                      {
+                        id: THREAD_ID,
+                        projectId: PROJECT_ID,
+                        lineage: {
+                          rootThreadId: THREAD_ID,
+                          parentThreadId: null,
+                          relationshipToParent: null,
+                        },
+                        settledOverride: null,
+                        settledAt: null,
+                        pullRequests: [...syncedLinks],
+                      },
+                    ];
+              }),
+          }),
+          Layer.mock(PullRequestService.PullRequestService)({
+            watchFingerprint: () => Effect.succeed({ status: "open-green", remarks: "0  0  0" }),
+            invalidate: () => Effect.void,
+            detail: ({ number }) =>
+              Effect.gen(function* () {
+                activeReadCount += 1;
+                if (hostFrozen) {
+                  yield* Deferred.succeed(firstReadEntered, undefined);
+                  yield* Deferred.await(releaseHost);
+                }
+                yield* Queue.offer(readNumbers, number);
+                return makeDetail({ number });
+              }),
+            activity: () =>
+              Effect.succeed({
+                comments: [],
+                commentCount: 0,
+                commentsTruncated: false,
+                reviewThreads: [],
+                commits: [],
+              }),
+            changes: () => Stream.never,
+          }),
+        );
+
+        const reactor = yield* PullRequestWatchReactor.make.pipe(Effect.provide(layer));
+        yield* reactor.start();
+        yield* Deferred.await(syncSubscribed);
+
+        // Trigger a watch sync for the first pull request; worker enters detail() and freezes on the PR host.
+        const link101 = makeLinkFor(101);
+        syncedLinks.push(link101);
+        const emitSync = (id: string, links: ReadonlyArray<ThreadPullRequestLink>) =>
+          PubSub.publish(domainEvents, {
+            id: EventId.make(id),
+            type: "thread.pull-request-synced",
+            threadId: THREAD_ID,
+            occurredAt: TEST_NOW,
+            payload: { pullRequests: links } as never,
+          });
+
+        yield* emitSync("sync:101:initial", [link101]);
+        assert.equal(yield* Queue.take(syncedEventsSeen), "sync:101:initial");
+        yield* Deferred.await(firstReadEntered);
+
+        // 2. While the PR host is completely frozen, emit duplicate updates + >64 distinct PRs
+        //    to verify the subscription callback drains immediately without blocking and triggers
+        //    overflow full-reconcile instead of growing unboundedly.
+        const link102 = makeLinkFor(102);
+        syncedLinks.push(link102);
+        for (let duplicate = 0; duplicate < 5; duplicate += 1) {
+          yield* emitSync(`sync:102:dup:${duplicate}`, [link102]);
+        }
+        for (let num = 200; num < 270; num += 1) {
+          const link = makeLinkFor(num);
+          if (num === 269) syncedLinks.push(link);
+          yield* emitSync(`sync:${num}`, [link]);
+        }
+        // Subscription fiber must consume all 75 domain events immediately while host is frozen.
+        const drainedIds = yield* Queue.takeN(syncedEventsSeen, 75);
+        assert.lengthOf(drainedIds, 75);
+        assert.equal(activeReadCount, 1);
+
+        // Unfreeze PR host so the first read finishes and overflow full reconcile sweeps all newly synced watches.
+        hostFrozen = false;
+        const sweepsBeforeRelease = sweepCount;
+        yield* Deferred.succeed(releaseHost, undefined);
+
+        const observed = new Set<number>();
+        while (observed.size < 3) {
+          observed.add(yield* Queue.take(readNumbers));
+        }
+        assert.isTrue(observed.has(101));
+        assert.isTrue(observed.has(102));
+        assert.isTrue(observed.has(269));
+        assert.isAbove(sweepCount, sweepsBeforeRelease);
       }),
   );
 });

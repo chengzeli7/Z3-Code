@@ -70,6 +70,10 @@ import {
 } from "./gitReadOnlySingleFlight.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
 import { removeLinkedWorktree, WORKTREE_REMOVE_TIMEOUT_MS } from "./worktreeRemoval.ts";
+import {
+  inspectAbandonedWorktreeCheckout,
+  resolveRefCommitSha,
+} from "./abandonedWorktreeInspection.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
   parseRemoteNames,
@@ -8445,6 +8449,10 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     resolveCommonDir: ReturnType<typeof readGitCommonDir>,
     reason: string,
     remove: boolean,
+    safeCheck?: {
+      readonly expectedBranch: string | null;
+      readonly expectedInitialHeadSha: string | null;
+    },
   ) {
     const commonDir = yield* resolveCommonDir;
     if (commonDir === null) return;
@@ -8470,7 +8478,39 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "--",
         registered,
       ]);
-      if (remove) yield* removeWorktree({ cwd, path: registered, force: true });
+      if (remove) {
+        const inspection = yield* inspectAbandonedWorktreeCheckout({
+          repositoryRoot: cwd,
+          worktreePath: registered,
+          expectedBranch: safeCheck?.expectedBranch ?? null,
+          initialHeadSha: safeCheck?.expectedInitialHeadSha ?? null,
+          execute,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+          Effect.catchCause((cause) =>
+            Effect.succeed({
+              keepReason: `abandoned createWorktree inspection failed: ${Cause.pretty(cause)}`,
+              currentHeadSha: null,
+              currentBranch: null,
+              branchHeadSha: null,
+            }),
+          ),
+        );
+        if (inspection.keepReason === null) {
+          yield* removeWorktree({
+            cwd,
+            path: registered,
+            force: false,
+            rejectIgnoredFiles: true,
+          });
+        } else {
+          yield* Effect.logWarning(
+            "Retaining worktree registration after interrupted/failed creation because checkout did not pass safety checks",
+            { cwd, path: registered, reason: inspection.keepReason },
+          );
+        }
+      }
     }
   });
 
@@ -8814,6 +8854,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         ? `t3-create-${yield* random.uuidV4()}`
         : undefined;
 
+    let createdInitialHeadSha: string | null = null;
     if (newRefName) {
       // Kept apart from the checkout so the shared-config lock only covers the tracking write.
       yield* createBranchAt(
@@ -8821,6 +8862,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         { cwd: input.cwd, branch: newRefName, startPoint: input.refName },
         "git branch failed",
       );
+      createdInitialHeadSha = yield* resolveRefCommitSha({
+        cwd: input.cwd,
+        refName: `refs/heads/${newRefName}`,
+        execute,
+      }).pipe(Effect.orElseSucceed(() => null));
+    } else {
+      createdInitialHeadSha = yield* resolveRefCommitSha({
+        cwd: input.cwd,
+        refName: input.refName,
+        execute,
+      }).pipe(Effect.orElseSucceed(() => null));
     }
     const checkoutRef = newRefName ?? input.refName;
     const progress = options?.progress;
@@ -8903,12 +8955,34 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               },
             );
           }).pipe(
-            // A worktree without its files is no use. removeWorktree refuses a locked worktree,
-            // so one that carries the lock reason is unlocked first.
+            // A worktree without its files is no use. Unlock and remove non-forced only if safety
+            // inspection proves no external hook or script wrote files or advanced HEAD.
             Effect.onError(() =>
               (lockReason
-                ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
-                : removeWorktree({ cwd: input.cwd, path: worktreePath, force: true })
+                ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true, {
+                    expectedBranch: newRefName ?? null,
+                    expectedInitialHeadSha: createdInitialHeadSha,
+                  })
+                : inspectAbandonedWorktreeCheckout({
+                    repositoryRoot: input.cwd,
+                    worktreePath,
+                    expectedBranch: newRefName ?? null,
+                    initialHeadSha: createdInitialHeadSha,
+                    execute,
+                  }).pipe(
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                    Effect.flatMap((inspection) =>
+                      inspection.keepReason === null
+                        ? removeWorktree({
+                            cwd: input.cwd,
+                            path: worktreePath,
+                            force: false,
+                            rejectIgnoredFiles: true,
+                          })
+                        : Effect.void,
+                    ),
+                  )
               ).pipe(Effect.ignore),
             ),
           );
@@ -8950,12 +9024,22 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ? // A failed hook keeps its worktree, as Git does; only a cancel abandons it.
             (Cause.hasInterrupts(cause)
               ? lockReason
-                ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true)
+                ? releaseWorktreeRegistration(input.cwd, resolveCommonDir, lockReason, true, {
+                    expectedBranch: newRefName,
+                    expectedInitialHeadSha: createdInitialHeadSha,
+                  })
                 : Effect.void
               : Effect.void
             ).pipe(
               Effect.andThen(
-                deleteLocalBranch({ cwd: input.cwd, refName: newRefName, force: true }),
+                createdInitialHeadSha === null
+                  ? Effect.void
+                  : deleteLocalBranch({
+                      cwd: input.cwd,
+                      refName: newRefName,
+                      force: false,
+                      expectedCommitSha: createdInitialHeadSha,
+                    }),
               ),
               Effect.catch((cause) =>
                 Effect.logWarning("could not clean up a failed worktree or its branch", { cause }),
@@ -9529,6 +9613,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       cwd: input.cwd,
       worktreePath: target,
       force: input.force === true,
+      rejectIgnoredFiles: input.rejectIgnoredFiles,
       execute,
       run: (args, cwd) =>
         executeGitWithStableDiagnostics("GitVcsDriver.removeWorktree", cwd, args, {
@@ -9596,6 +9681,50 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const deleteLocalBranch: GitVcsDriver.GitVcsDriver["Service"]["deleteLocalBranch"] = Effect.fn(
     "deleteLocalBranch",
   )(function* (input) {
+    if (input.expectedCommitSha !== undefined) {
+      const fullRef = `refs/heads/${input.refName}`;
+      const worktreeList = yield* executeGit(
+        "GitVcsDriver.deleteLocalBranch.checkWorktrees",
+        input.cwd,
+        ["worktree", "list", "--porcelain"],
+        {
+          timeoutMs: 10_000,
+          fallbackErrorDetail: "git worktree list failed",
+        },
+      );
+      const checkedOutElsewhere = worktreeList.stdout
+        .split(/\r?\n/u)
+        .some((line) => line.trim() === `branch ${fullRef}`);
+      if (checkedOutElsewhere) {
+        return yield* new GitCommandError({
+          operation: "GitVcsDriver.deleteLocalBranch",
+          command: "git update-ref -d",
+          cwd: input.cwd,
+          detail: `Cannot delete branch '${input.refName}' because it is checked out in a worktree.`,
+        });
+      }
+      yield* executeGit(
+        "GitVcsDriver.deleteLocalBranch",
+        input.cwd,
+        ["update-ref", "-d", fullRef, input.expectedCommitSha],
+        {
+          timeoutMs: 10_000,
+          fallbackErrorDetail: "git branch conditional delete failed",
+          writesSharedConfig: true,
+        },
+      );
+      yield* executeGit(
+        "GitVcsDriver.deleteLocalBranch.cleanConfig",
+        input.cwd,
+        ["config", "--remove-section", `branch.${input.refName}`],
+        {
+          timeoutMs: 5_000,
+          allowNonZeroExit: true,
+          writesSharedConfig: true,
+        },
+      ).pipe(Effect.ignore);
+      return;
+    }
     yield* executeGit(
       "GitVcsDriver.deleteLocalBranch",
       input.cwd,

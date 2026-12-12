@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 import {
   GitManagerError,
@@ -20,7 +21,6 @@ import {
   type GitPreparePullRequestThreadResult,
   type GitPullRequestRefInput,
   type VcsPullResult,
-  type VcsRemoveWorktreeInput,
   type GitResolvePullRequestResult,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
@@ -33,6 +33,12 @@ import {
 import { trimAsciiWhitespace } from "@t3tools/contracts";
 import * as GitManager from "./GitManager.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import {
+  inspectAbandonedWorktreeCheckout,
+  resolveRefCommitSha,
+  type AbandonedWorktreeInspection,
+  type InspectAbandonedWorktreeInput,
+} from "../vcs/abandonedWorktreeInspection.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 
@@ -141,8 +147,15 @@ export class GitWorkflowService extends Context.Service<
       remoteName: string,
     ) => Effect.Effect<string | null, GitCommandError>;
     readonly removeWorktree: (
-      input: VcsRemoveWorktreeInput,
+      input: GitVcsDriver.GitRemoveWorktreeInput,
     ) => Effect.Effect<void, GitCommandError>;
+    readonly resolveRefCommit: (input: {
+      readonly cwd: string;
+      readonly refName: string;
+    }) => Effect.Effect<string | null, GitCommandError>;
+    readonly inspectAbandonedWorktree: (
+      input: InspectAbandonedWorktreeInput,
+    ) => Effect.Effect<AbandonedWorktreeInspection, GitCommandError>;
     readonly pruneWorktrees: (input: {
       readonly cwd: string;
     }) => Effect.Effect<void, GitCommandError>;
@@ -209,6 +222,7 @@ export const make = Effect.gen(function* () {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const gitManager = yield* GitManager.GitManager;
   const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
 
   // Nested projects and path aliases must share the checkout's branch-mutation lease.
   const withCheckoutLease = <A, E, R>(rootPath: string, effect: Effect.Effect<A, E, R>) =>
@@ -554,6 +568,24 @@ export const make = Effect.gen(function* () {
     ),
     // A bare project has no work tree to resolve; the driver checks the worktree belongs to `cwd`.
     removeWorktree: git.removeWorktree,
+    resolveRefCommit: Effect.fn("GitWorkflowService.resolveRefCommit")(function (input) {
+      return resolveRefCommitSha({
+        cwd: input.cwd,
+        refName: input.refName,
+        execute: git.execute,
+      });
+    }),
+    inspectAbandonedWorktree: Effect.fn("GitWorkflowService.inspectAbandonedWorktree")(
+      function (input) {
+        return inspectAbandonedWorktreeCheckout({
+          ...input,
+          execute: git.execute,
+        }).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+      },
+    ),
     pruneWorktrees: Effect.fn("GitWorkflowService.pruneWorktrees")(function (input) {
       return ensureGitCommand("GitWorkflowService.pruneWorktrees", input.cwd).pipe(
         Effect.andThen(git.pruneWorktrees(input)),

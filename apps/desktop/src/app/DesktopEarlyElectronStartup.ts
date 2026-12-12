@@ -11,9 +11,11 @@ import {
 } from "../linuxSecretStorage.ts";
 import {
   resolveDesktopBaseDir,
+  resolveDesktopBaseDirIsExplicit,
   resolveDesktopStateDir,
   type JoinPath,
 } from "./DesktopStatePaths.ts";
+import { parseHomeExplicitFlag } from "@t3tools/shared/statePaths";
 
 interface EarlyDesktopSettingsInput {
   readonly env: NodeJS.ProcessEnv;
@@ -56,6 +58,10 @@ function resolveEarlyDesktopSettingsPath(input: {
   readonly pathExists?: ((path: string) => boolean) | undefined;
 }): string {
   const t3Home = Option.fromUndefinedOr(input.env.T3CODE_HOME);
+  const baseDirIsExplicit = resolveDesktopBaseDirIsExplicit({
+    t3Home,
+    t3HomeIsExplicit: parseHomeExplicitFlag(input.env.T3CODE_HOME_EXPLICIT),
+  });
   const baseDir = resolveDesktopBaseDir({
     homeDirectory: input.homeDirectory,
     joinPath: input.joinPath,
@@ -67,6 +73,7 @@ function resolveEarlyDesktopSettingsPath(input: {
     isDevelopment: isDevelopmentEnvironment(input.env),
     joinPath: input.joinPath,
     t3Home,
+    baseDirIsExplicit,
   });
   return input.joinPath(stateDir, "desktop-settings.json");
 }

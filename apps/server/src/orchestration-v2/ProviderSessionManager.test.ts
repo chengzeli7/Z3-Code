@@ -19,6 +19,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderSessionId,
+  RuntimeRequestId,
   ThreadId,
   ServerSettingsError,
   type ThreadToolOverrides,
@@ -706,6 +707,7 @@ function layerTest(input: {
   readonly state: Ref.Ref<TestProviderRuntimeState>;
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
+  readonly eventQueueLimits?: ProviderSessionManager.ProviderSessionManagerV2LayerOptions["eventQueueLimits"];
   readonly failEventStream?: boolean;
   readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;
   readonly capabilities?: OrchestrationV2ProviderCapabilities;
@@ -855,6 +857,7 @@ function layerTest(input: {
     ProviderSessionManager.layerWithOptions({
       ...(input.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: input.idleTimeoutMs }),
       ...(input.maxIdlePinMs === undefined ? {} : { maxIdlePinMs: input.maxIdlePinMs }),
+      ...(input.eventQueueLimits === undefined ? {} : { eventQueueLimits: input.eventQueueLimits }),
     }).pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -5519,6 +5522,152 @@ it.effect(
             idleTimeoutMs: 60_000,
             unloads,
             portDiscoveryLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "isolates a stalled subscriber so sibling subscribers still receive approvals and turn.terminal",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+        const fixtureName = "stalled-subscriber-isolation";
+        const projectId = yield* idAllocator.allocate.project({ fixtureName });
+        const threadId = yield* idAllocator.allocate.thread({ fixtureName, projectId });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, now })],
+        });
+        const providerSessionId = yield* idAllocator.allocate.providerSession({
+          providerInstanceId: modelSelection.instanceId,
+          threadId,
+        });
+        const providerThread = makeProviderThread({
+          idAllocator,
+          threadId,
+          providerSessionId,
+          now,
+        });
+        const runtime = yield* manager.open({
+          threadId,
+          providerSessionId,
+          modelSelection,
+          runtimePolicy,
+        });
+
+        const stalledSub = yield* runtime.subscribeEvents!;
+        const healthySub = yield* runtime.subscribeEvents!;
+
+        const healthyEvents: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const healthyDone = yield* Deferred.make<void>();
+        const healthyFiber = yield* healthySub.events.pipe(
+          Stream.runForEach((event) =>
+            Effect.gen(function* () {
+              healthyEvents.push(event);
+              if (event.type === "turn.terminal") {
+                yield* Deferred.succeed(healthyDone, undefined);
+              }
+            }),
+          ),
+          Effect.forkChild,
+        );
+
+        const queue = (yield* Ref.get(state)).eventQueues.get(String(providerSessionId))!;
+        const mkMsg = (id: string, text: string): ProviderAdapter.ProviderAdapterV2Event => ({
+          type: "message.updated",
+          driver: CODEX_DRIVER,
+          message: {
+            id: MessageId.make(id),
+            threadId,
+            runId: null,
+            nodeId: null,
+            createdBy: "agent",
+            creationSource: "provider",
+            role: "assistant",
+            text,
+            attachments: [],
+            streaming: true,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        const providerTurnId = idAllocator.derive.providerTurn({
+          driver: CODEX_DRIVER,
+          nativeTurnId: "turn-stalled-isolation",
+        });
+
+        // Fill stalledSub beyond its 2-item regular cap without reading from stalledSub.
+        yield* Queue.offer(queue, mkMsg("msg-1", "one"));
+        yield* Queue.offer(queue, mkMsg("msg-2", "two"));
+        yield* Queue.offer(queue, mkMsg("msg-3", "three"));
+        yield* Queue.offer(queue, {
+          type: "runtime_request.updated",
+          driver: CODEX_DRIVER,
+          threadId,
+          runtimeRequest: {
+            id: RuntimeRequestId.make("req-isolated-approval"),
+            threadId,
+            runId: null,
+            nodeId: null,
+            providerThreadId: providerThread.id,
+            providerTurnId,
+            kind: "approval",
+            status: "pending",
+            title: "Approve command",
+            detail: "echo ok",
+            options: [],
+            createdAt: now,
+            updatedAt: now,
+            resolvedAt: null,
+          } as never,
+        });
+        yield* Queue.offer(queue, {
+          type: "turn.terminal",
+          driver: CODEX_DRIVER,
+          providerThreadId: providerThread.id,
+          providerTurnId,
+          runOrdinal: 1,
+          status: "completed",
+          failure: null,
+          threadDisposition: "reusable",
+        });
+
+        // Healthy subscriber must receive every event including approval and terminal promptly.
+        yield* Deferred.await(healthyDone);
+        assert.deepEqual(
+          healthyEvents.map((ev) =>
+            ev.type === "message.updated" ? `msg:${ev.message.id}` : ev.type,
+          ),
+          ["msg:msg-1", "msg:msg-2", "msg:msg-3", "runtime_request.updated", "turn.terminal"],
+        );
+
+        // Stalled subscriber drains its buffered items and then fails with a recoverable stream error.
+        const stalledExit = yield* Stream.runCollect(stalledSub.events).pipe(Effect.exit);
+        assert.isTrue(Exit.isFailure(stalledExit));
+        if (Exit.isFailure(stalledExit)) {
+          const stalledError = Cause.squash(stalledExit.cause);
+          assert.instanceOf(stalledError, ProviderAdapter.ProviderAdapterEventStreamError);
+        }
+
+        yield* healthySub.close;
+        yield* Fiber.interrupt(healthyFiber);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            eventQueueLimits: {
+              maxRegularItems: 2,
+              maxRegularBytes: 4096,
+              maxControlItems: 4,
+              maxControlBytes: 4096,
+            },
           }),
         ),
         Effect.scoped,

@@ -115,12 +115,10 @@ import * as Function from "effect/Function";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
-import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -182,6 +180,7 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { makeProviderEventQueue } from "@t3tools/provider-core/server/ProviderEventQueue";
 import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
@@ -2360,10 +2359,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }),
           ),
         );
-        const events = yield* Queue.unbounded<
-          ProviderAdapter.ProviderAdapterV2Event,
-          ProviderAdapter.ProviderAdapterEventStreamError
-        >();
+        const events =
+          yield* makeProviderEventQueue<ProviderAdapter.ProviderAdapterEventStreamError>();
         const initialized = yield* Ref.make(false);
         // After a timeout the session is retiring; waiters must not re-send to the hung app-server.
         const initializeTimeout = yield* Ref.make<
@@ -2406,7 +2403,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       cause: `Codex app-server did not answer initialize within ${CODEX_INITIALIZE_TIMEOUT}.`,
                     });
                     return Ref.set(initializeTimeout, error).pipe(
-                      Effect.andThen(Queue.fail(events, error)),
+                      Effect.andThen(events.fail(error)),
                       Effect.andThen(Effect.fail(error)),
                     );
                   },
@@ -2437,14 +2434,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // A failed open is discarded, so the next turn spawns the updated binary.
         if (adapterOptions.compatibility !== undefined) yield* ensureInitialized;
         // Failing the event stream makes the session manager release this app-server.
-        // Queue.fail lets readers take items already buffered before they see the failure.
+        // events.fail lets readers take items already buffered before they see the failure.
         // Buffered events drain before the session manager drops this runtime; refuse work meanwhile.
         let retired = false;
         const retireAppServer = (cause: unknown) =>
           Effect.suspend(() => {
             retired = true;
-            return Queue.fail(
-              events,
+            return events.fail(
               new ProviderAdapter.ProviderAdapterEventStreamError({
                 driver: CODEX_PROVIDER,
                 providerSessionId: input.providerSessionId,
@@ -2734,7 +2730,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           );
 
         const emitProviderEvent = (event: ProviderAdapter.ProviderAdapterV2Event) =>
-          Queue.offer(events, event).pipe(Effect.asVoid);
+          events.offer(event).pipe(Effect.asVoid);
 
         // A steer left pending when its turn ends was never read; the orchestrator sends it next.
         const markSteerRecorded = (
@@ -8840,7 +8836,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           get providerSession() {
             return withStartupPhase(session);
           },
-          events: Stream.fromEffectRepeat(Queue.take(events)),
+          events: events.stream,
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.

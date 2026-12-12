@@ -256,6 +256,7 @@ import {
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { providerMessageTextWithAttachmentPaths } from "@t3tools/provider-core/server/attachmentPrompt";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { makeProviderEventQueue } from "@t3tools/provider-core/server/ProviderEventQueue";
 import {
   ProviderAdapterDriverCreateError,
   type ProviderAdapterDriverCreateInput,
@@ -6794,7 +6795,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           adapterOptions.settings.binaryPath,
           adapterOptions.environment,
         );
-        const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* makeProviderEventQueue();
         const activeTurn = yield* Ref.make<ActiveClaudeTurnContext | null>(null);
         const taskOutputTails = new Map<
           string,
@@ -7522,7 +7523,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ),
             };
           }
-          return Queue.offer(events, event).pipe(Effect.asVoid);
+          return events.offer(event).pipe(Effect.asVoid);
         };
 
         // `launch` describes the next turn, so an open turn (one being stopped too) never shows it.
@@ -16334,7 +16335,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return phase === undefined ? session : { ...session, startupPhase: phase };
           },
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
-          events: Stream.fromEffectRepeat(Queue.take(events)),
+          events: events.stream,
           backgroundTasksEndWithProcess: true,
           hasPendingBackgroundWork: Effect.gen(function* () {
             // A wakeup can be up to an hour out, past the idle timeout, and dies with the process.

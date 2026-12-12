@@ -40,7 +40,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
@@ -90,6 +89,11 @@ import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  makeProviderEventQueue,
+  type ProviderEventQueue,
+  type ProviderEventQueueLimits,
+} from "@t3tools/provider-core/server/ProviderEventQueue";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import {
   endOrphanedNativeSubagent,
@@ -369,7 +373,7 @@ interface LiveSessionEntry {
   readonly runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly exposedRuntime: ProviderAdapter.ProviderAdapterV2SessionRuntime;
   readonly eventSubscribers: Ref.Ref<
-    ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
+    ReadonlyMap<number, ProviderEventQueue<ProviderAdapter.ProviderAdapterV2Error>>
   >;
   readonly requestEventPermit: Semaphore.Semaphore;
   readonly scope: Scope.Closeable;
@@ -390,17 +394,11 @@ interface IdleThreadUnload {
   readonly fiber: Fiber.Fiber<void, never> | null;
 }
 
-type ProviderSessionEventSignal =
-  | { readonly type: "event"; readonly event: ProviderAdapter.ProviderAdapterV2Event }
-  | {
-      readonly type: "failure";
-      readonly cause: Cause.Cause<ProviderAdapter.ProviderAdapterV2Error>;
-    };
-
 export interface ProviderSessionManagerV2LayerOptions {
   readonly idleTimeoutMs?: number;
   readonly maxIdlePinMs?: number;
   readonly configureMcp?: boolean;
+  readonly eventQueueLimits?: ProviderEventQueueLimits;
 }
 
 function releaseStatusFor(
@@ -1021,23 +1019,97 @@ export const layerWithOptions = (
             );
 
       const subscriberReleaseCleanup = new WeakMap<
-        Queue.Queue<ProviderSessionEventSignal, Cause.Done>,
+        ProviderEventQueue<ProviderAdapter.ProviderAdapterV2Error>,
         Effect.Effect<void>
       >();
 
-      const publishToSubscribers = (
-        subscribers: Ref.Ref<
-          ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
-        >,
-        signal: ProviderSessionEventSignal,
-      ) =>
-        Ref.get(subscribers).pipe(
-          Effect.flatMap((current) =>
-            Effect.forEach(current.values(), (queue) => Queue.offer(queue, signal), {
-              discard: true,
-            }),
-          ),
-        );
+      const subscriberAddedSignals = new WeakMap<object, { signal: Deferred.Deferred<void> }>();
+
+      const getSubscriberSignal = (subscribers: object) => {
+        let holder = subscriberAddedSignals.get(subscribers);
+        if (holder === undefined) {
+          holder = { signal: Deferred.makeUnsafe<void>() };
+          subscriberAddedSignals.set(subscribers, holder);
+        }
+        return holder;
+      };
+
+      const notifySubscriberAdded = (subscribers: object) =>
+        Effect.sync(() => {
+          const holder = getSubscriberSignal(subscribers);
+          const previous = holder.signal;
+          holder.signal = Deferred.makeUnsafe<void>();
+          Deferred.doneUnsafe(previous, Exit.void);
+        });
+
+      const publishToSubscribers = Effect.fn("ProviderSessionManager.publishToSubscribers")(
+        function* (entry: LiveSessionEntry, event: ProviderAdapter.ProviderAdapterV2Event) {
+          const deliveredIds = new Set<number>();
+
+          while (true) {
+            const current = yield* Ref.get(entry.eventSubscribers);
+            const pending: Array<
+              [number, ProviderEventQueue<ProviderAdapter.ProviderAdapterV2Error>]
+            > = [];
+            for (const [id, queue] of current.entries()) {
+              if (!deliveredIds.has(id)) {
+                pending.push([id, queue]);
+              }
+            }
+            if (pending.length === 0) {
+              return;
+            }
+
+            const fullPending: Array<
+              [number, ProviderEventQueue<ProviderAdapter.ProviderAdapterV2Error>]
+            > = [];
+            for (const [id, queue] of pending) {
+              const outcome = yield* queue.tryOffer(event);
+              if (outcome === "accepted") {
+                deliveredIds.add(id);
+              } else if (outcome === "full") {
+                fullPending.push([id, queue]);
+              }
+            }
+
+            if (fullPending.length === 0) {
+              return;
+            }
+
+            if (deliveredIds.size > 0) {
+              // At least one sibling subscriber is actively draining; isolate stalled subscribers
+              // so they cannot block healthy consumers or hold up approvals/terminal events.
+              const stalledIds = new Set(fullPending.map(([id]) => id));
+              yield* Ref.update(entry.eventSubscribers, (map) => {
+                const updated = new Map(map);
+                for (const id of stalledIds) {
+                  updated.delete(id);
+                }
+                return updated;
+              });
+              const overflowError = new ProviderAdapter.ProviderAdapterEventStreamError({
+                driver: entry.runtime.driver,
+                providerSessionId: entry.runtime.providerSessionId,
+                raisedByT3: true,
+                cause:
+                  "Provider session event subscriber fell behind while sibling subscribers remained active.",
+              });
+              yield* Effect.forEach(fullPending, ([, queue]) => queue.fail(overflowError), {
+                discard: true,
+              });
+              return;
+            }
+
+            // All currently active subscribers are full (including the single-subscriber case).
+            // Wait until ANY active subscriber frees space OR a new sibling subscriber joins.
+            const addedSignal = getSubscriberSignal(entry.eventSubscribers).signal;
+            yield* Effect.raceAll([
+              ...fullPending.map(([, queue]) => queue.awaitSpace(event)),
+              Deferred.await(addedSignal),
+            ]);
+          }
+        },
+      );
 
       const failSubscribers = Effect.fn("ProviderSessionManager.failSubscribers")(function* (
         entry: LiveSessionEntry,
@@ -1058,10 +1130,7 @@ export const layerWithOptions = (
           subscribers.values(),
           (queue) => {
             subscriberReleaseCleanup.set(queue, afterDrain);
-            return Queue.offer(queue, {
-              type: "failure",
-              cause: cause ?? Cause.fail(error),
-            });
+            return queue.failCause(cause ?? Cause.fail(error));
           },
           { discard: true },
         );
@@ -1073,11 +1142,9 @@ export const layerWithOptions = (
       const interruptSubscribers = Effect.fn("ProviderSessionManager.interruptSubscribers")(
         function* (entry: LiveSessionEntry) {
           const subscribers = yield* Ref.getAndSet(entry.eventSubscribers, new Map());
-          yield* Effect.forEach(
-            subscribers.values(),
-            (queue) => Queue.clear(queue).pipe(Effect.andThen(Queue.interrupt(queue))),
-            { discard: true },
-          );
+          yield* Effect.forEach(subscribers.values(), (queue) => queue.clearAndInterrupt, {
+            discard: true,
+          });
         },
       );
 
@@ -1092,7 +1159,7 @@ export const layerWithOptions = (
           subscribers.values(),
           (queue) => {
             subscriberReleaseCleanup.set(queue, afterDrain);
-            return Queue.end(queue);
+            return queue.end;
           },
           { discard: true },
         );
@@ -2968,16 +3035,19 @@ export const layerWithOptions = (
       const makeEventSubscription = Effect.fn("ProviderSessionManager.makeEventSubscription")(
         function* (
           subscribers: Ref.Ref<
-            ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
+            ReadonlyMap<number, ProviderEventQueue<ProviderAdapter.ProviderAdapterV2Error>>
           >,
         ): Effect.fn.Return<ProviderAdapter.ProviderAdapterV2EventSubscription> {
-          const queue = yield* Queue.unbounded<ProviderSessionEventSignal, Cause.Done>();
+          const queue = yield* makeProviderEventQueue<ProviderAdapter.ProviderAdapterV2Error>(
+            options.eventQueueLimits,
+          );
           const subscriberId = yield* Ref.getAndUpdate(nextSubscriberId, (value) => value + 1);
           yield* Ref.update(subscribers, (current) => {
             const updated = new Map(current);
             updated.set(subscriberId, queue);
             return updated;
           });
+          yield* notifySubscriberAdded(subscribers);
           const close = Ref.modify(subscribers, (current) => {
             if (!current.has(subscriberId)) {
               return [false, current] as const;
@@ -2986,11 +3056,7 @@ export const layerWithOptions = (
             updated.delete(subscriberId);
             return [true, updated] as const;
           }).pipe(
-            Effect.flatMap((removed) =>
-              removed
-                ? Queue.clear(queue).pipe(Effect.andThen(Queue.end(queue)), Effect.asVoid)
-                : Effect.void,
-            ),
+            Effect.flatMap((removed) => (removed ? queue.clearAndEnd : Effect.void)),
             // Detached so the consumer's run failure is not ordered behind release cleanup.
             Effect.andThen(
               Effect.suspend(() => {
@@ -3000,14 +3066,7 @@ export const layerWithOptions = (
               }),
             ),
           );
-          const events = Stream.fromQueue(queue).pipe(
-            Stream.mapEffect((signal) =>
-              signal.type === "event"
-                ? Effect.succeed(signal.event)
-                : Effect.failCause(signal.cause),
-            ),
-            Stream.ensuring(close),
-          );
+          const events = queue.stream.pipe(Stream.ensuring(close));
           return { events, close } satisfies ProviderAdapter.ProviderAdapterV2EventSubscription;
         },
       );
@@ -3015,7 +3074,7 @@ export const layerWithOptions = (
       const decorateRuntime = (
         runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime,
         eventSubscribers: Ref.Ref<
-          ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
+          ReadonlyMap<number, ProviderEventQueue<ProviderAdapter.ProviderAdapterV2Error>>
         >,
       ): ProviderAdapter.ProviderAdapterV2SessionRuntime => {
         const providerSessionId = runtime.providerSessionId;
@@ -3643,7 +3702,7 @@ export const layerWithOptions = (
                     yield* releaseLiveOutput;
                     return;
                   }
-                  yield* publishToSubscribers(entry.eventSubscribers, { type: "event", event });
+                  yield* publishToSubscribers(entry, event);
                   yield* releaseLiveOutput;
                 }),
               ),
@@ -3916,7 +3975,7 @@ export const layerWithOptions = (
                   }),
                 );
               const eventSubscribers = yield* Ref.make<
-                ReadonlyMap<number, Queue.Queue<ProviderSessionEventSignal, Cause.Done>>
+                ReadonlyMap<number, ProviderEventQueue<ProviderAdapter.ProviderAdapterV2Error>>
               >(new Map());
               const exposedRuntime = decorateRuntime(runtime, eventSubscribers);
               const entry: LiveSessionEntry = {

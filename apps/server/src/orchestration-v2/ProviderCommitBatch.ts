@@ -7,7 +7,6 @@ import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
-import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import { withoutParentSpan } from "../serverActivation.ts";
@@ -18,8 +17,10 @@ const MAX_BYTES = 1024 * 1024;
 const MAX_HOLD_NANOS = 100_000_000n;
 // A stream waiting this long ranks like a main thread, so subagents cannot starve.
 const STARVATION_MILLIS = 30_000;
-// Bounds snapshots held across stream queues; a full backlog makes streams wait to read more.
+// Bounds snapshots held across stream queues and in-flight commits; a full count or byte backlog
+// makes streams wait to read more until jobs commit or cancel.
 const MAX_QUEUED = 4 * MAX_EVENTS;
+const MAX_QUEUED_BYTES = 4 * MAX_BYTES;
 const encodeQueue = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 export const enabled = Config.Boolean("T3CODE_PROVIDER_COMMIT_BATCHING").pipe(
@@ -85,8 +86,8 @@ interface StreamState {
 }
 interface Job {
   readonly stream: StreamState;
-  /** Still in its stream's queue, holding one of the backlog's `MAX_QUEUED` slots. */
-  queued: boolean;
+  /** True while this job holds one `MAX_QUEUED` slot and its `bytes` share of `MAX_QUEUED_BYTES`. */
+  holdingBudget: boolean;
   readonly key: string;
   readonly threadId: string;
   readonly queuedAt: number;
@@ -108,7 +109,6 @@ interface Unit {
 interface Batch {
   readonly units: ReadonlyArray<Unit>;
   readonly reason: "ready" | "limit";
-  readonly dequeued: number;
 }
 
 /**
@@ -161,7 +161,44 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
   isViewed: (threadId: string) => boolean = () => false,
 ) {
   const wake = yield* Queue.sliding<void>(1);
-  const backlog = yield* Semaphore.make(MAX_QUEUED);
+  let queuedCount = 0;
+  let queuedBytes = 0;
+  const backlogWaiters: Array<Deferred.Deferred<void>> = [];
+  const wakeBacklogWaiters = () => {
+    if (backlogWaiters.length === 0) return;
+    const pendingWaiters = backlogWaiters.splice(0, backlogWaiters.length);
+    for (const waiter of pendingWaiters) {
+      Deferred.doneUnsafe(waiter, Exit.void);
+    }
+  };
+  const takeBacklog = (bytes: number): Effect.Effect<boolean> =>
+    Effect.suspend(() => {
+      if (closed) return Effect.succeed(false);
+      if (
+        queuedCount < MAX_QUEUED &&
+        (queuedCount === 0 || queuedBytes + bytes <= MAX_QUEUED_BYTES)
+      ) {
+        queuedCount += 1;
+        queuedBytes += bytes;
+        return Effect.succeed(true);
+      }
+      const waiter = Deferred.makeUnsafe<void>();
+      backlogWaiters.push(waiter);
+      return Deferred.await(waiter).pipe(
+        Effect.onInterrupt(() =>
+          Effect.sync(() => {
+            const index = backlogWaiters.indexOf(waiter);
+            if (index !== -1) backlogWaiters.splice(index, 1);
+          }),
+        ),
+        Effect.andThen(takeBacklog(bytes)),
+      );
+    });
+  const releaseBacklog = (bytes: number) => {
+    queuedCount = Math.max(0, queuedCount - 1);
+    queuedBytes = Math.max(0, queuedBytes - bytes);
+    wakeBacklogWaiters();
+  };
   const streams = new Set<StreamState>();
   const pending = new Set<Job>();
   let closed = false;
@@ -172,7 +209,7 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
     closed = true;
     yield* Queue.shutdown(wake);
     for (const job of pending) yield* job.cancel;
-    yield* backlog.releaseAll;
+    wakeBacklogWaiters();
   });
   yield* Effect.addFinalizer(() => shutdown);
   // These helpers run once per raw event; the shared transaction owns the tracing span.
@@ -185,14 +222,19 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
   ) {
     const caller = yield* Effect.context<R>();
     const reply = yield* Deferred.make<A, E | CommitBatchError>();
+    const reservedBytes = Math.max(0, bytes);
     let ownFailure: Cause.Cause<E> | undefined;
     let result: A;
     const release = () => {
       if (pending.delete(job)) stream.unsettled--;
+      if (job.holdingBudget) {
+        job.holdingBudget = false;
+        releaseBacklog(reservedBytes);
+      }
     };
     const job: Job = {
       stream,
-      queued: false,
+      holdingBudget: false,
       key: entity.key,
       threadId: entity.threadId,
       queuedAt: yield* Clock.currentTimeMillis,
@@ -234,23 +276,20 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
             }),
       cancel: Effect.suspend(() => {
         release();
-        const dequeued = job.queued;
-        job.queued = false;
-        return Deferred.interrupt(reply).pipe(
-          Effect.andThen(dequeued ? backlog.release(1) : Effect.void),
-        );
+        return Deferred.interrupt(reply);
       }),
       settled: Deferred.await(reply).pipe(Effect.exit, Effect.asVoid),
     };
     yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         if (closed) return yield* Deferred.interrupt(reply);
-        yield* restore(backlog.take(1));
+        const acquired = yield* restore(takeBacklog(reservedBytes));
+        if (!acquired) return yield* Deferred.interrupt(reply);
         if (closed) {
-          yield* backlog.release(1);
+          releaseBacklog(reservedBytes);
           return yield* Deferred.interrupt(reply);
         }
-        job.queued = true;
+        job.holdingBudget = true;
         pending.add(job);
         stream.unsettled++;
         stream.jobs.push(job);
@@ -288,7 +327,6 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
     if (ready.length === 0) return undefined;
     const units: Array<Unit> = [];
     let bytes = 0;
-    let dequeued = 0;
     let reason: Batch["reason"] = "ready";
     for (const { stream } of ready) {
       let take = 0;
@@ -301,13 +339,11 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
       if (take < stream.jobs.length) reason = "limit";
       if (take === 0) break;
       const taken = stream.jobs.splice(0, take);
-      for (const job of taken) job.queued = false;
-      dequeued += take;
       units.push(...coalesce(taken));
       stream.servedAt = ++servings;
       if (units.length >= MAX_EVENTS || bytes >= MAX_BYTES) break;
     }
-    return { units, reason, dequeued };
+    return { units, reason };
   };
   // Commits a prefix of `units` in one transaction and returns how many it took.
   const commitPrefix = (units: ReadonlyArray<Unit>, reason: Batch["reason"]) =>
@@ -387,7 +423,6 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
       Effect.gen(function* () {
         const batch = nextBatch(yield* Clock.currentTimeMillis);
         if (batch === undefined) return yield* Queue.take(wake);
-        yield* backlog.release(batch.dequeued);
         let units = batch.units;
         while (units.length > 0) units = units.slice(yield* commitPrefix(units, batch.reason));
       }),

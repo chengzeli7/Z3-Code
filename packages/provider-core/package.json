@@ -111,6 +111,10 @@
       "types": "./src/server/ProviderAdapter.ts",
       "import": "./src/server/ProviderAdapter.ts"
     },
+    "./server/ProviderEventQueue": {
+      "types": "./src/server/ProviderEventQueue.ts",
+      "import": "./src/server/ProviderEventQueue.ts"
+    },
     "./server/providerAuthFlow": {
       "types": "./src/server/providerAuthFlow.ts",
       "import": "./src/server/providerAuthFlow.ts"

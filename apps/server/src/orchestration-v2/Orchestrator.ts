@@ -450,6 +450,15 @@ export interface OrchestratorV2DispatchResult {
   readonly replayed?: true;
 }
 
+export type OrchestrationV2DomainEventByType<Type extends OrchestrationV2DomainEvent["type"]> =
+  OrchestrationV2DomainEvent extends infer E
+    ? E extends { readonly type: infer T }
+      ? Type extends T
+        ? E & { readonly type: Type }
+        : never
+      : never
+    : never;
+
 export interface OrchestratorV2Shape {
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
@@ -626,6 +635,9 @@ export interface OrchestratorV2Shape {
     readonly eventType?: OrchestrationV2DomainEvent["type"];
   }) => Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   readonly streamDomainEvents: Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
+  readonly streamDomainEventsByType?: <Type extends OrchestrationV2DomainEvent["type"]>(
+    eventType: Type,
+  ) => Stream.Stream<OrchestrationV2DomainEventByType<Type>, OrchestratorV2Error>;
 }
 
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
@@ -19412,6 +19424,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     ),
+    streamDomainEventsByType: <Type extends OrchestrationV2DomainEvent["type"]>(eventType: Type) =>
+      Stream.unwrap(
+        eventSink
+          .latestSequence()
+          .pipe(Effect.map((latest) => eventSink.stream({ afterSequence: latest, eventType }))),
+      ).pipe(
+        Stream.map((stored) => stored.event as OrchestrationV2DomainEventByType<Type>),
+        Stream.mapError(
+          (cause) =>
+            new OrchestratorDomainEventStreamError({
+              cause,
+            }),
+        ),
+      ),
   });
 });
 

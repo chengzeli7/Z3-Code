@@ -75,6 +75,10 @@ import {
 } from "../workspace/TaskFolders.testkit.ts";
 import * as ThreadLaunch from "./ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import {
+  inspectAbandonedWorktreeCheckout,
+  resolveRefCommitSha,
+} from "../vcs/abandonedWorktreeInspection.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as ThreadTitleRegeneration from "./ThreadTitleRegenerationService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
@@ -137,6 +141,9 @@ const claudeAdapter = {
 
 interface HarnessOptions {
   readonly closeTerminal?: TerminalManager.TerminalManager["Service"]["close"];
+  readonly closeAndWaitTerminal?: NonNullable<
+    TerminalManager.TerminalManager["Service"]["closeAndWait"]
+  >;
   readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
   readonly managedFolders?: Layer.Layer<ManagedProjectFolders.ManagedProjectFolders>;
   /** Defaults to a project that tracks no repository, so worktrees are single checkouts. */
@@ -198,6 +205,14 @@ function makeHarness(options: HarnessOptions = {}) {
     options.runSetup ?? (() => Effect.succeed({ status: "no-script" as const })),
   );
   const closeTerminal = vi.fn(options.closeTerminal ?? (() => Effect.void));
+  const closeAndWaitTerminal = vi.fn(
+    options.closeAndWaitTerminal ??
+      ((
+        input: Parameters<
+          NonNullable<TerminalManager.TerminalManager["Service"]["closeAndWait"]>
+        >[0],
+      ) => closeTerminal(input).pipe(Effect.as(true))),
+  );
   const generateBranchName = vi.fn(
     options.generateBranchName ?? (() => Effect.succeed({ branch: "generated-branch" })),
   );
@@ -207,7 +222,10 @@ function makeHarness(options: HarnessOptions = {}) {
   const layerExternalServices = Layer.mergeAll(
     WorktreeSetupTracker.layer,
     Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({ get: () => Effect.succeed(null) }),
-    Layer.mock(TerminalManager.TerminalManager)({ close: closeTerminal }),
+    Layer.mock(TerminalManager.TerminalManager)({
+      close: closeTerminal,
+      closeAndWait: closeAndWaitTerminal,
+    }),
     Layer.mock(CheckpointStore.CheckpointStore)({
       isGitRepository: options.isGitRepository ?? (() => Effect.succeed(true)),
     }),
@@ -249,6 +267,14 @@ function makeHarness(options: HarnessOptions = {}) {
       listLocalBranchNames: () => Effect.succeed([]),
       removeWorktree,
       deleteLocalBranch,
+      resolveRefCommit: () => Effect.succeed("initial-head-sha"),
+      inspectAbandonedWorktree: (input) =>
+        Effect.succeed({
+          keepReason: null,
+          currentHeadSha: input.initialHeadSha ?? "initial-head-sha",
+          currentBranch: input.expectedBranch,
+          branchHeadSha: input.initialHeadSha ?? "initial-head-sha",
+        }),
       ...options.git,
     }),
     Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
@@ -2437,7 +2463,8 @@ it.effect("cancels tracked setup before provider work is released", () =>
       assert.deepEqual(harness.deleteLocalBranch.mock.calls[0]?.[0], {
         cwd: "/repo",
         refName: "generated-branch",
-        force: true,
+        force: false,
+        expectedCommitSha: "initial-head-sha",
       });
       assert.isEmpty(yield* outbox.listByCommandId(CommandId.make(`${input.commandId}:release`)));
     }).pipe(Effect.provide(harness.layer));
@@ -3307,5 +3334,511 @@ it.effect.each([{ requested: "werkstatt/baseline", blocking: "werkstatt" }])(
         );
         yield* check(testCase.requested);
       }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.live.each([
+  "untracked-file",
+  "ignored-only-file",
+  "modified-tracked-file",
+  "branch-advanced",
+  "assume-unchanged-modified",
+  "skip-worktree-modified",
+  "pre-return-hook-commit",
+  "clean-empty",
+] as const)("protects newly created worktree content and branch on cancel: %s", (scenario) => {
+  const layerGit = GitVcsDriver.layer.pipe(
+    Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-launch-p0b-" })),
+    Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
+  return Effect.gen(function* () {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const git = yield* GitVcsDriver.GitVcsDriver;
+    const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+      git
+        .execute({ operation: "launch-p0b-test", cwd, args })
+        .pipe(Effect.map((result) => result.stdout.trim()));
+
+    const repoRoot = yield* fileSystem.realPath(
+      yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-p0b-repo-" }),
+    );
+    yield* run(repoRoot, "init", "-b", "main");
+    yield* run(repoRoot, "config", "user.email", "launch@example.test");
+    yield* run(repoRoot, "config", "user.name", "Launch");
+    yield* fileSystem.writeFileString(path.join(repoRoot, ".gitignore"), "*.ignored\n");
+    yield* fileSystem.writeFileString(path.join(repoRoot, "tracked.txt"), "initial\n");
+    yield* run(repoRoot, "add", ".");
+    yield* run(repoRoot, "commit", "-m", "initial");
+
+    const worktreeTarget = path.join(
+      yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-p0b-wt-" }),
+      ),
+      "feature",
+    );
+    const entered = yield* Deferred.make<string>();
+    let hookCommitSha: string | null = null;
+    const harness = makeHarness({
+      createWorktree: (input, options) =>
+        git.createWorktree({ ...input, cwd: repoRoot, path: worktreeTarget }, options).pipe(
+          Effect.tap((created) =>
+            scenario === "pre-return-hook-commit"
+              ? Effect.gen(function* () {
+                  // Simulate a post-checkout hook creating commit B before createWorktree returns.
+                  yield* fileSystem
+                    .writeFileString(
+                      path.join(created.worktree.path, "tracked.txt"),
+                      "hook-commit\n",
+                    )
+                    .pipe(Effect.orDie);
+                  yield* run(created.worktree.path, "add", "tracked.txt");
+                  yield* run(created.worktree.path, "commit", "-m", "hook commit B");
+                  hookCommitSha = yield* run(created.worktree.path, "rev-parse", "HEAD");
+                })
+              : Effect.void,
+          ),
+        ),
+      runSetup: ({ worktreePath }) =>
+        Deferred.succeed(entered, worktreePath).pipe(Effect.andThen(Effect.never)),
+      git: {
+        repositoryRoot: () => Effect.succeed(repoRoot),
+        hasCommit: ({ refName }) =>
+          git
+            .execute({
+              operation: "launch-p0b-has-commit",
+              cwd: repoRoot,
+              args: ["rev-parse", "--verify", "--quiet", `${refName}^{commit}`],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.map((result) => result.exitCode === 0)),
+        currentBranch: (cwd) =>
+          git
+            .execute({
+              operation: "launch-p0b-current-branch",
+              cwd: cwd === "/repo" ? repoRoot : cwd,
+              args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+              allowNonZeroExit: true,
+            })
+            .pipe(Effect.map((result) => (result.exitCode === 0 ? result.stdout.trim() : null))),
+        listLocalBranchNames: () => git.listLocalBranchNames(repoRoot),
+        removeWorktree: (input) => git.removeWorktree({ ...input, cwd: repoRoot }),
+        deleteLocalBranch: (input) => git.deleteLocalBranch({ ...input, cwd: repoRoot }),
+        resolveRefCommit: ({ cwd, refName }) =>
+          resolveRefCommitSha({
+            cwd: cwd === "/repo" ? repoRoot : cwd,
+            refName,
+            execute: git.execute,
+          }),
+        inspectAbandonedWorktree: (input) =>
+          inspectAbandonedWorktreeCheckout({
+            ...input,
+            repositoryRoot: repoRoot,
+            execute: git.execute,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          ),
+      },
+    });
+
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const branchName = `feature/p0b-${scenario}`;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: `launch:p0b:${scenario}`,
+          thread: `thread:p0b:${scenario}`,
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: branchName },
+        }),
+      );
+      const createdPath = yield* Deferred.await(entered);
+      let expectedCommitSha: string | null = null;
+
+      if (scenario === "untracked-file") {
+        yield* fileSystem.writeFileString(path.join(createdPath, "notes.txt"), "setup output\n");
+      } else if (scenario === "ignored-only-file") {
+        yield* fileSystem.writeFileString(path.join(createdPath, "secret.ignored"), "env=1\n");
+      } else if (scenario === "modified-tracked-file") {
+        yield* fileSystem.writeFileString(path.join(createdPath, "tracked.txt"), "edited\n");
+      } else if (scenario === "branch-advanced") {
+        yield* fileSystem.writeFileString(path.join(createdPath, "tracked.txt"), "committed\n");
+        yield* run(createdPath, "add", "tracked.txt");
+        yield* run(createdPath, "commit", "-m", "work during setup");
+        expectedCommitSha = yield* run(createdPath, "rev-parse", "HEAD");
+      } else if (scenario === "assume-unchanged-modified") {
+        yield* run(createdPath, "update-index", "--assume-unchanged", "tracked.txt");
+        yield* fileSystem.writeFileString(path.join(createdPath, "tracked.txt"), "hidden-edit\n");
+      } else if (scenario === "skip-worktree-modified") {
+        yield* run(createdPath, "update-index", "--skip-worktree", "tracked.txt");
+        yield* fileSystem.writeFileString(path.join(createdPath, "tracked.txt"), "skipped-edit\n");
+      } else if (scenario === "pre-return-hook-commit") {
+        expectedCommitSha = hookCommitSha;
+      }
+
+      assert.isTrue(yield* tracker.cancel(launched.threadId));
+      const projection = yield* threads.getThreadProjection(launched.threadId);
+      const branchList = yield* run(repoRoot, "branch", "--list", branchName);
+
+      if (scenario === "clean-empty") {
+        assert.isFalse(yield* fileSystem.exists(createdPath));
+        assert.equal(branchList, "");
+        assert.isNull(projection.thread.worktreePath);
+        assert.isNull(projection.thread.branch);
+        return;
+      }
+
+      // All non-clean scenarios must retain both worktree path, contents, and branch.
+      assert.isTrue(yield* fileSystem.exists(createdPath));
+      assert.include(branchList, branchName);
+      assert.equal(projection.thread.worktreePath, createdPath);
+      assert.equal(projection.thread.branch, branchName);
+      if (scenario === "untracked-file") {
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(createdPath, "notes.txt")),
+          "setup output\n",
+        );
+      } else if (scenario === "ignored-only-file") {
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(createdPath, "secret.ignored")),
+          "env=1\n",
+        );
+      } else if (scenario === "modified-tracked-file") {
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(createdPath, "tracked.txt")),
+          "edited\n",
+        );
+      } else if (scenario === "branch-advanced" || scenario === "pre-return-hook-commit") {
+        assert.equal(
+          yield* run(repoRoot, "rev-parse", `refs/heads/${branchName}`),
+          expectedCommitSha,
+        );
+      } else if (scenario === "assume-unchanged-modified") {
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(createdPath, "tracked.txt")),
+          "hidden-edit\n",
+        );
+      } else if (scenario === "skip-worktree-modified") {
+        assert.equal(
+          yield* fileSystem.readFileString(path.join(createdPath, "tracked.txt")),
+          "skipped-edit\n",
+        );
+      }
+    }).pipe(Effect.provide(harness.layer));
+  }).pipe(Effect.provide(layerGit), Effect.scoped);
+});
+
+it.effect("retains worktree and branch when abandonment safety inspection fails", () =>
+  Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const harness = makeHarness({
+      runSetup: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+      git: {
+        inspectAbandonedWorktree: () =>
+          Effect.fail(
+            new GitCommandError({
+              operation: "GitWorkflowService.inspectAbandonedWorktree",
+              command: "git status",
+              cwd: "/repo-worktrees/feature",
+              detail: "permission denied",
+            }),
+          ),
+      },
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:p0b:inspect-fail",
+          thread: "thread:p0b:inspect-fail",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature/inspect-fail" },
+        }),
+      );
+      yield* Deferred.await(entered);
+      assert.isTrue(yield* tracker.cancel(launched.threadId));
+      assert.isEmpty(harness.removeWorktree.mock.calls);
+      assert.isEmpty(harness.deleteLocalBranch.mock.calls);
+      const projection = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(projection.thread.worktreePath, "/repo-worktrees/feature");
+      assert.equal(projection.thread.branch, "feature/inspect-fail");
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.effect(
+  "retains worktree and branch when another thread binds the path during cancellation",
+  () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const inspectStarted = yield* Deferred.make<void>();
+      const allowInspectFinish = yield* Deferred.make<void>();
+      const harness = makeHarness({
+        runSetup: () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never)),
+        git: {
+          inspectAbandonedWorktree: (input) =>
+            Deferred.succeed(inspectStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(allowInspectFinish)),
+              Effect.as({
+                keepReason: null,
+                currentHeadSha: input.initialHeadSha ?? "initial-head-sha",
+                currentBranch: input.expectedBranch,
+                branchHeadSha: input.initialHeadSha ?? "initial-head-sha",
+              }),
+            ),
+        },
+      });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const launched = yield* launches.launch(
+          launchInput({
+            command: "launch:p0b:concurrent-bind",
+            thread: "thread:p0b:concurrent-bind",
+            message: "Start",
+            workspace: { type: "worktree", baseRef: "main", branch: "feature/concurrent-bind" },
+          }),
+        );
+        yield* Deferred.await(entered);
+
+        const cancelFiber = yield* tracker.cancel(launched.threadId).pipe(Effect.forkChild);
+        yield* Deferred.await(inspectStarted);
+
+        // Another thread binds the same worktree path while cancellation inspection is running.
+        yield* launches.launch(
+          launchInput({
+            command: "launch:p0b:concurrent-bind-second",
+            thread: "thread:p0b:concurrent-bind-second",
+            workspace: {
+              type: "existing_worktree",
+              worktreePath: "/repo-worktrees/feature",
+              branch: "feature/concurrent-bind",
+            },
+          }),
+        );
+        yield* Deferred.succeed(allowInspectFinish, undefined);
+        assert.isTrue(yield* Fiber.join(cancelFiber));
+        assert.isEmpty(harness.removeWorktree.mock.calls);
+        assert.isEmpty(harness.deleteLocalBranch.mock.calls);
+        const projection = yield* threads.getThreadProjection(launched.threadId);
+        assert.equal(projection.thread.worktreePath, "/repo-worktrees/feature");
+      }).pipe(Effect.provide(harness.layer));
+    }),
+);
+
+it.effect("retains worktree and branch when setup terminal exit cannot be confirmed", () =>
+  Effect.gen(function* () {
+    const setupStarted = yield* Deferred.make<void>();
+    const closeAndWaitMock = vi.fn(() => Effect.succeed(false));
+    const harness = makeHarness({
+      runSetup: () =>
+        Effect.succeed({
+          status: "started" as const,
+          scriptId: "setup-1",
+          scriptName: "Setup",
+          scriptCommand: "sleep 60",
+          cwd: "/repo-worktrees/feature",
+          async: false,
+          terminalId: "term-setup-1",
+          completion: Deferred.succeed(setupStarted, undefined).pipe(Effect.andThen(Effect.never)),
+        }),
+      closeAndWaitTerminal: closeAndWaitMock,
+    });
+    yield* Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const launched = yield* launches.launch(
+        launchInput({
+          command: "launch:p0b:term-timeout",
+          thread: "thread:p0b:term-timeout",
+          message: "Start",
+          workspace: { type: "worktree", baseRef: "main", branch: "feature/term-timeout" },
+        }),
+      );
+      yield* Deferred.await(setupStarted);
+      assert.isTrue(yield* tracker.cancel(launched.threadId));
+      assert.equal(closeAndWaitMock.mock.calls.length, 1);
+      assert.isEmpty(harness.removeWorktree.mock.calls);
+      assert.isEmpty(harness.deleteLocalBranch.mock.calls);
+      const projection = yield* threads.getThreadProjection(launched.threadId);
+      assert.equal(projection.thread.worktreePath, "/repo-worktrees/feature");
+      assert.equal(projection.thread.branch, "feature/term-timeout");
+    }).pipe(Effect.provide(harness.layer));
+  }),
+);
+
+it.live(
+  "refuses atomic local branch deletion when branch pointer advanced past expectedCommitSha",
+  () => {
+    const layerGit = GitVcsDriver.layer.pipe(
+      Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-atomic-branch-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = yield* GitVcsDriver.GitVcsDriver;
+      const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+        git
+          .execute({ operation: "atomic-branch-test", cwd, args })
+          .pipe(Effect.map((result) => result.stdout.trim()));
+
+      const repoRoot = yield* fileSystem.realPath(
+        yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-atomic-repo-" }),
+      );
+      yield* run(repoRoot, "init", "-b", "main");
+      yield* run(repoRoot, "config", "user.email", "launch@example.test");
+      yield* run(repoRoot, "config", "user.name", "Launch");
+      yield* fileSystem.writeFileString(path.join(repoRoot, "a.txt"), "1\n");
+      yield* run(repoRoot, "add", ".");
+      yield* run(repoRoot, "commit", "-m", "initial");
+      const initialSha = yield* run(repoRoot, "rev-parse", "HEAD");
+
+      yield* run(repoRoot, "checkout", "-b", "feature/atomic");
+      yield* fileSystem.writeFileString(path.join(repoRoot, "a.txt"), "2\n");
+      yield* run(repoRoot, "add", ".");
+      yield* run(repoRoot, "commit", "-m", "advanced");
+      const advancedSha = yield* run(repoRoot, "rev-parse", "HEAD");
+      yield* run(repoRoot, "checkout", "main");
+
+      // Expected SHA is stale -> atomic compare-and-delete must fail and preserve the branch.
+      const staleDelete = yield* git
+        .deleteLocalBranch({
+          cwd: repoRoot,
+          refName: "feature/atomic",
+          force: false,
+          expectedCommitSha: initialSha,
+        })
+        .pipe(Effect.result);
+      assert.equal(staleDelete._tag, "Failure");
+      assert.equal(yield* run(repoRoot, "rev-parse", "refs/heads/feature/atomic"), advancedSha);
+
+      // Matching SHA succeeds cleanly.
+      yield* git.deleteLocalBranch({
+        cwd: repoRoot,
+        refName: "feature/atomic",
+        force: false,
+        expectedCommitSha: advancedSha,
+      });
+      assert.equal(yield* run(repoRoot, "branch", "--list", "feature/atomic"), "");
+    }).pipe(Effect.provide(layerGit), Effect.scoped);
+  },
+);
+
+it.live(
+  "retains multi-repo task folder checkout when another thread binds it during cancellation",
+  () =>
+    Effect.gen(function* () {
+      const state: TaskFoldersTestState = {
+        workspaceRoot: "/unset",
+        trackedFolders: [],
+        thread: null,
+      };
+      const layerGit = GitVcsDriver.layer.pipe(
+        Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-multirepo-bind-" })),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      const layerTaskFolders = layerTaskFoldersWithGit(state).pipe(
+        Layer.provideMerge(layerGit),
+        Layer.orDie,
+      );
+      yield* Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const git = yield* GitVcsDriver.GitVcsDriver;
+        const run = (cwd: string, ...args: ReadonlyArray<string>) =>
+          git
+            .execute({ operation: "multirepo-bind-test", cwd, args })
+            .pipe(Effect.map((result) => result.stdout.trim()));
+
+        const shop = yield* fileSystem.realPath(
+          yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-multirepo-bind-" }),
+        );
+        const api = path.join(shop, "api");
+        yield* fileSystem.makeDirectory(api, { recursive: true });
+        yield* run(api, "init", "-b", "main");
+        yield* run(api, "config", "user.email", "launch@example.test");
+        yield* run(api, "config", "user.name", "Launch");
+        yield* fileSystem.writeFileString(path.join(api, "api.txt"), "v1\n");
+        yield* run(api, "add", ".");
+        yield* run(api, "commit", "-m", "initial");
+
+        state.workspaceRoot = shop;
+        state.trackedFolders = [{ path: api, name: "api" }];
+
+        const entered = yield* Deferred.make<string>();
+        const inspectStarted = yield* Deferred.make<void>();
+        const allowInspectFinish = yield* Deferred.make<void>();
+        const taskFoldersService = yield* TaskFolders.TaskFolders;
+        const harness = makeHarness({
+          taskFolders: Layer.succeed(TaskFolders.TaskFolders, taskFoldersService),
+          isGitRepository: () => Effect.succeed(false),
+          runSetup: ({ worktreePath }) =>
+            Deferred.succeed(entered, worktreePath).pipe(Effect.andThen(Effect.never)),
+          git: {
+            inspectAbandonedWorktree: (input) =>
+              Deferred.succeed(inspectStarted, undefined).pipe(
+                Effect.andThen(Deferred.await(allowInspectFinish)),
+                Effect.andThen(
+                  inspectAbandonedWorktreeCheckout({
+                    ...input,
+                    execute: git.execute,
+                  }).pipe(
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                  ),
+                ),
+              ),
+          },
+        });
+
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const tracker = yield* WorktreeSetupTracker.WorktreeSetupTracker;
+          const launched = yield* launches.launch(
+            launchInput({
+              command: "launch:p0b:multirepo-bind-1",
+              thread: "thread:p0b:multirepo-bind-1",
+              message: "Start",
+              workspace: { type: "worktree", baseRef: "main", branch: "feature/multirepo-bind" },
+            }),
+          );
+          const createdProjectPath = yield* Deferred.await(entered);
+          const apiWorktreePath = path.join(createdProjectPath, "api");
+          assert.isTrue(yield* fileSystem.exists(apiWorktreePath));
+
+          const cancelFiber = yield* tracker.cancel(launched.threadId).pipe(Effect.forkChild);
+          yield* Deferred.await(inspectStarted);
+
+          // Bind a second thread to the nested repo worktree during cancellation inspection.
+          yield* launches.launch(
+            launchInput({
+              command: "launch:p0b:multirepo-bind-2",
+              thread: "thread:p0b:multirepo-bind-2",
+              workspace: {
+                type: "existing_worktree",
+                worktreePath: apiWorktreePath,
+                branch: "feature/multirepo-bind",
+              },
+            }),
+          );
+          yield* Deferred.succeed(allowInspectFinish, undefined);
+          assert.isTrue(yield* Fiber.join(cancelFiber));
+
+          // Multi-repo checkout and branch must both survive.
+          assert.isTrue(yield* fileSystem.exists(apiWorktreePath));
+          assert.include(
+            yield* run(api, "branch", "--list", "feature/multirepo-bind"),
+            "feature/multirepo-bind",
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }).pipe(Effect.provide(layerTaskFolders), Effect.scoped);
     }),
 );

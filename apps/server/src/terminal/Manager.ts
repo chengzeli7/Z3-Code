@@ -264,6 +264,14 @@ export class TerminalManager extends Context.Service<
     /** Omit terminalId to close all sessions for the thread. */
     readonly close: (input: TerminalCloseInput) => Effect.Effect<void, TerminalError>;
 
+    /** Closes one terminal and waits until its process confirms exit (false if kill fails or times out). */
+    readonly closeAndWait?: (input: {
+      readonly threadId: string;
+      readonly terminalId: string;
+      readonly deleteHistory?: boolean;
+      readonly timeoutMs?: number;
+    }) => Effect.Effect<boolean, TerminalError>;
+
     readonly closeOnSettle: (input: { readonly threadId: string }) => Effect.Effect<void>;
 
     readonly closeIdle: (input: {
@@ -425,7 +433,8 @@ type DrainProcessEventAction =
 
 interface TerminalManagerState {
   sessions: Map<string, TerminalSessionState>;
-  killFibers: Map<PtyAdapter.PtyProcess, Fiber.Fiber<void, never>>;
+  killFibers: Map<PtyAdapter.PtyProcess, Fiber.Fiber<boolean, never>>;
+  killFibersByKey: Map<string, Fiber.Fiber<boolean, never>>;
 }
 
 type TerminalMetadataChange = {
@@ -2339,7 +2348,17 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
   const managerStateRef = yield* SynchronizedRef.make<TerminalManagerState>({
     sessions: new Map(),
     killFibers: new Map(),
+    killFibersByKey: new Map(),
   });
+  const lastKillConfirmedByKey = new Map<string, boolean>();
+  const recordKillOutcome = (key: string, confirmed: boolean) => {
+    lastKillConfirmedByKey.delete(key);
+    lastKillConfirmedByKey.set(key, confirmed);
+    if (lastKillConfirmedByKey.size > 256) {
+      const oldest = lastKillConfirmedByKey.keys().next().value;
+      if (oldest !== undefined) lastKillConfirmedByKey.delete(oldest);
+    }
+  };
   // Keep close markers in memory so unknown IDs recover after a server restart.
   const closedSessionKeys = new Set<string>();
   const reservedSessions = new Set<TerminalSessionState>();
@@ -2629,14 +2648,14 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     process: PtyAdapter.PtyProcess | null,
   ) {
     if (!process) return;
-    const fiber: Option.Option<Fiber.Fiber<void, never>> = yield* modifyManagerState<
-      Option.Option<Fiber.Fiber<void, never>>
+    const fiber: Option.Option<Fiber.Fiber<boolean, never>> = yield* modifyManagerState<
+      Option.Option<Fiber.Fiber<boolean, never>>
     >((state) => {
-      const existing: Option.Option<Fiber.Fiber<void, never>> = Option.fromNullishOr(
+      const existing: Option.Option<Fiber.Fiber<boolean, never>> = Option.fromNullishOr(
         state.killFibers.get(process),
       );
       if (Option.isNone(existing)) {
-        return [Option.none<Fiber.Fiber<void, never>>(), state] as const;
+        return [Option.none<Fiber.Fiber<boolean, never>>(), state] as const;
       }
       const killFibers = new Map(state.killFibers);
       killFibers.delete(process);
@@ -2649,7 +2668,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   const registerKillFiber = Effect.fn("terminal.registerKillFiber")(function* (
     process: PtyAdapter.PtyProcess,
-    fiber: Fiber.Fiber<void, never>,
+    key: string,
+    fiber: Fiber.Fiber<boolean, never>,
   ) {
     yield* modifyManagerState((state) => {
       // Children may finalize before registration; check inside the synchronized update to avoid retaining finished fibers.
@@ -2658,7 +2678,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }
       const killFibers = new Map(state.killFibers);
       killFibers.set(process, fiber);
-      return [undefined, { ...state, killFibers }] as const;
+      const killFibersByKey = new Map(state.killFibersByKey);
+      killFibersByKey.set(key, fiber);
+      return [undefined, { ...state, killFibers, killFibersByKey }] as const;
     });
   });
 
@@ -2672,7 +2694,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const unsubscribeExit = process.onExit(() => {
       Deferred.doneUnsafe(exited, Effect.void);
     });
-    yield* Effect.gen(function* () {
+    return yield* Effect.gen(function* () {
       // Interactive shells ignore SIGTERM but pass SIGHUP to their background jobs, skipping nohup'd and disowned ones.
       // Windows ignores the signal and node-pty kills the whole tree there.
       if (platform !== "win32") {
@@ -2704,7 +2726,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         ),
       );
       if (!terminated) {
-        return;
+        return yield* Deferred.isDone(exited);
       }
 
       const exitedBeforeGrace = yield* Deferred.await(exited).pipe(
@@ -2715,10 +2737,10 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
         }),
       );
       if (exitedBeforeGrace) {
-        return;
+        return true;
       }
 
-      yield* Effect.try({
+      const forceKilled = yield* Effect.try({
         try: () => process.kill("SIGKILL"),
         catch: (cause) =>
           new TerminalProcessSignalError({
@@ -2727,14 +2749,25 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
             terminalPid: process.pid,
           }),
       }).pipe(
+        Effect.as(true),
         Effect.catch((error) =>
           Effect.logWarning("failed to force-kill terminal process", {
             threadId,
             terminalId,
             signal: "SIGKILL",
             cause: error,
-          }),
+          }).pipe(Effect.as(false)),
         ),
+      );
+      if (!forceKilled) {
+        return yield* Deferred.isDone(exited);
+      }
+      return yield* Deferred.await(exited).pipe(
+        Effect.as(true),
+        Effect.timeoutOrElse({
+          duration: processKillGraceMs,
+          orElse: () => Effect.succeed(false),
+        }),
       );
     }).pipe(Effect.ensuring(Effect.sync(unsubscribeExit)));
   });
@@ -2744,21 +2777,35 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     threadId: string,
     terminalId: string,
   ) {
+    const key = toSessionKey(threadId, terminalId);
+    lastKillConfirmedByKey.delete(key);
+    let fiberRef: Fiber.Fiber<boolean, never> | undefined = undefined;
     const fiber = yield* runKillEscalation(process, threadId, terminalId).pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          recordKillOutcome(key, Exit.isSuccess(exit) && exit.value);
+        }),
+      ),
       Effect.ensuring(
         modifyManagerState((state) => {
-          if (!state.killFibers.has(process)) {
+          const hasProcess = state.killFibers.has(process);
+          const hasKey = fiberRef !== undefined && state.killFibersByKey.get(key) === fiberRef;
+          if (!hasProcess && !hasKey) {
             return [undefined, state] as const;
           }
-          const killFibers = new Map(state.killFibers);
-          killFibers.delete(process);
-          return [undefined, { ...state, killFibers }] as const;
+          const killFibers = hasProcess ? new Map(state.killFibers) : state.killFibers;
+          if (hasProcess) killFibers.delete(process);
+          const killFibersByKey = hasKey ? new Map(state.killFibersByKey) : state.killFibersByKey;
+          if (hasKey) killFibersByKey.delete(key);
+          return [undefined, { ...state, killFibers, killFibersByKey }] as const;
         }),
       ),
       Effect.forkIn(workerScope),
     );
+    fiberRef = fiber;
 
-    yield* registerKillFiber(process, fiber);
+    yield* registerKillFiber(process, key, fiber);
+    return fiber;
   });
 
   const persistedHistory = new WeakMap<BoundedTerminalHistory, TerminalHistoryPersistenceCursor>();
@@ -3230,7 +3277,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
 
   const stopProcess = Effect.fn("terminal.stopProcess")(function* (session: TerminalSessionState) {
     const process = session.process;
-    if (!process) return;
+    if (!process) return null;
 
     const updatedAt = yield* nowIso;
     yield* modifyManagerState((state) => {
@@ -3254,8 +3301,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       threadId: session.threadId,
       terminalId: session.terminalId,
     });
-    yield* startKillEscalation(process, session.threadId, session.terminalId);
+    const killFiber = yield* startKillEscalation(process, session.threadId, session.terminalId);
     yield* evictInactiveSessionsIfNeeded();
+    return killFiber;
   });
 
   const trySpawn = Effect.fn("terminal.trySpawn")(function* (
@@ -3567,8 +3615,9 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     const session = yield* getSession(threadId, terminalId);
     const closedEventSequence = Option.isSome(session) ? session.value.eventSequence + 1 : 0;
 
+    let killFiber: Fiber.Fiber<boolean, never> | null = null;
     if (Option.isSome(session)) {
-      yield* stopProcess(session.value);
+      killFiber = yield* stopProcess(session.value);
       yield* unregisterTerminal({ threadId, terminalId });
       yield* persistHistory(threadId, terminalId, session.value.history);
     }
@@ -3607,6 +3656,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       yield* flushPersist(threadId, terminalId);
       yield* deleteHistory(threadId, terminalId);
     }
+
+    return killFiber;
   });
 
   // Two unchanged snapshots cover children forked just after the first snapshot.
@@ -4735,6 +4786,38 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
       }),
     );
 
+  const closeAndWait: NonNullable<TerminalManager["Service"]["closeAndWait"]> = Effect.fn(
+    "terminal.closeAndWait",
+  )(function* (input) {
+    const key = toSessionKey(input.threadId, input.terminalId);
+    const killFiber = yield* withThreadLock(
+      input.threadId,
+      Effect.gen(function* () {
+        const started = yield* closeSession(
+          input.threadId,
+          input.terminalId,
+          input.deleteHistory === true,
+        );
+        if (started !== null) {
+          return started;
+        }
+        const state = yield* readManagerState;
+        return state.killFibersByKey.get(key) ?? null;
+      }),
+    );
+    if (killFiber === null) {
+      return lastKillConfirmedByKey.get(key) ?? true;
+    }
+    const timeoutMs = input.timeoutMs ?? Math.max(5_000, processKillGraceMs * 3);
+    return yield* Fiber.await(killFiber).pipe(
+      Effect.map((exit) => Exit.isSuccess(exit) && exit.value),
+      Effect.timeoutOrElse({
+        duration: timeoutMs,
+        orElse: () => Effect.succeed(false),
+      }),
+    );
+  });
+
   const closeIdle: TerminalManager["Service"]["closeIdle"] = (input) =>
     withThreadLock(
       input.threadId,
@@ -4829,6 +4912,7 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     resize,
     clear,
     close,
+    closeAndWait,
     closeIdle,
     closeOnSettle,
     hasActiveSubprocess,

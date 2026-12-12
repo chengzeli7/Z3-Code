@@ -71,6 +71,10 @@ import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
+import {
+  withWorktreeBindReservation,
+  withWorktreeRemovalReservation,
+} from "../workspace/workspaceLease.ts";
 
 // The agent waits for its branch name; a rate-limited provider would hold it for minutes.
 const BRANCH_NAME_TIMEOUT = "20 seconds";
@@ -661,6 +665,11 @@ const make = Effect.gen(function* () {
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
     let createdTaskFolder: string | null = null;
+    let createdInitialHeadSha: string | null = null;
+    const createdTaskFolderInitialHeads = new Map<string, string>();
+    const createdTaskFolderBranchHeads = new Map<string, string>();
+    let createdTaskFolderBranchRepos: ReadonlySet<string> | undefined = undefined;
+    let exposedToWriters = false;
     let setupTerminalId: string | null = null;
     let workspaceRecorded = false;
     let workspaceReleased = false;
@@ -874,10 +883,12 @@ const make = Effect.gen(function* () {
             }),
           onCheckoutProgress: (progress) =>
             setupTracker.stage(threadId, "checkout", { percent: progress.percent }),
-          onSubmodulesStarted: () =>
-            setupTracker
+          onSubmodulesStarted: () => {
+            exposedToWriters = true;
+            return setupTracker
               .stageStatus(threadId, "checkout", "done")
-              .pipe(Effect.andThen(setupTracker.stageStatus(threadId, "submodules", "running"))),
+              .pipe(Effect.andThen(setupTracker.stageStatus(threadId, "submodules", "running")));
+          },
           onSubmodulesDisabled: ({ source }) =>
             setupTracker.stageStatus(threadId, "submodules", "skipped", `disabled in ${source}`),
           onSubmoduleLine: (line) => {
@@ -904,6 +915,18 @@ const make = Effect.gen(function* () {
               ok ? undefined : (detail ?? "submodule checkout failed"),
             ),
         };
+        if (taskPlan === null) {
+          const resolvedStartRef = startRef === "-" ? "@{-1}" : startRef;
+          createdInitialHeadSha = yield* git
+            .resolveRefCommit({
+              cwd: project.workspaceRoot,
+              refName: resolvedStartRef,
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          // Mark exposed before git worktree add so post-checkout hooks or submodule commands can
+          // never fall into forced cleanup if preparation is cancelled mid-flight.
+          exposedToWriters = true;
+        }
         const worktree =
           taskPlan === null
             ? (yield* git
@@ -933,6 +956,10 @@ const make = Effect.gen(function* () {
                   ),
                   Effect.mapError(mapError(input, "provision-worktree", threadId)),
                 )).worktree
+            : null;
+        const createdTask =
+          taskPlan === null
+            ? null
             : yield* taskFolders
                 .create({
                   plan: taskPlan,
@@ -948,22 +975,31 @@ const make = Effect.gen(function* () {
                       createdWorktreePath = taskFolder.projectPath;
                       createdBranch = claimedBranch;
                     }),
+                  onExposed: () => {
+                    exposedToWriters = true;
+                  },
                   onRepository: ({ name, done, total }) =>
                     setupTracker.stage(threadId, "checkout", {
                       detail: `${name} (${done} of ${total})`,
                     }),
                 })
-                .pipe(
-                  Effect.map((created) => ({
-                    path: created.taskFolder.projectPath,
-                    refName: created.branch,
-                  })),
-                  Effect.mapError(mapError(input, "provision-worktree", threadId)),
-                );
-        worktreePath = worktree.path;
-        branch = worktree.refName;
+                .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+        worktreePath = createdTask !== null ? createdTask.taskFolder.projectPath : worktree!.path;
+        branch = createdTask !== null ? createdTask.branch : worktree!.refName;
         createdWorktreePath = worktreePath;
         createdBranch = branch;
+        if (createdTask !== null) {
+          createdTaskFolderBranchRepos = createdTask.createdBranchRepositories;
+          createdTaskFolderInitialHeads.clear();
+          for (const [wtPath, sha] of createdTask.initialHeadShaByWorktreePath) {
+            createdTaskFolderInitialHeads.set(wtPath, sha);
+          }
+          createdTaskFolderBranchHeads.clear();
+          for (const [repoPath, sha] of createdTask.initialHeadShaByRepositoryPath) {
+            createdTaskFolderBranchHeads.set(repoPath, sha);
+          }
+        }
+        exposedToWriters = true;
         yield* setupTracker.update(threadId, (snapshot) => ({
           ...snapshot,
           worktreePath,
@@ -986,7 +1022,7 @@ const make = Effect.gen(function* () {
           (worktreePath === null
             ? null
             : yield* git.currentBranch(worktreePath).pipe(Effect.orElseSucceed(() => null)));
-        yield* threads
+        const recordWorkspaceDispatch = threads
           .dispatch({
             type: "thread.metadata.update",
             commandId: CommandId.make(`${input.commandId}:workspace`),
@@ -1003,6 +1039,9 @@ const make = Effect.gen(function* () {
             ),
             Effect.uninterruptible,
           );
+        yield* worktreePath !== null && input.workspaceStrategy.type === "existing_worktree"
+          ? withWorktreeBindReservation(fileSystem, path, worktreePath, recordWorkspaceDispatch)
+          : recordWorkspaceDispatch;
       } else {
         workspaceRecorded = true;
       }
@@ -1133,6 +1172,9 @@ const make = Effect.gen(function* () {
           .pipe(Effect.mapError(mapError(input, "update-thread", threadId)));
       }
       yield* setupTracker.stageStatus(threadId, "setup-script", "running");
+      if (worktreePath !== null) {
+        exposedToWriters = true;
+      }
       const setup =
         worktreePath === null || (yield* projectCommandsNow) !== "permitted"
           ? ({ status: "no-script" } as const)
@@ -1247,10 +1289,33 @@ const make = Effect.gen(function* () {
             cancelled ? "cancelled" : "failed",
             cancelled ? null : failureDetail(Cause.squash(cause)),
           );
-          if (cancelled && setupTerminalId)
-            yield* terminals
-              .close({ threadId, terminalId: setupTerminalId, deleteHistory: true })
-              .pipe(Effect.ignore);
+          let setupTerminalStopped = true;
+          if (cancelled && setupTerminalId) {
+            const terminalIdToStop = setupTerminalId;
+            setupTerminalStopped = yield* (
+              terminals.closeAndWait
+                ? terminals.closeAndWait({
+                    threadId,
+                    terminalId: terminalIdToStop,
+                    deleteHistory: true,
+                  })
+                : terminals
+                    .close({ threadId, terminalId: terminalIdToStop, deleteHistory: true })
+                    .pipe(Effect.as(false))
+            ).pipe(
+              Effect.catchCause((closeCause) =>
+                Effect.logWarning(
+                  "Failed to confirm setup terminal exit before abandoned worktree cleanup",
+                  {
+                    commandId: input.commandId,
+                    threadId,
+                    terminalId: terminalIdToStop,
+                    cause: closeCause,
+                  },
+                ).pipe(Effect.as(false)),
+              ),
+            );
+          }
           if (
             tracked &&
             createdWorktreePath &&
@@ -1261,54 +1326,254 @@ const make = Effect.gen(function* () {
             const removedPath = createdWorktreePath;
             const removedBranch = createdBranch;
             const removedTaskFolder = createdTaskFolder;
+            if (!setupTerminalStopped) {
+              yield* Effect.logWarning(
+                "Retaining abandoned thread worktree because setup terminal process exit could not be confirmed",
+                {
+                  commandId: input.commandId,
+                  threadId,
+                  path: removedPath,
+                  branch: removedBranch,
+                  terminalId: setupTerminalId,
+                },
+              );
+              return;
+            }
+            const checkSharedFailClosed = (targetRoot: string) =>
+              worktreeIsShared(targetRoot, threadId).pipe(
+                Effect.catchCause((sharedCause) =>
+                  Effect.logWarning(
+                    "Retaining abandoned thread worktree because thread bindings could not be verified",
+                    {
+                      commandId: input.commandId,
+                      threadId,
+                      path: targetRoot,
+                      cause: sharedCause,
+                    },
+                  ).pipe(Effect.as(true)),
+                ),
+              );
+            const safeDeleteBranch = Effect.fn("ThreadLaunchService.safeDeleteBranch")(function* (
+              repositoryRoot: string,
+              branchName: string,
+              expectedHeadSha: string | null,
+            ) {
+              if (expectedHeadSha === null) {
+                yield* Effect.logWarning(
+                  "Retaining abandoned thread branch because initial commit was not recorded",
+                  { commandId: input.commandId, threadId, branch: branchName },
+                );
+                return;
+              }
+              yield* git
+                .deleteLocalBranch({
+                  cwd: repositoryRoot,
+                  refName: branchName,
+                  force: false,
+                  expectedCommitSha: expectedHeadSha,
+                })
+                .pipe(
+                  Effect.catchCause((deleteCause) =>
+                    Effect.logWarning(
+                      "Retaining abandoned thread branch because atomic compare-and-delete did not succeed",
+                      {
+                        commandId: input.commandId,
+                        threadId,
+                        branch: branchName,
+                        expectedHeadSha,
+                        cause: deleteCause,
+                      },
+                    ),
+                  ),
+                );
+            });
+
             const remove = Effect.suspend(
-              (): Effect.Effect<void, GitCommandError | TaskFolderError> =>
-                removedTaskFolder === null
-                  ? git
-                      .removeWorktree({
+              (): Effect.Effect<
+                { readonly removed: boolean; readonly keepReason?: string },
+                GitCommandError | TaskFolderError
+              > => {
+                if (removedTaskFolder !== null) {
+                  return taskFolders
+                    .remove({
+                      root: removedTaskFolder,
+                      force: !exposedToWriters,
+                      forget: true,
+                      projectCommands: projectCommandsNow,
+                      deleteBranch: removedBranch ?? undefined,
+                      deleteBranchRepositories: createdTaskFolderBranchRepos,
+                      expectedBranchHeadByRepositoryPath: createdTaskFolderBranchHeads,
+                      confirmBeforeRemove: Effect.fn(
+                        "ThreadLaunchService.confirmBeforeRemoveTaskCheckout",
+                      )(function* (checkout) {
+                        if (
+                          (yield* checkSharedFailClosed(removedTaskFolder)) ||
+                          (yield* checkSharedFailClosed(checkout.worktreePath))
+                        ) {
+                          return "worktree became bound to another thread during cancellation";
+                        }
+                        return null;
+                      }),
+                      ...(exposedToWriters
+                        ? {
+                            inspect: Effect.fn("ThreadLaunchService.inspectAbandonedTaskCheckout")(
+                              function* (checkout) {
+                                if (
+                                  (yield* checkSharedFailClosed(removedTaskFolder)) ||
+                                  (yield* checkSharedFailClosed(checkout.worktreePath))
+                                ) {
+                                  return {
+                                    keep: "worktree is bound to another thread",
+                                    force: false,
+                                  };
+                                }
+                                const inspected = yield* git
+                                  .inspectAbandonedWorktree({
+                                    repositoryRoot: checkout.repositoryPath,
+                                    worktreePath: checkout.worktreePath,
+                                    expectedBranch: removedBranch,
+                                    initialHeadSha:
+                                      createdTaskFolderInitialHeads.get(checkout.worktreePath) ??
+                                      null,
+                                  })
+                                  .pipe(
+                                    Effect.catchCause((inspectCause) =>
+                                      Effect.succeed({
+                                        keepReason: `worktree safety inspection failed: ${failureDetail(Cause.squash(inspectCause))}`,
+                                        currentHeadSha: null,
+                                        currentBranch: null,
+                                        branchHeadSha: null,
+                                      }),
+                                    ),
+                                  );
+                                return { keep: inspected.keepReason, force: false };
+                              },
+                            ),
+                          }
+                        : {}),
+                    })
+                    .pipe(
+                      Effect.map(({ kept }) =>
+                        kept.length === 0
+                          ? { removed: true }
+                          : {
+                              removed: false,
+                              keepReason: kept
+                                .map((entry) => `${entry.path}: ${entry.reason}`)
+                                .join("; "),
+                            },
+                      ),
+                    );
+                }
+
+                if (!exposedToWriters) {
+                  return withWorktreeRemovalReservation(
+                    fileSystem,
+                    path,
+                    removedPath,
+                    Effect.gen(function* () {
+                      if (yield* checkSharedFailClosed(removedPath)) {
+                        return {
+                          removed: false,
+                          keepReason: "worktree became bound to another thread during cancellation",
+                        };
+                      }
+                      yield* git
+                        .removeWorktree({
+                          cwd: project.workspaceRoot,
+                          path: removedPath,
+                          force: false,
+                        })
+                        .pipe(
+                          Effect.catch(() =>
+                            git.removeWorktree({
+                              cwd: project.workspaceRoot,
+                              path: removedPath,
+                              force: true,
+                            }),
+                          ),
+                        );
+                      if (removedBranch !== null) {
+                        yield* safeDeleteBranch(
+                          project.workspaceRoot,
+                          removedBranch,
+                          createdInitialHeadSha,
+                        );
+                      }
+                      return { removed: true };
+                    }),
+                  );
+                }
+
+                return Effect.gen(function* () {
+                  const inspection = yield* git
+                    .inspectAbandonedWorktree({
+                      repositoryRoot: project.workspaceRoot,
+                      worktreePath: removedPath,
+                      expectedBranch: removedBranch,
+                      initialHeadSha: createdInitialHeadSha,
+                    })
+                    .pipe(
+                      Effect.catchCause((inspectCause) =>
+                        Effect.succeed({
+                          keepReason: `worktree safety inspection failed: ${failureDetail(Cause.squash(inspectCause))}`,
+                          currentHeadSha: null,
+                          currentBranch: null,
+                          branchHeadSha: null,
+                        }),
+                      ),
+                    );
+                  if (inspection.keepReason !== null) {
+                    return { removed: false, keepReason: inspection.keepReason };
+                  }
+                  return yield* withWorktreeRemovalReservation(
+                    fileSystem,
+                    path,
+                    removedPath,
+                    Effect.gen(function* () {
+                      if (yield* checkSharedFailClosed(removedPath)) {
+                        return {
+                          removed: false,
+                          keepReason: "worktree became bound to another thread during cancellation",
+                        };
+                      }
+                      yield* git.removeWorktree({
                         cwd: project.workspaceRoot,
                         path: removedPath,
-                        force: true,
-                      })
-                      .pipe(
-                        Effect.andThen(
-                          removedBranch === null
-                            ? Effect.void
-                            : git
-                                .deleteLocalBranch({
-                                  cwd: project.workspaceRoot,
-                                  refName: removedBranch,
-                                  force: true,
-                                })
-                                .pipe(Effect.ignoreCause({ log: true })),
-                        ),
-                      )
-                  : taskFolders
-                      .remove({
-                        root: removedTaskFolder,
-                        force: true,
-                        forget: true,
-                        projectCommands: projectCommandsNow,
-                        deleteBranch: removedBranch ?? undefined,
-                      })
-                      .pipe(
-                        Effect.flatMap(({ kept }) =>
-                          kept.length === 0
-                            ? Effect.void
-                            : Effect.fail(
-                                new TaskFolderError({
-                                  operation: "remove",
-                                  detail: `Kept ${kept.map((entry) => entry.path).join(", ")}.`,
-                                }),
-                              ),
-                        ),
-                      ),
+                        force: false,
+                        rejectIgnoredFiles: true,
+                      });
+                      if (removedBranch !== null) {
+                        yield* safeDeleteBranch(
+                          project.workspaceRoot,
+                          removedBranch,
+                          createdInitialHeadSha,
+                        );
+                      }
+                      return { removed: true };
+                    }),
+                  );
+                });
+              },
             );
             yield* Effect.gen(function* () {
               // An explicit launch can bind a repository inside a task folder during setup.
-              if (yield* worktreeIsShared(removedTaskFolder ?? removedPath, threadId)) return;
-              // Keep the binding if removal fails so a retry can find the checkout.
-              yield* remove;
+              if (yield* checkSharedFailClosed(removedTaskFolder ?? removedPath)) return;
+              // Keep the binding if removal fails or retention rules protect the checkout.
+              const outcome = yield* remove;
+              if (!outcome.removed) {
+                yield* Effect.logWarning(
+                  "Retaining abandoned thread worktree pending manual cleanup",
+                  {
+                    commandId: input.commandId,
+                    threadId,
+                    path: removedPath,
+                    branch: removedBranch,
+                    reason: outcome.keepReason ?? "worktree did not pass cleanup safety checks",
+                  },
+                );
+                return;
+              }
               yield* threads
                 .dispatch({
                   type: "thread.metadata.update",
@@ -1631,7 +1896,11 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { initialMessage: { ...initialMessage, workspaceStrategy } }),
               });
-        const claimed = yield* claimDispatch.pipe(
+        const guardedClaimDispatch =
+          initialWorktreePath === null
+            ? claimDispatch
+            : withWorktreeBindReservation(fileSystem, path, initialWorktreePath, claimDispatch);
+        const claimed = yield* guardedClaimDispatch.pipe(
           Effect.mapError(
             mapError(
               input,

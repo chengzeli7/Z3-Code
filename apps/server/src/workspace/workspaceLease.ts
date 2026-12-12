@@ -30,7 +30,7 @@ export const withWorkspaceLease = <A, E, R>(
 // restores call Git work that leases the project root.
 interface Reservation {
   readonly cwd: string;
-  readonly kind: "restore" | "turn-start";
+  readonly kind: "restore" | "turn-start" | "worktree-remove" | "worktree-bind";
 }
 
 const reservations = new Set<Reservation>();
@@ -46,9 +46,27 @@ const contains = (path: Path.Path, parent: string, child: string) => {
   );
 };
 
-const conflicts = (path: Path.Path, a: Reservation, b: Reservation) =>
-  (a.kind === "restore" || b.kind === "restore") &&
-  (contains(path, a.cwd, b.cwd) || contains(path, b.cwd, a.cwd));
+const conflicts = (path: Path.Path, a: Reservation, b: Reservation) => {
+  const overlaps = contains(path, a.cwd, b.cwd) || contains(path, b.cwd, a.cwd);
+  if (!overlaps) return false;
+  if (a.kind === "restore" || b.kind === "restore") {
+    return (
+      a.kind === "restore" ||
+      b.kind === "restore" ||
+      a.kind === "turn-start" ||
+      b.kind === "turn-start"
+    );
+  }
+  if (a.kind === "worktree-remove" || b.kind === "worktree-remove") {
+    return (
+      a.kind === "worktree-remove" ||
+      b.kind === "worktree-remove" ||
+      a.kind === "worktree-bind" ||
+      b.kind === "worktree-bind"
+    );
+  }
+  return false;
+};
 
 const reserve = (path: Path.Path, reservation: Reservation): Effect.Effect<void> =>
   Effect.suspend(() => {
@@ -112,3 +130,9 @@ export const withCheckpointRestoreReservation = withReservation("restore");
 
 /** Waits out overlapping restores; turn startups never wait on each other. */
 export const withTurnStartReservation = withReservation("turn-start");
+
+/** Exclusive over overlapping worktree paths while inspecting and removing an abandoned checkout. */
+export const withWorktreeRemovalReservation = withReservation("worktree-remove");
+
+/** Serializes new thread bindings against overlapping abandoned worktree removals. */
+export const withWorktreeBindReservation = withReservation("worktree-bind");

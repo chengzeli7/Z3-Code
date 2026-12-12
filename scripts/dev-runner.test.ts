@@ -378,6 +378,52 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         }).pipe(Effect.scoped),
       );
 
+      it.effect(
+        "preserves inherited T3CODE_HOME_EXPLICIT=0 for a non-worktree ambient home and locks dev/",
+        () =>
+          Effect.gen(function* () {
+            const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-devrunner-imp-"));
+            const ambientHome = NodePath.join(root, "custom-home");
+            let captured: Record<string, string | undefined> | undefined;
+            const spawnerLayer = Layer.succeed(
+              ChildProcessSpawner.ChildProcessSpawner,
+              ChildProcessSpawner.make((command) => {
+                captured = (
+                  command as {
+                    readonly options?: { readonly env?: Record<string, string | undefined> };
+                  }
+                ).options?.env;
+                return Effect.succeed(mockProcess(0));
+              }),
+            );
+            try {
+              yield* runDevRunnerWithInput({ ...devServerInput, t3Home: undefined }).pipe(
+                Effect.provide(Layer.mergeAll(emptyConfigLayer, netServiceLayer, spawnerLayer)),
+                Effect.provideService(HostProcess.Platform, "linux"),
+                Effect.provideService(HostProcess.WorkingDirectory, root),
+                Effect.provideService(HostProcess.HomeDirectory, NodePath.join(root, "home")),
+                Effect.provideService(HostProcess.Environment, {
+                  T3CODE_HOME: ambientHome,
+                  T3CODE_HOME_EXPLICIT: "0",
+                }),
+                Effect.scoped,
+              );
+              assert.equal(captured?.T3CODE_HOME, NodePath.resolve(ambientHome));
+              assert.equal(captured?.T3CODE_HOME_EXPLICIT, "0");
+              assert.equal(
+                NodeFS.existsSync(NodePath.join(ambientHome, "dev", "dev-runner.sqlite")),
+                true,
+              );
+              assert.equal(
+                NodeFS.existsSync(NodePath.join(ambientHome, "userdata", "dev-runner.sqlite")),
+                false,
+              );
+            } finally {
+              NodeFS.rmSync(root, { recursive: true, force: true });
+            }
+          }),
+      );
+
       it.effect("seeds a worktree database from ~/.t3 only when it has none", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;

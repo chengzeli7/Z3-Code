@@ -546,6 +546,9 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       noBrowser: true,
       port: backendExposure.port,
       t3Home: environment.baseDir,
+      ...(environment.baseDirIsExplicit !== undefined
+        ? { t3HomeIsExplicit: environment.baseDirIsExplicit }
+        : {}),
       host: backendExposure.bindHost,
       desktopBootstrapToken: input.bootstrapToken,
       desktopBootstrapSecret: input.bootstrapSecret,
