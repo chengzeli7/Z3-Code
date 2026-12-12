@@ -14,6 +14,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -126,6 +127,7 @@ interface HarnessOptions {
   };
   /** Holds every summary read until this many reads are in flight at once. */
   readonly holdReadsUntil?: number;
+  readonly snoozedUntil?: string;
 }
 
 const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
@@ -147,7 +149,14 @@ const makeHarness = Effect.fn("makePullRequestWatchHarness")(function* (
     Layer.mock(Orchestrator.OrchestratorV2)({
       getThreadShell: (id) => {
         const match = threadsById.get(id);
-        return Effect.succeed(match === undefined ? null : v2PullRequestThread(match));
+        if (match === undefined) return Effect.succeed(null);
+        return Effect.succeed({
+          ...v2PullRequestThread(match),
+          ...(id === thread?.id &&
+            options.snoozedUntil !== undefined && {
+              snoozedUntil: DateTime.makeUnsafe(options.snoozedUntil),
+            }),
+        });
       },
       dispatch: (command) =>
         Ref.update(commands, (recorded) => [...recorded, command]).pipe(
@@ -292,6 +301,29 @@ describe("PullRequestWatchService", () => {
       expect(yield* Ref.get(harness.commands)).toMatchObject([
         { type: "thread.pull-request.watch", number: 3, watching: true },
         { type: "thread.pull-request.watch", number: 3, watching: false },
+      ]);
+    }),
+  );
+
+  it.effect("watches a PR linked before a repository rename on its existing link", () =>
+    Effect.gen(function* () {
+      // link_pull_request on the old name stores the old repository with the URL the host reports.
+      const linked = makeLink(9, {
+        repository: "t3tools/old-name",
+        url: "https://github.com/t3tools/new-name/pull/9",
+        source: "agent",
+        headBranch: "feature",
+      });
+      const harness = yield* makeHarness({ thread: makeThread([linked]) });
+      yield* harness.setWatching(true, { url: "https://github.com/t3tools/new-name/pull/9" });
+      expect(yield* Ref.get(harness.commands)).toMatchObject([
+        {
+          type: "thread.pull-request.watch",
+          host: "github.com",
+          repository: "t3tools/old-name",
+          number: 9,
+          watching: true,
+        },
       ]);
     }),
   );
@@ -467,5 +499,40 @@ describe("PullRequestWatchService", () => {
           ]);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("does not end a watch silently on a thread snoozed with no end time", () =>
+    Effect.gen(function* () {
+      const watch = {
+        startedAt: "2026-08-20T00:00:00.000Z",
+        headSha: null,
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        remarksThrough: "2026-08-20T00:00:00.000Z",
+        remarkIds: [],
+        conflicting: false,
+        wakes: 0,
+      };
+      const harness = yield* makeHarness({
+        thread: makeThread([makeLink(3, { headBranch: "approved", watch })]),
+        snoozedUntil: "9999-12-31T23:59:59.000Z",
+      });
+      const result = yield* harness.setWatching(false, {
+        repository: "t3tools/t3code",
+        number: 3,
+      });
+      expect(result).toMatchObject({ wasWatching: true });
+      // The watch was the only thing that could bring this thread back, so ending it must either
+      // wake the thread or tell the agent it is still snoozed.
+      const wokeThread = (yield* Ref.get(harness.commands)).some(
+        (command) => command.type === "thread.unsnooze",
+      );
+      const toldStillSnoozed = JSON.stringify(result).toLowerCase().includes("snooze");
+      expect({ wokeThread, toldStillSnoozed }).not.toEqual({
+        wokeThread: false,
+        toldStillSnoozed: false,
+      });
+    }),
   );
 });
