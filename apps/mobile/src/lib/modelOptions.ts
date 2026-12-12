@@ -24,6 +24,7 @@ import {
 } from "@t3tools/shared/model";
 import { resolveModelShortName } from "@t3tools/client-runtime/provider-clients";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 
 /** The contracts `disallowedProviderMessage` English, as translatable sentences. */
 function disallowedProviderText(organization: string | undefined, label: string): string {
@@ -315,6 +316,83 @@ export function resolveDefaultableModelSelection(
   return provider?.driver !== "antigravity" && model?.isLegacy === true ? null : usable;
 }
 
+const MOBILE_PREFERRED_ANTIGRAVITY_MODEL = "gemini-4-neon";
+const MOBILE_PREFERRED_CODEX_MODEL = "gpt-6.3-astra";
+
+function optionSupportsSelectValue(
+  option: ModelOption,
+  optionId: string,
+  requiredValue: string,
+): boolean {
+  const descriptors = option.capabilities?.optionDescriptors;
+  if (!descriptors || descriptors.length === 0) return true;
+  const descriptor = descriptors.find((candidate) => candidate.id === optionId);
+  if (!descriptor) return false;
+  return (
+    descriptor.type === "select" && descriptor.options.some((entry) => entry.id === requiredValue)
+  );
+}
+
+function withPreferredMobileOptions(option: ModelOption): ModelSelection {
+  const descriptors = option.capabilities?.optionDescriptors;
+  if (!descriptors || descriptors.length === 0) return option.selection;
+  const desired: Array<{ readonly id: string; readonly value: string }> = [];
+  if (option.providerDriver === "antigravity") {
+    if (optionSupportsSelectValue(option, "thought_level", "high")) {
+      desired.push({ id: "thought_level", value: "high" });
+    }
+  } else if (option.providerDriver === "codex") {
+    if (optionSupportsSelectValue(option, "reasoningEffort", "high")) {
+      desired.push({ id: "reasoningEffort", value: "high" });
+    }
+    if (optionSupportsSelectValue(option, "serviceTier", "default")) {
+      desired.push({ id: "serviceTier", value: "default" });
+    }
+  }
+  if (desired.length === 0) return option.selection;
+  const merged = new Map<string, string | boolean>();
+  for (const existing of option.selection.options ?? []) {
+    merged.set(existing.id, existing.value);
+  }
+  for (const entry of desired) {
+    merged.set(entry.id, entry.value);
+  }
+  return {
+    ...option.selection,
+    options: Array.from(merged, ([id, value]) => ({ id, value })),
+  };
+}
+
+function resolvePreferredMobileDefaultOption(
+  modelOptions: ReadonlyArray<ModelOption>,
+): ModelSelection | null {
+  const available = modelOptions.filter((option) => !option.isUnavailable);
+  const preferredAntigravity = available.find(
+    (option) =>
+      option.providerDriver === "antigravity" &&
+      option.slug === MOBILE_PREFERRED_ANTIGRAVITY_MODEL &&
+      optionSupportsSelectValue(option, "thought_level", "high"),
+  );
+  if (preferredAntigravity) return withPreferredMobileOptions(preferredAntigravity);
+
+  const preferredCodex = available.find(
+    (option) =>
+      option.providerDriver === "codex" &&
+      option.slug === MOBILE_PREFERRED_CODEX_MODEL &&
+      optionSupportsSelectValue(option, "reasoningEffort", "high") &&
+      optionSupportsSelectValue(option, "serviceTier", "default"),
+  );
+  if (preferredCodex) return withPreferredMobileOptions(preferredCodex);
+
+  const firstInstanceId = available[0]?.selection.instanceId;
+  return (
+    available.find((option) => option.selection.instanceId === firstInstanceId && option.isDefault)
+      ?.selection ??
+    available[0]?.selection ??
+    null
+  );
+}
+
 export function resolveNewTaskModelSelection(input: {
   readonly draftSelection: ModelSelection | null;
   readonly projectDefaultSelection: ModelSelection | null;
@@ -325,9 +403,24 @@ export function resolveNewTaskModelSelection(input: {
     input.draftSelection ??
     input.projectDefaultSelection ??
     input.stickySelection ??
-    input.modelOptions.find((option) => option.isDefault && !option.isUnavailable)?.selection ??
-    input.modelOptions.find((option) => !option.isUnavailable)?.selection ??
-    null
+    resolvePreferredMobileDefaultOption(input.modelOptions)
+  );
+}
+
+/** The thread's model, or the first usable one when its unstarted seed's agent can't run. */
+export function resolveThreadModelSelection(
+  config: T3ServerConfig | null | undefined,
+  thread: Parameters<typeof resolveUnstartedThreadModelSelection>[0] & {
+    readonly projectId: ProjectId;
+  },
+): ModelSelection {
+  return resolveUnstartedThreadModelSelection(thread, config?.providers ?? [], () =>
+    resolveNewTaskModelSelection({
+      draftSelection: null,
+      projectDefaultSelection: null,
+      stickySelection: null,
+      modelOptions: buildModelOptions(config, null, undefined, thread.projectId),
+    }),
   );
 }
 
