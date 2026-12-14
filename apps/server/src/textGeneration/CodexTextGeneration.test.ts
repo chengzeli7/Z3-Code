@@ -1305,3 +1305,220 @@ it.effect.each([
       ]);
     }),
 );
+
+it.effect(
+  "generatePromptSuggestion uses dedicated HTTP TextGenerator directly, cascades to fallback HTTP models on failure, and falls back to Codex when all HTTP models fail",
+  () =>
+    Effect.gen(function* () {
+      const antigravity = ProviderInstanceId.make("antigravity");
+      const codex = ProviderInstanceId.make("codex");
+      const router = ProviderInstanceId.make("fast-router");
+      const projectId = ProjectId.make("project-http-prompt-suggestion");
+      const httpCalls: Array<{ readonly model: string; readonly operation: string }> = [];
+      const codexCalls: Array<ModelSelection> = [];
+      let failPrimary = false;
+      let failSecondary = false;
+
+      const instances: ProviderInstance[] = [
+        {
+          instanceId: antigravity,
+          driverKind: ProviderDriverKind.make("antigravity"),
+          continuationIdentity: {
+            driverKind: ProviderDriverKind.make("antigravity"),
+            continuationKey: antigravity,
+          },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            getSnapshot: Effect.succeed<ServerProvider>({
+              instanceId: antigravity,
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+              installed: true,
+              status: "ready",
+              auth: { status: "authenticated" },
+              version: null,
+              checkedAt: "1970-01-01T00:00:00Z",
+              supportsTextGeneration: false,
+              models: [],
+              slashCommands: [],
+              skills: [],
+            }),
+          } as ProviderInstance["snapshot"],
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: TextGeneration.TextGeneration.of({
+            generateCommitMessage: () => Effect.die("unused"),
+            generatePrContent: () => Effect.die("unused"),
+            generateBranchName: () => Effect.die("unused"),
+            generateReviewGuide: () => Effect.die("unused"),
+            generateThreadTitle: () => Effect.die("unused"),
+            generateTranscriptionPostProcessing: () => Effect.die("unused"),
+            generatePromptSuggestion: () => Effect.die("should not call antigravity"),
+          }),
+        },
+        {
+          instanceId: codex,
+          driverKind: ProviderDriverKind.make("codex"),
+          continuationIdentity: {
+            driverKind: ProviderDriverKind.make("codex"),
+            continuationKey: codex,
+          },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            getSnapshot: Effect.succeed<ServerProvider>({
+              instanceId: codex,
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              installed: true,
+              status: "ready",
+              auth: { status: "authenticated" },
+              version: null,
+              checkedAt: "1970-01-01T00:00:00Z",
+              models: [
+                {
+                  slug: "gpt-6.3-astra",
+                  name: "GPT-6.3 Astra",
+                  isCustom: false,
+                  isDefault: true,
+                  capabilities: null,
+                },
+                {
+                  slug: "gpt-6.2-sol",
+                  name: "GPT-6.2 Sol",
+                  isCustom: false,
+                  capabilities: null,
+                },
+              ],
+              slashCommands: [],
+              skills: [],
+            }),
+          } as ProviderInstance["snapshot"],
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: TextGeneration.TextGeneration.of({
+            generateCommitMessage: () => Effect.die("unused"),
+            generatePrContent: () => Effect.die("unused"),
+            generateBranchName: () => Effect.die("unused"),
+            generateReviewGuide: () => Effect.die("unused"),
+            generateThreadTitle: () => Effect.die("unused"),
+            generateTranscriptionPostProcessing: () => Effect.die("unused"),
+            generatePromptSuggestion: (input) =>
+              Effect.sync(() => {
+                codexCalls.push(input.modelSelection);
+                return "走本地 Codex 兜底";
+              }),
+          }),
+        },
+      ];
+
+      const httpRunner: TextGenerationOperations.Runner = (request) =>
+        Effect.suspend(() => {
+          httpCalls.push({ model: request.modelSelection.model, operation: request.operation });
+          if (request.modelSelection.model === "primary-model" && failPrimary) {
+            return Effect.fail(
+              new TextGenerationError({
+                operation: request.operation,
+                detail: "FastRouter took too long to respond.",
+              }),
+            );
+          }
+          if (request.modelSelection.model === "secondary-model" && failSecondary) {
+            return Effect.fail(
+              new TextGenerationError({
+                operation: request.operation,
+                detail: "FastRouter is rate-limiting requests.",
+              }),
+            );
+          }
+          return TextGenerationOperations.decodeJsonReply(
+            request,
+            "FastRouter",
+            JSON.stringify({
+              suggestion:
+                request.modelSelection.model === "primary-model"
+                  ? "跑一下相关单测"
+                  : "切到备选模型建议",
+            }),
+          );
+        });
+
+      const service = yield* TextGeneration.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              listInstances: Effect.succeed(instances),
+              getInstance: (id) =>
+                Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+            }),
+            ServerSettings.layerTest({
+              textGenerators: {
+                [router]: {
+                  kind: "openaiCompatible",
+                  baseUrl: "https://api.example.test/v1",
+                  apiKey: "test-key",
+                  enabled: true,
+                },
+              },
+              promptSuggestionModelSelection: { instanceId: router, model: "primary-model" },
+              promptSuggestionFallbackModelSelections: [
+                { instanceId: router, model: "secondary-model" },
+              ],
+            }),
+            Layer.mock(TextGenerators.TextGenerators)({
+              runner: (id) => Effect.succeed(id === router ? httpRunner : undefined),
+            }),
+            Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+              resolveLink: () => Effect.die("unused"),
+            }),
+            ProviderInstallationGate.layer,
+          ),
+        ),
+      );
+
+      const input = {
+        cwd: "/tmp",
+        projectId,
+        conversation: [
+          { role: "user" as const, text: "修完提交前要不要跑单测" },
+          { role: "assistant" as const, text: "已修改完成，需要我跑相关单测吗？" },
+        ],
+        modelSelection: { instanceId: antigravity, model: "gemini-4-neon" },
+      };
+
+      // 1. Primary HTTP TextGenerator succeeds directly without invoking Codex.
+      expect(yield* service.generatePromptSuggestion!(input)).toBe("跑一下相关单测");
+      expect(httpCalls).toEqual([
+        { model: "primary-model", operation: "generatePromptSuggestion" },
+      ]);
+      expect(codexCalls).toEqual([]);
+
+      // 2. Primary HTTP model times out -> seamlessly switches to secondary HTTP fallback model.
+      httpCalls.length = 0;
+      failPrimary = true;
+      expect(yield* service.generatePromptSuggestion!(input)).toBe("切到备选模型建议");
+      expect(httpCalls).toEqual([
+        { model: "primary-model", operation: "generatePromptSuggestion" },
+        { model: "secondary-model", operation: "generatePromptSuggestion" },
+      ]);
+      expect(codexCalls).toEqual([]);
+
+      // 3. All HTTP models fail -> falls back to Codex gpt-6.2-sol low + ultrafast.
+      httpCalls.length = 0;
+      failSecondary = true;
+      expect(yield* service.generatePromptSuggestion!(input)).toBe("走本地 Codex 兜底");
+      expect(httpCalls).toEqual([
+        { model: "primary-model", operation: "generatePromptSuggestion" },
+        { model: "secondary-model", operation: "generatePromptSuggestion" },
+      ]);
+      expect(codexCalls).toEqual([
+        {
+          instanceId: codex,
+          model: "gpt-6.2-sol",
+          options: [
+            { id: "reasoningEffort", value: "low" },
+            { id: "serviceTier", value: "ultrafast" },
+          ],
+        },
+      ]);
+    }),
+);

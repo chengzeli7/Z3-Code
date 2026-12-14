@@ -1649,6 +1649,30 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Claude and Codex predict the next prompt after completed turns. Off unless explicitly enabled. Codex follows a change at once; open Claude threads after they restart. */
   promptSuggestionsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  /** Dedicated model for non-native prompt suggestions; null follows the thread or fallback model. */
+  promptSuggestionModelSelection: Schema.NullOr(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed(null)),
+  ),
+  /** Ordered fallback models tried when `promptSuggestionModelSelection` fails or times out. */
+  promptSuggestionFallbackModelSelections: Schema.Array(ModelSelection).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  /** When non-empty, non-native prompt suggestions only run for listed thread IDs. Bad entries drop alone, so a hand edit cannot reset settings. */
+  promptSuggestionFallbackThreadIds: Schema.Array(Schema.Unknown).pipe(
+    Schema.decodeTo(
+      Schema.Array(Schema.String),
+      SchemaTransformation.transform<ReadonlyArray<string>, ReadonlyArray<unknown>>({
+        decode: (values) =>
+          values.flatMap((value) => {
+            if (typeof value !== "string") return [];
+            const trimmed = value.trim();
+            return trimmed.length > 0 ? [trimmed] : [];
+          }),
+        encode: (values) => values,
+      }),
+    ),
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   /** Beta: harnesses compact a thread's context beside the turn. Codex threads follow a change at their next turn. */
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
@@ -2364,6 +2388,9 @@ export const ServerSettingsPatch = Schema.Struct({
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
+  promptSuggestionModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
+  promptSuggestionFallbackModelSelections: Schema.optionalKey(Schema.Array(ModelSelection)),
+  promptSuggestionFallbackThreadIds: Schema.optionalKey(Schema.Array(Schema.String)),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
   dismissedMcpSignIns: Schema.optionalKey(Schema.Array(Schema.String)),

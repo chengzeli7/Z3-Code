@@ -40,6 +40,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -4095,6 +4096,544 @@ it.effect(
             }).pipe(Layer.provide(NodeServices.layer), Layer.orDie),
             textGenerationLayer,
           }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "restricts non-native prompt suggestions to promptSuggestionFallbackThreadIds when configured",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const antigravityId = ProviderInstanceId.make("antigravity");
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const antigravitySelection: ModelSelection = {
+        instanceId: antigravityId,
+        model: "gemini-4-neon",
+      };
+      const allowedThreadId = ThreadId.make("thread-prompt-allowlisted");
+      const skippedThreadId = ThreadId.make("thread-prompt-not-allowlisted");
+      const generatedFor: Array<string> = [];
+      const generationDone = yield* Queue.unbounded<void>();
+
+      const textGenerationLayer = Layer.succeed(
+        TextGeneration,
+        TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateThreadTitle: () => Effect.die("unused"),
+          generateReviewGuide: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generatePromptSuggestion: (input) =>
+            Effect.sync(() => {
+              generatedFor.push(input.conversation[0]?.text ?? "");
+              return "跑一下单测";
+            }).pipe(Effect.tap(() => Queue.offer(generationDone, undefined))),
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "prompt-suggestion-allowlist",
+        });
+
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: skippedThreadId,
+              projectId,
+              now,
+            }),
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: allowedThreadId,
+              projectId,
+              now,
+            }),
+          ],
+        });
+
+        const skippedReceived = yield* Queue.unbounded<unknown>();
+        const skippedSub = yield* manager.subscribePromptSuggestion(skippedThreadId, true).pipe(
+          Stream.runForEach((value) => Queue.offer(skippedReceived, value)),
+          Effect.forkChild,
+        );
+        assert.isNull(yield* Queue.take(skippedReceived));
+
+        // 1. Non-whitelisted thread completes a run -> skipped on run.updated AND on subscribe.
+        const skippedRunId = RunId.make("run-skipped-allowlist");
+        const skippedUserId = MessageId.make("msg-skipped-user");
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-skipped-run-create"),
+              type: "run.created",
+              threadId: skippedThreadId,
+              runId: skippedRunId,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: skippedRunId,
+                threadId: skippedThreadId,
+                ordinal: 1,
+                modelSelection: antigravitySelection,
+                userMessageId: skippedUserId,
+                status: "running",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-skipped-user"),
+              type: "message.updated",
+              threadId: skippedThreadId,
+              runId: skippedRunId,
+              occurredAt: now,
+              payload: makeTestMessage({
+                id: skippedUserId,
+                threadId: skippedThreadId,
+                runId: skippedRunId,
+                role: "user",
+                text: "skipped-thread-prompt",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-skipped-assistant"),
+              type: "message.updated",
+              threadId: skippedThreadId,
+              runId: skippedRunId,
+              occurredAt: DateTime.add(now, { seconds: 1 }),
+              payload: makeTestMessage({
+                id: MessageId.make("msg-skipped-assistant"),
+                threadId: skippedThreadId,
+                runId: skippedRunId,
+                role: "assistant",
+                text: "已完成修改，需要我跑单测吗？",
+                now: DateTime.add(now, { seconds: 1 }),
+              }),
+            },
+            {
+              id: EventId.make("evt-skipped-run-done"),
+              type: "run.updated",
+              threadId: skippedThreadId,
+              runId: skippedRunId,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: skippedRunId,
+                threadId: skippedThreadId,
+                ordinal: 1,
+                modelSelection: antigravitySelection,
+                userMessageId: skippedUserId,
+                status: "completed",
+                now,
+              }),
+            },
+          ],
+        });
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        assert.deepEqual(generatedFor, []);
+
+        // Subscribing again with generate=true still skips non-whitelisted thread.
+        const secondSkippedSub = yield* manager
+          .subscribePromptSuggestion(skippedThreadId, true)
+          .pipe(Stream.runDrain, Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        assert.deepEqual(generatedFor, []);
+
+        // 2. Whitelisted thread completes a run -> triggers generation and publishes suggestion.
+        const allowedReceived = yield* Queue.unbounded<{
+          readonly runId: RunId;
+          readonly text: string;
+        } | null>();
+        const allowedSub = yield* manager.subscribePromptSuggestion(allowedThreadId, true).pipe(
+          Stream.runForEach((value) => Queue.offer(allowedReceived, value)),
+          Effect.forkChild,
+        );
+        assert.isNull(yield* Queue.take(allowedReceived));
+
+        const allowedRunId = RunId.make("run-allowed-allowlist");
+        const allowedUserId = MessageId.make("msg-allowed-user");
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-allowed-run-create"),
+              type: "run.created",
+              threadId: allowedThreadId,
+              runId: allowedRunId,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: allowedRunId,
+                threadId: allowedThreadId,
+                ordinal: 1,
+                modelSelection: antigravitySelection,
+                userMessageId: allowedUserId,
+                status: "running",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-allowed-user"),
+              type: "message.updated",
+              threadId: allowedThreadId,
+              runId: allowedRunId,
+              occurredAt: now,
+              payload: makeTestMessage({
+                id: allowedUserId,
+                threadId: allowedThreadId,
+                runId: allowedRunId,
+                role: "user",
+                text: "allowed-thread-prompt",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-allowed-assistant"),
+              type: "message.updated",
+              threadId: allowedThreadId,
+              runId: allowedRunId,
+              occurredAt: DateTime.add(now, { seconds: 1 }),
+              payload: makeTestMessage({
+                id: MessageId.make("msg-allowed-assistant"),
+                threadId: allowedThreadId,
+                runId: allowedRunId,
+                role: "assistant",
+                text: "已改完，要跑单测验证吗？",
+                now: DateTime.add(now, { seconds: 1 }),
+              }),
+            },
+            {
+              id: EventId.make("evt-allowed-run-done"),
+              type: "run.updated",
+              threadId: allowedThreadId,
+              runId: allowedRunId,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: allowedRunId,
+                threadId: allowedThreadId,
+                ordinal: 1,
+                modelSelection: antigravitySelection,
+                userMessageId: allowedUserId,
+                status: "completed",
+                now,
+              }),
+            },
+          ],
+        });
+
+        yield* Queue.take(generationDone);
+        const published = yield* Queue.take(allowedReceived);
+        assert.deepEqual(published, { runId: allowedRunId, text: "跑一下单测" });
+        assert.deepEqual(generatedFor, ["allowed-thread-prompt"]);
+
+        yield* Fiber.interrupt(skippedSub);
+        yield* Fiber.interrupt(secondSkippedSub);
+        yield* Fiber.interrupt(allowedSub);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            extraAdapters: [makeStubAdapter(antigravityId, antigravityDriver)],
+            serverSettingsLayer: ServerSettings.layerTest({
+              promptSuggestionsEnabled: true,
+              promptSuggestionFallbackThreadIds: [allowedThreadId],
+            }),
+            serverConfigLayer: ServerConfig.ServerConfig.layerTest(process.cwd(), {
+              prefix: "t3code-psm-prompt-suggestions-allowlist-",
+            }).pipe(Layer.provide(NodeServices.layer), Layer.orDie),
+            textGenerationLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "extracts safe bounded workspaceContext from memory/PROFILE.md and memory/TODOS.md and silently skips when absent",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const antigravityId = ProviderInstanceId.make("antigravity");
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const antigravitySelection: ModelSelection = {
+        instanceId: antigravityId,
+        model: "gemini-4-neon",
+      };
+      const generationInputs: Array<PromptSuggestionGenerationInput> = [];
+      const generationDone = yield* Queue.unbounded<void>();
+
+      const textGenerationLayer = Layer.succeed(
+        TextGeneration,
+        TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateThreadTitle: () => Effect.die("unused"),
+          generateReviewGuide: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generatePromptSuggestion: (input) =>
+            Effect.sync(() => {
+              generationInputs.push(input);
+              return "按这个边界继续";
+            }).pipe(Effect.tap(() => Queue.offer(generationDone, undefined))),
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+
+        const workspaceWithMemory = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3code-prompt-mem-present-",
+        });
+        const workspaceWithoutMemory = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3code-prompt-mem-absent-",
+        });
+
+        yield* fs.makeDirectory(path.join(workspaceWithMemory, "memory"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(workspaceWithMemory, "memory", "PROFILE.md"),
+          [
+            "# Profile",
+            "",
+            "## 沟通与边界",
+            "- 中文短句结论先行，零寒暄",
+            "- 未经明确确认禁止自动合 PR 或代发飞书消息",
+            `- ${"超长沟通偏好补充说明".repeat(30)}`,
+            "",
+            "## 核心飞书群与后台",
+            "- 研发群 oc_secret_group_id_998877",
+            "- 后台管理员 token_should_never_leak",
+          ].join("\n"),
+        );
+        yield* fs.writeFileString(
+          path.join(workspaceWithMemory, "memory", "TODOS.md"),
+          [
+            "# Todos",
+            "",
+            "## 等你拍板",
+            "- [x] 已拍板旧事项（绝不应出现）",
+            "  - 已完成子项也不应出现",
+            "- [ ] 确认 [PR #512](https://github.com/example/repo/pull/512) 合并时机（threadId:mcp:launch:deadbeef1234, https://example.feishu.cn/docx/VeryLongDocUrl1234567890）",
+            `- [ ] ${"非常长的待拍板背景说明条目".repeat(20)}`,
+            "",
+            "## 在途派活",
+            "- [ ] 推进安卓构建缓存优化 | threadId:abc123def4567890 | 等待回归结果",
+            `- [ ] ${"非常长的在途派活子任务进度".repeat(20)}`,
+            "",
+            "## 已归档",
+            "- [ ] 归档段落中的条目不应提取",
+          ].join("\n"),
+        );
+
+        const projectWithMemory = yield* idAllocator.allocate.project({
+          fixtureName: "prompt-mem-present",
+        });
+        const projectWithoutMemory = yield* idAllocator.allocate.project({
+          fixtureName: "prompt-mem-absent",
+        });
+        const createdAt = "2026-01-01T00:00:00.000Z";
+        yield* projects.apply({
+          aggregateKind: "project",
+          aggregateId: projectWithMemory,
+          sequence: 1,
+          occurredAt: createdAt,
+          eventId: EventId.make(`project:${projectWithMemory}`),
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "project.created",
+          payload: {
+            projectId: projectWithMemory,
+            title: "Workspace with memory",
+            workspaceRoot: workspaceWithMemory,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+        yield* projects.apply({
+          aggregateKind: "project",
+          aggregateId: projectWithoutMemory,
+          sequence: 1,
+          occurredAt: createdAt,
+          eventId: EventId.make(`project:${projectWithoutMemory}`),
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "project.created",
+          payload: {
+            projectId: projectWithoutMemory,
+            title: "Workspace without memory",
+            workspaceRoot: workspaceWithoutMemory,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+
+        const triggerRun = (threadId: ThreadId, projectId: ProjectId, suffix: string) =>
+          Effect.gen(function* () {
+            yield* eventSink.write({
+              events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, projectId, now })],
+            });
+            const subFiber = yield* manager
+              .subscribePromptSuggestion(threadId, true)
+              .pipe(Stream.runDrain, Effect.forkChild);
+            yield* Effect.yieldNow;
+            const runId = RunId.make(`run-mem-${suffix}`);
+            const userId = MessageId.make(`msg-mem-user-${suffix}`);
+            yield* eventSink.write({
+              events: [
+                {
+                  id: EventId.make(`evt-mem-run-create-${suffix}`),
+                  type: "run.created",
+                  threadId,
+                  runId,
+                  occurredAt: now,
+                  payload: makeTestRun({
+                    id: runId,
+                    threadId,
+                    ordinal: 1,
+                    modelSelection: antigravitySelection,
+                    userMessageId: userId,
+                    status: "running",
+                    now,
+                  }),
+                },
+                {
+                  id: EventId.make(`evt-mem-user-${suffix}`),
+                  type: "message.updated",
+                  threadId,
+                  runId,
+                  occurredAt: now,
+                  payload: makeTestMessage({
+                    id: userId,
+                    threadId,
+                    runId,
+                    role: "user",
+                    text: "看下下一步安排",
+                    now,
+                  }),
+                },
+                {
+                  id: EventId.make(`evt-mem-assistant-${suffix}`),
+                  type: "message.updated",
+                  threadId,
+                  runId,
+                  occurredAt: DateTime.add(now, { seconds: 1 }),
+                  payload: makeTestMessage({
+                    id: MessageId.make(`msg-mem-assistant-${suffix}`),
+                    threadId,
+                    runId,
+                    role: "assistant",
+                    text: "已整理好改动，下一步需要我怎么推进？",
+                    now: DateTime.add(now, { seconds: 1 }),
+                  }),
+                },
+                {
+                  id: EventId.make(`evt-mem-run-done-${suffix}`),
+                  type: "run.updated",
+                  threadId,
+                  runId,
+                  occurredAt: now,
+                  payload: makeTestRun({
+                    id: runId,
+                    threadId,
+                    ordinal: 1,
+                    modelSelection: antigravitySelection,
+                    userMessageId: userId,
+                    status: "completed",
+                    now,
+                  }),
+                },
+              ],
+            });
+            yield* Queue.take(generationDone);
+            yield* Fiber.interrupt(subFiber);
+          });
+
+        const threadWithMemory = yield* idAllocator.allocate.thread({
+          fixtureName: "thread-mem-present",
+          projectId: projectWithMemory,
+        });
+        yield* triggerRun(threadWithMemory, projectWithMemory, "present");
+
+        const sentWithMemory = generationInputs[0];
+        assert.isDefined(sentWithMemory);
+        assert.equal(sentWithMemory.cwd, workspaceWithMemory);
+        const workspaceContext = sentWithMemory.workspaceContext;
+        assert.isDefined(workspaceContext);
+        assert.isAtMost(workspaceContext.length, 650);
+        const lines = workspaceContext.split("\n");
+        const profileLine = lines.find((line) => line.startsWith("沟通与边界:"));
+        assert.isDefined(profileLine);
+        assert.isAtMost(profileLine.length, 260);
+        assert.include(profileLine, "中文短句结论先行");
+        assert.include(profileLine, "未经明确确认禁止自动合 PR");
+
+        const todosPart = lines
+          .filter((line) => line.startsWith("等你拍板:") || line.startsWith("在途派活:"))
+          .join("\n");
+        assert.isAtMost(todosPart.length, 360);
+        assert.include(todosPart, "确认 PR #512 合并时机");
+        assert.include(todosPart, "推进安卓构建缓存优化");
+
+        // Sensitive / completed / noisy content must never leak.
+        assert.notInclude(workspaceContext, "oc_secret_group_id");
+        assert.notInclude(workspaceContext, "token_should_never_leak");
+        assert.notInclude(workspaceContext, "核心飞书群与后台");
+        assert.notInclude(workspaceContext, "已拍板旧事项");
+        assert.notInclude(workspaceContext, "已完成子项");
+        assert.notInclude(workspaceContext, "归档段落中的条目");
+        assert.notInclude(workspaceContext, "threadId");
+        assert.notInclude(workspaceContext, "deadbeef1234");
+        assert.notInclude(workspaceContext, "abc123def4567890");
+        assert.notInclude(workspaceContext, "https://");
+
+        // 2. Workspace without memory files silently omits workspaceContext.
+        const threadWithoutMemory = yield* idAllocator.allocate.thread({
+          fixtureName: "thread-mem-absent",
+          projectId: projectWithoutMemory,
+        });
+        yield* triggerRun(threadWithoutMemory, projectWithoutMemory, "absent");
+
+        const sentWithoutMemory = generationInputs[1];
+        assert.isDefined(sentWithoutMemory);
+        assert.equal(sentWithoutMemory.cwd, workspaceWithoutMemory);
+        assert.isUndefined(sentWithoutMemory.workspaceContext);
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            NodeServices.layer,
+            layerTest({
+              state,
+              extraAdapters: [makeStubAdapter(antigravityId, antigravityDriver)],
+              serverSettingsLayer: ServerSettings.layerTest({ promptSuggestionsEnabled: true }),
+              serverConfigLayer: ServerConfig.ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3code-psm-prompt-suggestions-mem-",
+              }).pipe(Layer.provide(NodeServices.layer), Layer.orDie),
+              textGenerationLayer,
+            }),
+          ),
         ),
         Effect.scoped,
       );

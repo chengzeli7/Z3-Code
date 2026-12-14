@@ -46,6 +46,7 @@ describe("generatePromptSuggestion", () => {
     extra?: {
       readonly userStyleSamples?: ReadonlyArray<string>;
       readonly turnSummary?: string;
+      readonly workspaceContext?: string;
     },
   ) => {
     let prompt = "";
@@ -83,9 +84,40 @@ describe("generatePromptSuggestion", () => {
     expect(prompt).toContain("attachments, images, or files");
     expect(prompt).toContain("return an empty string");
     expect(prompt).toContain("<conversation>");
+    expect(prompt).not.toContain("<user_context>");
     expect(prompt).not.toContain("<user_style_samples>");
     expect(prompt).not.toContain("<turn_summary>");
     expect(prompt).not.toContain('Return only a JSON object with a single "suggestion"');
+  });
+
+  it("injects <user_context> with boundary guidance when workspaceContext is provided and omits blank values", async () => {
+    const withContext = await runSuggestion(
+      { enforcesOutputSchema: true },
+      {
+        workspaceContext:
+          "沟通与边界: 禁止未经确认自动合 PR；禁止代发飞书消息\n等你拍板: 确认发布窗口",
+        userStyleSamples: ["按方案 A 改"],
+        turnSummary: "Thread: Fix build script",
+      },
+    );
+    const contextIndex = withContext.prompt.indexOf("<user_context>");
+    const styleIndex = withContext.prompt.indexOf("<user_style_samples>");
+    const summaryIndex = withContext.prompt.indexOf("<turn_summary>");
+    const conversationIndex = withContext.prompt.indexOf("<conversation>");
+    expect(contextIndex).toBeGreaterThan(-1);
+    expect(styleIndex).toBeGreaterThan(contextIndex);
+    expect(summaryIndex).toBeGreaterThan(styleIndex);
+    expect(conversationIndex).toBeGreaterThan(summaryIndex);
+    expect(withContext.prompt).toContain("never suggest actions that violate those boundaries");
+    expect(withContext.prompt).toContain("禁止未经确认自动合 PR");
+    expect(withContext.prompt).toContain("等你拍板: 确认发布窗口");
+
+    const withBlank = await runSuggestion(
+      { enforcesOutputSchema: true },
+      { workspaceContext: "   \n  " },
+    );
+    expect(withBlank.prompt).not.toContain("<user_context>");
+    expect(withBlank.prompt).not.toContain("When <user_context> is provided");
   });
 
   it("assembles separate user style samples and one-line turn summary sections when provided", async () => {

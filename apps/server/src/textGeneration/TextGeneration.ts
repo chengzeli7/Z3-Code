@@ -1,5 +1,6 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import type {
   ModelSelection,
@@ -12,6 +13,7 @@ import {
   isProviderAvailable,
   isProviderTextGenerationCapable,
   resolveProjectProviderInstanceEnabled,
+  textGeneratorForSelection,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { codexModelFamily } from "@t3tools/shared/model";
@@ -292,13 +294,68 @@ export const make = Effect.gen(function* () {
   });
   return TextGeneration.of({
     generatePromptSuggestion: Effect.fn("TextGeneration.generatePromptSuggestion")(
-      function (input) {
-        return generate(
+      function* (input) {
+        const invokePromptSuggestion = (
+          service: ProviderTextGeneration,
+          modelSelection: ModelSelection,
+        ) => service.generatePromptSuggestion?.({ ...input, modelSelection }) ?? Effect.succeed("");
+
+        const dedicatedSelections = yield* serverSettings.getSettings.pipe(
+          Effect.map((settings) => {
+            const rawCandidates = [
+              ...(settings.promptSuggestionModelSelection !== null
+                ? [settings.promptSuggestionModelSelection]
+                : []),
+              ...settings.promptSuggestionFallbackModelSelections,
+            ];
+            const uniqueCandidates: Array<ModelSelection> = [];
+            for (const candidate of rawCandidates) {
+              const generator = textGeneratorForSelection(settings, candidate.instanceId);
+              if (generator !== undefined && !generator.enabled) continue;
+              if (uniqueCandidates.some((existing) => Equal.equals(existing, candidate))) continue;
+              uniqueCandidates.push(candidate);
+            }
+            return uniqueCandidates;
+          }),
+          Effect.orElseSucceed((): ReadonlyArray<ModelSelection> => []),
+        );
+
+        let triedInputSelection = false;
+        let lastDedicatedError: TextGenerationError | undefined;
+        for (const candidate of dedicatedSelections) {
+          if (Equal.equals(candidate, input.modelSelection)) {
+            triedInputSelection = true;
+          }
+          const attempt = yield* generate(
+            "generatePromptSuggestion",
+            candidate,
+            input.projectId,
+            invokePromptSuggestion,
+          ).pipe(
+            Effect.map((result) => ({ ok: true as const, result })),
+            Effect.catch((cause) =>
+              Effect.logDebug("Dedicated prompt suggestion model failed; trying next fallback", {
+                instanceId: candidate.instanceId,
+                model: candidate.model,
+                cause,
+              }).pipe(Effect.as({ ok: false as const, cause })),
+            ),
+          );
+          if (attempt.ok) {
+            return attempt.result;
+          }
+          lastDedicatedError = attempt.cause;
+        }
+
+        if (triedInputSelection && lastDedicatedError !== undefined) {
+          return yield* lastDedicatedError;
+        }
+
+        return yield* generate(
           "generatePromptSuggestion",
           input.modelSelection,
           input.projectId,
-          (service, modelSelection) =>
-            service.generatePromptSuggestion?.({ ...input, modelSelection }) ?? Effect.succeed(""),
+          invokePromptSuggestion,
         );
       },
     ),

@@ -24,8 +24,15 @@ import { SECRET_REDACTED } from "../settingsSecrets.ts";
 import {
   TEXT_GENERATOR_DRIVERS,
   type TextGeneratorConnection,
+  type TextGeneratorGenerateOptions,
   TextGeneratorRequestError,
 } from "./textGeneratorDrivers.ts";
+
+const PROMPT_SUGGESTION_GENERATE_OPTIONS: TextGeneratorGenerateOptions = {
+  temperature: 0.2,
+  maxTokens: 256,
+  timeout: "8 seconds",
+};
 
 /** Text generators configured in settings: model APIs that generate text but cannot run agents. */
 export class TextGenerators extends Context.Service<
@@ -92,9 +99,18 @@ export const make = Effect.gen(function* () {
     (request) => {
       const driver = TEXT_GENERATOR_DRIVERS[config.kind];
       const label = generatorLabel(config);
+      const generateOptions =
+        request.operation === "generatePromptSuggestion"
+          ? PROMPT_SUGGESTION_GENERATE_OPTIONS
+          : undefined;
       return connect(config).pipe(
         Effect.flatMap((connection) =>
-          driver.generate(connection, request.modelSelection.model, request.prompt),
+          driver.generate(
+            connection,
+            request.modelSelection.model,
+            request.prompt,
+            generateOptions,
+          ),
         ),
         Effect.provideService(HttpClient.HttpClient, http),
         Effect.mapError(

@@ -384,6 +384,223 @@ function buildPromptSuggestionTurnSummary(input: {
     : `${line.slice(0, PROMPT_SUGGESTION_TURN_SUMMARY_CHAR_LIMIT - 3).trimEnd()}...`;
 }
 
+const PROMPT_SUGGESTION_PROFILE_SECTION = "沟通与边界";
+const PROMPT_SUGGESTION_TODOS_SECTIONS = ["等你拍板", "在途派活"] as const;
+const PROMPT_SUGGESTION_PROFILE_MAX_CHARS = 260;
+const PROMPT_SUGGESTION_TODOS_MAX_CHARS = 360;
+const PROMPT_SUGGESTION_WORKSPACE_CONTEXT_MAX_CHARS = 650;
+const EMPTY_PLACEHOLDER_ITEM_PATTERN = /^(?:无|暂无|none|n\/a|-+|—+)$/i;
+
+function clipPromptSuggestionContext(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  if (maxChars <= 3) return trimmed.slice(0, maxChars);
+  return `${trimmed.slice(0, maxChars - 3).trimEnd()}...`;
+}
+
+function normalizeMarkdownHeadingTitle(rawHeading: string): string {
+  return rawHeading
+    .trim()
+    .replace(/\s+#+$/, "")
+    .replace(/\s*[（(][^）)]*[）)]\s*$/, "")
+    .trim();
+}
+
+function extractMarkdownLevel2SectionLines(
+  markdown: string,
+  targetHeading: string,
+): ReadonlyArray<string> {
+  const lines = markdown.split(/\r?\n/);
+  const collected: Array<string> = [];
+  let inCodeFence = false;
+  let inTargetSection = false;
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence) continue;
+    const headingMatch = /^(#{1,2})\s+(.+?)\s*$/.exec(line);
+    if (headingMatch !== null) {
+      const level = headingMatch[1]!.length;
+      const title = normalizeMarkdownHeadingTitle(headingMatch[2]!);
+      if (level === 2 && title === targetHeading) {
+        inTargetSection = true;
+      } else if (inTargetSection) {
+        break;
+      }
+      continue;
+    }
+    if (inTargetSection) {
+      collected.push(line);
+    }
+  }
+  return collected;
+}
+
+function sanitizeWorkspaceMemoryItem(raw: string): string {
+  const cleaned = raw
+    // Keep readable label of Markdown links; drop bare URL or threadId labels.
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_match, label: string) => {
+      const trimmedLabel = label.trim();
+      if (
+        trimmedLabel.length === 0 ||
+        /^(?:https?|t3|conversation|file):\/\//i.test(trimmedLabel) ||
+        /^thread[_-]?id\s*[:=]/i.test(trimmedLabel)
+      ) {
+        return "";
+      }
+      return trimmedLabel;
+    })
+    // Drop threadId references and bare URLs / deep links.
+    .replace(/`?\bthread[_-]?id\s*[:=]\s*["']?[^\s,，;；)）\]】"'`]+["']?`?/gi, "")
+    .replace(/(?:https?|t3|conversation|file):\/\/[^\s)）\]】>,"'`]+/gi, "")
+    // Remove empty or punctuation-only parentheticals left after stripping noise.
+    .replace(/[（([【]\s*[,，;；|·/—\-:：\s]*\s*[）)\]】]/g, "")
+    .replace(/([（([【])[,，;；|·/—\-\s]+/g, "$1")
+    .replace(/[,，;；|·/—\-\s]+([）)\]】])/g, "$1")
+    .replace(/(?:\s*[|·]\s*){2,}/g, " | ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[,，;；|·/—\-:\s]+|[,，;；|·/—\-:\s]+$/g, "")
+    .trim();
+
+  return EMPTY_PLACEHOLDER_ITEM_PATTERN.test(cleaned) ? "" : cleaned;
+}
+
+function extractBulletItemsFromSectionLines(
+  lines: ReadonlyArray<string>,
+  options: { readonly incompleteOnly: boolean },
+): ReadonlyArray<string> {
+  const items: Array<string> = [];
+  const seen = new Set<string>();
+  let completedParentIndent: number | null = null;
+  for (const line of lines) {
+    const bulletMatch = /^(\s*)(?:[-*+]|\d+[.)])\s+(.+)$/.exec(line);
+    if (bulletMatch === null) continue;
+    const indent = bulletMatch[1]!.length;
+    if (completedParentIndent !== null) {
+      if (indent > completedParentIndent) continue;
+      completedParentIndent = null;
+    }
+    let content = bulletMatch[2]!.trim();
+    const checkboxMatch = /^\[([^\]]?)\]\s*(.*)$/.exec(content);
+    if (checkboxMatch !== null) {
+      const marker = checkboxMatch[1]!.trim().toLowerCase();
+      const isCompleted = marker === "x" || marker === "-" || marker === "~";
+      if (options.incompleteOnly && isCompleted) {
+        completedParentIndent = indent;
+        continue;
+      }
+      content = checkboxMatch[2]!.trim();
+    } else if (options.incompleteOnly && /^~~.+~~$/.test(content)) {
+      completedParentIndent = indent;
+      continue;
+    }
+    const cleaned = sanitizeWorkspaceMemoryItem(content);
+    if (cleaned.length === 0) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push(cleaned);
+  }
+  return items;
+}
+
+function formatBoundedSectionLine(
+  label: string,
+  items: ReadonlyArray<string>,
+  maxChars: number,
+): string | null {
+  if (items.length === 0) return null;
+  const prefix = `${label}: `;
+  if (maxChars <= prefix.length + 3) return null;
+  const joined: Array<string> = [];
+  let length = prefix.length;
+  for (const item of items) {
+    const separator = joined.length === 0 ? "" : "；";
+    if (length + separator.length + item.length <= maxChars) {
+      joined.push(item);
+      length += separator.length + item.length;
+    } else {
+      const remaining = maxChars - length - separator.length;
+      if (joined.length === 0 || remaining >= 16) {
+        joined.push(clipPromptSuggestionContext(item, Math.max(4, remaining)));
+      }
+      break;
+    }
+  }
+  return clipPromptSuggestionContext(`${prefix}${joined.join("；")}`, maxChars);
+}
+
+function extractPromptSuggestionProfileContext(markdown: string): string | null {
+  const lines = extractMarkdownLevel2SectionLines(markdown, PROMPT_SUGGESTION_PROFILE_SECTION);
+  const items = extractBulletItemsFromSectionLines(lines, { incompleteOnly: false });
+  return formatBoundedSectionLine(
+    PROMPT_SUGGESTION_PROFILE_SECTION,
+    items,
+    PROMPT_SUGGESTION_PROFILE_MAX_CHARS,
+  );
+}
+
+function extractPromptSuggestionTodosContext(markdown: string): string | null {
+  const extracted = PROMPT_SUGGESTION_TODOS_SECTIONS.map((heading) => ({
+    heading,
+    items: extractBulletItemsFromSectionLines(
+      extractMarkdownLevel2SectionLines(markdown, heading),
+      { incompleteOnly: true },
+    ),
+  })).filter((entry) => entry.items.length > 0);
+  if (extracted.length === 0) return null;
+
+  if (extracted.length === 1) {
+    const only = extracted[0]!;
+    return formatBoundedSectionLine(only.heading, only.items, PROMPT_SUGGESTION_TODOS_MAX_CHARS);
+  }
+
+  const [first, second] = extracted as [(typeof extracted)[number], (typeof extracted)[number]];
+  const fullFirstLen = `${first.heading}: ${first.items.join("；")}`.length;
+  const fullSecondLen = `${second.heading}: ${second.items.join("；")}`.length;
+  const availableForContent = PROMPT_SUGGESTION_TODOS_MAX_CHARS - 1;
+  const half = Math.floor(availableForContent / 2);
+  let firstBudget = half;
+  let secondBudget = availableForContent - half;
+  if (fullFirstLen < firstBudget) {
+    firstBudget = fullFirstLen;
+    secondBudget = availableForContent - firstBudget;
+  } else if (fullSecondLen < secondBudget) {
+    secondBudget = fullSecondLen;
+    firstBudget = availableForContent - secondBudget;
+  }
+  const lines = [
+    formatBoundedSectionLine(first.heading, first.items, firstBudget),
+    formatBoundedSectionLine(second.heading, second.items, secondBudget),
+  ].filter((line): line is string => line !== null);
+  return lines.length === 0
+    ? null
+    : clipPromptSuggestionContext(lines.join("\n"), PROMPT_SUGGESTION_TODOS_MAX_CHARS);
+}
+
+function buildPromptSuggestionWorkspaceContext(input: {
+  readonly profileMarkdown?: string | null;
+  readonly todosMarkdown?: string | null;
+}): string | undefined {
+  const sections: Array<string> = [];
+  if (typeof input.profileMarkdown === "string" && input.profileMarkdown.trim().length > 0) {
+    const profile = extractPromptSuggestionProfileContext(input.profileMarkdown);
+    if (profile !== null) sections.push(profile);
+  }
+  if (typeof input.todosMarkdown === "string" && input.todosMarkdown.trim().length > 0) {
+    const todos = extractPromptSuggestionTodosContext(input.todosMarkdown);
+    if (todos !== null) sections.push(todos);
+  }
+  if (sections.length === 0) return undefined;
+  return clipPromptSuggestionContext(
+    sections.join("\n"),
+    PROMPT_SUGGESTION_WORKSPACE_CONTEXT_MAX_CHARS,
+  );
+}
+
 const promptSuggestionCacheSchema = Schema.fromJsonString(
   Schema.Array(Schema.Tuple([ThreadId, Schema.Struct({ runId: RunId, text: Schema.String })])),
 );
@@ -913,6 +1130,49 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.promptSuggestionsEnabled),
             Effect.orElseSucceed(() => false),
           );
+      const isPromptSuggestionFallbackAllowedForThread = (threadId: ThreadId) =>
+        Option.isNone(serverSettings)
+          ? Effect.succeed(false)
+          : serverSettings.value.getSettings.pipe(
+              Effect.map((settings) => {
+                if (!settings.promptSuggestionsEnabled) return false;
+                const allowlist = settings.promptSuggestionFallbackThreadIds;
+                return allowlist.length === 0 || allowlist.includes(threadId);
+              }),
+              Effect.orElseSucceed(() => false),
+            );
+      const resolvePromptSuggestionWorkspaceRoots = Effect.fn(
+        "ProviderSessionManagerV2.resolvePromptSuggestionWorkspaceRoots",
+      )(function* (thread: Pick<OrchestrationV2AppThread, "projectId" | "worktreePath">) {
+        const projectWorkspaceRoot = Option.isSome(projectService)
+          ? Option.getOrUndefined(
+              yield* projectService.value
+                .getById(thread.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            )?.workspaceRoot
+          : undefined;
+        const candidates = [thread.worktreePath, projectWorkspaceRoot].filter(
+          (candidate): candidate is string =>
+            typeof candidate === "string" && candidate.trim().length > 0,
+        );
+        if (candidates.length > 0) {
+          return Array.from(new Set(candidates));
+        }
+        return Option.isSome(config) && config.value.cwd.trim().length > 0
+          ? [config.value.cwd]
+          : [];
+      });
+      const readOptionalWorkspaceMemoryFile = Effect.fn(
+        "ProviderSessionManagerV2.readOptionalWorkspaceMemoryFile",
+      )(function* (roots: ReadonlyArray<string>, fileName: "PROFILE.md" | "TODOS.md") {
+        for (const root of roots) {
+          const content = yield* fileSystem
+            .readFileString(path.join(root, "memory", fileName))
+            .pipe(Effect.orElseSucceed(() => null));
+          if (content !== null) return content;
+        }
+        return null;
+      });
       const textGeneration = yield* Effect.serviceOption(TextGeneration);
       const promptSuggestionSubscribers = new Map<ThreadId, number>();
       const generatingPromptSuggestions = new Set<ThreadId>();
@@ -974,7 +1234,13 @@ export const layerWithOptions = (
       )(
         function* (threadId: ThreadId) {
           const generate = Option.getOrUndefined(textGeneration)?.generatePromptSuggestion;
-          if (!generate || Option.isNone(config) || !(yield* promptSuggestionsEnabled)) return;
+          if (
+            !generate ||
+            Option.isNone(config) ||
+            !(yield* isPromptSuggestionFallbackAllowedForThread(threadId))
+          ) {
+            return;
+          }
           if (generatingPromptSuggestions.has(threadId)) return;
           yield* Effect.acquireUseRelease(
             Effect.sync(() => generatingPromptSuggestions.add(threadId)),
@@ -1026,18 +1292,33 @@ export const layerWithOptions = (
                 const userStyleSamples =
                   collectPromptSuggestionUserStyleSamples(recentUserMessages);
                 const turnSummary = buildPromptSuggestionTurnSummary({ thread, turnItems });
+                const workspaceRoots = yield* resolvePromptSuggestionWorkspaceRoots(thread);
+                const [profileMarkdown, todosMarkdown] = yield* Effect.all([
+                  readOptionalWorkspaceMemoryFile(workspaceRoots, "PROFILE.md"),
+                  readOptionalWorkspaceMemoryFile(workspaceRoots, "TODOS.md"),
+                ]);
+                const workspaceContext = buildPromptSuggestionWorkspaceContext({
+                  profileMarkdown,
+                  todosMarkdown,
+                });
                 const suggestion = yield* generate({
-                  cwd: config.value.cwd,
+                  cwd: workspaceRoots[0] ?? config.value.cwd,
                   conversation,
                   ...(userStyleSamples.length > 0 ? { userStyleSamples } : {}),
                   ...(turnSummary !== undefined ? { turnSummary } : {}),
+                  ...(workspaceContext !== undefined ? { workspaceContext } : {}),
                   modelSelection: latest.modelSelection,
                   projectId: thread.projectId,
                 }).pipe(Effect.timeoutOption("25 seconds"));
                 if (Option.isNone(suggestion)) return;
                 const newestState = yield* latestSuggestionState(threadId);
                 const newest = newestState.runs.at(-1);
-                if (newest?.id !== latest.id || !(yield* promptSuggestionsEnabled)) return;
+                if (
+                  newest?.id !== latest.id ||
+                  !(yield* isPromptSuggestionFallbackAllowedForThread(threadId))
+                ) {
+                  return;
+                }
                 if (yield* threadHasPendingAutoWake(threadId, newestState)) {
                   yield* clearPromptSuggestion(threadId);
                   return;
@@ -1193,6 +1474,9 @@ export const layerWithOptions = (
               const run = stored.event.payload;
               if (run.status !== "completed" || run.delegatedTaskId !== undefined) return;
               if (!promptSuggestionSubscribers.has(stored.event.threadId)) return;
+              if (!(yield* isPromptSuggestionFallbackAllowedForThread(stored.event.threadId))) {
+                return;
+              }
               if (yield* hasNativePromptSuggestions(run.providerInstanceId)) return;
               yield* generateMissingPromptSuggestion(stored.event.threadId).pipe(
                 Effect.forkIn(layerScope),

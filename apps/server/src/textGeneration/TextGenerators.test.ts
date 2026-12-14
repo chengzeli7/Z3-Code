@@ -7,8 +7,10 @@ import {
 } from "@t3tools/contracts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { expect, vi } from "vite-plus/test";
 
@@ -186,5 +188,92 @@ it.effect("checks unsaved settings, keeping the saved key behind a redaction mar
       .pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.flip);
     expect(refused.detail).toContain("policy");
     expect(seen).toHaveLength(requestsBefore);
+  }),
+);
+
+it.effect.each([
+  {
+    kind: "openaiCompatible",
+    reply: {
+      choices: [{ message: { content: '```json\n{"suggestion":"跑一下受影响单测"}\n```' } }],
+    },
+  },
+  {
+    kind: "anthropic",
+    reply: {
+      content: [{ type: "text", text: '```json\n{"suggestion":"跑一下受影响单测"}\n```' }],
+    },
+  },
+] as const)(
+  "$kind passes lightweight prompt-suggestion options only for generatePromptSuggestion and decodes fenced JSON",
+  (api) =>
+    Effect.gen(function* () {
+      const bodies: Array<Record<string, unknown>> = [];
+      const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        bodies.push(body);
+        if (bodies.length === 1) {
+          return Response.json(api.reply);
+        }
+        return Response.json(
+          api.kind === "openaiCompatible"
+            ? { choices: [{ message: { content: '{"title":"Long task"}' } }] }
+            : { content: [{ type: "text", text: '{"title":"Long task"}' }] },
+        );
+      });
+      const generators = yield* TextGenerators.TextGenerators.pipe(
+        Effect.provide(layer({ kind: api.kind, apiKey: "secret" })),
+      );
+      const run = yield* generators.runner(ID);
+      expect(run).toBeDefined();
+
+      const suggestion = yield* run!({
+        operation: "generatePromptSuggestion",
+        cwd: "/unused",
+        prompt: "Predict next message.",
+        outputSchema: Schema.Struct({ suggestion: Schema.String }),
+        modelSelection: { instanceId: ID, model: "fast/model" },
+      }).pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+      expect(suggestion).toEqual({ suggestion: "跑一下受影响单测" });
+
+      const title = yield* run!(request).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, upstream),
+      );
+      expect(title).toEqual({ title: "Long task" });
+
+      expect(bodies[0]?.temperature).toBe(0.2);
+      expect(bodies[0]?.max_tokens).toBe(256);
+      expect(bodies[1]?.temperature).toBeUndefined();
+      if (api.kind === "openaiCompatible") {
+        expect(bodies[1]?.max_tokens).toBeUndefined();
+      } else {
+        expect(bodies[1]?.max_tokens).toBe(8192);
+      }
+    }),
+);
+
+it.effect("generatePromptSuggestion enforces a short 8-second HTTP timeout", () =>
+  Effect.gen(function* () {
+    const upstream = vi.fn<typeof fetch>(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    );
+    const generators = yield* TextGenerators.TextGenerators.pipe(
+      Effect.provide(layer({ kind: "openaiCompatible", apiKey: "secret", label: "FastAPI" })),
+    );
+    const run = yield* generators.runner(ID);
+    const fiber = yield* run!({
+      operation: "generatePromptSuggestion",
+      cwd: "/unused",
+      prompt: "Predict next message.",
+      outputSchema: Schema.Struct({ suggestion: Schema.String }),
+      modelSelection: { instanceId: ID, model: "slow/model" },
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, upstream), Effect.flip, Effect.forkChild);
+
+    yield* TestClock.adjust("8 seconds");
+    const failure = yield* Fiber.join(fiber);
+    expect(failure.detail).toBe("FastAPI took too long to respond.");
   }),
 );

@@ -129,6 +129,7 @@ export interface PromptSuggestionGenerationInput {
   }>;
   readonly userStyleSamples?: ReadonlyArray<string> | undefined;
   readonly turnSummary?: string | undefined;
+  readonly workspaceContext?: string | undefined;
   readonly modelSelection: ModelSelection;
   readonly projectId: ProjectId;
 }
