@@ -5674,6 +5674,172 @@ describe("AntigravityAdapterV2 mid-turn restart recovery", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 
+  it.effect(
+    "fails a stale hung command and recycles the runtime instead of detaching it when reply ends past postSettleCommandHold",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-agy-stale-cmd-" });
+        const conversations = path.join(profile, "antigravity-acp", "conversations");
+        yield* fileSystem.makeDirectory(conversations, { recursive: true });
+        const databasePath = path.join(conversations, "mock-session-1.db");
+
+        const { session, command, usage, send, startTurn, until, throughTerminal } =
+          yield* openSessionWithRunningCommand(
+            { WaitMsBeforeAsync: 10000 },
+            undefined,
+            { agentVersion: "1.5.29", holdsFirstPrompt: true },
+            { profileDirectory: profile, skipInitialUsage: true },
+          );
+
+        yield* startTurn(1, false);
+        const started = yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.isDefined(started.at(-1));
+
+        // Unrelated steps keep the turn active for 35 minutes while `command` stays completely silent.
+        for (const step of [1, 2, 3]) {
+          yield* TestClock.adjust("10 minutes");
+          yield* send({
+            sessionUpdate: "tool_call",
+            toolCallId: `call_other_${step}`,
+            kind: "execute",
+            title: `echo step ${step}`,
+            status: "completed",
+            rawInput: { CommandLine: `echo step ${step}` },
+          });
+        }
+        yield* TestClock.adjust("5 minutes");
+        yield* send({
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "All follow-up checks finished." },
+        });
+        writePlannerStep(databasePath, 0, { status: 3 });
+        yield* send(usage);
+        yield* TestClock.adjust("10 seconds");
+
+        const settled = yield* throughTerminal;
+        const terminal = settled.at(-1);
+        assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+        const commandAtEnd = settled.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.equal(
+          commandAtEnd?.type === "turn_item.updated" && commandAtEnd.turnItem.status,
+          "failed",
+          "a command silent longer than postSettleCommandHold must be terminalized instead of detached",
+        );
+        const threadAtEnd = settled.findLast((event) => event.type === "provider_thread.updated");
+        assert.deepEqual(
+          threadAtEnd?.type === "provider_thread.updated"
+            ? (threadAtEnd.providerThread.pendingBackgroundTasks ?? [])
+            : undefined,
+          [],
+        );
+        assert.isFalse(
+          yield* session.hasPendingBackgroundWork!,
+          "recycling the wedged runtime must clear pending background work",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.effect(
+    "expires a detached awaited background command after postSettleCommandHold silence and recycles the runtime",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-agy-detach-expire-",
+        });
+        const conversations = path.join(profile, "antigravity-acp", "conversations");
+        yield* fileSystem.makeDirectory(conversations, { recursive: true });
+        const databasePath = path.join(conversations, "mock-session-1.db");
+
+        const { session, command, usage, send, startTurn, until, throughTerminal } =
+          yield* openSessionWithRunningCommand(
+            { WaitMsBeforeAsync: 10000 },
+            undefined,
+            { agentVersion: "1.5.29", holdsFirstPrompt: true },
+            { profileDirectory: profile, skipInitialUsage: true },
+          );
+
+        yield* startTurn(1, false);
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "assistant_message",
+        );
+        writePlannerStep(databasePath, 0, { status: 3 });
+        yield* send(usage);
+        yield* TestClock.adjust("10 seconds");
+        const turn1Events = yield* throughTerminal;
+        const turn1Thread = turn1Events.findLast(
+          (event) => event.type === "provider_thread.updated",
+        );
+        assert.deepEqual(
+          turn1Thread?.type === "provider_thread.updated"
+            ? turn1Thread.providerThread.pendingBackgroundTasks
+            : undefined,
+          [
+            {
+              taskId: command.toolCallId,
+              kind: "command",
+              description: command.title,
+              awaited: true,
+            },
+          ],
+        );
+        assert.isTrue(yield* session.hasPendingBackgroundWork!);
+
+        // Progress output at +10 minutes resets the command's quiet timer so it stays alive at +35 minutes.
+        yield* TestClock.adjust("10 minutes");
+        yield* send({
+          sessionUpdate: "tool_call_update",
+          ...command,
+          status: "in_progress",
+          rawOutput: { output: "progress 50%" },
+        });
+        yield* until(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId &&
+            event.turnItem.status === "running",
+        );
+        yield* TestClock.adjust("25 minutes");
+        assert.isTrue(
+          yield* session.hasPendingBackgroundWork!,
+          "progress output must extend the detached command hold timeout",
+        );
+
+        // Once 30 minutes pass with no further progress, the detached command expires and clears waiting state.
+        yield* TestClock.adjust("5 minutes");
+        const expiredEvents = yield* until(
+          (event) =>
+            event.type === "provider_thread.updated" &&
+            (event.providerThread.pendingBackgroundTasks?.length ?? 0) === 0,
+        );
+        const expiredCommand = expiredEvents.findLast(
+          (event) =>
+            event.type === "turn_item.updated" &&
+            event.turnItem.nativeItemRef?.nativeId === command.toolCallId,
+        );
+        assert.equal(
+          expiredCommand?.type === "turn_item.updated" && expiredCommand.turnItem.status,
+          "failed",
+        );
+        assert.isFalse(
+          yield* session.hasPendingBackgroundWork!,
+          "expiring the sole detached command must recycle the wedged runtime",
+        );
+      }).pipe(Effect.provide(layerSession)),
+  );
+
   // Guard: do not detach a running command when the native log still records pending tool calls.
   it.effect("keeps an open prompt running when PLANNER_RESPONSE still has pending tool calls", () =>
     Effect.gen(function* () {
