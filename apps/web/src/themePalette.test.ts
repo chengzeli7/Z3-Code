@@ -355,10 +355,17 @@ describe("theme files", () => {
       const darkColors = createVividThemeColors("dark", "#18142b", "#7c8cff");
       applyThemeColorPreview(darkColors, "dark", undefined);
       const darkImageChip = properties.get("--context-chip-image");
-      expect(darkImageChip).toBeDefined();
+      expect(darkImageChip).toBe("#7dc4ff");
       expect(properties.has("--context-chip-message")).toBe(false);
       expect(properties.has("--context-chip-image-message")).toBe(false);
       expect(contrastRatio(darkImageChip!, darkColors.messageSurface)).toBeGreaterThanOrEqual(5);
+
+      const lightColors = createVividThemeColors("light", "#fcfcfc", "#1b4ed8");
+      applyThemeColorPreview(lightColors, "light", undefined);
+      const lightImageChip = properties.get("--context-chip-image");
+      expect(lightImageChip).toBeDefined();
+      expect(contrastRatio(lightImageChip!, lightColors.canvas)).toBeGreaterThanOrEqual(5);
+      expect(contrastRatio(lightImageChip!, lightColors.messageSurface)).toBeGreaterThanOrEqual(5);
 
       const lightWithDarkBubble = {
         ...createVividThemeColors("light", "#f8fafc", "#3b82f6"),

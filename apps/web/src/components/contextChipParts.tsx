@@ -192,7 +192,7 @@ export function ImageChipButton({
           : gt`Image attachment, ${{ name }}, ${{ size }}`
       }
       className={cn(
-        "gap-1.5 rounded-md border border-(--context-chip-ink)/28 bg-(--context-chip-ink)/12 px-1.5 py-0.5 transition-colors motion-reduce:transition-none hover:enabled:border-(--context-chip-ink)/42 hover:enabled:bg-(--context-chip-ink)/18",
+        "gap-1.5 rounded-md px-1 py-0.5 transition-colors motion-reduce:transition-none hover:enabled:bg-(--context-chip-ink)/10 focus-visible:bg-(--context-chip-ink)/10",
         className,
       )}
       {...props}
@@ -215,7 +215,9 @@ export function ImageChipButton({
         <span className="min-w-0 max-w-72 overflow-x-clip text-ellipsis whitespace-nowrap">
           {middleTruncateAttachmentName(name)}
         </span>
-        <span className="shrink-0 text-3xs text-current">{size}</span>
+        <span className="shrink-0 text-3xs font-normal tabular-nums text-muted-foreground/80">
+          {size}
+        </span>
         {suffix ? <span className="text-3xs text-current">{suffix}</span> : null}
       </ContextChipLabel>
     </ContextChip>

@@ -2704,35 +2704,32 @@ code {
 }
 
 .chat-markdown :not(pre) > code {
-  border: 1px solid color-mix(in srgb, var(--primary) 22%, transparent);
-  border-radius: 0.3rem;
+  border: 1px solid color-mix(in srgb, var(--contrast-foreground) 8%, transparent);
+  border-radius: 0.3125rem;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
-  background-color: color-mix(in srgb, var(--primary) 10%, transparent);
-  padding: 0.08em 0.34em;
-  color: color-mix(in srgb, var(--primary) 46%, var(--contrast-foreground));
+  background-color: color-mix(in srgb, var(--contrast-foreground) 6%, transparent);
+  padding: 0.12em 0.42em;
+  color: #b84a1e;
   font-size: 0.84em;
+  font-weight: 450;
 
   @variant dark {
-    border-color: color-mix(in srgb, var(--primary) 28%, transparent);
-    background-color: color-mix(in srgb, var(--primary) 14%, transparent);
-    color: color-mix(in srgb, var(--primary) 58%, var(--contrast-foreground));
+    border-color: color-mix(in srgb, var(--contrast-foreground) 6%, transparent);
+    background-color: color-mix(in srgb, var(--contrast-foreground) 6.8%, transparent);
+    color: #f2b28c;
   }
 }
 
 .chat-markdown.user-message-markdown :not(pre) > code {
-  border-color: color-mix(in srgb, var(--primary) 22%, transparent);
-  background-color: color-mix(
-    in srgb,
-    var(--primary) 10%,
-    color-mix(in srgb, var(--contrast-message-foreground) 8%, transparent)
-  );
-  color: color-mix(in srgb, var(--primary) 24%, var(--contrast-message-foreground));
+  border-color: transparent;
+  background-color: color-mix(in srgb, var(--contrast-message-foreground) 8%, transparent);
+  color: #b84a1e;
 
   @variant dark {
-    border-color: color-mix(in srgb, var(--primary) 30%, transparent);
-    background-color: color-mix(in srgb, var(--primary) 14%, rgb(0 0 0 / 22%));
-    color: color-mix(in srgb, var(--primary) 38%, var(--contrast-message-foreground));
+    border-color: transparent;
+    background-color: color-mix(in srgb, var(--contrast-message-foreground) 8%, transparent);
+    color: #f2b28c;
   }
 }
 

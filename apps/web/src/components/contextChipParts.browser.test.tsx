@@ -80,6 +80,14 @@ describe("ImageChipButton", () => {
     expect(chip.element().textContent).toContain("screenshot.png");
     expect(chip.element().textContent).toContain("1.4 MB");
     expect(chip.element().className).toContain("--context-chip-image");
+    expect(chip.element().className).not.toMatch(/\bborder\b/);
+    expect(chip.element().className).toContain("hover:enabled:bg-(--context-chip-ink)/10");
+    const sizeSpan = [...chip.element().querySelectorAll("span")].find(
+      (node) => node.textContent === "1.4 MB",
+    );
+    expect(sizeSpan?.className).toContain("font-normal");
+    expect(sizeSpan?.className).toContain("tabular-nums");
+    expect(sizeSpan?.className).toContain("text-muted-foreground/80");
 
     const img = chip.element().querySelector("img");
     expect(img).not.toBeNull();
