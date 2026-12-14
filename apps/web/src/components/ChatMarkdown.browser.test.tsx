@@ -1479,3 +1479,70 @@ it("reads a list item's word from its text, not from a formula's TeX beside it",
     markdown.lastIndexOf("x"),
   );
 });
+
+describe("ChatMarkdown inline code light-ink frameless styling", () => {
+  it("renders frameless neutral inline code in light/dark modes and user bubbles without affecting fenced code blocks or t3-chat light", async () => {
+    setup();
+    const root = document.documentElement;
+    const prevClassName = root.className;
+    const prevThemeId = root.getAttribute("data-theme-id");
+    onTestFinished(() => {
+      root.className = prevClassName;
+      if (prevThemeId === null) root.removeAttribute("data-theme-id");
+      else root.setAttribute("data-theme-id", prevThemeId);
+    });
+
+    root.classList.remove("dark");
+    root.removeAttribute("data-theme-id");
+
+    await using screen = await render(
+      <div>
+        <ChatMarkdown
+          cwd={undefined}
+          text={"Use `check-compile.js` here.\n\n```ts\nconst x = 1;\n```"}
+        />
+        <ChatMarkdown
+          cwd={undefined}
+          className="user-message-markdown"
+          text="User `inlineToken` snippet"
+        />
+      </div>,
+    );
+
+    const [assistantCode, userCode] = [
+      ...screen.container.querySelectorAll<HTMLElement>(":not(pre) > code"),
+    ];
+    const blockCode = screen.container.querySelector<HTMLElement>("pre code");
+    expect(assistantCode).toBeDefined();
+    expect(userCode).toBeDefined();
+    expect(blockCode).not.toBeNull();
+
+    const lightStyle = getComputedStyle(assistantCode!);
+    expect(lightStyle.borderTopStyle).toBe("none");
+    expect(lightStyle.color).toBe("rgb(63, 58, 54)");
+    expect(lightStyle.backgroundColor).toBe("rgba(0, 0, 0, 0.05)");
+    expect(lightStyle.fontWeight).toBe("450");
+
+    const lightUserStyle = getComputedStyle(userCode!);
+    expect(lightUserStyle.borderTopStyle).toBe("none");
+
+    const blockStyle = getComputedStyle(blockCode!);
+    expect(blockStyle.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+
+    root.classList.add("dark");
+    const darkStyle = getComputedStyle(assistantCode!);
+    expect(darkStyle.borderTopStyle).toBe("none");
+    expect(darkStyle.color).toBe("rgb(216, 211, 204)");
+    expect(darkStyle.backgroundColor).toBe("rgba(255, 255, 255, 0.055)");
+    expect(darkStyle.fontWeight).toBe("450");
+
+    const darkUserStyle = getComputedStyle(userCode!);
+    expect(darkUserStyle.borderTopStyle).toBe("none");
+    expect(darkUserStyle.color).toBe("rgb(216, 211, 204)");
+
+    root.classList.remove("dark");
+    root.setAttribute("data-theme-id", "t3-chat");
+    const t3ChatLightStyle = getComputedStyle(assistantCode!);
+    expect(t3ChatLightStyle.color).not.toBe("rgb(63, 58, 54)");
+  });
+});

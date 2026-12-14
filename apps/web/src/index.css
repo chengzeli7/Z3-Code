@@ -432,6 +432,66 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   }
 }
 
+@utility surface-floating {
+  --floating-surface: var(--popover);
+  @supports (color: oklch(from white l c h / 1)) {
+    --floating-surface: oklch(from var(--popover) l c h / 1);
+  }
+  background: color-mix(in srgb, var(--floating-surface) 96%, transparent);
+  -webkit-backdrop-filter: blur(8px) saturate(1.1);
+  backdrop-filter: blur(8px) saturate(1.1);
+  border-color: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--contrast-foreground) 14%, transparent),
+    var(--foreground) var(--appearance-contrast-border-boost)
+  );
+  box-shadow:
+    0 4px 14px -3px rgb(0 0 0 / 16%),
+    0 1px 3px rgb(0 0 0 / 10%);
+
+  &:is(:hover, [data-pressed]) {
+    background: color-mix(in srgb, var(--floating-surface) 94%, var(--foreground));
+    border-color: color-mix(
+      in srgb,
+      color-mix(in srgb, var(--contrast-foreground) 24%, transparent),
+      var(--foreground) var(--appearance-contrast-border-boost)
+    );
+  }
+
+  @variant dark {
+    --floating-surface: color-mix(in srgb, var(--popover) 94%, var(--foreground));
+    @supports (color: oklch(from white l c h / 1)) {
+      --floating-surface: color-mix(
+        in srgb,
+        oklch(from var(--popover) l c h / 1) 94%,
+        var(--foreground)
+      );
+    }
+    background: color-mix(in srgb, var(--floating-surface) 97%, transparent);
+    border-color: color-mix(
+      in srgb,
+      color-mix(in srgb, var(--contrast-foreground) 16%, transparent),
+      var(--foreground) var(--appearance-contrast-border-boost)
+    );
+    box-shadow:
+      0 6px 18px -4px rgb(0 0 0 / 60%),
+      0 2px 6px rgb(0 0 0 / 40%);
+
+    &:is(:hover, [data-pressed]) {
+      background: color-mix(in srgb, var(--floating-surface) 94%, var(--foreground));
+      border-color: color-mix(
+        in srgb,
+        color-mix(in srgb, var(--contrast-foreground) 26%, transparent),
+        var(--foreground) var(--appearance-contrast-border-boost)
+      );
+    }
+  }
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--floating-surface) !important;
+  }
+}
+
 @utility alert-glass {
   --alert-glass-tint: transparent;
   background:
@@ -938,6 +998,90 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   mask-size:
     100% calc(var(--workspace-titlebar-scroll-fade-height) + 1px),
     100% calc(100% - var(--workspace-titlebar-scroll-fade-height)),
+    var(--app-scrollbar-width) 100%;
+}
+
+/* Clip scrolled chat messages right as they enter the floating composer overlay so
+   content never leaks through the bottom gap or rounded corners beneath the composer. */
+@utility timeline-scroll-fade-bottom {
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      black 0%,
+      black calc(100% - var(--chat-timeline-bottom-inset, 0px)),
+      transparent calc(100% - max(0px, calc(var(--chat-timeline-bottom-inset, 0px) - 16px))),
+      transparent 100%
+    ),
+    linear-gradient(black, black);
+  -webkit-mask-position:
+    left top,
+    right top;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size:
+    100% 100%,
+    var(--app-scrollbar-width) 100%;
+  mask-image:
+    linear-gradient(
+      to bottom,
+      black 0%,
+      black calc(100% - var(--chat-timeline-bottom-inset, 0px)),
+      transparent calc(100% - max(0px, calc(var(--chat-timeline-bottom-inset, 0px) - 16px))),
+      transparent 100%
+    ),
+    linear-gradient(black, black);
+  mask-position:
+    left top,
+    right top;
+  mask-repeat: no-repeat;
+  mask-size:
+    100% 100%,
+    var(--app-scrollbar-width) 100%;
+}
+
+@utility timeline-scroll-fade-both {
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0px,
+      rgb(0 0 0 / 10%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.1),
+      rgb(0 0 0 / 30%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.24),
+      rgb(0 0 0 / 58%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.42),
+      rgb(0 0 0 / 82%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.62),
+      rgb(0 0 0 / 96%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.82),
+      black var(--workspace-titlebar-scroll-fade-height),
+      black calc(100% - var(--chat-timeline-bottom-inset, 0px)),
+      transparent calc(100% - max(0px, calc(var(--chat-timeline-bottom-inset, 0px) - 16px))),
+      transparent 100%
+    ),
+    linear-gradient(black, black);
+  -webkit-mask-position:
+    left top,
+    right top;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size:
+    100% 100%,
+    var(--app-scrollbar-width) 100%;
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0px,
+      rgb(0 0 0 / 10%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.1),
+      rgb(0 0 0 / 30%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.24),
+      rgb(0 0 0 / 58%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.42),
+      rgb(0 0 0 / 82%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.62),
+      rgb(0 0 0 / 96%) calc(var(--workspace-titlebar-scroll-fade-height) * 0.82),
+      black var(--workspace-titlebar-scroll-fade-height),
+      black calc(100% - var(--chat-timeline-bottom-inset, 0px)),
+      transparent calc(100% - max(0px, calc(var(--chat-timeline-bottom-inset, 0px) - 16px))),
+      transparent 100%
+    ),
+    linear-gradient(black, black);
+  mask-position:
+    left top,
+    right top;
+  mask-repeat: no-repeat;
+  mask-size:
+    100% 100%,
     var(--app-scrollbar-width) 100%;
 }
 
@@ -2704,32 +2848,30 @@ code {
 }
 
 .chat-markdown :not(pre) > code {
-  border: 1px solid color-mix(in srgb, var(--contrast-foreground) 8%, transparent);
-  border-radius: 0.3125rem;
+  border: none;
+  border-radius: 0.25rem;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
-  background-color: color-mix(in srgb, var(--contrast-foreground) 6%, transparent);
-  padding: 0.12em 0.42em;
-  color: #b84a1e;
-  font-size: 0.84em;
+  background-color: rgba(0, 0, 0, 0.05);
+  padding: 0.06em 0.3em;
+  color: #3f3a36;
+  font-size: 0.87em;
   font-weight: 450;
 
   @variant dark {
-    border-color: color-mix(in srgb, var(--contrast-foreground) 6%, transparent);
-    background-color: color-mix(in srgb, var(--contrast-foreground) 6.8%, transparent);
-    color: #f2b28c;
+    background-color: rgba(255, 255, 255, 0.055);
+    color: #d8d3cc;
   }
 }
 
 .chat-markdown.user-message-markdown :not(pre) > code {
-  border-color: transparent;
-  background-color: color-mix(in srgb, var(--contrast-message-foreground) 8%, transparent);
-  color: #b84a1e;
+  border: none;
+  background-color: color-mix(in srgb, var(--contrast-message-foreground) 6.5%, transparent);
+  color: var(--contrast-message-foreground);
 
   @variant dark {
-    border-color: transparent;
-    background-color: color-mix(in srgb, var(--contrast-message-foreground) 8%, transparent);
-    color: #f2b28c;
+    background-color: color-mix(in srgb, var(--contrast-message-foreground) 7%, transparent);
+    color: #d8d3cc;
   }
 }
 

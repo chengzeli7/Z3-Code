@@ -61,6 +61,7 @@ import {
   useEffectEvent,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
   type SyntheticEvent,
 } from "react";
@@ -218,7 +219,7 @@ function TimelineListFooter({
         {status === null ? null : (
           <div className="pointer-events-none absolute inset-x-0 top-0">{status}</div>
         )}
-        <div aria-hidden style={{ height: composerInset }} />
+        <div aria-hidden style={{ height: composerInset > 0 ? composerInset + 8 : 0 }} />
         <div aria-hidden className="h-3 sm:h-4" />
       </div>
     </div>
@@ -1765,8 +1766,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
             ref={attachTimelineViewportElement}
             className="relative h-full min-h-0"
             data-assistant-citation-viewport="true"
+            data-composer-bottom-mask={composerInsetEnd > 0 ? "true" : undefined}
             // Scopes the find ::highlight rules in index.css to a timeline that is searching.
             data-thread-find-highlights={findActive ? "" : undefined}
+            style={
+              composerInsetEnd > 0
+                ? ({ "--chat-timeline-bottom-inset": `${composerInsetEnd}px` } as CSSProperties)
+                : undefined
+            }
           >
             {(onCiteAssistantText || onAskAssistantTextInSideChat || readFromHere) &&
             citationThreadRef ? (
@@ -1827,7 +1834,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
               showsHorizontalScrollIndicator={false}
               className={cn(
                 "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
-                topFadeEnabled && "topbar-scroll-fade",
+                composerInsetEnd > 0
+                  ? topFadeEnabled
+                    ? "timeline-scroll-fade-both"
+                    : "timeline-scroll-fade-bottom"
+                  : topFadeEnabled && "topbar-scroll-fade",
               )}
               ListHeaderComponent={listHeader}
               ListFooterComponent={timelineListFooter}

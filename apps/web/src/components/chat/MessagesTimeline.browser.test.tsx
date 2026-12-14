@@ -2632,3 +2632,94 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
     expect(row?.textContent).toContain("git status");
   });
 });
+
+describe("composer bottom mask and floating scroll-to-end button", () => {
+  it("applies a bottom scroll mask matching the composer inset so messages do not bleed under the composer", async () => {
+    setup();
+    const props = baseProps();
+    const entries = [
+      message("Prompt", {}, "mask-user-1"),
+      message("Reply ending with check-compile.js.", { role: "assistant" }, "mask-assistant-1"),
+    ];
+    await using screen = await renderElement(
+      <div style={{ height: 480, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="mask-thread-1"
+          timelineEntries={entries}
+          contentInsetEndAdjustment={148}
+          topFadeEnabled
+        />
+      </div>,
+    );
+
+    const wrapper = screen.container.querySelector<HTMLElement>(
+      "[data-composer-bottom-mask='true']",
+    );
+    expect(wrapper).not.toBeNull();
+    expect(wrapper?.style.getPropertyValue("--chat-timeline-bottom-inset")).toBe("148px");
+
+    const scroller = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+    expect(scroller).not.toBeNull();
+    expect(scroller?.classList.contains("timeline-scroll-fade-both")).toBe(true);
+    const maskImage = getComputedStyle(scroller!).maskImage;
+    expect(maskImage).toContain("linear-gradient");
+
+    await screen.rerender(
+      <div style={{ height: 480, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="mask-thread-1"
+          timelineEntries={entries}
+          contentInsetEndAdjustment={148}
+          topFadeEnabled={false}
+        />
+      </div>,
+    );
+    expect(scroller?.classList.contains("timeline-scroll-fade-bottom")).toBe(true);
+    expect(scroller?.classList.contains("timeline-scroll-fade-both")).toBe(false);
+
+    await screen.rerender(
+      <div style={{ height: 480, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="mask-thread-1"
+          timelineEntries={entries}
+          contentInsetEndAdjustment={0}
+          topFadeEnabled={false}
+        />
+      </div>,
+    );
+    expect(screen.container.querySelector("[data-composer-bottom-mask='true']")).toBeNull();
+    expect(scroller?.classList.contains("timeline-scroll-fade-bottom")).toBe(false);
+  });
+
+  it("renders ScrollToEndButton with an opaque elevated floating pill surface, border, and shadow", async () => {
+    setup();
+    const root = document.documentElement;
+    const prevClassName = root.className;
+    onTestFinished(() => {
+      root.className = prevClassName;
+    });
+
+    await using screen = await renderElement(
+      <div className="relative h-40 w-80 bg-background">
+        <ScrollToEndButton bottom={16} summary="2 new" onScrollToEnd={vi.fn()} />
+      </div>,
+    );
+
+    const button = screen.container.querySelector<HTMLButtonElement>("[data-scroll-to-end='true']");
+    expect(button).not.toBeNull();
+    expect(button?.className).toContain("surface-floating");
+    expect(button?.className).toContain("rounded-full");
+
+    for (const dark of [false, true]) {
+      root.classList.toggle("dark", dark);
+      const style = getComputedStyle(button!);
+      expect(style.boxShadow).not.toBe("none");
+      expect(style.borderTopWidth).toBe("1px");
+      expect(style.backdropFilter).toContain("blur");
+      expect(style.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    }
+  });
+});
