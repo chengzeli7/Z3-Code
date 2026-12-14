@@ -1,6 +1,8 @@
 import {
   EnvironmentId,
+  MessageId,
   NodeId,
+  RunId,
   ThreadId,
   type OrchestrationV2ThreadFamily,
   type ServerProvider,
@@ -683,4 +685,324 @@ it.each([1, 18])("continues scrolling the panel past a list of %i subagents", as
   viewport.scrollTop = 0;
   await userEvent.wheel(list, { delta: { y: 300 } });
   await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+});
+
+it("filters pre-freshContext completed and failed partners while keeping active and post-cutoff ones", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const runBefore = RunId.make("run-before-clear");
+  const runAfter = RunId.make("run-after-clear");
+  const tBefore = DateTime.makeUnsafe("2026-10-31T09:00:00.000Z");
+  const tClear = DateTime.makeUnsafe("2026-10-31T10:00:00.000Z");
+  const tAfter = DateTime.makeUnsafe("2026-10-31T10:05:00.000Z");
+  const makeSubagent = (overrides: {
+    id: string;
+    childId: string;
+    runId: RunId | null;
+    title: string;
+    status: "running" | "waiting" | "completed" | "failed";
+    startedAt: DateTime.Utc;
+  }) => ({
+    id: NodeId.make(overrides.id),
+    threadId: projection.thread.id,
+    runId: overrides.runId,
+    parentNodeId: NodeId.make("parent"),
+    origin: "app_owned" as const,
+    createdBy: "agent" as const,
+    driver: "codex" as const,
+    providerInstanceId: projection.thread.providerInstanceId,
+    providerThreadId: null,
+    childThreadId: ThreadId.make(overrides.childId),
+    nativeTaskRef: null,
+    prompt: overrides.title,
+    title: overrides.title,
+    model: null,
+    status: overrides.status,
+    result: null,
+    startedAt: overrides.startedAt,
+    completedAt:
+      overrides.status === "completed" || overrides.status === "failed"
+        ? overrides.startedAt
+        : null,
+    updatedAt: overrides.startedAt,
+  });
+
+  state.projection = {
+    ...projection,
+    runs: [
+      {
+        id: runBefore,
+        threadId: projection.thread.id,
+        ordinal: 1,
+        status: "completed",
+        userMessageId: MessageId.make("msg-1"),
+        requestedAt: tBefore,
+        startedAt: tBefore,
+        completedAt: tBefore,
+      },
+      {
+        id: runAfter,
+        threadId: projection.thread.id,
+        ordinal: 2,
+        status: "completed",
+        freshContext: true,
+        userMessageId: MessageId.make("msg-2"),
+        requestedAt: tClear,
+        startedAt: tClear,
+        completedAt: tAfter,
+      },
+    ],
+    subagents: [
+      makeSubagent({
+        id: "old-failed",
+        childId: "child-old-failed",
+        runId: runBefore,
+        title: "Stale failed partner",
+        status: "failed",
+        startedAt: tBefore,
+      }),
+      makeSubagent({
+        id: "old-done",
+        childId: "child-old-done",
+        runId: runBefore,
+        title: "Stale completed partner",
+        status: "completed",
+        startedAt: tBefore,
+      }),
+      makeSubagent({
+        id: "old-running",
+        childId: "child-old-running",
+        runId: runBefore,
+        title: "Still running partner",
+        status: "running",
+        startedAt: tBefore,
+      }),
+      makeSubagent({
+        id: "old-waiting",
+        childId: "child-old-waiting",
+        runId: runBefore,
+        title: "Waiting input partner",
+        status: "waiting",
+        startedAt: tBefore,
+      }),
+      makeSubagent({
+        id: "new-done",
+        childId: "child-new-done",
+        runId: runAfter,
+        title: "Fresh context partner",
+        status: "completed",
+        startedAt: tAfter,
+      }),
+    ],
+  };
+
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats={false}
+    />,
+  );
+
+  const partners = screen.getByRole("button", { name: /Partners/ });
+  // Only the 3 current/active partners count; the stale pre-clear failure is excluded.
+  expect(partners.element().textContent).not.toContain("failed");
+  expect(partners.element().textContent).toContain("3");
+  await expect.element(partners).toHaveAccessibleDescription("1 running");
+
+  await partners.click();
+  await expect.element(screen.getByText("Still running partner", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Waiting input partner", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Fresh context partner", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText("Stale failed partner", { exact: true }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(screen.getByText("Stale completed partner", { exact: true }))
+    .not.toBeInTheDocument();
+
+  // Historical pre-clear partners are accessible on demand via the collapsed toggle.
+  const togglePrevious = screen.getByRole("button", { name: "Show previous context (2)" });
+  await expect.element(togglePrevious).toHaveAttribute("aria-expanded", "false");
+  await togglePrevious.click();
+  await expect.element(screen.getByText("Stale failed partner", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Stale completed partner", { exact: true })).toBeVisible();
+
+  const hidePrevious = screen.getByRole("button", { name: "Hide previous context (2)" });
+  await expect.element(hidePrevious).toHaveAttribute("aria-expanded", "true");
+  await hidePrevious.click();
+  await expect
+    .element(screen.getByText("Stale failed partner", { exact: true }))
+    .not.toBeInTheDocument();
+});
+
+it("hides the Partners row and stale failure badge when freshContext leaves no current partners", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const runBefore = RunId.make("run-before-clear");
+  const runAfter = RunId.make("run-after-clear");
+  const tBefore = DateTime.makeUnsafe("2026-10-31T09:00:00.000Z");
+  const tClear = DateTime.makeUnsafe("2026-10-31T10:00:00.000Z");
+  state.projection = {
+    ...projection,
+    runs: [
+      {
+        id: runBefore,
+        threadId: projection.thread.id,
+        ordinal: 1,
+        status: "completed",
+        userMessageId: MessageId.make("msg-1"),
+        requestedAt: tBefore,
+        startedAt: tBefore,
+        completedAt: tBefore,
+      },
+      {
+        id: runAfter,
+        threadId: projection.thread.id,
+        ordinal: 2,
+        status: "completed",
+        freshContext: true,
+        userMessageId: MessageId.make("msg-2"),
+        requestedAt: tClear,
+        startedAt: tClear,
+        completedAt: tClear,
+      },
+    ],
+    subagents: [
+      {
+        id: NodeId.make("old-failed"),
+        threadId: projection.thread.id,
+        runId: runBefore,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: ThreadId.make("child-old-failed"),
+        nativeTaskRef: null,
+        prompt: "Old failed task",
+        title: "Old failed task",
+        model: null,
+        status: "failed",
+        result: null,
+        startedAt: tBefore,
+        completedAt: tBefore,
+        updatedAt: tBefore,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats={false}
+    />,
+  );
+
+  await expect.element(screen.getByRole("button", { name: /Partners/ })).not.toBeInTheDocument();
+  expect(screen.container.textContent).not.toContain("failed");
+  await expect
+    .element(screen.getByRole("button", { name: "Open subagents in panel" }))
+    .toBeVisible();
+});
+
+it("keeps all historical partners and failure counts unchanged when freshContext was never used", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const run1 = RunId.make("run-1");
+  const run2 = RunId.make("run-2");
+  const t1 = DateTime.makeUnsafe("2026-10-31T09:00:00.000Z");
+  const t2 = DateTime.makeUnsafe("2026-10-31T10:00:00.000Z");
+  state.projection = {
+    ...projection,
+    runs: [
+      {
+        id: run1,
+        threadId: projection.thread.id,
+        ordinal: 1,
+        status: "completed",
+        userMessageId: MessageId.make("msg-1"),
+        requestedAt: t1,
+        startedAt: t1,
+        completedAt: t1,
+      },
+      {
+        id: run2,
+        threadId: projection.thread.id,
+        ordinal: 2,
+        status: "completed",
+        userMessageId: MessageId.make("msg-2"),
+        requestedAt: t2,
+        startedAt: t2,
+        completedAt: t2,
+      },
+    ],
+    subagents: [
+      {
+        id: NodeId.make("failed-1"),
+        threadId: projection.thread.id,
+        runId: run1,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: ThreadId.make("child-failed-1"),
+        nativeTaskRef: null,
+        prompt: "Failed task",
+        title: "Earlier failed partner",
+        model: null,
+        status: "failed",
+        result: null,
+        startedAt: t1,
+        completedAt: t1,
+        updatedAt: t1,
+      },
+      {
+        id: NodeId.make("done-2"),
+        threadId: projection.thread.id,
+        runId: run2,
+        parentNodeId: NodeId.make("parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: "codex",
+        providerInstanceId: projection.thread.providerInstanceId,
+        providerThreadId: null,
+        childThreadId: ThreadId.make("child-done-2"),
+        nativeTaskRef: null,
+        prompt: "Done task",
+        title: "Later completed partner",
+        model: null,
+        status: "completed",
+        result: null,
+        startedAt: t2,
+        completedAt: t2,
+        updatedAt: t2,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={projection.thread.id}
+      showLineage
+      showSideChats={false}
+    />,
+  );
+
+  const partners = screen.getByRole("button", { name: /Partners/ });
+  expect(partners.element().textContent).toContain("1 failed");
+  expect(partners.element().textContent).toContain("2");
+  await partners.click();
+  await expect.element(screen.getByText("Earlier failed partner", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Later completed partner", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: /Show previous context/ }))
+    .not.toBeInTheDocument();
 });

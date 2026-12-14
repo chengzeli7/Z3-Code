@@ -11105,6 +11105,7 @@
   "d953677bb0d9bf59": "Open parent thread in this chat",
   "9700c9049eca60f7": "Related threads",
   "fcec2af28d2309e2": [["count"], " running"],
+  "5de1c8253bf85ffc": "Previous context partners",
   "a0670e2dc3d3c7af": ["Open on ", ["label"]],
   "658f0fb266dfb29d": "Could not open the parent thread",
   "7e2cba596d81ca14": "The parent thread was deleted",
@@ -11132,6 +11133,22 @@
       "v": "v"
     },
     " failed"
+  ],
+  "285a12e66a2d7421": [
+    "Hide previous context (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "0133c133231a3d4f": [
+    "Show previous context (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
   ],
   "075398ac562d74b0": "Disconnect agent session",
   "dc702d4d869058ac": ["Could not add ", ["name"]],
