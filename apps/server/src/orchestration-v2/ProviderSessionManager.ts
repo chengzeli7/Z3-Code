@@ -1,13 +1,16 @@
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
   CommandId,
   isDelegatedAppThread,
   isOrchestrationV2WorkActive,
+  type MessageId,
   ModelSelection,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
   type OrchestrationV2PromptSuggestion,
@@ -138,19 +141,247 @@ type ProviderRetryItem = ProviderErrorItem & {
 /** Suggestions outlive their sessions, so keep only the most recently updated threads. */
 const MAX_PROMPT_SUGGESTIONS = 256;
 const NATIVE_PROMPT_SUGGESTION_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
-const PROMPT_SUGGESTION_MESSAGE_CHAR_LIMIT = 1_800;
+const PROMPT_SUGGESTION_LATEST_ASSISTANT_CHAR_LIMIT = 2_500;
+const PROMPT_SUGGESTION_HISTORY_ASSISTANT_CHAR_LIMIT = 900;
+const PROMPT_SUGGESTION_LATEST_USER_CHAR_LIMIT = 1_200;
+const PROMPT_SUGGESTION_HISTORY_USER_CHAR_LIMIT = 600;
+const PROMPT_SUGGESTION_STYLE_SAMPLE_MAX_COUNT = 8;
+const PROMPT_SUGGESTION_STYLE_SAMPLE_CHAR_LIMIT = 120;
+const PROMPT_SUGGESTION_STYLE_SAMPLE_RAW_MAX_CHARS = 500;
+const PROMPT_SUGGESTION_TURN_SUMMARY_CHAR_LIMIT = 220;
 const PROMPT_SUGGESTION_TRUNCATION_MARKER = "\n...\n";
+const PROMPT_SUGGESTION_SUMMARY_TURN_ITEM_TYPES: ReadonlyArray<OrchestrationV2TurnItem["type"]> = [
+  "file_change",
+  "command_execution",
+  "file_search",
+  "web_search",
+  "dynamic_tool",
+  "subagent",
+  "proposed_plan",
+];
 
-function truncatePromptSuggestionMessage(role: "user" | "assistant", text: string): string {
+function truncatePromptSuggestionMessage(
+  role: "user" | "assistant",
+  text: string,
+  isLatest: boolean,
+): string {
   const trimmed = text.trim();
-  if (trimmed.length <= PROMPT_SUGGESTION_MESSAGE_CHAR_LIMIT) {
+  const limit =
+    role === "assistant"
+      ? isLatest
+        ? PROMPT_SUGGESTION_LATEST_ASSISTANT_CHAR_LIMIT
+        : PROMPT_SUGGESTION_HISTORY_ASSISTANT_CHAR_LIMIT
+      : isLatest
+        ? PROMPT_SUGGESTION_LATEST_USER_CHAR_LIMIT
+        : PROMPT_SUGGESTION_HISTORY_USER_CHAR_LIMIT;
+  if (trimmed.length <= limit) {
     return trimmed;
   }
-  // Assistant replies put conclusions, open questions, and next steps at the end.
-  const budget = PROMPT_SUGGESTION_MESSAGE_CHAR_LIMIT - PROMPT_SUGGESTION_TRUNCATION_MARKER.length;
-  const headChars = role === "assistant" ? 400 : Math.floor(budget / 2);
+  // Assistant replies put conclusions, option lists, and open questions at the end.
+  const budget = limit - PROMPT_SUGGESTION_TRUNCATION_MARKER.length;
+  const headChars = role === "assistant" ? (isLatest ? 400 : 200) : Math.floor(budget / 2);
   const tailChars = budget - headChars;
   return `${trimmed.slice(0, headChars).trimEnd()}${PROMPT_SUGGESTION_TRUNCATION_MARKER}${trimmed.slice(-tailChars).trimStart()}`;
+}
+
+function isEligiblePromptSuggestionMessage(
+  message: OrchestrationV2ConversationMessage,
+): message is OrchestrationV2ConversationMessage & { readonly role: "user" | "assistant" } {
+  return (
+    (message.role === "user" || message.role === "assistant") &&
+    !message.streaming &&
+    !message.workflowScript &&
+    !message.delegatedCompletion &&
+    message.idleCompaction === undefined &&
+    message.notification === undefined &&
+    message.text.trim().length > 0
+  );
+}
+
+function condensePromptSuggestionMessages(
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+): ReadonlyArray<OrchestrationV2ConversationMessage & { readonly role: "user" | "assistant" }> {
+  const eligible = messages.filter(isEligiblePromptSuggestionMessage);
+  // Keep only the final complete assistant reply per run, dropping intermediate progress updates.
+  const lastAssistantIdByRun = new Map<RunId, MessageId>();
+  for (const message of eligible) {
+    if (message.role === "assistant" && message.runId !== null) {
+      lastAssistantIdByRun.set(message.runId, message.id);
+    }
+  }
+  return eligible.filter((message, index, list) => {
+    if (message.role !== "assistant") return true;
+    if (message.runId !== null) {
+      return lastAssistantIdByRun.get(message.runId) === message.id;
+    }
+    const next = list[index + 1];
+    return next === undefined || next.role !== "assistant";
+  });
+}
+
+function collectPromptSuggestionUserStyleSamples(
+  messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
+): ReadonlyArray<string> {
+  const samples: Array<string> = [];
+  const seen = new Set<string>();
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (
+      message.role !== "user" ||
+      message.createdBy !== "user" ||
+      message.streaming ||
+      message.workflowScript ||
+      message.delegatedCompletion !== undefined ||
+      message.idleCompaction !== undefined ||
+      message.notification !== undefined ||
+      message.scheduledTaskId !== undefined ||
+      message.senderThreadId !== undefined ||
+      message.linkedSender !== undefined
+    ) {
+      continue;
+    }
+    const raw = message.text.trim();
+    if (
+      raw.length === 0 ||
+      raw.length > PROMPT_SUGGESTION_STYLE_SAMPLE_RAW_MAX_CHARS ||
+      raw.includes("```") ||
+      raw.split("\n").length > 6
+    ) {
+      continue;
+    }
+    const normalized = raw.replace(/\s+/g, " ");
+    const dedupeKey = normalized.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    const clipped =
+      normalized.length <= PROMPT_SUGGESTION_STYLE_SAMPLE_CHAR_LIMIT
+        ? normalized
+        : `${normalized.slice(0, PROMPT_SUGGESTION_STYLE_SAMPLE_CHAR_LIMIT - 3).trimEnd()}...`;
+    samples.push(clipped);
+    if (samples.length >= PROMPT_SUGGESTION_STYLE_SAMPLE_MAX_COUNT) break;
+  }
+  return samples.toReversed();
+}
+
+function formatPromptSuggestionPullRequestSummary(
+  thread: Pick<
+    OrchestrationV2AppThread,
+    "pullRequests" | "linkedPullRequest" | "branchPullRequest"
+  >,
+): string | null {
+  const visiblePrs = (thread.pullRequests ?? []).filter((pr) => pr.source !== "stack-dismissed");
+  const primaryPr = visiblePrs.find((pr) => pr.snapshot?.state === "open") ?? visiblePrs.at(-1);
+  if (primaryPr !== undefined) {
+    const snapshot = primaryPr.snapshot;
+    if (snapshot === null) {
+      return `PR #${primaryPr.number}`;
+    }
+    const state = snapshot.state === "open" && snapshot.isDraft ? "draft" : snapshot.state;
+    const checks =
+      snapshot.state === "open" && snapshot.checksState !== undefined
+        ? `, checks ${snapshot.checksState}`
+        : "";
+    return `PR #${primaryPr.number} (${state}${checks})`;
+  }
+  const fallbackPr = thread.linkedPullRequest ?? thread.branchPullRequest;
+  return fallbackPr ? `PR #${fallbackPr.number}` : null;
+}
+
+function buildPromptSuggestionTurnSummary(input: {
+  readonly thread: Pick<
+    OrchestrationV2AppThread,
+    "title" | "pullRequests" | "linkedPullRequest" | "branchPullRequest"
+  >;
+  readonly turnItems: ReadonlyArray<OrchestrationV2TurnItem>;
+}): string | undefined {
+  const sections: Array<string> = [];
+
+  const title = input.thread.title.trim().replace(/\s+/g, " ");
+  if (title.length > 0 && title.toLowerCase() !== "new thread") {
+    const clippedTitle = title.length <= 60 ? title : `${title.slice(0, 57).trimEnd()}...`;
+    sections.push(`Thread: ${clippedTitle}`);
+  }
+
+  const prSummary = formatPromptSuggestionPullRequestSummary(input.thread);
+  if (prSummary !== null) {
+    sections.push(prSummary);
+  }
+
+  const editedFiles = new Set<string>();
+  let commandCount = 0;
+  let failedCommandCount = 0;
+  let searchCount = 0;
+  let toolCount = 0;
+  let failedToolCount = 0;
+  let subagentCount = 0;
+  let proposedPlanCount = 0;
+
+  for (const item of input.turnItems) {
+    switch (item.type) {
+      case "file_change":
+        editedFiles.add(item.fileName);
+        break;
+      case "command_execution":
+        commandCount += 1;
+        if (
+          item.status === "failed" ||
+          item.outputIndicatesFailure === true ||
+          (item.exitCode !== undefined && item.exitCode !== 0)
+        ) {
+          failedCommandCount += 1;
+        }
+        break;
+      case "file_search":
+      case "web_search":
+        searchCount += 1;
+        break;
+      case "dynamic_tool":
+        toolCount += 1;
+        if (item.status === "failed") {
+          failedToolCount += 1;
+        }
+        break;
+      case "subagent":
+        subagentCount += 1;
+        break;
+      case "proposed_plan":
+        proposedPlanCount += 1;
+        break;
+      default:
+        break;
+    }
+  }
+
+  const activityParts: Array<string> = [];
+  if (editedFiles.size > 0) {
+    activityParts.push(`edited ${editedFiles.size} file${editedFiles.size === 1 ? "" : "s"}`);
+  }
+  if (commandCount > 0) {
+    const cmdStatus = failedCommandCount > 0 ? `${failedCommandCount} failed` : "ok";
+    activityParts.push(`ran ${commandCount} cmd${commandCount === 1 ? "" : "s"} (${cmdStatus})`);
+  }
+  if (searchCount > 0) {
+    activityParts.push(`${searchCount} search${searchCount === 1 ? "" : "es"}`);
+  }
+  if (toolCount > 0) {
+    const toolStatus = failedToolCount > 0 ? ` (${failedToolCount} failed)` : "";
+    activityParts.push(`${toolCount} tool call${toolCount === 1 ? "" : "s"}${toolStatus}`);
+  }
+  if (subagentCount > 0) {
+    activityParts.push(`${subagentCount} subagent${subagentCount === 1 ? "" : "s"}`);
+  }
+  if (proposedPlanCount > 0) {
+    activityParts.push("proposed plan");
+  }
+  if (activityParts.length > 0) {
+    sections.push(`Latest run: ${activityParts.join(", ")}`);
+  }
+
+  if (sections.length === 0) return undefined;
+  const line = sections.join(" | ").replace(/\s+/g, " ").trim();
+  return line.length <= PROMPT_SUGGESTION_TURN_SUMMARY_CHAR_LIMIT
+    ? line
+    : `${line.slice(0, PROMPT_SUGGESTION_TURN_SUMMARY_CHAR_LIMIT - 3).trimEnd()}...`;
 }
 
 const promptSuggestionCacheSchema = Schema.fromJsonString(
@@ -186,6 +417,39 @@ const delegatedTaskWillWake = (records: {
       delivery !== "disposed"
     );
   });
+
+/** True while background/delegated work will still auto-wake this thread without user input. */
+const hasPendingAutoWakeWork = (records: {
+  readonly thread: Pick<OrchestrationV2AppThread, "archivedAt" | "deletedAt">;
+  readonly runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "delegatedCompletion">>;
+  readonly subagents: ReadonlyArray<
+    Pick<OrchestrationV2Subagent, "origin" | "status" | "runId" | "completionDelivery">
+  >;
+  readonly providerThreads: ReadonlyArray<
+    Pick<OrchestrationV2ProviderThread, "pendingBackgroundTasks">
+  >;
+}): boolean => {
+  if (records.thread.archivedAt !== null || records.thread.deletedAt !== null) return false;
+  if (delegatedTaskWillWake(records)) return true;
+  if (
+    records.subagents.some((task) => {
+      if (task.origin === "provider_native") {
+        return isOrchestrationV2WorkActive(task.status);
+      }
+      const delivery = task.completionDelivery?.state;
+      if (delivery !== "pending" && delivery !== "claimed") return false;
+      const run = records.runs.find((candidate) => candidate.id === task.runId);
+      return run !== undefined && (run.delegatedCompletion?.disposition ?? "open") === "open";
+    })
+  ) {
+    return true;
+  }
+  return records.providerThreads.some((providerThread) =>
+    (providerThread.pendingBackgroundTasks ?? []).some(
+      (task) => !task.needsUserAction && backgroundWorkHoldsCompletion([task]),
+    ),
+  );
+};
 
 export const ProviderSessionReleaseReason = Schema.Literals([
   "idle_timeout",
@@ -584,6 +848,19 @@ export const layerWithOptions = (
         ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>
       >(new Map(savedPromptSuggestions.slice(-MAX_PROMPT_SUGGESTIONS)));
       const promptSuggestionWrites = yield* Semaphore.make(1);
+      const persistPromptSuggestions = (
+        next: ReadonlyMap<ThreadId, NonNullable<OrchestrationV2PromptSuggestion>>,
+      ) =>
+        promptSuggestionFile === null
+          ? Effect.void
+          : Schema.encodeEffect(promptSuggestionCacheSchema)(Array.from(next)).pipe(
+              Effect.flatMap((contents) =>
+                writeFileStringAtomically({ filePath: promptSuggestionFile, contents }),
+              ),
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.ignore({ log: true }),
+            );
       const savePromptSuggestion = Effect.fn("ProviderSessionManagerV2.savePromptSuggestion")(
         function* (
           threadId: ThreadId,
@@ -599,16 +876,18 @@ export const layerWithOptions = (
             if (next.size <= MAX_PROMPT_SUGGESTIONS) break;
             next.delete(key);
           }
-          if (promptSuggestionFile !== null) {
-            yield* Schema.encodeEffect(promptSuggestionCacheSchema)(Array.from(next)).pipe(
-              Effect.flatMap((contents) =>
-                writeFileStringAtomically({ filePath: promptSuggestionFile, contents }),
-              ),
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
-              Effect.ignore({ log: true }),
-            );
-          }
+          yield* persistPromptSuggestions(next);
+          yield* SubscriptionRef.set(promptSuggestionStore, next);
+        },
+        promptSuggestionWrites.withPermits(1),
+      );
+      const clearPromptSuggestion = Effect.fn("ProviderSessionManagerV2.clearPromptSuggestion")(
+        function* (threadId: ThreadId) {
+          const current = yield* SubscriptionRef.get(promptSuggestionStore);
+          if (!current.has(threadId)) return;
+          const next = new Map(current);
+          next.delete(threadId);
+          yield* persistPromptSuggestions(next);
           yield* SubscriptionRef.set(promptSuggestionStore, next);
         },
         promptSuggestionWrites.withPermits(1),
@@ -646,8 +925,50 @@ export const layerWithOptions = (
           Effect.map((driver) => NATIVE_PROMPT_SUGGESTION_DRIVERS.has(driver)),
           Effect.orElseSucceed(() => false),
         );
-      const latestSuggestionRuns = (threadId: ThreadId) =>
-        projectionStore.getThreadRecords(threadId, ["runs"], { latestRunLimit: 3 });
+      const latestSuggestionState = (threadId: ThreadId) =>
+        projectionStore.getThreadRecords(threadId, ["runs", "subagents", "providerThreads"], {
+          latestRunLimit: 3,
+          omitSettledSubagents: true,
+          providerThreadsWithPendingBackgroundTasksOnly: true,
+          omitSettledSubagentRecords: true,
+        });
+      const threadHasPendingAutoWake = Effect.fn(
+        "ProviderSessionManagerV2.threadHasPendingAutoWake",
+      )(function* (
+        threadId: ThreadId,
+        state: {
+          readonly thread: Pick<OrchestrationV2AppThread, "archivedAt" | "deletedAt">;
+          readonly runs: ReadonlyArray<OrchestrationV2Run>;
+          readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+          readonly providerThreads: ReadonlyArray<OrchestrationV2ProviderThread>;
+        },
+      ) {
+        const knownRunIds = new Set(state.runs.map((run) => run.id));
+        const missingRunIds = Array.from(
+          new Set(
+            state.subagents.flatMap((task) =>
+              task.origin === "app_owned" && task.runId !== null && !knownRunIds.has(task.runId)
+                ? [task.runId]
+                : [],
+            ),
+          ),
+        );
+        const runsForWake =
+          missingRunIds.length === 0
+            ? state.runs
+            : [
+                ...state.runs,
+                ...(yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+                  runIds: missingRunIds,
+                })).runs,
+              ];
+        return hasPendingAutoWakeWork({
+          thread: state.thread,
+          runs: runsForWake,
+          subagents: state.subagents,
+          providerThreads: state.providerThreads,
+        });
+      });
       const generateMissingPromptSuggestion = Effect.fn(
         "ProviderSessionManagerV2.generateMissingPromptSuggestion",
       )(
@@ -662,48 +983,65 @@ export const layerWithOptions = (
                 const thread = yield* projectionStore.findThread(threadId);
                 if (thread === null || thread.deletedAt !== null || isDelegatedAppThread(thread))
                   return;
-                const { runs } = yield* latestSuggestionRuns(threadId);
-                const latest = runs.at(-1);
+                const suggestionState = yield* latestSuggestionState(threadId);
+                const latest = suggestionState.runs.at(-1);
+                if (latest?.status !== "completed" || latest.delegatedTaskId !== undefined) return;
+                if (yield* threadHasPendingAutoWake(threadId, suggestionState)) {
+                  yield* clearPromptSuggestion(threadId);
+                  return;
+                }
                 const cached = (yield* SubscriptionRef.get(promptSuggestionStore)).get(threadId);
-                if (latest?.status !== "completed" || cached?.runId === latest.id) return;
-                const { messages } = yield* projectionStore.getThreadRecords(
-                  threadId,
-                  ["messages"],
-                  {
-                    messageRoles: ["user", "assistant"],
-                    messageRunIds: runs.map((run) => run.id),
-                  },
-                );
-                const eligibleMessages = messages.filter(
-                  (message): message is typeof message & { readonly role: "user" | "assistant" } =>
-                    (message.role === "user" || message.role === "assistant") &&
-                    !message.streaming &&
-                    !message.workflowScript &&
-                    !message.delegatedCompletion &&
-                    message.idleCompaction === undefined &&
-                    message.notification === undefined &&
-                    message.text.trim().length > 0,
-                );
-                const recentMessages = eligibleMessages.slice(-6);
-                const conversation = recentMessages.map(({ role, text }) => ({
-                  role,
-                  text: truncatePromptSuggestionMessage(role, text),
-                }));
+                if (cached?.runId === latest.id) return;
+                const [{ messages, turnItems }, { messages: recentUserMessages }] =
+                  yield* Effect.all([
+                    projectionStore.getThreadRecords(threadId, ["messages", "turnItems"], {
+                      messageRoles: ["user", "assistant"],
+                      messageRunIds: suggestionState.runs.map((run) => run.id),
+                      turnItemRunId: latest.id,
+                      turnItemTypes: PROMPT_SUGGESTION_SUMMARY_TURN_ITEM_TYPES,
+                    }),
+                    projectionStore.getThreadRecords(threadId, ["messages"], {
+                      messageRoles: ["user"],
+                      recentMessageLimit: 24,
+                    }),
+                  ]);
+                const condensedMessages = condensePromptSuggestionMessages(messages);
+                const recentMessages = condensedMessages.slice(-6);
                 if (
-                  !conversation.some(({ role }) => role === "user") ||
-                  !conversation.some(({ role }) => role === "assistant")
+                  !recentMessages.some(({ role }) => role === "user") ||
+                  !recentMessages.some(
+                    (message) => message.role === "assistant" && message.runId === latest.id,
+                  )
                 ) {
                   return;
                 }
+                const conversation = recentMessages.map((message) => ({
+                  role: message.role,
+                  text: truncatePromptSuggestionMessage(
+                    message.role,
+                    message.text,
+                    message.runId === latest.id,
+                  ),
+                }));
+                const userStyleSamples =
+                  collectPromptSuggestionUserStyleSamples(recentUserMessages);
+                const turnSummary = buildPromptSuggestionTurnSummary({ thread, turnItems });
                 const suggestion = yield* generate({
                   cwd: config.value.cwd,
                   conversation,
+                  ...(userStyleSamples.length > 0 ? { userStyleSamples } : {}),
+                  ...(turnSummary !== undefined ? { turnSummary } : {}),
                   modelSelection: latest.modelSelection,
                   projectId: thread.projectId,
                 }).pipe(Effect.timeoutOption("25 seconds"));
                 if (Option.isNone(suggestion)) return;
-                const newest = (yield* latestSuggestionRuns(threadId)).runs.at(-1);
+                const newestState = yield* latestSuggestionState(threadId);
+                const newest = newestState.runs.at(-1);
                 if (newest?.id !== latest.id || !(yield* promptSuggestionsEnabled)) return;
+                if (yield* threadHasPendingAutoWake(threadId, newestState)) {
+                  yield* clearPromptSuggestion(threadId);
+                  return;
+                }
                 const latestUserMessage = recentMessages.findLast(
                   (message) => message.role === "user",
                 );

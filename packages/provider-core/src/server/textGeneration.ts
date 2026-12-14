@@ -127,6 +127,8 @@ export interface PromptSuggestionGenerationInput {
     readonly role: "user" | "assistant";
     readonly text: string;
   }>;
+  readonly userStyleSamples?: ReadonlyArray<string> | undefined;
+  readonly turnSummary?: string | undefined;
   readonly modelSelection: ModelSelection;
   readonly projectId: ProjectId;
 }
