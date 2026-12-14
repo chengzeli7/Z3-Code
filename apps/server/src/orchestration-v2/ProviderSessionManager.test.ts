@@ -8,13 +8,16 @@ import {
   MessageId,
   type ModelSelection,
   type OrchestrationV2AppThread,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderSessionId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
   ServerSettingsError,
@@ -49,7 +52,9 @@ import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import {
   CodexProviderCapabilitiesV2,
   normalizeCodexThreadLoadModelSelection,
@@ -652,6 +657,9 @@ function layerTest(input: {
     readonly resume: Deferred.Deferred<void>;
   };
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
+  readonly serverConfigLayer?: Layer.Layer<ServerConfig.ServerConfig>;
+  readonly textGenerationLayer?: Layer.Layer<TextGeneration>;
+  readonly extraAdapters?: ReadonlyArray<ProviderAdapter.ProviderAdapterV2["Service"]>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
   readonly portDiscoveryLayer?: Layer.Layer<PortScanner.PortDiscovery>;
 }) {
@@ -717,13 +725,13 @@ function layerTest(input: {
         ? {}
         : { eventStreamsEnded: input.eventStreamsEnded }),
     }).pipe(
-      Effect.map((adapter) =>
-        ProviderAdapterRegistry.layerSingle(
+      Effect.map((adapter) => {
+        const primary =
           input.retired === undefined
             ? adapter
-            : { ...adapter, retired: Deferred.await(input.retired) },
-        ),
-      ),
+            : { ...adapter, retired: Deferred.await(input.retired) };
+        return ProviderAdapterRegistry.layerFromAdapters([primary, ...(input.extraAdapters ?? [])]);
+      }),
     ),
   );
   const layerConfiguredMcpRegistry =
@@ -781,6 +789,8 @@ function layerTest(input: {
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ThreadCommandExecutor.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
+          ...(input.serverConfigLayer === undefined ? [] : [input.serverConfigLayer]),
+          ...(input.textGenerationLayer === undefined ? [] : [input.textGenerationLayer]),
           layerTestProjectService,
           ...(input.portDiscoveryLayer === undefined ? [] : [input.portDiscoveryLayer]),
         ),
@@ -2601,6 +2611,740 @@ it.effect(
               maxControlItems: 4,
               maxControlBytes: 4096,
             },
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+function makeStubAdapter(
+  instanceId: ProviderInstanceId,
+  driver: ProviderDriverKind,
+): ProviderAdapter.ProviderAdapterV2["Service"] {
+  return {
+    instanceId,
+    driver,
+    getCapabilities: () => Effect.succeed(CodexCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+    openSession: () => Effect.die("unused"),
+  };
+}
+
+function makeTestRun(input: {
+  readonly id: RunId;
+  readonly threadId: ThreadId;
+  readonly ordinal: number;
+  readonly modelSelection: ModelSelection;
+  readonly userMessageId: MessageId;
+  readonly status: OrchestrationV2Run["status"];
+  readonly now: DateTime.Utc;
+}): OrchestrationV2Run {
+  return {
+    id: input.id,
+    threadId: input.threadId,
+    ordinal: input.ordinal,
+    providerInstanceId: input.modelSelection.instanceId,
+    modelSelection: input.modelSelection,
+    providerThreadId: null,
+    userMessageId: input.userMessageId,
+    rootNodeId: null,
+    activeAttemptId: null,
+    status: input.status,
+    requestedAt: input.now,
+    startedAt: input.now,
+    completedAt: input.status === "completed" ? input.now : null,
+    checkpointId: null,
+    contextHandoffId: null,
+  };
+}
+
+function makeTestMessage(input: {
+  readonly id: MessageId;
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly now: DateTime.Utc;
+  readonly streaming?: boolean;
+  readonly idleCompaction?: "beforeCacheExpires" | "onReturn";
+  readonly notification?: OrchestrationV2ConversationMessage["notification"];
+  readonly attachments?: OrchestrationV2ConversationMessage["attachments"];
+}): OrchestrationV2ConversationMessage {
+  return {
+    id: input.id,
+    threadId: input.threadId,
+    runId: input.runId,
+    nodeId: null,
+    createdBy: input.role === "user" ? "user" : "agent",
+    creationSource: input.role === "user" ? "web" : "provider",
+    role: input.role,
+    text: input.text,
+    attachments: input.attachments ?? [],
+    streaming: input.streaming ?? false,
+    createdAt: input.now,
+    updatedAt: input.now,
+    ...(input.idleCompaction === undefined ? {} : { idleCompaction: input.idleCompaction }),
+    ...(input.notification === undefined ? {} : { notification: input.notification }),
+  };
+}
+
+it.effect(
+  "auto-generates prompt suggestion on non-native run completion, trims long assistant tails, suppresses attachment repeats, and cleans up on unsubscribe",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const antigravityId = ProviderInstanceId.make("antigravity");
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const antigravitySelection: ModelSelection = {
+        instanceId: antigravityId,
+        model: "gemini-4-neon",
+      };
+      const generationCalls: Array<
+        ReadonlyArray<{ readonly role: "user" | "assistant"; readonly text: string }>
+      > = [];
+      let nextSuggestion = "跑一下相关单测";
+      const generationInvoked = yield* Queue.unbounded<void>();
+
+      const textGenerationLayer = Layer.succeed(
+        TextGeneration,
+        TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateThreadTitle: () => Effect.die("unused"),
+          generateReviewGuide: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generatePromptSuggestion: (input) =>
+            Effect.sync(() => {
+              generationCalls.push(input.conversation);
+              return nextSuggestion;
+            }).pipe(Effect.tap(() => Queue.offer(generationInvoked, undefined))),
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "prompt-suggestion-auto-trigger",
+        });
+        const threadId = yield* idAllocator.allocate.thread({
+          fixtureName: "prompt-suggestion-auto-trigger",
+          projectId,
+        });
+        yield* eventSink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator, threadId, projectId, now })],
+        });
+
+        // Start a running turn before subscribing so subscribePromptSuggestion does not generate yet.
+        const run1Id = RunId.make("run-ag-1");
+        const userMsg1Id = MessageId.make("msg-ag-user-1");
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-run-1-created"),
+              type: "run.created",
+              threadId,
+              runId: run1Id,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: run1Id,
+                threadId,
+                ordinal: 1,
+                modelSelection: antigravitySelection,
+                userMessageId: userMsg1Id,
+                status: "running",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-msg-1-user"),
+              type: "message.updated",
+              threadId,
+              runId: run1Id,
+              occurredAt: now,
+              payload: makeTestMessage({
+                id: userMsg1Id,
+                threadId,
+                runId: run1Id,
+                role: "user",
+                text: "帮我修复自动提示词功能",
+                now,
+              }),
+            },
+          ],
+        });
+
+        const received =
+          yield* Queue.unbounded<
+            Awaited<
+              ReturnType<typeof manager.subscribePromptSuggestion> extends Stream.Stream<infer A>
+                ? A
+                : never
+            >
+          >();
+        const subFiber = yield* manager.subscribePromptSuggestion(threadId, true).pipe(
+          Stream.runForEach((suggestion) => Queue.offer(received, suggestion)),
+          Effect.forkChild,
+        );
+        // Drain initial null emission from SubscriptionRef.
+        assert.isNull(yield* Queue.take(received));
+        assert.equal(generationCalls.length, 0);
+
+        // Emit noise messages + a long assistant reply (>1800 chars) + completed run.updated.
+        const longAssistantReply = `HEAD_INTRO_${"x".repeat(2_200)}_TAIL_NEXT_STEP_VERIFY_TESTS`;
+        const reply1At = DateTime.add(now, { seconds: 1 });
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-msg-1-empty"),
+              type: "message.updated",
+              threadId,
+              runId: run1Id,
+              occurredAt: reply1At,
+              payload: makeTestMessage({
+                id: MessageId.make("msg-ag-empty"),
+                threadId,
+                runId: run1Id,
+                role: "assistant",
+                text: "   ",
+                now: reply1At,
+              }),
+            },
+            {
+              id: EventId.make("evt-msg-1-compact"),
+              type: "message.updated",
+              threadId,
+              runId: run1Id,
+              occurredAt: reply1At,
+              payload: makeTestMessage({
+                id: MessageId.make("msg-ag-compact"),
+                threadId,
+                runId: run1Id,
+                role: "user",
+                text: "/compact",
+                idleCompaction: "onReturn",
+                now: reply1At,
+              }),
+            },
+            {
+              id: EventId.make("evt-msg-1-assistant"),
+              type: "message.updated",
+              threadId,
+              runId: run1Id,
+              occurredAt: reply1At,
+              payload: makeTestMessage({
+                id: MessageId.make("msg-ag-assistant-1"),
+                threadId,
+                runId: run1Id,
+                role: "assistant",
+                text: longAssistantReply,
+                now: reply1At,
+              }),
+            },
+            {
+              id: EventId.make("evt-run-1-completed"),
+              type: "run.updated",
+              threadId,
+              runId: run1Id,
+              occurredAt: reply1At,
+              payload: makeTestRun({
+                id: run1Id,
+                threadId,
+                ordinal: 1,
+                modelSelection: antigravitySelection,
+                userMessageId: userMsg1Id,
+                status: "completed",
+                now: reply1At,
+              }),
+            },
+          ],
+        });
+
+        const pushed = yield* Queue.take(received);
+        assert.deepEqual(pushed, { runId: run1Id, text: "跑一下相关单测" });
+        yield* Queue.take(generationInvoked);
+        assert.equal(generationCalls.length, 1);
+        const sentConversation = generationCalls[0]!;
+        assert.equal(sentConversation.length, 2);
+        assert.equal(sentConversation[0]!.role, "user");
+        assert.equal(sentConversation[1]!.role, "assistant");
+        assert.isTrue(sentConversation[1]!.text.startsWith("HEAD_INTRO_"));
+        assert.isTrue(sentConversation[1]!.text.endsWith("_TAIL_NEXT_STEP_VERIFY_TESTS"));
+        assert.isAtMost(sentConversation[1]!.text.length, 1_800);
+
+        // Duplicate completed run.updated for the same run must not generate again.
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-run-1-completed-dup"),
+              type: "run.updated",
+              threadId,
+              runId: run1Id,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: run1Id,
+                threadId,
+                ordinal: 1,
+                modelSelection: antigravitySelection,
+                userMessageId: userMsg1Id,
+                status: "completed",
+                now,
+              }),
+            },
+          ],
+        });
+        yield* Effect.yieldNow;
+        assert.equal(generationCalls.length, 1);
+
+        // Attachment-prompt repeat must be suppressed (saved as empty -> UI gets null).
+        const run2Id = RunId.make("run-ag-2");
+        const userMsg2Id = MessageId.make("msg-ag-user-2");
+        nextSuggestion = "修一下截图里的样式";
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-run-2-created"),
+              type: "run.created",
+              threadId,
+              runId: run2Id,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: run2Id,
+                threadId,
+                ordinal: 2,
+                modelSelection: antigravitySelection,
+                userMessageId: userMsg2Id,
+                status: "running",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-msg-2-user"),
+              type: "message.updated",
+              threadId,
+              runId: run2Id,
+              occurredAt: now,
+              payload: makeTestMessage({
+                id: userMsg2Id,
+                threadId,
+                runId: run2Id,
+                role: "user",
+                text: "修一下截图里的样式",
+                attachments: [
+                  {
+                    type: "image",
+                    id: "att-1",
+                    name: "screen.png",
+                    mimeType: "image/png",
+                    sizeBytes: 128,
+                  },
+                ],
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-msg-2-assistant"),
+              type: "message.updated",
+              threadId,
+              runId: run2Id,
+              occurredAt: now,
+              payload: makeTestMessage({
+                id: MessageId.make("msg-ag-assistant-2"),
+                threadId,
+                runId: run2Id,
+                role: "assistant",
+                text: "已经修好啦。",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-run-2-completed"),
+              type: "run.updated",
+              threadId,
+              runId: run2Id,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: run2Id,
+                threadId,
+                ordinal: 2,
+                modelSelection: antigravitySelection,
+                userMessageId: userMsg2Id,
+                status: "completed",
+                now,
+              }),
+            },
+          ],
+        });
+        yield* Queue.take(generationInvoked);
+        assert.isNull(yield* Queue.take(received));
+
+        // Unsubscribe, then complete run 3: no generation should happen without an active subscriber.
+        yield* Fiber.interrupt(subFiber);
+        const run3Id = RunId.make("run-ag-3");
+        const userMsg3Id = MessageId.make("msg-ag-user-3");
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-run-3-created"),
+              type: "run.created",
+              threadId,
+              runId: run3Id,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: run3Id,
+                threadId,
+                ordinal: 3,
+                modelSelection: antigravitySelection,
+                userMessageId: userMsg3Id,
+                status: "running",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-msg-3-user"),
+              type: "message.updated",
+              threadId,
+              runId: run3Id,
+              occurredAt: now,
+              payload: makeTestMessage({
+                id: userMsg3Id,
+                threadId,
+                runId: run3Id,
+                role: "user",
+                text: "再检查一下边界条件",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-msg-3-assistant"),
+              type: "message.updated",
+              threadId,
+              runId: run3Id,
+              occurredAt: now,
+              payload: makeTestMessage({
+                id: MessageId.make("msg-ag-assistant-3"),
+                threadId,
+                runId: run3Id,
+                role: "assistant",
+                text: "边界条件都确认完毕。",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-run-3-completed"),
+              type: "run.updated",
+              threadId,
+              runId: run3Id,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: run3Id,
+                threadId,
+                ordinal: 3,
+                modelSelection: antigravitySelection,
+                userMessageId: userMsg3Id,
+                status: "completed",
+                now,
+              }),
+            },
+          ],
+        });
+        yield* Effect.yieldNow;
+        assert.equal(generationCalls.length, 2);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            extraAdapters: [makeStubAdapter(antigravityId, antigravityDriver)],
+            serverSettingsLayer: ServerSettings.layerTest({ promptSuggestionsEnabled: true }),
+            serverConfigLayer: ServerConfig.ServerConfig.layerTest(process.cwd(), {
+              prefix: "t3code-psm-prompt-suggestions-",
+            }).pipe(Layer.provide(NodeServices.layer), Layer.orDie),
+            textGenerationLayer,
+          }),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "does not duplicate-trigger prompt suggestions on Codex/Claude completion and discards stale suggestions when a newer run starts",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const antigravityId = ProviderInstanceId.make("antigravity");
+      const claudeId = ProviderInstanceId.make("claudeAgent");
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const calls: Array<ProviderInstanceId> = [];
+
+      const textGenerationLayer = Layer.succeed(
+        TextGeneration,
+        TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateThreadTitle: () => Effect.die("unused"),
+          generateReviewGuide: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generatePromptSuggestion: (input) =>
+            Effect.gen(function* () {
+              calls.push(input.modelSelection.instanceId);
+              yield* Deferred.succeed(started, undefined);
+              yield* Deferred.await(release);
+              return "Stale suggestion";
+            }),
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "prompt-suggestion-native-skip",
+        });
+
+        // 1. Codex and Claude threads must NOT trigger fallback generation on run completion.
+        for (const [label, selection] of [
+          ["codex", modelSelection],
+          ["claude", { instanceId: claudeId, model: "claude-sonnet-5-5" } satisfies ModelSelection],
+        ] as const) {
+          const nativeThreadId = yield* idAllocator.allocate.thread({
+            fixtureName: `prompt-suggestion-${label}`,
+            projectId,
+          });
+          yield* eventSink.write({
+            events: [
+              yield* makeThreadCreatedEvent({
+                idAllocator,
+                threadId: nativeThreadId,
+                projectId,
+                now,
+              }),
+            ],
+          });
+          const subFiber = yield* manager
+            .subscribePromptSuggestion(nativeThreadId, true)
+            .pipe(Stream.runDrain, Effect.forkChild);
+          yield* Effect.yieldNow;
+          const runId = RunId.make(`run-native-${label}`);
+          const userMsgId = MessageId.make(`msg-native-user-${label}`);
+          yield* eventSink.write({
+            events: [
+              {
+                id: EventId.make(`evt-native-run-create-${label}`),
+                type: "run.created",
+                threadId: nativeThreadId,
+                runId,
+                occurredAt: now,
+                payload: makeTestRun({
+                  id: runId,
+                  threadId: nativeThreadId,
+                  ordinal: 1,
+                  modelSelection: selection,
+                  userMessageId: userMsgId,
+                  status: "running",
+                  now,
+                }),
+              },
+              {
+                id: EventId.make(`evt-native-msg-user-${label}`),
+                type: "message.updated",
+                threadId: nativeThreadId,
+                runId,
+                occurredAt: now,
+                payload: makeTestMessage({
+                  id: userMsgId,
+                  threadId: nativeThreadId,
+                  runId,
+                  role: "user",
+                  text: "Hello",
+                  now,
+                }),
+              },
+              {
+                id: EventId.make(`evt-native-msg-assistant-${label}`),
+                type: "message.updated",
+                threadId: nativeThreadId,
+                runId,
+                occurredAt: now,
+                payload: makeTestMessage({
+                  id: MessageId.make(`msg-native-assistant-${label}`),
+                  threadId: nativeThreadId,
+                  runId,
+                  role: "assistant",
+                  text: "Hi there!",
+                  now,
+                }),
+              },
+              {
+                id: EventId.make(`evt-native-run-done-${label}`),
+                type: "run.updated",
+                threadId: nativeThreadId,
+                runId,
+                occurredAt: now,
+                payload: makeTestRun({
+                  id: runId,
+                  threadId: nativeThreadId,
+                  ordinal: 1,
+                  modelSelection: selection,
+                  userMessageId: userMsgId,
+                  status: "completed",
+                  now,
+                }),
+              },
+            ],
+          });
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(subFiber);
+        }
+        assert.deepEqual(calls, []);
+
+        // 2. Non-native Antigravity suggestion in flight must be discarded when a newer run starts.
+        const agThreadId = yield* idAllocator.allocate.thread({
+          fixtureName: "prompt-suggestion-stale-discard",
+          projectId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId: agThreadId,
+              projectId,
+              now,
+            }),
+          ],
+        });
+        const received: Array<unknown> = [];
+        const agSubFiber = yield* manager.subscribePromptSuggestion(agThreadId, true).pipe(
+          Stream.runForEach((value) =>
+            Effect.sync(() => {
+              received.push(value);
+            }),
+          ),
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+
+        const agSelection: ModelSelection = { instanceId: antigravityId, model: "gemini-4-neon" };
+        const run1Id = RunId.make("run-ag-stale-1");
+        const user1Id = MessageId.make("msg-ag-stale-user-1");
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-stale-1-create"),
+              type: "run.created",
+              threadId: agThreadId,
+              runId: run1Id,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: run1Id,
+                threadId: agThreadId,
+                ordinal: 1,
+                modelSelection: agSelection,
+                userMessageId: user1Id,
+                status: "running",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-stale-1-user"),
+              type: "message.updated",
+              threadId: agThreadId,
+              runId: run1Id,
+              occurredAt: now,
+              payload: makeTestMessage({
+                id: user1Id,
+                threadId: agThreadId,
+                runId: run1Id,
+                role: "user",
+                text: "First request",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-stale-1-assistant"),
+              type: "message.updated",
+              threadId: agThreadId,
+              runId: run1Id,
+              occurredAt: now,
+              payload: makeTestMessage({
+                id: MessageId.make("msg-ag-stale-assistant-1"),
+                threadId: agThreadId,
+                runId: run1Id,
+                role: "assistant",
+                text: "First answer",
+                now,
+              }),
+            },
+            {
+              id: EventId.make("evt-stale-1-done"),
+              type: "run.updated",
+              threadId: agThreadId,
+              runId: run1Id,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: run1Id,
+                threadId: agThreadId,
+                ordinal: 1,
+                modelSelection: agSelection,
+                userMessageId: user1Id,
+                status: "completed",
+                now,
+              }),
+            },
+          ],
+        });
+
+        // Wait until generation has started, then start run 2 before releasing generation.
+        yield* Deferred.await(started);
+        const run2Id = RunId.make("run-ag-stale-2");
+        yield* eventSink.write({
+          events: [
+            {
+              id: EventId.make("evt-stale-2-create"),
+              type: "run.created",
+              threadId: agThreadId,
+              runId: run2Id,
+              occurredAt: now,
+              payload: makeTestRun({
+                id: run2Id,
+                threadId: agThreadId,
+                ordinal: 2,
+                modelSelection: agSelection,
+                userMessageId: MessageId.make("msg-ag-stale-user-2"),
+                status: "running",
+                now,
+              }),
+            },
+          ],
+        });
+        yield* Deferred.succeed(release, undefined);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        assert.deepEqual(calls, [antigravityId]);
+        assert.deepEqual(received, [null]);
+        yield* Fiber.interrupt(agSubFiber);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            extraAdapters: [
+              makeStubAdapter(antigravityId, ProviderDriverKind.make("antigravity")),
+              makeStubAdapter(claudeId, ProviderDriverKind.make("claudeAgent")),
+            ],
+            serverSettingsLayer: ServerSettings.layerTest({ promptSuggestionsEnabled: true }),
+            serverConfigLayer: ServerConfig.ServerConfig.layerTest(process.cwd(), {
+              prefix: "t3code-psm-prompt-suggestions-stale-",
+            }).pipe(Layer.provide(NodeServices.layer), Layer.orDie),
+            textGenerationLayer,
           }),
         ),
         Effect.scoped,

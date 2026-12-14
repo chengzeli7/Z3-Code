@@ -1,13 +1,20 @@
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import type { ModelSelection, ProjectId, ProviderInstanceId } from "@t3tools/contracts";
+import type {
+  ModelSelection,
+  ProjectId,
+  ProviderInstanceId,
+  ServerProvider,
+} from "@t3tools/contracts";
 import {
+  DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
   isProviderAvailable,
   isProviderTextGenerationCapable,
   resolveProjectProviderInstanceEnabled,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { codexModelFamily } from "@t3tools/shared/model";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
 import * as ServerSettings from "../serverSettings.ts";
@@ -49,6 +56,66 @@ type TextGenerationOp =
   | "generateThreadTitle"
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing";
+
+const PROMPT_SUGGESTION_CODEX_PREFERRED_MODELS = [
+  "gpt-6.2-sol",
+  "gpt-6.1-terra",
+  "gpt-6-luna",
+] as const;
+const PROMPT_SUGGESTION_CODEX_FAST_MODEL_FAMILY = "gpt-6.2-sol";
+const PROMPT_SUGGESTION_CODEX_FAST_SERVICE_TIER = "ultrafast";
+const CODEX_ASTRA_MODEL_FAMILY = "gpt-6.3-astra";
+
+function resolvePromptSuggestionCodexModel(provider: ServerProvider | undefined): string | null {
+  if (provider === undefined || provider.models.length === 0) {
+    return PROMPT_SUGGESTION_CODEX_PREFERRED_MODELS[0];
+  }
+  const usable = provider.models.filter((candidate) => candidate.supportsTextGeneration !== false);
+  if (usable.length === 0) return null;
+  for (const preferred of PROMPT_SUGGESTION_CODEX_PREFERRED_MODELS) {
+    const exact = usable.find((candidate) => candidate.slug === preferred);
+    if (exact !== undefined) return exact.slug;
+    const byFamily = usable.find((candidate) => codexModelFamily(candidate.slug) === preferred);
+    if (byFamily !== undefined) return byFamily.slug;
+  }
+  return (
+    usable.find((candidate) => !candidate.isCustom && candidate.isDefault)?.slug ??
+    usable.find((candidate) => !candidate.isCustom && !candidate.isLegacy)?.slug ??
+    usable.find((candidate) => !candidate.isCustom)?.slug ??
+    usable[0]?.slug ??
+    null
+  );
+}
+
+function buildPromptSuggestionCodexSelections(
+  instanceId: ProviderInstanceId,
+  model: string,
+): {
+  readonly primary: ModelSelection;
+  readonly fallback?: ModelSelection;
+} {
+  const standardSelection: ModelSelection = {
+    instanceId,
+    model,
+    options: [{ id: "reasoningEffort", value: DEFAULT_TEXT_GENERATION_REASONING_EFFORT }],
+  };
+  const family = codexModelFamily(model);
+  // Hard red line: gpt-6.3-astra must never use an accelerated service tier.
+  if (family === CODEX_ASTRA_MODEL_FAMILY || family !== PROMPT_SUGGESTION_CODEX_FAST_MODEL_FAMILY) {
+    return { primary: standardSelection };
+  }
+  return {
+    primary: {
+      instanceId,
+      model,
+      options: [
+        { id: "reasoningEffort", value: DEFAULT_TEXT_GENERATION_REASONING_EFFORT },
+        { id: "serviceTier", value: PROMPT_SUGGESTION_CODEX_FAST_SERVICE_TIER },
+      ],
+    },
+    fallback: standardSelection,
+  };
+}
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -98,6 +165,12 @@ export const make = Effect.gen(function* () {
       instances.some(
         (instance) => instance.instanceId === instanceId && instance.investigatesCheckout === true,
       );
+    const supportsPromptSuggestion = (instanceId: string) =>
+      instances.some(
+        (instance) =>
+          instance.instanceId === instanceId &&
+          instance.textGeneration.generatePromptSuggestion !== undefined,
+      );
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
     const selectedDisabled = selected?.enabled === false;
@@ -131,24 +204,34 @@ export const make = Effect.gen(function* () {
       const fallbackWhere = (sameInstance: boolean) =>
         fallbackTextGenerationModelSelection(
           settings.providerInstances,
-          (instanceId, _driver, model) => {
+          (instanceId, driver, model) => {
             const provider = snapshots.find((candidate) => candidate.instanceId === instanceId);
+            if (
+              !(sameInstance ? model !== rejected.model : instanceId !== rejected.instanceId) ||
+              provider?.enabled !== true ||
+              !resolveProjectProviderInstanceEnabled(settings, projectId ?? null, instanceId) ||
+              !provider.installed ||
+              provider.auth.status === "unauthenticated" ||
+              provider.status === "error" ||
+              !isProviderAvailable(provider) ||
+              !isProviderTextGenerationCapable(provider) ||
+              (operation === "generateReviewGuide" && !investigates(instanceId)) ||
+              (operation === "generatePromptSuggestion" && !supportsPromptSuggestion(instanceId))
+            ) {
+              return false;
+            }
+            if (operation === "generatePromptSuggestion" && driver === "codex") {
+              const codexModel = resolvePromptSuggestionCodexModel(provider);
+              return codexModel !== null && !exhaustedUsageWindow(provider, now, codexModel);
+            }
             return (
-              (sameInstance ? model !== rejected.model : instanceId !== rejected.instanceId) &&
-              provider?.enabled === true &&
-              resolveProjectProviderInstanceEnabled(settings, projectId ?? null, instanceId) &&
-              provider.installed &&
-              provider.auth.status !== "unauthenticated" &&
-              provider.status !== "error" &&
-              isProviderAvailable(provider) &&
-              isProviderTextGenerationCapable(provider) &&
               provider.models.find((candidate) => candidate.slug === model)
-                ?.supportsTextGeneration !== false &&
-              (operation !== "generateReviewGuide" || investigates(instanceId)) &&
-              !exhaustedUsageWindow(provider, now, model)
+                ?.supportsTextGeneration !== false && !exhaustedUsageWindow(provider, now, model)
             );
           },
-          { defaultModelSelection: settings.defaultModelSelection },
+          operation === "generatePromptSuggestion"
+            ? undefined
+            : { defaultModelSelection: settings.defaultModelSelection },
         );
       // Another instance first; the rejected instance's other models only when none qualifies.
       selection = fallbackWhere(false) ?? fallbackWhere(true) ?? selection;
@@ -167,24 +250,55 @@ export const make = Effect.gen(function* () {
           "No text generation provider is available. Enable a provider that can generate text in Settings → Providers.",
       });
     }
+    const targetProvider = snapshots.find(
+      (provider) => provider.instanceId === selection.instanceId,
+    );
+    const targetDriver =
+      targetProvider?.driver ??
+      instances.find((instance) => instance.instanceId === selection.instanceId)?.driverKind;
+    let fallbackSelection: ModelSelection | undefined;
+    if (operation === "generatePromptSuggestion" && targetDriver === "codex") {
+      const codexModel =
+        resolvePromptSuggestionCodexModel(targetProvider) ??
+        PROMPT_SUGGESTION_CODEX_PREFERRED_MODELS[0];
+      const codexSelections = buildPromptSuggestionCodexSelections(
+        selection.instanceId,
+        codexModel,
+      );
+      selection = codexSelections.primary;
+      fallbackSelection = codexSelections.fallback;
+    }
     return yield* installationGate.execute(
       selection.instanceId,
       resolveInstance(registry, operation, selection.instanceId).pipe(
-        Effect.flatMap((service) => invoke(service, selection)),
+        Effect.flatMap((service) =>
+          fallbackSelection === undefined
+            ? invoke(service, selection)
+            : invoke(service, selection).pipe(
+                Effect.catch((cause) =>
+                  Effect.logDebug(
+                    "Prompt suggestion accelerated service tier failed; retrying with standard tier",
+                    {
+                      instanceId: selection.instanceId,
+                      model: selection.model,
+                      cause,
+                    },
+                  ).pipe(Effect.andThen(invoke(service, fallbackSelection))),
+                ),
+              ),
+        ),
       ),
     );
   });
   return TextGeneration.of({
     generatePromptSuggestion: Effect.fn("TextGeneration.generatePromptSuggestion")(
       function (input) {
-        const { instanceId } = input.modelSelection;
-        return installationGate.execute(
-          instanceId,
-          resolveInstance(registry, "generatePromptSuggestion", instanceId).pipe(
-            Effect.flatMap(
-              (service) => service.generatePromptSuggestion?.(input) ?? Effect.succeed(""),
-            ),
-          ),
+        return generate(
+          "generatePromptSuggestion",
+          input.modelSelection,
+          input.projectId,
+          (service, modelSelection) =>
+            service.generatePromptSuggestion?.({ ...input, modelSelection }) ?? Effect.succeed(""),
         );
       },
     ),

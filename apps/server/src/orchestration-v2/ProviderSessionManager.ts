@@ -137,6 +137,22 @@ type ProviderRetryItem = ProviderErrorItem & {
 };
 /** Suggestions outlive their sessions, so keep only the most recently updated threads. */
 const MAX_PROMPT_SUGGESTIONS = 256;
+const NATIVE_PROMPT_SUGGESTION_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
+const PROMPT_SUGGESTION_MESSAGE_CHAR_LIMIT = 1_800;
+const PROMPT_SUGGESTION_TRUNCATION_MARKER = "\n...\n";
+
+function truncatePromptSuggestionMessage(role: "user" | "assistant", text: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= PROMPT_SUGGESTION_MESSAGE_CHAR_LIMIT) {
+    return trimmed;
+  }
+  // Assistant replies put conclusions, open questions, and next steps at the end.
+  const budget = PROMPT_SUGGESTION_MESSAGE_CHAR_LIMIT - PROMPT_SUGGESTION_TRUNCATION_MARKER.length;
+  const headChars = role === "assistant" ? 400 : Math.floor(budget / 2);
+  const tailChars = budget - headChars;
+  return `${trimmed.slice(0, headChars).trimEnd()}${PROMPT_SUGGESTION_TRUNCATION_MARKER}${trimmed.slice(-tailChars).trimStart()}`;
+}
+
 const promptSuggestionCacheSchema = Schema.fromJsonString(
   Schema.Array(Schema.Tuple([ThreadId, Schema.Struct({ runId: RunId, text: Schema.String })])),
 );
@@ -619,8 +635,17 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => false),
           );
       const textGeneration = yield* Effect.serviceOption(TextGeneration);
+      const promptSuggestionSubscribers = new Map<ThreadId, number>();
       const generatingPromptSuggestions = new Set<ThreadId>();
       const promptSuggestionGenerationSlots = yield* Semaphore.make(2);
+      const hasNativePromptSuggestions = (instanceId: ProviderInstanceId) =>
+        (registry.getMetadata !== undefined
+          ? registry.getMetadata(instanceId).pipe(Effect.map((meta) => meta.driver))
+          : registry.get(instanceId).pipe(Effect.map((adapter) => adapter.driver))
+        ).pipe(
+          Effect.map((driver) => NATIVE_PROMPT_SUGGESTION_DRIVERS.has(driver)),
+          Effect.orElseSucceed(() => false),
+        );
       const latestSuggestionRuns = (threadId: ThreadId) =>
         projectionStore.getThreadRecords(threadId, ["runs"], { latestRunLimit: 3 });
       const generateMissingPromptSuggestion = Effect.fn(
@@ -649,18 +674,27 @@ export const layerWithOptions = (
                     messageRunIds: runs.map((run) => run.id),
                   },
                 );
-                const conversation = messages
-                  .filter(
-                    (message) =>
-                      !message.streaming && !message.workflowScript && !message.delegatedCompletion,
-                  )
-                  .slice(-6)
-                  .flatMap(({ role, text }) =>
-                    role === "system" || !text.trim()
-                      ? []
-                      : [{ role, text: text.trim().slice(0, 1800) }],
-                  );
-                if (!conversation.some(({ role }) => role === "user")) return;
+                const eligibleMessages = messages.filter(
+                  (message): message is typeof message & { readonly role: "user" | "assistant" } =>
+                    (message.role === "user" || message.role === "assistant") &&
+                    !message.streaming &&
+                    !message.workflowScript &&
+                    !message.delegatedCompletion &&
+                    message.idleCompaction === undefined &&
+                    message.notification === undefined &&
+                    message.text.trim().length > 0,
+                );
+                const recentMessages = eligibleMessages.slice(-6);
+                const conversation = recentMessages.map(({ role, text }) => ({
+                  role,
+                  text: truncatePromptSuggestionMessage(role, text),
+                }));
+                if (
+                  !conversation.some(({ role }) => role === "user") ||
+                  !conversation.some(({ role }) => role === "assistant")
+                ) {
+                  return;
+                }
                 const suggestion = yield* generate({
                   cwd: config.value.cwd,
                   conversation,
@@ -670,9 +704,17 @@ export const layerWithOptions = (
                 if (Option.isNone(suggestion)) return;
                 const newest = (yield* latestSuggestionRuns(threadId)).runs.at(-1);
                 if (newest?.id !== latest.id || !(yield* promptSuggestionsEnabled)) return;
+                const latestUserMessage = recentMessages.findLast(
+                  (message) => message.role === "user",
+                );
+                const trimmedSuggestion = suggestion.value.trim();
+                const repeatsAttachment =
+                  latestUserMessage !== undefined &&
+                  latestUserMessage.attachments.length > 0 &&
+                  latestUserMessage.text.trim().toLowerCase() === trimmedSuggestion.toLowerCase();
                 yield* savePromptSuggestion(
                   threadId,
-                  { runId: latest.id, text: suggestion.value },
+                  { runId: latest.id, text: repeatsAttachment ? "" : trimmedSuggestion },
                   true,
                 );
               }).pipe(promptSuggestionGenerationSlots.withPermits(1)),
@@ -799,6 +841,34 @@ export const layerWithOptions = (
             process.off("SIGTERM", onShutdownSignal);
           }),
       );
+      if (
+        Option.getOrUndefined(textGeneration)?.generatePromptSuggestion !== undefined &&
+        Option.isSome(config)
+      ) {
+        const initialSequence = yield* eventSink
+          .latestSequence()
+          .pipe(Effect.orElseSucceed(() => 0));
+        yield* eventSink.stream({ afterSequence: initialSequence, eventType: "run.updated" }).pipe(
+          Stream.runForEach((stored) =>
+            Effect.gen(function* () {
+              if (shutdownSignal.received || stored.event.type !== "run.updated") return;
+              const run = stored.event.payload;
+              if (run.status !== "completed" || run.delegatedTaskId !== undefined) return;
+              if (!promptSuggestionSubscribers.has(stored.event.threadId)) return;
+              if (yield* hasNativePromptSuggestions(run.providerInstanceId)) return;
+              yield* generateMissingPromptSuggestion(stored.event.threadId).pipe(
+                Effect.forkIn(layerScope),
+              );
+            }),
+          ),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : Effect.logDebug("Prompt suggestion run-completion watcher stopped", { cause }),
+          ),
+          Effect.forkIn(layerScope),
+        );
+      }
       const sessions = yield* Ref.make(new Map<string, LiveSessionEntry>());
       // Retry per released entry; reusing ids must not lose cleanup for earlier threads.
       const releaseRecordRetries = yield* FiberSet.make();
@@ -4247,9 +4317,33 @@ export const layerWithOptions = (
             Stream.changes,
           );
           return generateIfMissing
-            ? Stream.merge(
-                updates,
-                Stream.fromEffect(generateMissingPromptSuggestion(threadId)).pipe(Stream.drain),
+            ? Stream.unwrap(
+                Effect.acquireRelease(
+                  Effect.sync(() => {
+                    promptSuggestionSubscribers.set(
+                      threadId,
+                      (promptSuggestionSubscribers.get(threadId) ?? 0) + 1,
+                    );
+                  }),
+                  () =>
+                    Effect.sync(() => {
+                      const remaining = (promptSuggestionSubscribers.get(threadId) ?? 0) - 1;
+                      if (remaining <= 0) {
+                        promptSuggestionSubscribers.delete(threadId);
+                      } else {
+                        promptSuggestionSubscribers.set(threadId, remaining);
+                      }
+                    }),
+                ).pipe(
+                  Effect.as(
+                    Stream.merge(
+                      updates,
+                      Stream.fromEffect(generateMissingPromptSuggestion(threadId)).pipe(
+                        Stream.drain,
+                      ),
+                    ),
+                  ),
+                ),
               )
             : updates;
         },
