@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it } from "vite-plus/test";
 import {
   DEFAULT_GUAGUA_AVATAR_PRESET,
   GUAGUA_AVATAR_PRESETS,
+  isGuaguaAvatarPreset,
   resolveGuaguaAvatarSrc,
   useGuaguaAvatarStore,
 } from "./guaguaAvatarStore";
@@ -19,17 +20,35 @@ describe("guaguaAvatarStore", () => {
     });
   });
 
-  it("defaults to dachshund preset and exposes 6 built-in animated pet presets", () => {
+  it("defaults to dachshund preset and exposes 7 built-in animated pet presets", () => {
     expect(GUAGUA_AVATAR_PRESETS.map((entry) => entry.id)).toEqual([
       "dachshund",
       "samoyed",
-      "border-collie",
-      "shiba",
       "ragdoll",
-      "corgi",
+      "shiba",
+      "silver-cat",
+      "arctic-fox",
+      "border-collie",
     ]);
     const state = useGuaguaAvatarStore.getState();
     expect(state.preset).toBe("dachshund");
+    expect(state.customImage).toBeNull();
+    expect(resolveGuaguaAvatarSrc(state)).toContain("dachshund");
+  });
+
+  it("falls back safely when legacy storage contains the removed corgi preset", async () => {
+    expect(isGuaguaAvatarPreset("corgi")).toBe(false);
+    expect(isGuaguaAvatarPreset("silver-cat")).toBe(true);
+    expect(isGuaguaAvatarPreset("arctic-fox")).toBe(true);
+
+    const storage = useGuaguaAvatarStore.persist.getOptions().storage!;
+    await storage.setItem("t3code:guagua-avatar:v1", {
+      state: { preset: "corgi" as never, customImage: null },
+      version: 1,
+    });
+    await useGuaguaAvatarStore.persist.rehydrate();
+    const state = useGuaguaAvatarStore.getState();
+    expect(state.preset).toBe(DEFAULT_GUAGUA_AVATAR_PRESET);
     expect(state.customImage).toBeNull();
     expect(resolveGuaguaAvatarSrc(state)).toContain("dachshund");
   });

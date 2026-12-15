@@ -157,13 +157,30 @@ describe("Guagua standalone console UI", () => {
         '[data-guagua-details-panel="avatar"] [data-guagua-model-badge="true"]',
       ),
     ).not.toBeNull();
-    expect(screen.container.querySelectorAll("[data-guagua-avatar-preset]").length).toBe(6);
+    expect(screen.container.querySelectorAll("[data-guagua-avatar-preset]").length).toBe(7);
+    expect(
+      Array.from(screen.container.querySelectorAll<HTMLElement>("[data-guagua-avatar-preset]")).map(
+        (el) => el.dataset.guaguaAvatarPreset,
+      ),
+    ).toEqual([
+      "dachshund",
+      "samoyed",
+      "ragdoll",
+      "shiba",
+      "silver-cat",
+      "arctic-fox",
+      "border-collie",
+    ]);
     expect(
       screen.container.querySelector('[data-guagua-avatar-upload-tile="true"]'),
     ).not.toBeNull();
 
     await screen.getByRole("button", { name: "White Samoyed" }).click();
     expect(useGuaguaAvatarStore.getState().preset).toBe("samoyed");
+    expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
+
+    await screen.getByRole("button", { name: "Snow Arctic Fox" }).click();
+    expect(useGuaguaAvatarStore.getState().preset).toBe("arctic-fox");
     expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
   });
 

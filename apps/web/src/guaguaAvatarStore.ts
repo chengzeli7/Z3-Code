@@ -3,12 +3,13 @@ import { msg } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
+import arcticFoxAvatarUrl from "./assets/guagua-avatars/arctic-fox.gif";
 import borderCollieAvatarUrl from "./assets/guagua-avatars/border-collie.gif";
-import corgiAvatarUrl from "./assets/guagua-avatars/corgi.gif";
 import dachshundAvatarUrl from "./assets/guagua-avatars/dachshund.gif";
 import ragdollAvatarUrl from "./assets/guagua-avatars/ragdoll.gif";
 import samoyedAvatarUrl from "./assets/guagua-avatars/samoyed.gif";
 import shibaAvatarUrl from "./assets/guagua-avatars/shiba.gif";
+import silverCatAvatarUrl from "./assets/guagua-avatars/silver-cat.gif";
 import { resolveStaticAvatarImageSrc } from "./components/chat/chatAvatar.logic";
 import { resolveStorage } from "./lib/storage";
 
@@ -20,10 +21,11 @@ const VALID_GUAGUA_AVATAR_DATA_URL_PATTERN =
 export type GuaguaAvatarPreset =
   | "dachshund"
   | "samoyed"
-  | "border-collie"
-  | "shiba"
   | "ragdoll"
-  | "corgi";
+  | "shiba"
+  | "silver-cat"
+  | "arctic-fox"
+  | "border-collie";
 
 export const DEFAULT_GUAGUA_AVATAR_PRESET: GuaguaAvatarPreset = "dachshund";
 
@@ -36,20 +38,22 @@ export interface GuaguaAvatarPresetMeta {
 export const GUAGUA_AVATAR_PRESETS: ReadonlyArray<GuaguaAvatarPresetMeta> = [
   { id: "dachshund", label: msg("Black & Tan Dachshund"), src: dachshundAvatarUrl },
   { id: "samoyed", label: msg("White Samoyed"), src: samoyedAvatarUrl },
-  { id: "border-collie", label: msg("Blue Merle Border Collie"), src: borderCollieAvatarUrl },
-  { id: "shiba", label: msg("Smiling Shiba Inu"), src: shibaAvatarUrl },
-  { id: "ragdoll", label: msg("Seal Bicolor Ragdoll"), src: ragdollAvatarUrl },
-  { id: "corgi", label: msg("Pembroke Corgi"), src: corgiAvatarUrl },
+  { id: "ragdoll", label: msg("Ice Blue Ragdoll"), src: ragdollAvatarUrl },
+  { id: "shiba", label: msg("Cream White Shiba"), src: shibaAvatarUrl },
+  { id: "silver-cat", label: msg("Silver Shaded Cat"), src: silverCatAvatarUrl },
+  { id: "arctic-fox", label: msg("Snow Arctic Fox"), src: arcticFoxAvatarUrl },
+  { id: "border-collie", label: msg("Silver Blue-Eyed Collie"), src: borderCollieAvatarUrl },
 ];
 
 export function isGuaguaAvatarPreset(value: unknown): value is GuaguaAvatarPreset {
   return (
     value === "dachshund" ||
     value === "samoyed" ||
-    value === "border-collie" ||
-    value === "shiba" ||
     value === "ragdoll" ||
-    value === "corgi"
+    value === "shiba" ||
+    value === "silver-cat" ||
+    value === "arctic-fox" ||
+    value === "border-collie"
   );
 }
 
