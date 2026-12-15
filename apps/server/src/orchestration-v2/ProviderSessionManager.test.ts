@@ -58,6 +58,7 @@ import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProcessRunner from "../processRunner.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
@@ -4630,6 +4631,330 @@ it.effect(
               serverSettingsLayer: ServerSettings.layerTest({ promptSuggestionsEnabled: true }),
               serverConfigLayer: ServerConfig.ServerConfig.layerTest(process.cwd(), {
                 prefix: "t3code-psm-prompt-suggestions-mem-",
+              }).pipe(Layer.provide(NodeServices.layer), Layer.orDie),
+              textGenerationLayer,
+            }),
+          ),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
+
+it.effect(
+  "expands prompt suggestion context to 6 tiered turns, earliest thread goal anchor, 3-run turnSummary, and live git workspaceState",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const antigravityId = ProviderInstanceId.make("antigravity");
+      const antigravityDriver = ProviderDriverKind.make("antigravity");
+      const antigravitySelection: ModelSelection = {
+        instanceId: antigravityId,
+        model: "gemini-4-neon",
+      };
+      const generationInputs: Array<PromptSuggestionGenerationInput> = [];
+      const generationDone = yield* Queue.unbounded<void>();
+
+      const textGenerationLayer = Layer.succeed(
+        TextGeneration,
+        TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateThreadTitle: () => Effect.die("unused"),
+          generateReviewGuide: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generatePromptSuggestion: (input) =>
+            Effect.sync(() => {
+              generationInputs.push(input);
+              return "先修掉失败单测再继续";
+            }).pipe(Effect.tap(() => Queue.offer(generationDone, undefined))),
+        }),
+      );
+
+      yield* Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const runner = yield* ProcessRunner.ProcessRunner;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projects = yield* ProjectStore.ProjectStoreV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const now = yield* DateTime.now;
+        const createdAt = DateTime.formatIso(now);
+
+        const gitWorkspace = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3code-prompt-git-state-",
+        });
+        const runGit = (args: ReadonlyArray<string>) =>
+          runner.run({ command: "git", args, cwd: gitWorkspace });
+        yield* runGit(["init", "-b", "feat/prompt-context-e2e"]);
+        yield* runGit(["config", "user.email", "test@example.com"]);
+        yield* runGit(["config", "user.name", "Test User"]);
+        yield* fs.writeFileString(path.join(gitWorkspace, "index.ts"), "export const v = 1;\n");
+        yield* runGit(["add", "index.ts"]);
+        yield* runGit(["commit", "-m", "initial"]);
+        yield* fs.writeFileString(path.join(gitWorkspace, "index.ts"), "export const v = 2;\n");
+        yield* fs.writeFileString(path.join(gitWorkspace, "staged.ts"), "export const s = 1;\n");
+        yield* runGit(["add", "staged.ts"]);
+        yield* fs.writeFileString(path.join(gitWorkspace, "notes.ts"), "export const n = 1;\n");
+        yield* fs.writeFileString(path.join(gitWorkspace, ".env"), "SECRET=must_not_leak\n");
+
+        const projectId = yield* idAllocator.allocate.project({
+          fixtureName: "project-prompt-git-state",
+        });
+        yield* projects.apply({
+          aggregateKind: "project",
+          aggregateId: projectId,
+          sequence: 1,
+          occurredAt: createdAt,
+          eventId: EventId.make("evt-project-prompt-git-state"),
+          commandId: null,
+          causationEventId: null,
+          correlationId: null,
+          metadata: {},
+          type: "project.created",
+          payload: {
+            projectId,
+            title: "Prompt Git State Workspace",
+            workspaceRoot: gitWorkspace,
+            defaultModelSelection: null,
+            scripts: [],
+            createdAt,
+            updatedAt: createdAt,
+          },
+        });
+
+        const threadId = yield* idAllocator.allocate.thread({
+          fixtureName: "thread-prompt-9-turns",
+          projectId,
+        });
+        yield* eventSink.write({
+          events: [
+            yield* makeThreadCreatedEvent({
+              idAllocator,
+              threadId,
+              projectId,
+              title: "Multi-turn context upgrade",
+              now,
+            }),
+          ],
+        });
+
+        // 9 runs: run 1 is workflowScript, run 2 holds the earliest valid user goal outside
+        // the 6-turn window (runs 4..9), runs 7-8 carry prior tool activity, run 9 fails a cmd.
+        const events: Array<Parameters<typeof eventSink.write>[0]["events"][number]> = [];
+        for (let ordinal = 1; ordinal <= 9; ordinal += 1) {
+          const runId = RunId.make(`run-e2e-${ordinal}`);
+          const userId = MessageId.make(`msg-e2e-u-${ordinal}`);
+          const t = DateTime.add(now, { seconds: ordinal * 10 });
+          const userText =
+            ordinal === 1
+              ? "WORKFLOW_SCRIPT_SHOULD_BE_SKIPPED"
+              : ordinal === 2
+                ? `初始总目标：补齐 6 轮上下文与实时 Git 感知_${"锚".repeat(300)}`
+                : `USER_T${ordinal}_${"u".repeat(1_400)}_END_U${ordinal}`;
+          const assistantText = `ASSIST_T${ordinal}_${"a".repeat(2_800)}_END_A${ordinal}`;
+          events.push(
+            {
+              id: EventId.make(`evt-e2e-run-${ordinal}`),
+              type: "run.created",
+              threadId,
+              runId,
+              occurredAt: t,
+              payload: makeTestRun({
+                id: runId,
+                threadId,
+                ordinal,
+                modelSelection: antigravitySelection,
+                userMessageId: userId,
+                status: "completed",
+                now: t,
+              }),
+            },
+            {
+              id: EventId.make(`evt-e2e-u-${ordinal}`),
+              type: "message.updated",
+              threadId,
+              runId,
+              occurredAt: t,
+              payload: {
+                ...makeTestMessage({
+                  id: userId,
+                  threadId,
+                  runId,
+                  role: "user",
+                  text: userText,
+                  now: t,
+                }),
+                ...(ordinal === 1 ? { workflowScript: true } : {}),
+              },
+            },
+            {
+              id: EventId.make(`evt-e2e-a-${ordinal}`),
+              type: "message.updated",
+              threadId,
+              runId,
+              occurredAt: DateTime.add(t, { seconds: 1 }),
+              payload: makeTestMessage({
+                id: MessageId.make(`msg-e2e-a-${ordinal}`),
+                threadId,
+                runId,
+                role: "assistant",
+                text: assistantText,
+                now: DateTime.add(t, { seconds: 1 }),
+              }),
+            },
+          );
+
+          if (ordinal === 7) {
+            events.push({
+              id: EventId.make("evt-e2e-item-r7-file"),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              occurredAt: DateTime.add(t, { seconds: 1 }),
+              payload: {
+                type: "file_change",
+                id: TurnItemId.make("item-e2e-r7-file"),
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: "Edit index.ts",
+                startedAt: t,
+                completedAt: t,
+                updatedAt: t,
+                fileName: "index.ts",
+              },
+            });
+          }
+          if (ordinal === 8) {
+            events.push({
+              id: EventId.make("evt-e2e-item-r8-subagent"),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              occurredAt: DateTime.add(t, { seconds: 1 }),
+              payload: {
+                type: "subagent",
+                id: TurnItemId.make("item-e2e-r8-subagent"),
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "completed",
+                title: "Verify edge cases",
+                startedAt: t,
+                completedAt: t,
+                updatedAt: t,
+                subagentId: NodeId.make("subagent-e2e-r8"),
+                origin: "app_owned",
+                driver: antigravityDriver,
+                providerInstanceId: antigravityId,
+                childThreadId: null,
+                prompt: "Check edge cases",
+                result: "done",
+              },
+            });
+          }
+          if (ordinal === 9) {
+            events.push({
+              id: EventId.make("evt-e2e-item-r9-cmd-fail"),
+              type: "turn-item.updated",
+              threadId,
+              runId,
+              occurredAt: DateTime.add(t, { seconds: 1 }),
+              payload: {
+                type: "command_execution",
+                id: TurnItemId.make("item-e2e-r9-cmd-fail"),
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: 1,
+                status: "failed",
+                title: "Run targeted tests",
+                startedAt: t,
+                completedAt: t,
+                updatedAt: t,
+                input: "vp test run",
+                exitCode: 1,
+              },
+            });
+          }
+        }
+        yield* eventSink.write({ events });
+
+        const subFiber = yield* manager
+          .subscribePromptSuggestion(threadId, true)
+          .pipe(Stream.runDrain, Effect.forkChild);
+        yield* Queue.take(generationDone);
+        yield* Fiber.interrupt(subFiber);
+
+        const sent = generationInputs[0];
+        assert.isDefined(sent);
+        // 1. 6-turn window (12 messages) with tiered budgets.
+        assert.equal(sent.conversation.length, 12);
+        // Earlier 4-6 turns (runs 4, 5, 6): user <= 240, assistant <= 360.
+        assert.isAtMost(sent.conversation[0]!.text.length, 240);
+        assert.isAtMost(sent.conversation[1]!.text.length, 360);
+        // Recent 2-3 turns (runs 7, 8): user <= 600, assistant <= 900.
+        assert.isAbove(sent.conversation[6]!.text.length, 240);
+        assert.isAtMost(sent.conversation[6]!.text.length, 600);
+        assert.isAbove(sent.conversation[7]!.text.length, 360);
+        assert.isAtMost(sent.conversation[7]!.text.length, 900);
+        // Latest turn (run 9): user <= 1200, assistant <= 2500.
+        assert.isAbove(sent.conversation[10]!.text.length, 600);
+        assert.isAtMost(sent.conversation[10]!.text.length, 1_200);
+        assert.isAbove(sent.conversation[11]!.text.length, 900);
+        assert.isAtMost(sent.conversation[11]!.text.length, 2_500);
+
+        // 2. Earliest valid user message injected as threadGoal (skipping workflowScript).
+        assert.isDefined(sent.threadGoal);
+        assert.include(sent.threadGoal!, "初始总目标：补齐 6 轮上下文与实时 Git 感知");
+        assert.notInclude(sent.threadGoal!, "WORKFLOW_SCRIPT_SHOULD_BE_SKIPPED");
+        assert.isAtMost(sent.threadGoal!.length, 260);
+
+        // 3. Multi-run turnSummary across latest 3 completed runs.
+        assert.isDefined(sent.turnSummary);
+        assert.include(sent.turnSummary!, "Latest run: ran 1 cmd (1 failed)");
+        assert.include(sent.turnSummary!, "Prior recent: edited 1 file, 1 subagent");
+        assert.isAtMost(sent.turnSummary!.length, 420);
+
+        // 4. Live git + failed command workspaceState (<= 320 chars, no .env leak).
+        assert.isDefined(sent.workspaceState);
+        assert.isAtMost(sent.workspaceState!.length, 320);
+        assert.include(sent.workspaceState!, "branch feat/prompt-context-e2e");
+        assert.include(sent.workspaceState!, "1 staged");
+        assert.include(sent.workspaceState!, "1 unstaged");
+        assert.include(sent.workspaceState!, "2 untracked");
+        assert.include(sent.workspaceState!, "last command failed");
+        assert.notInclude(sent.workspaceState!, ".env");
+        assert.notInclude(sent.workspaceState!, gitWorkspace);
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            NodeServices.layer,
+            ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)),
+            layerTest({
+              state,
+              extraAdapters: [makeStubAdapter(antigravityId, antigravityDriver)],
+              serverSettingsLayer: ServerSettings.layerTest({ promptSuggestionsEnabled: true }),
+              serverConfigLayer: ServerConfig.ServerConfig.layerTest(process.cwd(), {
+                prefix: "t3code-psm-prompt-suggestions-e2e-",
               }).pipe(Layer.provide(NodeServices.layer), Layer.orDie),
               textGenerationLayer,
             }),

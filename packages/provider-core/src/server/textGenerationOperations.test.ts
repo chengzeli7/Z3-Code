@@ -44,8 +44,10 @@ describe("generatePromptSuggestion", () => {
   const runSuggestion = (
     options?: { readonly enforcesOutputSchema?: boolean },
     extra?: {
+      readonly threadGoal?: string;
       readonly userStyleSamples?: ReadonlyArray<string>;
       readonly turnSummary?: string;
+      readonly workspaceState?: string;
       readonly workspaceContext?: string;
     },
   ) => {
@@ -86,7 +88,11 @@ describe("generatePromptSuggestion", () => {
     expect(prompt).toContain("<conversation>");
     expect(prompt).not.toContain("<user_context>");
     expect(prompt).not.toContain("<user_style_samples>");
+    expect(prompt).not.toContain("<thread_goal>");
+    expect(prompt).not.toContain("<workspace_state>");
     expect(prompt).not.toContain("<turn_summary>");
+    expect(prompt).not.toContain("When <thread_goal> is provided");
+    expect(prompt).not.toContain("When <workspace_state> is provided");
     expect(prompt).not.toContain('Return only a JSON object with a single "suggestion"');
   });
 
@@ -138,6 +144,50 @@ describe("generatePromptSuggestion", () => {
     expect(prompt).toContain(
       "Thread: Fix build script | PR #88 (open) | Latest run: edited 2 files",
     );
+  });
+
+  it("injects <thread_goal> and <workspace_state> with instructions and omits blank values", async () => {
+    const { prompt } = await runSuggestion(
+      { enforcesOutputSchema: true },
+      {
+        workspaceContext: "沟通与边界: 禁止未经确认自动合 PR",
+        userStyleSamples: ["跑下单测"],
+        threadGoal: "重构 prompt suggestion 上下文窗口并接入实时 Git 状态感知",
+        workspaceState:
+          "Git: branch feat/prompt-ctx (+1), 1 staged, 2 unstaged | files: ProviderSessionManager.ts | last command failed",
+        turnSummary:
+          "Thread: Prompt context | Latest run: ran 1 cmd (1 failed) | Prior recent: edited 2 files",
+      },
+    );
+    const contextIndex = prompt.indexOf("\n<user_context>\n");
+    const styleIndex = prompt.indexOf("\n<user_style_samples>\n");
+    const goalIndex = prompt.indexOf("\n<thread_goal>\n");
+    const stateIndex = prompt.indexOf("\n<workspace_state>\n");
+    const summaryIndex = prompt.indexOf("\n<turn_summary>\n");
+    const conversationIndex = prompt.indexOf("\n<conversation>\n");
+    expect(contextIndex).toBeGreaterThan(-1);
+    expect(styleIndex).toBeGreaterThan(contextIndex);
+    expect(goalIndex).toBeGreaterThan(styleIndex);
+    expect(stateIndex).toBeGreaterThan(goalIndex);
+    expect(summaryIndex).toBeGreaterThan(stateIndex);
+    expect(conversationIndex).toBeGreaterThan(summaryIndex);
+    expect(prompt).toContain(
+      "Prioritize combining the latest assistant reply with unresolved tasks",
+    );
+    expect(prompt).toContain("When <thread_goal> is provided");
+    expect(prompt).toContain("When <workspace_state> is provided");
+    expect(prompt).toContain("重构 prompt suggestion 上下文窗口并接入实时 Git 状态感知");
+    expect(prompt).toContain("Git: branch feat/prompt-ctx (+1)");
+    expect(prompt).toContain("last command failed");
+
+    const withBlank = await runSuggestion(
+      { enforcesOutputSchema: true },
+      { threadGoal: "  \n ", workspaceState: "   " },
+    );
+    expect(withBlank.prompt).not.toContain("<thread_goal>");
+    expect(withBlank.prompt).not.toContain("<workspace_state>");
+    expect(withBlank.prompt).not.toContain("When <thread_goal> is provided");
+    expect(withBlank.prompt).not.toContain("When <workspace_state> is provided");
   });
 
   it("asks prompt-only runners for the JSON object shape", async () => {

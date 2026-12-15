@@ -124,19 +124,32 @@ const buildPromptSuggestionPrompt = (
   input: PromptSuggestionGenerationInput,
   options?: { readonly enforcesOutputSchema?: boolean },
 ): string => {
+  const threadGoal = input.threadGoal?.trim();
   const userStyleSamples = (input.userStyleSamples ?? [])
     .map((sample) => sample.trim())
     .filter((sample) => sample.length > 0);
   const turnSummary = input.turnSummary?.trim();
+  const workspaceState = input.workspaceState?.trim();
   const workspaceContext = input.workspaceContext?.trim();
 
   return [
     "Predict the single next message the user would naturally send right now in this conversation, or return an empty string if none is clearly warranted.",
     "Rules:",
     "- Only output a suggestion when the assistant asks for a decision, approval, or choice among options, OR when there is a clear, concrete next workflow step (such as running tests, fixing a specific issue, committing, or releasing).",
+    "- Prioritize combining the latest assistant reply with unresolved tasks, open branches, or pending follow-ups across the conversation to predict the most natural, concrete next instruction.",
     "- Return an empty string when the assistant is already proceeding automatically or waiting on background work, when the task is finished with no clear follow-up, or during open-ended chat with no obvious next action. Prefer an empty string over a forced guess.",
     '- Never output generic filler acknowledgments (such as "ok", "continue", "sounds good", "got it", "好的", "继续", "收到", "没问题"). If the assistant proposes one concrete action that needs approval, write a short specific directive instead (for example naming the chosen option or action).',
     "- Never invent file names, PR numbers, entities, or merge/release actions that do not appear in the context below.",
+    ...(threadGoal
+      ? [
+          "- When <thread_goal> is provided, it captures the thread's original goal from before the recent conversation window: keep that overarching goal in mind after side discussions so you can predict when the user will return to or wrap up unfinished work.",
+        ]
+      : []),
+    ...(workspaceState
+      ? [
+          "- When <workspace_state> is provided, it reflects the live read-only repository and latest command status (such as branch, uncommitted changes, ahead/behind counts, or a failed last command): use it to ground concrete next steps (such as fixing a failing command, reviewing or committing local changes, or pushing), without inventing files or git actions unsupported by the conversation.",
+        ]
+      : []),
     ...(workspaceContext
       ? [
           "- When <user_context> is provided, it reflects the user's core communication boundaries and active pending/in-flight task background: align the predicted next instruction with those preferences and never suggest actions that violate those boundaries (such as auto-merging a PR or sending messages on the user's behalf without explicit confirmation).",
@@ -151,6 +164,8 @@ const buildPromptSuggestionPrompt = (
     ...(userStyleSamples.length > 0
       ? ["", "<user_style_samples>", JSON.stringify(userStyleSamples), "</user_style_samples>"]
       : []),
+    ...(threadGoal ? ["", "<thread_goal>", threadGoal, "</thread_goal>"] : []),
+    ...(workspaceState ? ["", "<workspace_state>", workspaceState, "</workspace_state>"] : []),
     ...(turnSummary ? ["", "<turn_summary>", turnSummary, "</turn_summary>"] : []),
     "",
     "<conversation>",
