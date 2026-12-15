@@ -393,8 +393,8 @@ export function makeAntigravityAcpAdapterFlavor(
       : {
           // Verify silent prompts shortly after usage_update closes a reply instead of waiting 15m.
           unsettledReplyVerifyGrace: "10 seconds",
-          watchPromptOutcome: (sessionId, turnStart) =>
-            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart),
+          watchPromptOutcome: (sessionId, turnStart, watchOptions) =>
+            watchAntigravityPromptOutcome(profileDirectory, sessionId, turnStart, watchOptions),
           subagentsOutlivingPrompt: ({ sessionId, nativeTaskIds, childSessionIds }) =>
             readAntigravityChildrenAtWork({
               profileDirectory,

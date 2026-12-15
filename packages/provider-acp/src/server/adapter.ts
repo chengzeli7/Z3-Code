@@ -155,6 +155,7 @@ import {
   backgroundWorkNotification,
 } from "@t3tools/provider-core/server/notification";
 import {
+  isPureProviderErrorNotice,
   makeProviderFailure,
   makeProviderRetryTurnItem,
 } from "@t3tools/provider-core/server/failure";
@@ -493,6 +494,7 @@ export interface AcpAdapterV2Flavor {
   readonly watchPromptOutcome?: (
     sessionId: string,
     turnStart?: AcpPromptOutcomeCheck,
+    options?: { readonly modelSwitched?: boolean },
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
@@ -12296,7 +12298,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   if (failure !== undefined) {
                     yield* terminalizeOpenForegroundTools(context, "failed");
                     const childTurnsContinue = hasSurvivingBackgroundWork(context);
+                    const assistantTexts = [
+                      ...(context.assistant.current === null
+                        ? []
+                        : [context.assistant.current.text]),
+                      ...[...context.assistant.closedNamedSegments.values()].map((s) => s.text),
+                      ...context.closingAssistantSegments.map((s) => s.text),
+                    ];
+                    const hasSubstantiveAssistantOutput = assistantTexts.some(
+                      (text) => !isPureProviderErrorNotice(text, failure),
+                    );
                     const turnHadSideEffects =
+                      hasSubstantiveAssistantOutput ||
                       context.tools.size > 0 ||
                       context.subagents.size > 0 ||
                       context.plans.size > 0 ||
@@ -12460,9 +12473,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // load/resume can invoke client methods; install the incoming policy before activation.
             latestRuntimePolicy = turnInput.runtimePolicy;
             const requestedSessionId = yield* nativeThreadId(driver, turnInput.providerThread);
+            const previousSessionId = yield* Ref.get(activeSessionId);
+            const previousSelection = yield* Ref.get(activeSelection);
             const restartAfterInterrupt = yield* restartRuntimeAfterTeardownIfRequired(
               turnInput.threadId,
             );
+            const modelSwitched =
+              previousSessionId === requestedSessionId &&
+              previousSelection !== null &&
+              previousSelection.model !== turnInput.modelSelection.model;
             const needsSessionActivation =
               (yield* Ref.get(activeSessionId)) !== requestedSessionId || restartAfterInterrupt;
             if (needsSessionActivation) {
@@ -12878,7 +12897,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const checkPromptOutcome =
               flavor.watchPromptOutcome === undefined
                 ? undefined
-                : yield* flavor.watchPromptOutcome(requestedSessionId);
+                : yield* flavor.watchPromptOutcome(
+                    requestedSessionId,
+                    undefined,
+                    modelSwitched ? { modelSwitched: true } : undefined,
+                  );
             context.turnOutcomeCheck = checkPromptOutcome;
             context.inactivityOutcomeCheck = checkPromptOutcome;
             const promptGeneration = yield* Ref.get(runtimeCallbackGeneration);

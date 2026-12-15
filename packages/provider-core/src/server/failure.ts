@@ -477,3 +477,32 @@ export function makeProviderRetryTurnItem(input: {
     retry: input.retry,
   };
 }
+
+const PURE_PROVIDER_ERROR_NOTICE =
+  /^(?:Agent execution terminated due to error\b|(?:API\s+)?Error\s+\d{3}\b|[A-Z][A-Z0-9_]*\s*\(code\s+\d{3}\):|HTTP\s+\d{3}\b|There was a network issue connecting to the server,\s*please try again\.?$)/i;
+
+/**
+ * Returns true when emitted assistant text is empty or solely a provider error banner
+ * (e.g. Antigravity echoing an upstream error before ending the turn), rather than
+ * substantive model output.
+ */
+export function isPureProviderErrorNotice(
+  text: string,
+  failure: Pick<OrchestrationV2ProviderFailure, "message" | "code">,
+): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return true;
+  const failureMessage = failure.message.trim();
+  if (failureMessage.length > 0 && trimmed === failureMessage) return true;
+  if (PURE_PROVIDER_ERROR_NOTICE.test(trimmed)) return true;
+  const code = failure.code?.trim();
+  if (code && failureMessage.length > 0 && trimmed === `${code}: ${failureMessage}`) return true;
+  return false;
+}
+
+/** Matches gRPC NOT_FOUND and HTTP 404 status lines consistently across adapters and run execution. */
+export function isStaleSessionNotFoundCode(code: string | null | undefined): boolean {
+  if (code == null) return false;
+  const normalized = code.trim().toUpperCase();
+  return normalized === "NOT_FOUND" || /^404(?:\b|\s)/.test(normalized);
+}

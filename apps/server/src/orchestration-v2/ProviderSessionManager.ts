@@ -654,7 +654,12 @@ const hasPendingAutoWakeWork = (records: {
         return isOrchestrationV2WorkActive(task.status);
       }
       const delivery = task.completionDelivery?.state;
-      if (delivery !== "pending" && delivery !== "claimed") return false;
+      if (
+        (delivery !== "pending" || task.completionDelivery?.deferredAfterFailure === true) &&
+        delivery !== "claimed"
+      ) {
+        return false;
+      }
       const run = records.runs.find((candidate) => candidate.id === task.runId);
       return run !== undefined && (run.delegatedCompletion?.disposition ?? "open") === "open";
     })
@@ -3310,7 +3315,12 @@ export const layerWithOptions = (
             return undefined;
           }
           const delivery = task.completionDelivery?.state;
-          if (delivery === "pending" || delivery === "claimed") return "awaiting_delivery";
+          if (
+            (delivery === "pending" && task.completionDelivery?.deferredAfterFailure !== true) ||
+            delivery === "claimed"
+          ) {
+            return "awaiting_delivery";
+          }
           return delivery === "delivered" || delivery === "acknowledged" ? "ready" : undefined;
         },
         (effect) => effect.pipe(Effect.orElseSucceed(() => undefined)),

@@ -31,6 +31,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -3010,7 +3011,16 @@ export const layer: Layer.Layer<
                 }),
             persist: persistHandoff,
           });
-          if (!(yield* isCurrentAttemptInStatus("running"))) return;
+          if (
+            yield* projectionStore
+              .hasRunInterruptRequest(projection.thread.id, run.id)
+              .pipe(Effect.orElseSucceed(() => false))
+          ) {
+            return "cancelled" as const;
+          }
+          if (!(yield* isCurrentAttemptInStatus("running"))) {
+            return "ownership_lost" as const;
+          }
           const start = compact ? session.compactThread! : session.startTurn;
           // Like history, the side chat context waits for a turn that sends a prompt.
           const sideChatContext =
@@ -3121,6 +3131,7 @@ export const layer: Layer.Layer<
               );
             }),
           );
+          return "started" as const;
         },
         Effect.mapError((cause) =>
           cause._tag === "ProviderAdapterTurnStartError"
@@ -3134,6 +3145,26 @@ export const layer: Layer.Layer<
               }),
         ),
       );
+      const previousRunOnProviderThread = projection.runs.findLast(
+        (candidate) =>
+          candidate.providerThreadId === providerThread.id &&
+          candidate.ordinal < run.ordinal &&
+          candidate.startedAt !== null &&
+          candidate.status !== "rolled_back",
+      );
+      const modelSwitchedOnTurn =
+        previousRunOnProviderThread !== undefined &&
+        previousRunOnProviderThread.modelSelection.model !== run.modelSelection.model;
+      const runInterruptGate = {
+        requestId: idAllocator.derive.runSignalTurnItem({
+          runId: run.id,
+          signal: "interrupt-request",
+        }),
+        resultId: idAllocator.derive.runSignalTurnItem({
+          runId: run.id,
+          signal: "interrupt-result",
+        }),
+      };
       // The start or initial prompt found the native session gone before any side effects.
       // Recover as a failed resume does, at most once within this run.
       const recoverLostNativeSession = Effect.fn(
@@ -3149,10 +3180,27 @@ export const layer: Layer.Layer<
             resumeFellBack ||
             (!isStaleSessionTerminal &&
               (!nativeSessionLoadFailed(error) || outcomeUnknown(error))) ||
-            !(yield* isCurrentAttemptInStatus("running")) ||
-            (yield* hasPendingWork(runningProviderThread))
-          )
-            return undefined;
+            (isStaleSessionTerminal && modelSwitchedOnTurn)
+          ) {
+            return {
+              status: "not_recoverable",
+            } as RunExecutionService.NativeSessionRecoveryOutcome;
+          }
+          if (
+            yield* projectionStore
+              .hasRunInterruptRequest(projection.thread.id, run.id)
+              .pipe(Effect.orElseSucceed(() => false))
+          ) {
+            return { status: "cancelled" } as RunExecutionService.NativeSessionRecoveryOutcome;
+          }
+          if (!(yield* isCurrentAttemptInStatus("running"))) {
+            return { status: "ownership_lost" } as RunExecutionService.NativeSessionRecoveryOutcome;
+          }
+          if (yield* hasPendingWork(runningProviderThread)) {
+            return {
+              status: "not_recoverable",
+            } as RunExecutionService.NativeSessionRecoveryOutcome;
+          }
           yield* Effect.logWarning("Recovering provider context in a fresh native session", {
             driver: session.driver,
             providerThreadId: providerThread.id,
@@ -3181,8 +3229,9 @@ export const layer: Layer.Layer<
           if (
             replacement.nativeThreadRef?.nativeId == null ||
             replacement.nativeThreadRef.nativeId === runningProviderThread.nativeThreadRef?.nativeId
-          )
-            return undefined;
+          ) {
+            return { status: "not_recoverable" as const };
+          }
           const freshContext = handoffContextForThread(replacement);
           const { nativeMetadata: _lostMetadata, ...running } = runningProviderThread;
           const recoveredThread: OrchestrationV2ProviderThread = {
@@ -3195,12 +3244,19 @@ export const layer: Layer.Layer<
             contextUsage: freshContext.handoffUsage,
             updatedAt: yield* DateTime.now,
           };
+          const recoveredAttempt: OrchestrationV2RunAttempt = {
+            ...runningAttempt,
+            providerThreadId: recoveredThread.id,
+            nativeThreadId: replacement.nativeThreadRef.nativeId,
+            providerTurnId: null,
+          };
           const { handoff, turnItem, events: recoveryEventList } = yield* recoveryRecords();
           const recoveryWrite = yield* eventSink.writeIfRunCurrent({
             threadId: projection.thread.id,
             runId: run.id,
             activeAttemptId: attempt.id,
             expectedStatus: "running",
+            unlessInterruptRequested: runInterruptGate,
             events: [
               ...recoveryEventList,
               ...(yield* Effect.forEach(
@@ -3211,10 +3267,7 @@ export const layer: Layer.Layer<
                   { type: "provider-thread.updated" as const, payload: recoveredThread },
                   {
                     type: "run-attempt.updated" as const,
-                    payload: {
-                      ...runningAttempt,
-                      nativeThreadId: replacement.nativeThreadRef.nativeId,
-                    },
+                    payload: recoveredAttempt,
                   },
                 ],
                 (event) =>
@@ -3234,7 +3287,14 @@ export const layer: Layer.Layer<
               )),
             ],
           });
-          if (!recoveryWrite.committed) return undefined;
+          if (!recoveryWrite.committed) {
+            const stopped = yield* projectionStore
+              .hasRunInterruptRequest(projection.thread.id, run.id)
+              .pipe(Effect.orElseSucceed(() => false));
+            return stopped
+              ? { status: "cancelled" as const }
+              : { status: "ownership_lost" as const };
+          }
           resumeFellBack = true;
           effectiveHandoffs = withRecoveryHandoff(handoff);
           deliveryTarget = {
@@ -3243,14 +3303,55 @@ export const layer: Layer.Layer<
             deliveredItemIds: freshContext.deliveredItemIds,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
           };
-          yield* startWithHandoffs({
-            ...turnInput,
-            ...(isStaleSessionTerminal
-              ? { providerTurnOrdinal: turnInput.providerTurnOrdinal + 1 }
-              : {}),
+          const startExit = yield* Effect.exit(
+            startWithHandoffs({
+              ...turnInput,
+              ...(isStaleSessionTerminal
+                ? { providerTurnOrdinal: turnInput.providerTurnOrdinal + 1 }
+                : {}),
+              providerThread: recoveredThread,
+            }),
+          );
+          if (Exit.isFailure(startExit)) {
+            if (Cause.hasInterruptsOnly(startExit.cause)) {
+              return yield* Effect.failCause(startExit.cause);
+            }
+            const rawCause = Cause.squash(startExit.cause);
+            const startError =
+              typeof rawCause === "object" &&
+              rawCause !== null &&
+              "_tag" in rawCause &&
+              rawCause._tag === "ProviderAdapterTurnStartError"
+                ? (rawCause as ProviderAdapter.ProviderAdapterTurnStartError)
+                : new ProviderAdapter.ProviderAdapterTurnStartError({
+                    driver: session.driver,
+                    threadId: projection.thread.id,
+                    providerThreadId: recoveredThread.id,
+                    runId: run.id,
+                    cause: rawCause,
+                  });
+            return {
+              status: "failed" as const,
+              error: startError,
+              providerThread: recoveredThread,
+              attempt: recoveredAttempt,
+            };
+          }
+          if (startExit.value === "cancelled") {
+            return {
+              status: "cancelled" as const,
+              providerThread: recoveredThread,
+              attempt: recoveredAttempt,
+            };
+          }
+          if (startExit.value === "ownership_lost") {
+            return { status: "ownership_lost" as const };
+          }
+          return {
+            status: "recovered" as const,
             providerThread: recoveredThread,
-          });
-          return recoveredThread;
+            attempt: recoveredAttempt,
+          };
         },
         Effect.mapError((cause) =>
           cause._tag === "ProviderAdapterTurnStartError"
@@ -3265,7 +3366,9 @@ export const layer: Layer.Layer<
         ),
       );
       const deliverySession = carriesPendingContext
-        ? makeDeliverySession(session, startWithHandoffs)
+        ? makeDeliverySession(session, (input, compact) =>
+            startWithHandoffs(input, compact).pipe(Effect.asVoid),
+          )
         : session;
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),

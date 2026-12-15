@@ -79,6 +79,12 @@ const INVALID_SIGNATURE_ERROR = errorPayload(
 const NOT_FOUND_ERROR = errorPayload(
   "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []",
 );
+const HTTP_NOT_FOUND_ERROR = errorPayload(
+  "Error 404, Message: Requested entity was not found., Status: 404 Not Found, Details: []",
+);
+const MODEL_NOT_FOUND_ERROR = errorPayload(
+  "Error 404, Message: Requested model was not found., Status: NOT_FOUND, Details: []",
+);
 // Antigravity 1.5 with a Google account writes "STATUS (code NNN): message", then the HTTP body.
 const STATUS_NOT_FOUND_ERROR = Buffer.concat([
   Buffer.from([0x12, 0x37]),
@@ -166,9 +172,15 @@ describe("watchAntigravityPromptOutcome", () => {
         steps: ReadonlyArray<readonly [number, Uint8Array]>,
         result: EffectAcpSchema.PromptResponse = { stopReason: "end_turn" },
         options?: { readonly retired?: boolean },
+        watchOptions?: { readonly modelSwitched?: boolean },
       ) =>
         Effect.gen(function* () {
-          const check = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+          const check = yield* watchAntigravityPromptOutcome(
+            profileDirectory,
+            sessionId,
+            undefined,
+            watchOptions,
+          );
           appendSteps(steps);
           return failureOf(yield* check(result, options));
         });
@@ -366,7 +378,7 @@ describe("watchAntigravityPromptOutcome", () => {
       );
       // A 404 before the model answered on a session with prior turns indicates a stale handle:
       // mark the thread broken and the prompt dropped so one bounded fresh-session retry can run.
-      for (const error of [NOT_FOUND_ERROR, STATUS_NOT_FOUND_ERROR]) {
+      for (const error of [NOT_FOUND_ERROR, STATUS_NOT_FOUND_ERROR, HTTP_NOT_FOUND_ERROR]) {
         assert.deepEqual(
           yield* turn([
             [USER_INPUT, input],
@@ -384,6 +396,52 @@ describe("watchAntigravityPromptOutcome", () => {
           },
         );
       }
+      // Explicit model-not-found errors or 404s right after switching models must NOT be
+      // misclassified as stale session handles.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, MODEL_NOT_FOUND_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "Requested model was not found.",
+          code: "NOT_FOUND",
+          retryable: false,
+        }),
+      );
+      assert.deepEqual(
+        yield* turn(
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, NOT_FOUND_ERROR],
+          ],
+          undefined,
+          undefined,
+          { modelSwitched: true },
+        ),
+        reusable({
+          class: "provider_error",
+          message: "Requested entity was not found.",
+          code: "NOT_FOUND",
+          retryable: false,
+        }),
+      );
+      // Native TOOL execution steps recorded without a PLANNER_RESPONSE still mean side effects
+      // already ran, so promptDropped must never be set.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [TOOL, reply],
+          [ERROR_MESSAGE, NOT_FOUND_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "Requested entity was not found.",
+          code: "NOT_FOUND",
+          retryable: false,
+        }),
+      );
       // Mid-turn Go transport drops (EOF, network switches, stream idle timeouts) are retryable
       // transport errors and auto-resume once the turn has already reached the model.
       for (const error of [

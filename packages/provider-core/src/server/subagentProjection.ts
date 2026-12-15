@@ -435,9 +435,11 @@ export function subagentHoldsCompletion(
   return (
     isOrchestrationV2WorkActive(task.status) ||
     // Publishing a child's result precedes scheduling its parent's wake.
-    // The parent still owes that follow-up even between those transactions.
+    // The parent still owes that follow-up even between those transactions,
+    // unless a failed/interrupted wake deferred redelivery until a later turn.
     (task.status !== "idle" &&
-      (task.completionDelivery?.state === "pending" ||
+      ((task.completionDelivery?.state === "pending" &&
+        task.completionDelivery.deferredAfterFailure !== true) ||
         task.completionDelivery?.state === "claimed"))
   );
 }

@@ -4,7 +4,10 @@ import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
-import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
+import {
+  isStaleSessionNotFoundCode,
+  makeProviderFailure,
+} from "@t3tools/provider-core/server/failure";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -14,6 +17,8 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import { antigravityPlannerStepHasToolCalls } from "./AntigravityChildWork.ts";
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
 
+// CORTEX_STEP_TYPE_USER_INPUT in the native trajectory.
+const USER_INPUT_STEP_TYPE = 14;
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
 // CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
@@ -86,6 +91,9 @@ const NETWORK_ISSUE_BANNER =
   /There was a network issue connecting to the server, please try again\./;
 const TRANSPORT_ERROR_LINE =
   /\b(?:stream reading error|request failed: (?:Post|Get) "https?:\/\/[^"\n]{1,512}"): [^\n]{0,256}(?:unexpected EOF|(?<![A-Za-z0-9_])EOF|connection reset by peer|broken pipe|network is unreachable|no such host|TLS handshake timeout|i\/o timeout|context deadline exceeded|connection refused|use of closed network connection)(?![A-Za-z_])/;
+// Explicit unknown/unentitled model 404s must not be mistaken for an expired session handle.
+const MODEL_NOT_FOUND_MESSAGE =
+  /\b(?:model|models\/[^\s,;]+)\b[^\n]{0,120}\b(?:not found|does not exist|not supported|unavailable|unentitled|no access|not enabled|not authorized|permission)\b|\b(?:unknown|invalid|unsupported|unentitled)\s+model\b|\bnot found for API version\b/i;
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 interface LastStep {
@@ -93,6 +101,7 @@ interface LastStep {
   readonly status: number | null;
   readonly payload: Uint8Array | null;
   readonly reachedModel: boolean;
+  readonly hadTurnExecutionSteps: boolean;
   readonly hadPriorModelResponse: boolean;
   readonly plannerFinal: boolean;
 }
@@ -173,6 +182,13 @@ const lastStepAfter =
       database
         .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
         .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
+    // Fail closed if any non-input, non-error step (e.g. planner response or native tool step)
+    // ran in this turn, even when ACP tool notifications were missed.
+    const hadTurnExecutionSteps =
+      reachedModel ||
+      database
+        .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type NOT IN (?, ?) LIMIT 1")
+        .get(turnStartIndex, USER_INPUT_STEP_TYPE, ERROR_STEP_TYPE) !== undefined;
     const hadPriorModelResponse =
       turnStartIndex >= 0 &&
       database
@@ -183,6 +199,7 @@ const lastStepAfter =
       status,
       payload: row.payload instanceof Uint8Array ? row.payload : null,
       reachedModel,
+      hadTurnExecutionSteps,
       hadPriorModelResponse,
       plannerFinal,
     };
@@ -254,6 +271,7 @@ function turnFailure(
   stopReason: EffectAcpSchema.StopReason,
   step: LastStep | undefined,
   now: DateTime.Utc | undefined,
+  options?: { readonly modelSwitched?: boolean },
 ):
   | {
       readonly failure: OrchestrationV2ProviderFailure;
@@ -333,17 +351,21 @@ function turnFailure(
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 after the model answered in this turn is a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
-  // A 404 before the model answered on a session with prior model turns indicates an expired
-  // server-side handle rather than an unknown or unentitled model.
+  // A 404 before any model response or native tool step on a session with prior model turns
+  // indicates an expired server-side handle, unless the turn just switched models or the
+  // upstream error explicitly reports an unknown/unentitled model.
   const staleSessionNotFound =
     httpStatus === "404" &&
     step?.reachedModel === false &&
+    step?.hadTurnExecutionSteps === false &&
     step?.hadPriorModelResponse === true &&
-    (status === "NOT_FOUND" || /Requested entity was not found/i.test(message ?? ""));
+    options?.modelSwitched !== true &&
+    !MODEL_NOT_FOUND_MESSAGE.test(text) &&
+    (isStaleSessionNotFoundCode(status) || /Requested entity was not found/i.test(message ?? ""));
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
     message: message!.trim(),
-    code: status ?? null,
+    code: staleSessionNotFound ? "NOT_FOUND" : (status ?? null),
     retryable:
       rateLimited || transientNotFound || staleSessionNotFound || Number(httpStatus) >= 500,
     resetAt: resetAtFrom(text, now) ?? null,
@@ -384,9 +406,12 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   profileDirectory: string,
   sessionId: string,
   turnStart?: PromptOutcomeCheck,
+  watchOptions?: { readonly modelSwitched?: boolean },
 ) {
   const typedOnly: PromptOutcomeCheck = (result) =>
-    DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
+    DateTime.now.pipe(
+      Effect.map((now) => turnFailure(result.stopReason, undefined, now, watchOptions)),
+    );
   if (!NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
   const segments = [...conversationSegments, `${sessionId}.db`];
   const before = yield* Effect.tryPromise({
@@ -460,7 +485,7 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     // A retired prompt's check runs long after the error, so a relative delay has no anchor.
     const retired = options?.retired === true;
     const now = retired ? undefined : yield* DateTime.now;
-    const failure = turnFailure(result.stopReason, step, now);
+    const failure = turnFailure(result.stopReason, step, now, watchOptions);
     // The reply finished but session/prompt never answered.
     const finished = retired && failure === undefined && step?.plannerFinal === true;
     return finished ? ("completed" as const) : failure;

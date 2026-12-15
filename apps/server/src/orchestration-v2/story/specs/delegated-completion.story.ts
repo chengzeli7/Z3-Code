@@ -1,4 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
+import { ProviderInstanceId } from "@t3tools/contracts";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 import { Provider, Story, Thread } from "../Story.ts";
 
@@ -229,10 +231,29 @@ describe("Spec: Delegated Completion Delivery", () => {
           assert.isDefined(task);
           assert.equal(task.status, "completed");
           assert.equal(task.completionDelivery?.state, "delivered");
+          const wakeRun = p.runs[1];
+          assert.isDefined(wakeRun);
+          const wakeMessage = p.messages.find((message) => message.id === wakeRun.userMessageId);
+          assert.isDefined(wakeMessage);
+          assert.include(wakeMessage.text, "PATCH_VERIFIED");
+          assert.deepEqual(wakeMessage.delegatedCompletion?.taskIds, [task.id]);
           const activeProviderThread = p.providerThreads.find(
             (candidate) => candidate.id === p.thread.activeProviderThreadId,
           );
-          assert.include(activeProviderThread?.nativeThreadRef?.nativeId ?? "", "native:fresh:");
+          assert.isDefined(activeProviderThread);
+          assert.include(activeProviderThread.nativeThreadRef?.nativeId ?? "", "native:fresh:");
+          const finalAttempt = p.attempts.find((attempt) => attempt.id === wakeRun.activeAttemptId);
+          assert.isDefined(finalAttempt);
+          assert.equal(finalAttempt.providerThreadId, activeProviderThread.id);
+          assert.equal(finalAttempt.nativeThreadId, activeProviderThread.nativeThreadRef?.nativeId);
+          const wakeTurns = p.providerTurns.filter(
+            (turn) => turn.runAttemptId === wakeRun.activeAttemptId,
+          );
+          assert.equal(wakeTurns.length, 2);
+          const recoveredTurn = wakeTurns.at(-1);
+          assert.isDefined(recoveredTurn);
+          assert.notEqual(recoveredTurn.id, wakeTurns[0]?.id);
+          assert.equal(finalAttempt.providerTurnId, recoveredTurn.id);
         }),
       );
     },
@@ -443,6 +464,511 @@ describe("Spec: Delegated Completion Delivery", () => {
         Story.runs(parent, ["completed", "interrupted", "completed", "completed"]),
         Story.projection(parent, (p) => {
           assert.equal(p.subagents[0]?.completionDelivery?.state, "delivered");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "recovers HTTP 404 Not Found identically to gRPC NOT_FOUND and persists the recovered attempt",
+    () => {
+      const parent = Thread.ref("http-404-parent");
+      const child = Thread.ref("http-404-child");
+      return story(
+        Story.runningTurn(parent, "delegate http 404 check"),
+        Story.when(
+          Thread.delegate(parent, "verify status", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /verify status/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "HTTP_404_RECOVERED")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.turnStarts(parent, /HTTP_404_RECOVERED/),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "Requested entity was not found.",
+            code: "404 Not Found",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+            waitForSettle: false,
+          }),
+        ),
+
+        Story.turnStarts(parent, /HTTP_404_RECOVERED/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.runs(parent, ["completed", "completed"]),
+        Story.projection(parent, (p) => {
+          const task = p.subagents[0];
+          assert.isDefined(task);
+          assert.equal(task.completionDelivery?.state, "delivered");
+          const wakeRun = p.runs[1];
+          assert.isDefined(wakeRun);
+          const attempt = p.attempts.find((candidate) => candidate.id === wakeRun.activeAttemptId);
+          assert.include(attempt?.nativeThreadId ?? "", "native:fresh:");
+          const recoveredTurn = p.providerTurns
+            .filter((turn) => turn.runAttemptId === wakeRun.activeAttemptId)
+            .at(-1);
+          assert.isDefined(recoveredTurn);
+          assert.equal(attempt?.providerTurnId, recoveredTurn.id);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "does not replay stale-session 404 after partial substantive assistant text, but retries after a pure error notice",
+    () => {
+      const partialParent = Thread.ref("partial-reply-404-parent");
+      const partialChild = Thread.ref("partial-reply-404-child");
+      const noticeParent = Thread.ref("error-notice-404-parent");
+      const noticeChild = Thread.ref("error-notice-404-child");
+      return story(
+        Story.runningTurn(partialParent, "delegate partial check"),
+        Story.when(
+          Thread.delegate(partialParent, "check logs", {
+            as: partialChild,
+            completionWake: "always",
+          }),
+        ),
+        Story.turnStarts(partialChild, /check logs/),
+        Story.emit(Provider.turnCompleted(partialParent)),
+
+        Story.emit(Provider.assistantMessage(partialChild, "PARTIAL_CASE_DONE")),
+        Story.emit(Provider.turnCompleted(partialChild)),
+
+        Story.turnStarts(partialParent, /PARTIAL_CASE_DONE/),
+        Story.emit(
+          Provider.assistantMessage(
+            partialParent,
+            "I reviewed the child report and started editing the config.",
+          ),
+        ),
+        Story.emit(
+          Provider.turnFailed(partialParent, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+          }),
+        ),
+        Story.runs(partialParent, ["completed", "failed"]),
+        Story.projection(partialParent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+          assert.equal(p.subagents[0]?.completionDelivery?.deferredAfterFailure, true);
+          const activeProviderThread = p.providerThreads.find(
+            (candidate) => candidate.id === p.thread.activeProviderThreadId,
+          );
+          assert.notInclude(activeProviderThread?.nativeThreadRef?.nativeId ?? "", "native:fresh:");
+        }),
+
+        Story.runningTurn(noticeParent, "delegate notice check"),
+        Story.when(
+          Thread.delegate(noticeParent, "check banner", {
+            as: noticeChild,
+            completionWake: "always",
+          }),
+        ),
+        Story.turnStarts(noticeChild, /check banner/),
+        Story.emit(Provider.turnCompleted(noticeParent)),
+
+        Story.emit(Provider.assistantMessage(noticeChild, "BANNER_CASE_DONE")),
+        Story.emit(Provider.turnCompleted(noticeChild)),
+
+        Story.turnStarts(noticeParent, /BANNER_CASE_DONE/),
+        Story.emit(
+          Provider.assistantMessage(
+            noticeParent,
+            "Agent execution terminated due to error: NOT_FOUND (code 404): Requested entity was not found.",
+          ),
+        ),
+        Story.emit(
+          Provider.turnFailed(noticeParent, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+            waitForSettle: false,
+          }),
+        ),
+        Story.turnStarts(noticeParent, /BANNER_CASE_DONE/),
+        Story.emit(Provider.turnCompleted(noticeParent)),
+        Story.runs(noticeParent, ["completed", "completed"]),
+        Story.projection(noticeParent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "delivered");
+        }),
+      );
+    },
+  );
+
+  it.effect("does not treat a 404 after switching models as stale-session recovery", () => {
+    const parent = Thread.ref("model-switch-404-parent");
+    const child = Thread.ref("model-switch-404-child");
+    return story(
+      Story.runningTurn(parent, "delegate before model switch"),
+      Story.when(Thread.delegate(parent, "run audit", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /run audit/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.when(
+        Thread.setModel(parent, {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "unknown-entitlement-model",
+        }),
+      ),
+      Story.emit(Provider.assistantMessage(child, "AUDIT_RESULT")),
+      Story.emit(Provider.turnCompleted(child)),
+
+      Story.turnStarts(parent, /AUDIT_RESULT/),
+      Story.emit(
+        Provider.turnFailed(parent, {
+          message: "Requested entity was not found.",
+          code: "NOT_FOUND",
+          retryable: true,
+          threadDisposition: "broken",
+          promptDropped: true,
+        }),
+      ),
+
+      Story.runs(parent, ["completed", "failed"]),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+        const activeProviderThread = p.providerThreads.find(
+          (candidate) => candidate.id === p.thread.activeProviderThreadId,
+        );
+        assert.notInclude(activeProviderThread?.nativeThreadRef?.nativeId ?? "", "native:fresh:");
+      }),
+    );
+  });
+
+  it.effect(
+    "persists the real recovery error when fresh-session turn start fails during stale-session recovery",
+    () => {
+      const parent = Thread.ref("recovery-error-parent");
+      const child = Thread.ref("recovery-error-child");
+      return story(
+        Story.runningTurn(parent, "delegate recovery error"),
+        Story.when(Thread.delegate(parent, "check patch", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /check patch/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "RECOVERY_ERR_RESULT")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.turnStarts(parent, /RECOVERY_ERR_RESULT/),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+            waitForSettle: false,
+          }),
+        ),
+
+        Story.call(Provider.startTurn, { threadId: parent, text: /RECOVERY_ERR_RESULT/ }),
+        Story.fail(
+          Provider.startTurn,
+          (call) =>
+            new ProviderAdapter.ProviderAdapterTurnStartError({
+              driver: call.driver,
+              threadId: call.threadId,
+              providerThreadId: call.providerThreadId,
+              runId: call.runId,
+              cause: "Fresh session bootstrap rejected",
+            }),
+        ),
+
+        Story.runs(parent, ["completed", "failed"]),
+        Story.projection(parent, (p) => {
+          const wakeRun = p.runs[1];
+          assert.isDefined(wakeRun);
+          const errorItem = p.turnItems.findLast(
+            (item) => item.runId === wakeRun.id && item.type === "error",
+          );
+          const errorMessage =
+            errorItem?.type === "error" ? (errorItem.failure?.message ?? "") : "";
+          assert.include(errorMessage, "The provider could not start this turn");
+          assert.notInclude(errorMessage, "Requested entity was not found.");
+          const attempt = p.attempts.find((candidate) => candidate.id === wakeRun.activeAttemptId);
+          assert.include(attempt?.nativeThreadId ?? "", "native:fresh:");
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+          assert.equal(p.subagents[0]?.completionDelivery?.deferredAfterFailure, true);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "honors Stop during stale-session recovery without starting a rogue replacement turn",
+    () => {
+      const parent = Thread.ref("stop-during-recovery-parent");
+      const child = Thread.ref("stop-during-recovery-child");
+      const scriptedStory = Story.make({
+        name: "stop-during-recovery",
+        providers: { codex: { scriptFreshEnsureThread: true } },
+      });
+      return scriptedStory(
+        Story.runningTurn(parent, "delegate stop race"),
+        Story.when(
+          Thread.delegate(parent, "inspect race", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /inspect race/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "RACE_PAYLOAD")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.turnStarts(parent, /RACE_PAYLOAD/),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+            waitForSettle: false,
+          }),
+        ),
+
+        // Stop arrives while recovery is opening the replacement native thread.
+        Story.call(Provider.ensureThread, { threadId: parent, forceNewNativeThread: true }),
+        Story.when(Thread.stop(parent)),
+        Story.call(Provider.interruptTurn, { threadId: parent }),
+        Story.succeed(Provider.interruptTurn),
+        Story.succeed(Provider.ensureThread),
+
+        // Recovery must see the interrupt gate, settle interrupted, and never start a fresh turn.
+        Story.runs(parent, ["completed", "interrupted"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "disposed");
+          assert.equal(p.runs[0]?.delegatedCompletion?.disposition, "stopped");
+          assert.isNull(p.runs[0]?.delegatedCompletion?.delivery ?? null);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "exits cleanly without hanging or overwriting when ownership is lost during stale-session recovery",
+    () => {
+      const parent = Thread.ref("ownership-lost-recovery-parent");
+      const child = Thread.ref("ownership-lost-recovery-child");
+      const scriptedStory = Story.make({
+        name: "ownership-lost-recovery",
+        providers: { codex: { scriptFreshEnsureThread: true } },
+      });
+      return scriptedStory(
+        Story.runningTurn(parent, "delegate ownership race"),
+        Story.when(
+          Thread.delegate(parent, "inspect ownership", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /inspect ownership/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "OWNERSHIP_PAYLOAD")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.turnStarts(parent, /OWNERSHIP_PAYLOAD/),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+            waitForSettle: false,
+          }),
+        ),
+
+        // While attempt 1 is suspended opening a fresh thread, a steering restart replaces ownership.
+        Story.call(Provider.ensureThread, { threadId: parent, forceNewNativeThread: true }),
+        Story.when(Thread.restart(parent, "new steering instruction")),
+        Story.call(Provider.interruptTurn, { threadId: parent }),
+        Story.succeed(Provider.interruptTurn),
+        Story.succeed(Provider.ensureThread),
+
+        // Attempt 2 runs the steering instruction cleanly while attempt 1 exits on ownership_lost.
+        Story.turnStarts(parent, "new steering instruction"),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.runs(parent, ["completed", "completed"]),
+      );
+    },
+  );
+
+  it.effect.each([false, true])(
+    "real manual Continue inherits delegated completion ownership without duplicate wake (nativeAccepted=%s)",
+    (nativeAccepted) => {
+      const parent = Thread.ref(`manual-continue-parent-${nativeAccepted}`);
+      const child = Thread.ref(`manual-continue-child-${nativeAccepted}`);
+      const continueStory = Story.make({
+        name: `manual-continue-${nativeAccepted}`,
+        providers: { codex: { supportsResumeTurn: true } },
+      });
+      return continueStory(
+        Story.runningTurn(parent, "delegate manual continue"),
+        Story.when(
+          Thread.delegate(parent, "prepare report", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /prepare report/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "MANUAL_CONTINUE_REPORT")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        // Wake run is unexpectedly interrupted without a user Stop.
+        Story.turnStarts(parent, /MANUAL_CONTINUE_REPORT/),
+        Story.emit(Provider.turnInterrupted(parent, nativeAccepted ? {} : { promptDropped: true })),
+        Story.runs(parent, ["completed", "interrupted"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+          assert.equal(p.subagents[0]?.completionDelivery?.deferredAfterFailure, true);
+        }),
+
+        // User clicks real Continue -> inherits delivery ownership and settles once with no second wake.
+        Story.when(Thread.continue(parent)),
+        nativeAccepted
+          ? [
+              Story.call(Provider.resumeTurn, { threadId: parent }),
+              Story.succeed(Provider.resumeTurn),
+              Story.emit(Provider.turnRunning(parent)),
+            ]
+          : Story.turnStarts(parent, /MANUAL_CONTINUE_REPORT/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.runs(parent, ["completed", "interrupted", "completed"]),
+        Story.projection(parent, (p) => {
+          const task = p.subagents[0];
+          assert.isDefined(task);
+          assert.equal(task.completionDelivery?.state, "delivered");
+          assert.isUndefined(task.completionDelivery?.deferredAfterFailure);
+          assert.isNull(p.runs[0]?.delegatedCompletion?.delivery ?? null);
+          const continuedRun = p.runs[2];
+          assert.isDefined(continuedRun);
+          const continuedMessage = p.messages.find(
+            (message) => message.id === continuedRun.userMessageId,
+          );
+          assert.deepEqual(continuedMessage?.delegatedCompletion?.taskIds, [task.id]);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "does not resurrect pending delegated tasks from a rolled-back parent run when a later turn completes",
+    () => {
+      const parent = Thread.ref("rollback-no-resurrect-parent");
+      const child = Thread.ref("rollback-no-resurrect-child");
+      return story(
+        Story.runningTurn(parent, "delegate before rollback"),
+        Story.when(Thread.delegate(parent, "gather data", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /gather data/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "OLD_TASK_DATA")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        // Wake run fails -> task returns to pending on parent run 0.
+        Story.turnStarts(parent, /OLD_TASK_DATA/),
+        Story.emit(Provider.turnFailed(parent, { message: "Wake failed" })),
+        Story.runs(parent, ["completed", "failed"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+        }),
+
+        // Roll back past parent run 0, then complete a brand-new turn -> must NOT resurrect OLD_TASK_DATA.
+        Story.when(Thread.rollback(parent, 0, { restoreFiles: false })),
+        Story.call(Provider.rollbackThread, { threadId: parent }),
+        Story.succeed(Provider.rollbackThread),
+
+        Story.when(Thread.send(parent, "fresh unrelated turn")),
+        Story.turnStarts(parent, "fresh unrelated turn"),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.runs(parent, ["rolled_back", "rolled_back", "completed"]),
+      );
+    },
+  );
+
+  it.effect(
+    "does not deadlock outer delegator A when middle child B's wake from C fails, while preserving B's later redelivery",
+    () => {
+      const threadA = Thread.ref("nested-a");
+      const threadB = Thread.ref("nested-b");
+      const threadC = Thread.ref("nested-c");
+      return story(
+        // A delegates to B.
+        Story.runningTurn(threadA, "coordinate nested task"),
+        Story.when(
+          Thread.delegate(threadA, "run stage B", { as: threadB, completionWake: "always" }),
+        ),
+        Story.turnStarts(threadB, /run stage B/),
+        Story.emit(Provider.turnCompleted(threadA)),
+
+        // B delegates to C and finishes its initial turn.
+        Story.when(
+          Thread.delegate(threadB, "run leaf C", { as: threadC, completionWake: "always" }),
+        ),
+        Story.turnStarts(threadC, /run leaf C/),
+        Story.emit(Provider.turnCompleted(threadB)),
+
+        // C finishes and wakes B.
+        Story.emit(Provider.assistantMessage(threadC, "LEAF_C_RESULT")),
+        Story.emit(Provider.turnCompleted(threadC)),
+
+        // B's wake fails -> C is deferred (pending + deferredAfterFailure), so A MUST receive B's
+        // failure immediately instead of waiting forever on C.
+        Story.turnStarts(threadB, /LEAF_C_RESULT/),
+        Story.emit(
+          Provider.turnFailed(threadB, {
+            message: "Middle worker wake failed",
+            code: "INTERNAL",
+          }),
+        ),
+
+        Story.turnStarts(threadA, /Middle worker wake failed/),
+        Story.emit(Provider.turnCompleted(threadA)),
+
+        Story.runs(threadA, ["completed", "completed"]),
+        Story.runs(threadB, ["completed", "failed"]),
+        Story.projection(threadA, (p) => {
+          const taskB = p.subagents[0];
+          assert.isDefined(taskB);
+          assert.equal(taskB.status, "failed");
+          assert.equal(taskB.completionDelivery?.state, "delivered");
+        }),
+        Story.projection(threadB, (p) => {
+          const taskC = p.subagents[0];
+          assert.isDefined(taskC);
+          assert.equal(taskC.status, "completed");
+          assert.equal(taskC.completionDelivery?.state, "pending");
+          assert.equal(taskC.completionDelivery?.deferredAfterFailure, true);
+        }),
+
+        // If B is later woken externally and completes a turn, C is still reliably redelivered to B.
+        Story.when(Thread.send(threadB, "recover middle thread")),
+        Story.turnStarts(threadB, "recover middle thread"),
+        Story.emit(Provider.turnCompleted(threadB)),
+        Story.turnStarts(threadB, /LEAF_C_RESULT/),
+        Story.emit(Provider.assistantMessage(threadB, "B_RECOVERED_WITH_C")),
+        Story.emit(Provider.turnCompleted(threadB)),
+
+        Story.turnStarts(threadA, /Delegated task/),
+        Story.emit(Provider.turnCompleted(threadA)),
+
+        Story.runs(threadB, ["completed", "failed", "completed", "completed"]),
+        Story.projection(threadB, (p) => {
+          const taskC = p.subagents[0];
+          assert.isDefined(taskC);
+          assert.equal(taskC.completionDelivery?.state, "delivered");
+          assert.isUndefined(taskC.completionDelivery?.deferredAfterFailure);
         }),
       );
     },

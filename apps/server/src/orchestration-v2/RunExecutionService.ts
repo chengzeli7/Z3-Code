@@ -55,6 +55,8 @@ import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import type { ProjectionStoreV2Error } from "./ProjectionStore.ts";
 import {
+  isPureProviderErrorNotice,
+  isStaleSessionNotFoundCode,
   knownProviderFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
@@ -177,6 +179,26 @@ const MAX_STALE_SESSION_RETRIES = 1;
 export type NativeSessionRecoveryReason =
   | ProviderAdapter.ProviderAdapterV2Error
   | { readonly reason: "stale_native_session_terminal" };
+
+export type NativeSessionRecoveryOutcome =
+  | {
+      readonly status: "recovered";
+      readonly providerThread: OrchestrationV2ProviderThread;
+      readonly attempt: OrchestrationV2RunAttempt;
+    }
+  | { readonly status: "not_recoverable" }
+  | {
+      readonly status: "cancelled";
+      readonly providerThread?: OrchestrationV2ProviderThread;
+      readonly attempt?: OrchestrationV2RunAttempt;
+    }
+  | { readonly status: "ownership_lost" }
+  | {
+      readonly status: "failed";
+      readonly error: ProviderAdapter.ProviderAdapterV2Error;
+      readonly providerThread?: OrchestrationV2ProviderThread;
+      readonly attempt?: OrchestrationV2RunAttempt;
+    };
 
 // Tool calls that only a live provider process can end.
 const processBoundToolCallTypes: ReadonlySet<OrchestrationV2TurnItem["type"]> = new Set([
@@ -705,16 +727,12 @@ export interface RunExecutionServiceV2StartRootRunInput {
   ) => Effect.Effect<UnsettledWork, ProjectionStoreV2Error>;
   /**
    * Runs the turn in a fresh native session when its start or initial terminal found the
-   * native session gone before any side effects, returning that session's thread, or undefined
-   * to let the turn fail.
+   * native session gone before any side effects, returning an explicit recovery outcome.
    */
   readonly recoverLostNativeSession?: (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     error: NativeSessionRecoveryReason,
-  ) => Effect.Effect<
-    OrchestrationV2ProviderThread | undefined,
-    ProviderAdapter.ProviderAdapterV2Error
-  >;
+  ) => Effect.Effect<NativeSessionRecoveryOutcome, ProviderAdapter.ProviderAdapterV2Error>;
   readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
@@ -1256,6 +1274,7 @@ export const layer: Layer.Layer<
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
+        const latestAttempt = yield* Ref.make(input.attempt);
         const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(null);
         // Later root turns in one attempt are provider continuations, such as Codex goal turns.
         let firstRootProviderTurnId: ProviderTurnId | undefined;
@@ -1322,6 +1341,7 @@ export const layer: Layer.Layer<
         const pendingStaleSessionRecovery = yield* Ref.make<ProviderTerminalEvent | null>(null);
         let staleSessionRetryCount = 0;
         let rootTurnHadSideEffects = false;
+        const rootTurnAssistantTexts: Array<string> = [];
         let currentTurnInput: ProviderAdapter.ProviderAdapterV2TurnInput | undefined;
         const pendingBackgroundProviderTurns = new Set<ProviderTurnId>();
         const activeChildProviderTurns = yield* Ref.make<ReadonlySet<ProviderTurnId>>(new Set());
@@ -1350,11 +1370,20 @@ export const layer: Layer.Layer<
         const finalizeRootRun = Effect.fn("RunExecutionService.finalizeRootRun")(function* (
           terminal: ProviderTerminalEvent,
           abandonedProviderTurn?: OrchestrationV2ProviderTurn,
+          options?: { readonly failureItemPersisted?: boolean },
         ) {
           if (yield* Ref.get(rootRunFinalized)) {
             return;
           }
           const providerThread = yield* Ref.get(latestProviderThread);
+          const currentAttempt = yield* Ref.get(latestAttempt);
+          const finalizedAttemptBase: OrchestrationV2RunAttempt = {
+            ...currentAttempt,
+            providerThreadId: providerThread.id,
+            ...(terminal.providerTurnId !== failedProviderTurnId
+              ? { providerTurnId: terminal.providerTurnId }
+              : {}),
+          };
           const openSubagents = yield* Ref.get(openRunOwnedSubagents);
           const writeTerminal = Effect.fnUntraced(
             function* (settledTerminal: ProviderTerminalEvent) {
@@ -1368,7 +1397,7 @@ export const layer: Layer.Layer<
                 rootNode: input.rootNode,
                 checkpointScope: input.checkpointScope,
                 providerThread,
-                attempt: input.attempt,
+                attempt: finalizedAttemptBase,
                 ...(input.shouldFinalizeRun === undefined
                   ? {}
                   : {
@@ -1394,7 +1423,8 @@ export const layer: Layer.Layer<
                 ...(abandonedProviderTurn === undefined ? {} : { abandonedProviderTurn }),
                 ...(restoredHandoffs === undefined ? {} : { restoredHandoffs }),
                 terminal: settledTerminal,
-                failureItemPersisted: settledTerminal.status === "failed",
+                failureItemPersisted:
+                  options?.failureItemPersisted ?? settledTerminal.status === "failed",
                 refreshAfterTurn,
               });
             },
@@ -1966,9 +1996,12 @@ export const layer: Layer.Layer<
           terminal.threadDisposition === "broken" &&
           terminal.promptDropped === true &&
           terminal.failure.retryable === true &&
-          terminal.failure.code === "NOT_FOUND" &&
+          isStaleSessionNotFoundCode(terminal.failure.code) &&
           terminal.childTurnsContinue !== true &&
           !rootTurnHadSideEffects &&
+          !rootTurnAssistantTexts.some(
+            (text) => !isPureProviderErrorNotice(text, terminal.failure),
+          ) &&
           staleSessionRetryCount < MAX_STALE_SESSION_RETRIES &&
           input.recoverLostNativeSession !== undefined &&
           currentTurnInput !== undefined;
@@ -1991,6 +2024,19 @@ export const layer: Layer.Layer<
           ) {
             rootTurnHadSideEffects = true;
           }
+          if (
+            event.type === "turn_item.updated" &&
+            event.turnItem.runId === input.run.id &&
+            event.turnItem.type === "assistant_message"
+          ) {
+            rootTurnAssistantTexts.push(event.turnItem.text);
+          } else if (
+            event.type === "message.updated" &&
+            event.message.runId === input.run.id &&
+            event.message.role === "assistant"
+          ) {
+            rootTurnAssistantTexts.push(event.message.text);
+          }
           if (event.type === "turn.terminal" && isRecoverableStaleSessionTerminal(event)) {
             yield* Ref.set(pendingStaleSessionRecovery, event);
             yield* Ref.set(terminalEvent, event);
@@ -2003,6 +2049,10 @@ export const layer: Layer.Layer<
             event.providerTurn.providerThreadId === input.providerThread.id
           ) {
             yield* Ref.set(latestRootProviderTurn, event.providerTurn);
+            yield* Ref.update(latestAttempt, (current) => ({
+              ...current,
+              providerTurnId: event.providerTurn.id,
+            }));
           }
           let storedEventCount = 0;
           const deliveredEvent = assistantStreaming.filter(
@@ -2167,39 +2217,149 @@ export const layer: Layer.Layer<
                                 new RunExecutionIngestError({ runId: input.run.id, cause }),
                             ),
                           );
-                    const recovered = yield* input
-                      .recoverLostNativeSession(currentTurnInput, {
+                    const recoveryExit = yield* Effect.exit(
+                      input.recoverLostNativeSession(currentTurnInput, {
                         reason: "stale_native_session_terminal",
-                      })
-                      .pipe(
-                        Effect.catchCause((recoveryCause) =>
-                          Effect.logWarning(
-                            "orchestration V2 failed to recover stale native session in a fresh session",
-                            { runId: input.run.id, cause: recoveryCause },
-                          ).pipe(Effect.as(undefined)),
+                      }),
+                    );
+                    if (Exit.isSuccess(recoveryExit)) {
+                      const outcome = recoveryExit.value;
+                      if (outcome.status === "recovered") {
+                        currentEventSubscription = nextSubscription;
+                        yield* Ref.set(latestProviderThread, outcome.providerThread);
+                        yield* Ref.set(latestAttempt, outcome.attempt);
+                        yield* Ref.set(terminalEvent, null);
+                        yield* Ref.set(rootTerminalSeen, false);
+                        yield* Ref.set(latestRootProviderTurn, null);
+                        rootTurnOwnershipChecked = false;
+                        rootTurnAssistantTexts.length = 0;
+                        yield* Ref.update(eventRouting, (routing) => ({
+                          ...routing,
+                          rootTurnEnded: false,
+                          rootProviderTurnId: null,
+                        }));
+                        return yield* consumeRunEvents();
+                      }
+                      yield* nextSubscription.close;
+                      if (outcome.status === "ownership_lost") {
+                        const endedTurn = yield* Ref.get(latestRootProviderTurn);
+                        if (endedTurn !== null && !isTerminalProviderTurnStatus(endedTurn.status)) {
+                          const completedAt = yield* DateTime.now;
+                          const providerThread = yield* Ref.get(latestProviderThread);
+                          yield* idAllocator.allocate.event({ threadId: input.run.threadId }).pipe(
+                            Effect.flatMap((id) =>
+                              eventSink.writeWithEffects({
+                                effects: [],
+                                events: [
+                                  {
+                                    id,
+                                    type: "provider-turn.updated" as const,
+                                    threadId: input.run.threadId,
+                                    runId: input.run.id,
+                                    nodeId: endedTurn.nodeId,
+                                    driver: providerThread.driver,
+                                    providerInstanceId: input.run.providerInstanceId,
+                                    occurredAt: completedAt,
+                                    payload: {
+                                      ...endedTurn,
+                                      status: "failed" as const,
+                                      completedAt,
+                                    },
+                                  },
+                                ],
+                              }),
+                            ),
+                            Effect.ignore,
+                          );
+                        }
+                        return;
+                      }
+                      if (outcome.status === "cancelled") {
+                        if (outcome.providerThread !== undefined) {
+                          yield* Ref.set(latestProviderThread, outcome.providerThread);
+                        }
+                        if (outcome.attempt !== undefined) {
+                          yield* Ref.set(latestAttempt, outcome.attempt);
+                        }
+                        yield* finalizeRootRun({
+                          type: "turn.terminal",
+                          driver: recoverable.driver,
+                          providerThreadId:
+                            outcome.providerThread?.id ?? recoverable.providerThreadId,
+                          providerTurnId: recoverable.providerTurnId,
+                          runOrdinal: recoverable.runOrdinal,
+                          status: "interrupted",
+                          failure: null,
+                          threadDisposition: recoverable.threadDisposition,
+                          ...(recoverable.promptDropped === true
+                            ? { promptDropped: true as const }
+                            : {}),
+                        });
+                        return;
+                      }
+                      if (outcome.status === "failed") {
+                        if (outcome.providerThread !== undefined) {
+                          yield* Ref.set(latestProviderThread, outcome.providerThread);
+                        }
+                        if (outcome.attempt !== undefined) {
+                          yield* Ref.set(latestAttempt, outcome.attempt);
+                        }
+                        yield* Effect.logWarning(
+                          "orchestration V2 failed to recover stale native session in a fresh session",
+                          { runId: input.run.id, cause: outcome.error },
+                        );
+                        const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
+                        const recoveryFailure = makeProviderFailure({
+                          cause: outcome.error,
+                          class: "provider_error",
+                        });
+                        const recoveryTerminal: ProviderTerminalEvent = {
+                          ...makeFailedTerminalEvent(recoveryFailure, latestItemOrdinal + 1),
+                          providerThreadId:
+                            outcome.providerThread?.id ?? recoverable.providerThreadId,
+                          providerTurnId: recoverable.providerTurnId,
+                          threadDisposition: "broken",
+                          ...(recoverable.promptDropped === true
+                            ? { promptDropped: true as const }
+                            : {}),
+                        };
+                        yield* finalizeRootRun(recoveryTerminal, undefined, {
+                          failureItemPersisted: false,
+                        });
+                        return;
+                      }
+                      yield* ingestDelivered(recoverable, recoverable).pipe(
+                        Effect.mapError(
+                          (cause) => new RunExecutionIngestError({ runId: input.run.id, cause }),
                         ),
                       );
-                    if (recovered !== undefined) {
-                      currentEventSubscription = nextSubscription;
-                      yield* Ref.set(latestProviderThread, recovered);
-                      yield* Ref.set(terminalEvent, null);
-                      yield* Ref.set(rootTerminalSeen, false);
-                      yield* Ref.set(latestRootProviderTurn, null);
-                      rootTurnOwnershipChecked = false;
-                      yield* Ref.update(eventRouting, (routing) => ({
-                        ...routing,
-                        rootTurnEnded: false,
-                        rootProviderTurnId: null,
-                      }));
-                      return yield* consumeRunEvents();
+                      yield* finalizeRootRun(recoverable);
+                      return;
                     }
                     yield* nextSubscription.close;
-                    yield* ingestDelivered(recoverable, recoverable).pipe(
-                      Effect.mapError(
-                        (cause) => new RunExecutionIngestError({ runId: input.run.id, cause }),
-                      ),
+                    if (Cause.hasInterruptsOnly(recoveryExit.cause)) {
+                      return yield* Effect.interrupt;
+                    }
+                    yield* Effect.logWarning(
+                      "orchestration V2 failed to recover stale native session in a fresh session",
+                      { runId: input.run.id, cause: recoveryExit.cause },
                     );
-                    yield* finalizeRootRun(recoverable);
+                    const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
+                    const recoveryFailure = makeProviderFailure({
+                      cause: Cause.squash(recoveryExit.cause),
+                      class: "provider_error",
+                    });
+                    const recoveryTerminal: ProviderTerminalEvent = {
+                      ...makeFailedTerminalEvent(recoveryFailure, latestItemOrdinal + 1),
+                      providerTurnId: recoverable.providerTurnId,
+                      threadDisposition: "broken",
+                      ...(recoverable.promptDropped === true
+                        ? { promptDropped: true as const }
+                        : {}),
+                    };
+                    yield* finalizeRootRun(recoveryTerminal, undefined, {
+                      failureItemPersisted: false,
+                    });
                     return;
                   }
                   const terminal = yield* Ref.get(terminalEvent);
@@ -2343,6 +2503,7 @@ export const layer: Layer.Layer<
                       ),
                     )
                   : [];
+                const currentAttempt = yield* Ref.get(latestAttempt);
                 let nextRetryWarningAt = completedAt;
                 const writeFailedRun = (snapshot: typeof abandonedProviderTurn) =>
                   writeFinalRunEvents({
@@ -2350,7 +2511,7 @@ export const layer: Layer.Layer<
                     rootNode: input.rootNode,
                     checkpointScope: input.checkpointScope,
                     providerThread,
-                    attempt: input.attempt,
+                    attempt: { ...currentAttempt, providerThreadId: providerThread.id },
                     writeIfRunCurrent: {
                       activeAttemptId: input.attempt.id,
                       expectedStatus: "running",
@@ -2484,6 +2645,7 @@ export const layer: Layer.Layer<
           input.message.attachments.length === 0 &&
           input.message.text.trim().toLowerCase() === "/compact";
         const { message: _message, ...resumeInput } = turnInput;
+        let startSkippedByRecovery = false;
         const startTurn =
           input.resume === true
             ? (input.session.resumeTurn?.({ ...resumeInput, messageId: input.message.messageId }) ??
@@ -2513,31 +2675,102 @@ export const layer: Layer.Layer<
                     }),
                   }),
                 ))
-              : input.session
-                  .startTurn(turnInput)
-                  .pipe(
-                    Effect.catch((error) =>
-                      input.recoverLostNativeSession === undefined
-                        ? Effect.fail(error)
-                        : input
-                            .recoverLostNativeSession(turnInput, error)
-                            .pipe(
-                              Effect.flatMap((recovered) =>
-                                recovered === undefined
-                                  ? Effect.fail(error)
-                                  : Ref.set(latestProviderThread, recovered),
-                              ),
-                            ),
-                    ),
-                  );
+              : input.session.startTurn(turnInput).pipe(
+                  Effect.catch((error) =>
+                    input.recoverLostNativeSession === undefined
+                      ? Effect.fail(error)
+                      : input.recoverLostNativeSession(turnInput, error).pipe(
+                          Effect.flatMap((outcome) => {
+                            if (outcome.status === "recovered") {
+                              return Ref.set(latestProviderThread, outcome.providerThread).pipe(
+                                Effect.andThen(Ref.set(latestAttempt, outcome.attempt)),
+                              );
+                            }
+                            if (outcome.status === "cancelled") {
+                              startSkippedByRecovery = true;
+                              return Effect.gen(function* () {
+                                if (outcome.providerThread !== undefined) {
+                                  yield* Ref.set(latestProviderThread, outcome.providerThread);
+                                }
+                                if (outcome.attempt !== undefined) {
+                                  yield* Ref.set(latestAttempt, outcome.attempt);
+                                }
+                                yield* Fiber.interrupt(providerEventFiber);
+                                const providerThread = yield* Ref.get(latestProviderThread);
+                                const currentAttempt = yield* Ref.get(latestAttempt);
+                                const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
+                                const openSubagents = yield* Ref.get(openRunOwnedSubagents);
+                                const interruptedTerminal: ProviderTerminalEvent = {
+                                  ...makeFailedTerminalEvent(
+                                    makeProviderFailure({
+                                      class: "provider_error",
+                                      message: "Interrupted",
+                                    }),
+                                    latestItemOrdinal + 1,
+                                  ),
+                                  providerThreadId: providerThread.id,
+                                  status: "interrupted",
+                                  failure: null,
+                                  threadDisposition: "broken",
+                                  promptDropped: true,
+                                };
+                                yield* writeFinalRunEvents({
+                                  run: input.run,
+                                  rootNode: input.rootNode,
+                                  checkpointScope: input.checkpointScope,
+                                  providerThread,
+                                  attempt: {
+                                    ...currentAttempt,
+                                    providerThreadId: providerThread.id,
+                                  },
+                                  writeIfRunCurrent: {
+                                    activeAttemptId: input.attempt.id,
+                                    expectedStatus: "running",
+                                  },
+                                  openRunOwnedSubagents: openSubagents,
+                                  terminal: interruptedTerminal,
+                                  failureItemPersisted: true,
+                                  refreshAfterTurn,
+                                });
+                              }).pipe(
+                                Effect.catchCause((writeCause) =>
+                                  Effect.logWarning(
+                                    "orchestration V2 failed to finalize cancelled recovery",
+                                    { runId: input.run.id, cause: writeCause },
+                                  ),
+                                ),
+                              );
+                            }
+                            if (outcome.status === "ownership_lost") {
+                              startSkippedByRecovery = true;
+                              return Fiber.interrupt(providerEventFiber).pipe(Effect.asVoid);
+                            }
+                            if (outcome.status === "failed") {
+                              return Effect.gen(function* () {
+                                if (outcome.providerThread !== undefined) {
+                                  yield* Ref.set(latestProviderThread, outcome.providerThread);
+                                }
+                                if (outcome.attempt !== undefined) {
+                                  yield* Ref.set(latestAttempt, outcome.attempt);
+                                }
+                                return yield* outcome.error;
+                              });
+                            }
+                            return Effect.fail(error);
+                          }),
+                        ),
+                  ),
+                );
         yield* Effect.andThen(shouldStart, startTurn).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>
-            Fiber.await(providerEventFiber).pipe(
-              Effect.raceFirst(touchMcpCredential.pipe(Effect.delay("1 hour"), Effect.forever)),
-              Effect.forkDetach,
-            ),
+            startSkippedByRecovery
+              ? Effect.void
+              : Fiber.await(providerEventFiber).pipe(
+                  Effect.raceFirst(touchMcpCredential.pipe(Effect.delay("1 hour"), Effect.forever)),
+                  Effect.forkDetach,
+                ),
           ),
           Effect.catchCause((cause) =>
             Effect.logError("orchestration V2 provider turn start failed", {
@@ -2547,31 +2780,35 @@ export const layer: Layer.Layer<
               Effect.andThen(Fiber.interrupt(providerEventFiber)),
               Effect.andThen(Ref.get(latestProviderThread)),
               Effect.flatMap((providerThread) =>
-                Ref.get(latestTurnItemOrdinal).pipe(
-                  Effect.flatMap((latestItemOrdinal) =>
-                    Ref.get(openRunOwnedSubagents).pipe(
-                      Effect.flatMap((openSubagents) =>
-                        writeFinalRunEvents({
-                          run: input.run,
-                          rootNode: input.rootNode,
-                          checkpointScope: input.checkpointScope,
-                          providerThread,
-                          attempt: input.attempt,
-                          writeIfRunCurrent: {
-                            activeAttemptId: input.attempt.id,
-                            expectedStatus: "running",
-                          },
-                          openRunOwnedSubagents: openSubagents,
-                          terminal: makeFailedTerminalEvent(
-                            makeProviderFailure({
-                              cause: Cause.squash(cause),
-                              class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+                Ref.get(latestAttempt).pipe(
+                  Effect.flatMap((currentAttempt) =>
+                    Ref.get(latestTurnItemOrdinal).pipe(
+                      Effect.flatMap((latestItemOrdinal) =>
+                        Ref.get(openRunOwnedSubagents).pipe(
+                          Effect.flatMap((openSubagents) =>
+                            writeFinalRunEvents({
+                              run: input.run,
+                              rootNode: input.rootNode,
+                              checkpointScope: input.checkpointScope,
+                              providerThread,
+                              attempt: { ...currentAttempt, providerThreadId: providerThread.id },
+                              writeIfRunCurrent: {
+                                activeAttemptId: input.attempt.id,
+                                expectedStatus: "running",
+                              },
+                              openRunOwnedSubagents: openSubagents,
+                              terminal: makeFailedTerminalEvent(
+                                makeProviderFailure({
+                                  cause: Cause.squash(cause),
+                                  class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+                                }),
+                                latestItemOrdinal + 1,
+                              ),
+                              failureItemPersisted: false,
+                              refreshAfterTurn,
                             }),
-                            latestItemOrdinal + 1,
                           ),
-                          failureItemPersisted: false,
-                          refreshAfterTurn,
-                        }),
+                        ),
                       ),
                     ),
                   ),

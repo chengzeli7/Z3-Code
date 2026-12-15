@@ -1481,19 +1481,22 @@ describe("AcpAdapterV2", () => {
         retryable: true,
       } as const;
       let emitToolOnPrompt = false;
+      let emitAssistantText: string | undefined;
       let emitUpdate:
         | Parameters<AcpSessionRuntime.AcpSessionRuntime["Service"]["handleSessionUpdate"]>[0]
         | undefined;
       let activeSession = "";
+      const observedModelSwitched: Array<boolean | undefined> = [];
       const adapter = yield* makeAcpAdapterV2({
         instanceId,
         selfInvocation: yield* resolveSelfInvocation(),
         flavor: {
           driver: ACP_TEST_DRIVER,
           capabilities: AcpProviderCapabilitiesV2,
-          watchPromptOutcome: (sessionId) =>
+          watchPromptOutcome: (sessionId, _turnStart, options) =>
             Effect.sync(() => {
               activeSession = sessionId;
+              observedModelSwitched.push(options?.modelSwitched);
               return () =>
                 Effect.succeed({
                   failure: notFound,
@@ -1512,6 +1515,15 @@ describe("AcpAdapterV2", () => {
               },
               prompt: () =>
                 Effect.gen(function* () {
+                  if (emitAssistantText !== undefined && emitUpdate !== undefined) {
+                    yield* emitUpdate({
+                      sessionId: activeSession,
+                      update: {
+                        sessionUpdate: "agent_message_chunk",
+                        content: { type: "text", text: emitAssistantText },
+                      },
+                    });
+                  }
                   if (emitToolOnPrompt && emitUpdate !== undefined) {
                     yield* emitUpdate({
                       sessionId: activeSession,
@@ -1547,7 +1559,14 @@ describe("AcpAdapterV2", () => {
         modelSelection,
         runtimePolicy,
       });
-      const runTurn = (ordinal: number, thread: OrchestrationV2ProviderThread) =>
+      const runTurn = (
+        ordinal: number,
+        thread: OrchestrationV2ProviderThread,
+        selection: {
+          readonly instanceId: ProviderInstanceId;
+          readonly model: string;
+        } = modelSelection,
+      ) =>
         Effect.gen(function* () {
           yield* runtime.startTurn(
             makeTurnInput({
@@ -1557,6 +1576,7 @@ describe("AcpAdapterV2", () => {
               runtimePolicy,
               now: yield* DateTime.now,
               ordinal,
+              modelSelection: selection,
             }),
           );
           return Array.from(
@@ -1567,7 +1587,9 @@ describe("AcpAdapterV2", () => {
           );
         });
 
-      // Without any tool calls, promptDropped is preserved so orchestration can recover once.
+      // Pure provider error notice streamed before 404 still preserves promptDropped.
+      emitAssistantText =
+        "Agent execution terminated due to error: NOT_FOUND (code 404): Requested entity was not found.";
       const cleanEvents = yield* runTurn(1, providerThread);
       const cleanTerminal = cleanEvents.at(-1);
       if (cleanTerminal?.type !== "turn.terminal" || cleanTerminal.status !== "failed") {
@@ -1585,7 +1607,25 @@ describe("AcpAdapterV2", () => {
         true,
       );
 
+      // Partial substantive assistant text before 404 must strip promptDropped so the turn is never replayed.
+      emitAssistantText = "I inspected the failing service and started applying the patch.";
+      const partialThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: { ...providerThread, nativeThreadRef: null },
+        forceNewNativeThread: true,
+      });
+      const partialEvents = yield* runTurn(2, partialThread);
+      const partialTerminal = partialEvents.at(-1);
+      if (partialTerminal?.type !== "turn.terminal" || partialTerminal.status !== "failed") {
+        return assert.fail("expected failed terminal for partial-reply 404");
+      }
+      assert.equal(partialTerminal.threadDisposition, "broken");
+      assert.isUndefined(partialTerminal.promptDropped);
+
       // Once a tool call occurred, promptDropped must be stripped so the turn is never replayed.
+      emitAssistantText = undefined;
       emitToolOnPrompt = true;
       const freshThread = yield* runtime.ensureThread({
         threadId,
@@ -1594,13 +1634,18 @@ describe("AcpAdapterV2", () => {
         existingProviderThread: { ...providerThread, nativeThreadRef: null },
         forceNewNativeThread: true,
       });
-      const toolEvents = yield* runTurn(2, freshThread);
+      const toolEvents = yield* runTurn(3, freshThread);
       const toolTerminal = toolEvents.at(-1);
       if (toolTerminal?.type !== "turn.terminal" || toolTerminal.status !== "failed") {
         return assert.fail("expected failed terminal for tool 404");
       }
       assert.equal(toolTerminal.threadDisposition, "broken");
       assert.isUndefined(toolTerminal.promptDropped);
+
+      // Switching models on the same active session informs watchPromptOutcome.
+      emitToolOnPrompt = false;
+      yield* runTurn(4, freshThread, { instanceId, model: "composer-2" });
+      assert.deepEqual(observedModelSwitched, [undefined, undefined, undefined, true]);
     }).pipe(Effect.provide(layerTest)),
   );
 

@@ -30,6 +30,7 @@ export interface StoryProviderConfig {
     readonly sessions?: Partial<OrchestrationV2ProviderCapabilities["sessions"]>;
   };
   readonly scriptOpenSession?: boolean;
+  readonly scriptFreshEnsureThread?: boolean;
   readonly scriptResumeThread?: boolean;
   readonly supportsResumeTurn?: boolean;
   readonly continuationKey?: string;
@@ -192,15 +193,25 @@ export const make = (input: {
           lastError: null,
         },
         events: Stream.fromQueue(events),
-        ensureThread: ({ threadId, forceNewNativeThread, existingProviderThread }) =>
-          Effect.succeed(
-            newProviderThread(threadId, now, null, {
-              ...(forceNewNativeThread === true ? { forceNewNativeThread: true } : {}),
-              ...(forceNewNativeThread === true && existingProviderThread !== undefined
-                ? { existingId: existingProviderThread.id }
-                : {}),
-            }),
-          ),
+        ensureThread: Effect.fn("Story.StubAdapter.ensureThread")(function* ({
+          threadId,
+          forceNewNativeThread,
+          existingProviderThread,
+        }) {
+          if (input.config.scriptFreshEnsureThread && forceNewNativeThread === true) {
+            yield* calls.suspend("ensureThread", {
+              ...base,
+              threadId,
+              forceNewNativeThread: true,
+            });
+          }
+          return newProviderThread(threadId, now, null, {
+            ...(forceNewNativeThread === true ? { forceNewNativeThread: true } : {}),
+            ...(forceNewNativeThread === true && existingProviderThread !== undefined
+              ? { existingId: existingProviderThread.id }
+              : {}),
+          });
+        }),
         resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({ providerThread }) {
           if (input.config.scriptResumeThread) {
             yield* calls.suspend("resumeThread", {
