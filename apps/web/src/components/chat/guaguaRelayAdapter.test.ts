@@ -836,5 +836,55 @@ describe("guaguaRelayAdapter", () => {
       { label: "Low memory 19% (below 25% floor)", tone: "warning" },
       { label: "Feishu auth expires in 24h", tone: "warning" },
     ]);
+
+    // 4. Legacy daily spend format ("今日 $5.94/$200 3.0%") and internal linear source prefix ("t3_tracker") normalize cleanly.
+    const compactSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({ runId: "run-brief-legacy-compact", workflow: "guagua-brief-card", version: 2 }),
+      ],
+      questions: [
+        makeQuestion({
+          runId: "run-brief-legacy-compact",
+          name: "open-brief",
+          kind: "brief",
+          askedAt: "2026-12-15T01:43:00.000Z",
+          request: {
+            title: "呱呱今日开盘 · 12-15",
+            choices: ["已知晓"],
+            data: {
+              guaguaCardKind: "brief",
+              dateLabel: "12-15",
+              needsYouCount: 0,
+              openPrCount: 1,
+              linearLine: "已接入（t3_tracker, 追踪 3 条指派单）",
+              kaonQuotaLine: "今日 $5.94/$200 3.0%",
+              memoryText: "67% 可用",
+              feishuAuthLine: "正常（valid，剩余 167.7 小时）",
+              body: "### 系统与运行态\n- **安全模式**：实操",
+            },
+          },
+        }),
+      ],
+    };
+    const compactModel = adaptGuaguaRelayModel({
+      snapshot: compactSnapshot,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      nowMs: NOW_MS,
+    });
+    expect(compactModel.briefs[0]?.briefMetrics).toEqual([
+      { key: "needs", label: "Needs decision", value: "0", subtext: "All clear", tone: "ok" },
+      { key: "open_pr", label: "Open PRs", value: "1", subtext: "Watching CI", tone: "info" },
+      {
+        key: "linear",
+        label: "Linear active",
+        value: "3",
+        subtext: "追踪 3 条指派单",
+        tone: "info",
+      },
+      { key: "quota", label: "Quota", value: "$5.94", subtext: "3.0% / $200", tone: "ok" },
+    ]);
+    expect(compactModel.briefs[0]?.briefAlerts).toEqual([]);
   });
 });

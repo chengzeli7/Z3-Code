@@ -1655,7 +1655,7 @@ describe("BackgroundRelayRail", () => {
                 { key: "quota", label: "额度", value: "$158", subtext: "总额 $200", tone: "ok" },
               ],
               briefAlerts: [{ label: "内存余量 21% · 低于 25% 红线", tone: "warning" }],
-              body: "完整开盘明细：PR #2031 等待复检。",
+              body: "> **呱呱今日开盘 · 12-15**\n\n### 系统与运行态\n- **安全模式**：真人逐卡确认\n- 完整开盘明细：PR #2031 等待复检。",
             },
           },
         },
@@ -1770,13 +1770,17 @@ describe("BackgroundRelayRail", () => {
       "APP-456",
     );
 
-    // Details toggle expands and collapses full body cleanly.
+    // Details toggle expands and renders Markdown cleanly instead of raw syntax markers.
     expect(b1Card.querySelector('[data-guagua-summary-body="B1"]')).toBeNull();
     const toggleBtn = b1Card.querySelector<HTMLButtonElement>('[data-guagua-summary-toggle="B1"]')!;
     await userEvent.click(toggleBtn);
-    expect(b1Card.querySelector('[data-guagua-summary-body="B1"]')?.textContent).toContain(
-      "完整开盘明细：PR #2031 等待复检。",
-    );
+    const expandedBody = b1Card.querySelector<HTMLElement>('[data-guagua-summary-body="B1"]')!;
+    expect(expandedBody.textContent).toContain("完整开盘明细：PR #2031 等待复检。");
+    expect(expandedBody.textContent).not.toContain("###");
+    expect(expandedBody.textContent).not.toContain("**");
+    expect(expandedBody.querySelector("h3")?.textContent).toContain("系统与运行态");
+    expect(expandedBody.querySelector("strong")?.textContent).toContain("呱呱今日开盘");
+    expect(expandedBody.querySelector("blockquote")).not.toBeNull();
     expect(toggleBtn.textContent).toContain("Collapse");
     await userEvent.click(toggleBtn);
     expect(b1Card.querySelector('[data-guagua-summary-body="B1"]')).toBeNull();

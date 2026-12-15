@@ -37,6 +37,7 @@ import {
 } from "../../backgroundRelayStore";
 import { useQuietThreadShells } from "../../state/entities";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import {
@@ -277,6 +278,32 @@ function TwoStepAnswerButton(props: {
     >
       {props.busy ? gt`Submitting…` : armed ? props.confirmLabel : props.idleLabel}
     </Button>
+  );
+}
+
+function RelayMarkdownBody(props: {
+  readonly text: string;
+  readonly maxHeightClass?: string;
+  readonly fullBodyCode?: string;
+  readonly summaryBodyCode?: string;
+}) {
+  return (
+    <div
+      data-guagua-full-body={props.fullBodyCode}
+      data-guagua-summary-body={props.summaryBodyCode}
+      className={cn(
+        props.maxHeightClass ?? "max-h-56",
+        "overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2.5 py-2",
+      )}
+    >
+      <ChatMarkdown
+        text={props.text}
+        cwd={undefined}
+        isStreaming={false}
+        parseRawHtml={false}
+        className="text-2xs leading-relaxed text-muted-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_h1]:mt-2 [&_h1]:mb-1 [&_h1]:text-xs [&_h1]:font-semibold [&_h1]:text-foreground [&_h2]:mt-2 [&_h2]:mb-1 [&_h2]:text-xs [&_h2]:font-semibold [&_h2]:text-foreground [&_h3]:mt-2 [&_h3]:mb-1 [&_h3]:text-2xs [&_h3]:font-semibold [&_h3]:text-foreground [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-2 [&_blockquote]:text-foreground/90 [&_ul]:my-1 [&_ul]:pl-3.5 [&_ol]:my-1 [&_ol]:pl-3.5 [&_li]:my-0.5 [&_p]:my-1 [&_strong]:font-medium [&_strong]:text-foreground"
+      />
+    </div>
   );
 }
 
@@ -559,12 +586,7 @@ function FeishuDecisionCard(props: {
       ) : null}
 
       {showFull && card.body ? (
-        <div
-          data-guagua-full-body={card.code}
-          className="max-h-44 overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words"
-        >
-          {card.body}
-        </div>
+        <RelayMarkdownBody text={card.body} fullBodyCode={card.code} maxHeightClass="max-h-44" />
       ) : null}
 
       <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -1086,9 +1108,7 @@ function GenericDecisionCard(props: {
       <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">{card.title}</p>
 
       {showFull && card.body ? (
-        <div className="max-h-44 overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
-          {card.body}
-        </div>
+        <RelayMarkdownBody text={card.body} maxHeightClass="max-h-44" />
       ) : null}
 
       <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -1534,12 +1554,7 @@ function SummaryCard(props: {
       ) : null}
 
       {expanded && card.body ? (
-        <div
-          data-guagua-summary-body={card.code}
-          className="max-h-48 overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words"
-        >
-          {card.body}
-        </div>
+        <RelayMarkdownBody text={card.body} summaryBodyCode={card.code} />
       ) : null}
 
       {primaryLink ? (

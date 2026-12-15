@@ -804,7 +804,9 @@ function deriveLegacyLinearMetric(linearLine: string, resolve: MessageResolver):
     .slice(1)
     .join(" · ")
     .trim();
-  const detail = parenMatch?.[1]?.trim() || detailFromSep || null;
+  const rawDetail = parenMatch?.[1]?.trim() || detailFromSep || null;
+  const detail =
+    rawDetail?.replace(/^(?:t3_tracker|sqlite|local|cache)\s*[,，·:：]?\s*/i, "").trim() || null;
   if (countMatch?.[1]) {
     const count = Number(countMatch[1]);
     return {
@@ -889,7 +891,9 @@ function deriveLegacyQuotaMetric(
     };
   }
 
-  const usedFraction = cleaned.match(/已用\s*(\$[\d.,]+)\s*\/\s*(\$[\d.,]+)/);
+  const usedFraction = cleaned.match(
+    /(?:今日|今天|已用)\s*(\$[\d.,]+)\s*\/\s*(\$[\d.,]+)(?:\s*(\d+(?:\.\d+)?%))?/,
+  );
   if (usedFraction?.[1] && usedFraction[2]) {
     const usedNum = Number(usedFraction[1].replace(/[$,]/g, ""));
     const totalNum = Number(usedFraction[2].replace(/[$,]/g, ""));
@@ -901,7 +905,9 @@ function deriveLegacyQuotaMetric(
       key: "quota",
       label,
       value: usedFraction[1],
-      subtext: resolve(msg`Budget ${{ total: usedFraction[2] }}`),
+      subtext: usedFraction[3]
+        ? `${usedFraction[3]} / ${usedFraction[2]}`
+        : resolve(msg`Budget ${{ total: usedFraction[2] }}`),
       tone: ratio >= 0.9 ? "error" : ratio >= 0.75 ? "warning" : "ok",
     };
   }
