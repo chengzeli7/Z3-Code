@@ -25,6 +25,7 @@ import {
   type ProviderInstanceEntry,
 } from "../providerInstances";
 import { useVisibleThreadShells } from "../state/entities";
+import { resolveGuaguaThreadDisplayTitle, useGuaguaAvatarStore } from "~/guaguaAvatarStore";
 import {
   useEnvironmentProviders,
   useEnvironments,
@@ -129,9 +130,25 @@ function useThreadActionItems(input: {
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
   const providerEntryByEnvironmentAndInstanceId = useProviderEntryByEnvironmentAndInstanceId();
   const { projectByKey } = useProjectLookups();
+  const guaguaCustomName = useGuaguaAvatarStore((state) => state.customName);
+  const managerIdentityByEnvironmentId = new Map(
+    environments.flatMap((environment) =>
+      environment.serverConfig?.guaguaManagerIdentity
+        ? [[environment.environmentId, environment.serverConfig.guaguaManagerIdentity] as const]
+        : [],
+    ),
+  );
   return buildThreadActionItems(
     {
       threads,
+      displayTitleOf: (thread) =>
+        resolveGuaguaThreadDisplayTitle({
+          project: projectByKey.get(`${thread.environmentId}:${thread.projectId}`),
+          thread,
+          managerIdentity: managerIdentityByEnvironmentId.get(thread.environmentId) ?? null,
+          customName: guaguaCustomName,
+          resolve: messages,
+        }),
       ...(environments.length > 1
         ? {
             environmentLabelOf: (thread: (typeof threads)[number]) =>

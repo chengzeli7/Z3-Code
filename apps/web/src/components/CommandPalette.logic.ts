@@ -496,6 +496,8 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     runThread: (thread: TThread) => Promise<void>;
     /** Makes the environment searchable; pass it only with two or more environments. */
     environmentLabelOf?: (thread: TThread) => string | null;
+    /** Optional display title override (for example, Guagua's custom frontend display name). */
+    displayTitleOf?: (thread: TThread) => string;
   },
   resolve: MessageResolver = m,
 ): CommandPaletteActionItem[] {
@@ -530,22 +532,26 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
       ? input.renderDescription(thread, { projectTitle })
       : descriptionParts.join(` · `);
 
+    const displayTitle = input.displayTitleOf ? input.displayTitleOf(thread) : thread.title;
+    const searchTerms =
+      displayTitle === thread.title ? [displayTitle] : [displayTitle, thread.title];
     return Object.assign(
       {
         kind: "action" as const,
         value: `thread:${thread.environmentId}:${thread.id}`,
         threadRef: { environmentId: thread.environmentId, threadId: thread.id },
-        searchTerms: [thread.title],
+        searchTerms,
         threadSearch: threadSearchSubject(
           {
             ...thread,
+            title: displayTitle,
             latestUserMessageAt: thread.latestUserMessageAt ?? null,
             opens: thread.opens ?? null,
           },
           searchableProjectTitle,
           input.environmentLabelOf?.(thread),
         ),
-        title: thread.title,
+        title: displayTitle,
         description,
         timestamp: formatRelativeTimeLabel(
           thread.latestUserMessageAt ?? thread.updatedAt ?? thread.createdAt,

@@ -53,6 +53,11 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { GuaguaAvatar } from "./GuaguaAvatar";
+import {
+  normalizeGuaguaCustomName,
+  useGuaguaAvatarStore,
+  useGuaguaDisplayNameIf,
+} from "~/guaguaAvatarStore";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
@@ -98,6 +103,9 @@ export const ChatHeader = memo(function ChatHeader({
   onFindInThread,
 }: ChatHeaderProps) {
   const gt = useGT();
+  const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
+  const displayThreadTitle =
+    isGuaguaManager && guaguaDisplayName !== null ? guaguaDisplayName : activeThreadTitle;
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const activeProjectName = activeProject
@@ -175,7 +183,7 @@ export const ChatHeader = memo(function ChatHeader({
   }, [
     // Title, font and rename changes resize the breadcrumb text without resizing the list, so it re-measures.
     activeProjectName,
-    activeThreadTitle,
+    displayThreadTitle,
     parentThreadLink,
     interfaceFont,
     isRenamingTitle,
@@ -192,7 +200,7 @@ export const ChatHeader = memo(function ChatHeader({
     setRenaming({
       environmentId: activeThreadEnvironmentId,
       threadId: activeThreadId,
-      title: activeThreadTitle,
+      title: displayThreadTitle,
     });
   };
   const closeRename = () => {
@@ -201,6 +209,14 @@ export const ChatHeader = memo(function ChatHeader({
   };
   const commitRename = (title: string) => {
     setRenaming(null);
+    if (isGuaguaManager) {
+      // Keep the server thread title untouched so manager-thread routing stays intact.
+      const normalized = normalizeGuaguaCustomName(title);
+      const original = normalizeGuaguaCustomName(renamingTitle ?? displayThreadTitle);
+      if (normalized === original) return;
+      useGuaguaAvatarStore.getState().setCustomName(normalized);
+      return;
+    }
     if (!readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)) return;
     const resolution = resolveRenameCommit({
       title,
@@ -401,18 +417,18 @@ export const ChatHeader = memo(function ChatHeader({
                 <button
                   ref={titleButtonRef}
                   type="button"
-                  aria-label={gt`Thread actions for ${{ title: activeThreadTitle }}`}
+                  aria-label={gt`Thread actions for ${{ title: displayThreadTitle }}`}
                   aria-haspopup="menu"
                   onClick={openMenuFromTitle}
                   onDoubleClick={canOperateThread ? handleTitleDoubleClick : undefined}
                   className="group/thread-title inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-sm text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                 />
               }
-              label={activeThreadTitle}
+              label={displayThreadTitle}
             >
               {isGuaguaManager ? <GuaguaAvatar size="sm" /> : null}
-              <h2 className="min-w-0" dir={textDirection(activeThreadTitle)}>
-                <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+              <h2 className="min-w-0" dir={textDirection(displayThreadTitle)}>
+                <WorkspaceBreadcrumbText>{displayThreadTitle}</WorkspaceBreadcrumbText>
               </h2>
               <ChevronDownIcon
                 aria-hidden
@@ -424,14 +440,14 @@ export const ChatHeader = memo(function ChatHeader({
             <SharedTooltipTrigger
               render={
                 <h2
-                  aria-label={activeThreadTitle}
+                  aria-label={displayThreadTitle}
                   className="min-w-0 flex-1"
-                  dir={textDirection(activeThreadTitle)}
+                  dir={textDirection(displayThreadTitle)}
                 />
               }
-              label={activeThreadTitle}
+              label={displayThreadTitle}
             >
-              <WorkspaceBreadcrumbText>{activeThreadTitle}</WorkspaceBreadcrumbText>
+              <WorkspaceBreadcrumbText>{displayThreadTitle}</WorkspaceBreadcrumbText>
             </SharedTooltipTrigger>
           )}
           {renamingTitle === null && activeThreadLinkOrigin ? (

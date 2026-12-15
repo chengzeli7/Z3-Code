@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import { memo } from "react";
 
+import { useGuaguaAvatarStore, useGuaguaDisplayName } from "~/guaguaAvatarStore";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useUiStateStore } from "~/uiStateStore";
@@ -87,7 +88,7 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
   isWorking,
   onSelect,
 }: {
-  readonly title: string;
+  readonly title?: string | undefined;
   readonly isActive: boolean;
   readonly shortcutLabel?: string | undefined;
   readonly thread?: EnvironmentThreadShell | null | undefined;
@@ -97,6 +98,10 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
   readonly isWorking?: boolean | undefined;
   readonly onSelect: () => void;
 }) {
+  const guaguaDisplayName = useGuaguaDisplayName();
+  const customName = useGuaguaAvatarStore((state) => state.customName);
+  const displayTitle = customName ?? title ?? guaguaDisplayName;
+
   return (
     <div className="mt-2 border-b border-sidebar-border/60 pb-2.5">
       <button
@@ -104,7 +109,7 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
         data-guagua-sidebar-entry="true"
         data-active={isActive ? "true" : "false"}
         aria-current={isActive ? "page" : undefined}
-        aria-label={shortcutLabel ? `${title} (${shortcutLabel})` : title}
+        aria-label={shortcutLabel ? `${displayTitle} (${shortcutLabel})` : displayTitle}
         onClick={onSelect}
         className={cn(
           "guagua-glass-island group/guagua-entry flex h-14 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -128,7 +133,7 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
           <GuaguaAvatar size="lg" className="size-9 ring-1 ring-white/25" />
         </span>
         <span className="relative z-10 min-w-0 flex-1 truncate text-base font-semibold tracking-tight">
-          {title}
+          {displayTitle}
         </span>
         {unreadCount !== undefined ? (
           <UnreadPill count={unreadCount} />

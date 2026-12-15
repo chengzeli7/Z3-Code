@@ -98,4 +98,39 @@ describe("backgroundRelay.logic", () => {
       }),
     ).toBe(false);
   });
+
+  it("prefers authoritative managerIdentity over title keywords", () => {
+    const managerIdentity = { projectId: "proj-z3-dot", threadId: "mcp:launch:real-main" };
+    expect(
+      isBackgroundRelayEnabledForThread({
+        embedded: false,
+        isServerThread: true,
+        isSubagentConversation: false,
+        project: { id: "proj-z3-dot", ...z3DotProject },
+        thread: {
+          id: "mcp:launch:real-main",
+          projectId: "proj-z3-dot",
+          title: "主控台",
+          pinnedAt: "2026-12-08T01:00:00.000Z",
+        },
+        managerIdentity,
+      }),
+    ).toBe(true);
+
+    expect(
+      isBackgroundRelayEnabledForThread({
+        embedded: false,
+        isServerThread: true,
+        isSubagentConversation: false,
+        project: { id: "proj-z3-dot", ...z3DotProject },
+        thread: {
+          id: "thread-other",
+          projectId: "proj-z3-dot",
+          title: "修呱呱 UI",
+          pinnedAt: "2026-12-08T01:00:00.000Z",
+        },
+        managerIdentity,
+      }),
+    ).toBe(false);
+  });
 });

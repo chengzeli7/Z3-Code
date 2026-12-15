@@ -8,6 +8,7 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadShell,
@@ -28,7 +29,9 @@ import {
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
+import { serverEnvironment } from "../state/server";
 import { environmentShell } from "../state/shell";
+import { resolveGuaguaThreadDisplayTitle } from "../guaguaAvatarStore";
 import { environmentThreadShells } from "../state/threads";
 import { isThreadMuted, removeMutedThread } from "../threadMuteStore";
 import {
@@ -202,6 +205,17 @@ export function startThreadNotifications(
     kind: ThreadNotificationKind,
   ) => {
     const { thread, status } = state;
+    const threadProject = registry.get(
+      environmentProjects.projectAtom(scopeProjectRef(environmentId, thread.projectId)),
+    );
+    const managerIdentity =
+      registry.get(serverEnvironment.configValueAtom(environmentId))?.guaguaManagerIdentity ?? null;
+    const threadDisplayTitle = resolveGuaguaThreadDisplayTitle({
+      project: threadProject,
+      thread,
+      managerIdentity,
+      resolve: m,
+    });
     const threadRef = { environmentId, threadId: thread.id };
     const originScheduledTaskId = state.raw.originScheduledTaskId;
     if (
@@ -248,7 +262,7 @@ export function startThreadNotifications(
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        description: threadDisplayTitle,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -292,7 +306,7 @@ export function startThreadNotifications(
     const tag = threadNotificationTag(environmentId, thread.id);
     try {
       const notification = new Notification(title, {
-        body: thread.title,
+        body: threadDisplayTitle,
         // Windows closes a toast that reuses a tag as soon as it shows, so its click never fires;
         // trackNotification closes the thread's previous one instead.
         tag: windows ? `${tag}-${(notificationSequence += 1)}` : tag,

@@ -29,6 +29,8 @@ import {
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
+import { serverEnvironment } from "~/state/server";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
@@ -344,13 +346,19 @@ function SidebarThreadTooltip({
     .filter((instanceId) => instanceId !== modelInstanceId)
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
-  const isGuaguaManager = isGuaguaManagerThread({ project, thread });
+  const managerIdentity = useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) => config?.guaguaManagerIdentity ?? null,
+  );
+  const isGuaguaManager = isGuaguaManagerThread({ project, thread, managerIdentity });
+  const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
+  const displayTitle = guaguaDisplayName ?? thread.title;
   const gt = useGT();
   const m = useMessages();
   return (
     <>
       <ThreadHoverCard
-        title={thread.title}
+        title={displayTitle}
         footer={
           !isGuaguaManager && supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
             <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
@@ -886,13 +894,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     discardComposerDraft(threadRef);
   };
 
+  const managerIdentity = useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) => config?.guaguaManagerIdentity ?? null,
+  );
   const isGuaguaManager = isGuaguaManagerThread({
     project: props.project,
     thread: {
-      title: thread.title,
-      pinnedAt: props.isPinned ? "pinned" : null,
+      ...thread,
+      pinnedAt: props.isPinned ? (thread.pinnedAt ?? "pinned") : thread.pinnedAt,
     },
+    managerIdentity,
   });
+  const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
+  const displayTitle = guaguaDisplayName ?? thread.title;
   const gitCwd = thread.worktreePath ?? props.project?.workspaceRoot ?? null;
   const linkedPullRequestStatus = useLinkedThreadPullRequestWithSupport(
     thread.environmentId,
@@ -1243,7 +1258,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ) : null;
 
   const accessibility = resolveSidebarRowAccessibility({
-    title: thread.title,
+    title: displayTitle,
     statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
@@ -1305,11 +1320,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       : "text-secondary-label/70",
               ),
       )}
-      dir={textDirection(thread.title)}
+      dir={textDirection(displayTitle)}
     >
-      {thread.title}
+      {displayTitle}
       {isRegeneratingTitle ? (
-        <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
+        <ActivityShimmerOverlay className="truncate">{displayTitle}</ActivityShimmerOverlay>
       ) : null}
     </span>
   );
@@ -2303,8 +2318,19 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const messages = useMessages();
   const thread =
     useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
+  const managerIdentity = useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) => config?.guaguaManagerIdentity ?? null,
+  );
+  const isGuaguaManager = isGuaguaManagerThread({
+    project: props.project,
+    thread,
+    managerIdentity,
+  });
+  const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
+  const displayTitle = guaguaDisplayName ?? thread.title;
   const accessibility = resolveSidebarRowAccessibility({
-    title: thread.title,
+    title: displayTitle,
     statusLabel: null,
     projectDisplayName: props.projectDisplayName,
     isActive: props.isRouteActive,
@@ -2466,9 +2492,9 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                     : "text-foreground",
               )}
             >
-              {thread.title}
+              {displayTitle}
               {isRegeneratingTitle ? (
-                <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
+                <ActivityShimmerOverlay className="truncate">{displayTitle}</ActivityShimmerOverlay>
               ) : null}
             </span>
             <span id={`${props.resultId}-pr`} className="contents">
