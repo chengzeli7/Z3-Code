@@ -487,4 +487,137 @@ describe("applyServerConfigProjection checkStampsUpdated", () => {
     });
     expect(Option.getOrThrow(unchanged).config).toBe(config);
   });
+
+  it("retains carried anonymous HTTP quotaAccounts when a post-reload update arrives with an error, then updates on recovery and clears on URL change or removal", () => {
+    const kaonId = "kaon-local" as NonNullable<ServerConfig["usageLimitSources"]>[number]["id"];
+    const initialAccounts = [
+      {
+        id: "kaon-personal",
+        label: "Kaon Router",
+        windows: [{ id: "daily", kind: "session" as const, label: "Daily 12%", usedPercent: 12 }],
+      },
+    ];
+    const recoveredAccounts = [
+      {
+        id: "kaon-personal",
+        label: "Kaon Router",
+        windows: [{ id: "daily", kind: "session" as const, label: "Daily 34%", usedPercent: 34 }],
+      },
+    ];
+    const baseConfig = {
+      providers: [],
+      environment: { capabilities: {} },
+    } as unknown as ServerConfig;
+    const initial = applyServerConfigProjection(Option.none(), {
+      version: 1,
+      type: "snapshot",
+      config: baseConfig,
+    });
+    const populated = applyServerConfigProjection(initial, {
+      version: 1,
+      type: "usageLimitSourcesUpdated",
+      payload: {
+        sources: [
+          {
+            id: kaonId,
+            kind: "http",
+            label: "Kaon Router",
+            endpoint: "http://127.0.0.1:18473/quota",
+            checkedAt: "2026-12-15T06:00:00.000Z",
+            accounts: [],
+            quotaAccounts: initialAccounts,
+          },
+        ],
+      },
+    });
+    // Reconnect snapshot after server reload carries the previous usageLimitSources.
+    const reconnected = applyServerConfigProjection(populated, {
+      version: 1,
+      type: "snapshot",
+      config: baseConfig,
+    });
+    expect(Option.getOrThrow(reconnected).config.usageLimitSources?.[0]?.quotaAccounts).toEqual(
+      initialAccounts,
+    );
+
+    // Server cold-start first fetch fails and sends an error snapshot without quotaAccounts.
+    const failedAfterReload = applyServerConfigProjection(reconnected, {
+      version: 1,
+      type: "usageLimitSourcesUpdated",
+      payload: {
+        sources: [
+          {
+            id: kaonId,
+            kind: "http",
+            label: "Kaon Router",
+            endpoint: "http://127.0.0.1:18473/quota",
+            checkedAt: "2026-12-15T06:05:00.000Z",
+            accounts: [],
+            error: "Could not read the HTTP quota source.",
+          },
+        ],
+      },
+    });
+    expect(Option.getOrThrow(failedAfterReload).config.usageLimitSources?.[0]).toMatchObject({
+      id: kaonId,
+      checkedAt: "2026-12-15T06:00:00.000Z",
+      quotaAccounts: initialAccounts,
+      error: "Could not read the HTTP quota source.",
+    });
+
+    // Recovery overwrites quotaAccounts, clears error, and advances checkedAt.
+    const recovered = applyServerConfigProjection(failedAfterReload, {
+      version: 1,
+      type: "usageLimitSourcesUpdated",
+      payload: {
+        sources: [
+          {
+            id: kaonId,
+            kind: "http",
+            label: "Kaon Router",
+            endpoint: "http://127.0.0.1:18473/quota",
+            checkedAt: "2026-12-15T06:06:00.000Z",
+            accounts: [],
+            quotaAccounts: recoveredAccounts,
+          },
+        ],
+      },
+    });
+    expect(Option.getOrThrow(recovered).config.usageLimitSources?.[0]).toMatchObject({
+      id: kaonId,
+      checkedAt: "2026-12-15T06:06:00.000Z",
+      quotaAccounts: recoveredAccounts,
+    });
+    expect(Option.getOrThrow(recovered).config.usageLimitSources?.[0]?.error).toBeUndefined();
+
+    // URL change (different endpoint) must not resurrect old quotaAccounts.
+    const urlChanged = applyServerConfigProjection(recovered, {
+      version: 1,
+      type: "usageLimitSourcesUpdated",
+      payload: {
+        sources: [
+          {
+            id: kaonId,
+            kind: "http",
+            label: "Kaon Router",
+            endpoint: "http://127.0.0.1:18473/quota-v2",
+            checkedAt: "2026-12-15T06:07:00.000Z",
+            accounts: [],
+            error: "Could not read the HTTP quota source.",
+          },
+        ],
+      },
+    });
+    expect(
+      Option.getOrThrow(urlChanged).config.usageLimitSources?.[0]?.quotaAccounts,
+    ).toBeUndefined();
+
+    // Explicit empty update clears usageLimitSources cleanly.
+    const removed = applyServerConfigProjection(recovered, {
+      version: 1,
+      type: "usageLimitSourcesUpdated",
+      payload: { sources: [] },
+    });
+    expect(Option.getOrThrow(removed).config.usageLimitSources).toBeUndefined();
+  });
 });
