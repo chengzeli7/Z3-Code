@@ -1,6 +1,9 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
 
-import type { ProviderAdapterV2RuntimePolicy } from "./ProviderAdapter.ts";
+import type {
+  AssistantDisplayNameContext,
+  ProviderAdapterV2RuntimePolicy,
+} from "./ProviderAdapter.ts";
 
 /** None while agent feedback is off, so users who never opt in pay no context for it. */
 const AGENT_FEEDBACK_INSTRUCTIONS = {
@@ -15,10 +18,23 @@ Link each PR you create, take over, or push to: link_pull_request, or link_pull_
 If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
 </pull_request_linking>`;
 
+/** Concise runtime hint so the manager assistant and its delegated children adopt renamed display names immediately. */
+export function buildAssistantDisplayNameInstruction(
+  context: AssistantDisplayNameContext | undefined,
+): string {
+  if (context === undefined) return "";
+  const safeName = toSingleLine(context.name.replaceAll(/[<>"]/g, "")).trim();
+  if (safeName.length === 0) return "";
+  return context.role === "manager"
+    ? `The user has set your assistant display name to "${safeName}". Refer to yourself as "${safeName}" in replies and status updates; underlying routing IDs remain unchanged.`
+    : `The user has set the manager assistant's display name to "${safeName}". When referring to the manager assistant in replies or reports, use "${safeName}"; underlying routing IDs remain unchanged.`;
+}
+
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
   readonly agentFeedback?: AgentFeedbackMode;
+  readonly assistantDisplayName?: AssistantDisplayNameContext | undefined;
   readonly model?: string | undefined;
   readonly modelName?: string | undefined;
   readonly reasoningEffort?: string | undefined;
@@ -35,7 +51,11 @@ export function buildRuntimeInstructions(runtime: {
     modelName && modelName !== model ? `${modelName} (model slug: ${model})` : model;
   const modelInfo = model && model !== "auto" && model !== "default" ? `, as ${modelLabel}` : "";
   const effortInfo = effort ? ` with ${effort} reasoning effort` : "";
-  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.</runtime_info>`;
+  const assistantDisplayNameLine = buildAssistantDisplayNameInstruction(
+    runtime.assistantDisplayName,
+  );
+  const assistantDisplayNameNote = assistantDisplayNameLine ? ` ${assistantDisplayNameLine}` : "";
+  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.${assistantDisplayNameNote}</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const taskChecklist = [

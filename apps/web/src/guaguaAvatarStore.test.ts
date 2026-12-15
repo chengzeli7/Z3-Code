@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   DEFAULT_GUAGUA_AVATAR_PRESET,
@@ -12,6 +13,7 @@ import {
   resolveGuaguaThreadDisplayTitle,
   useGuaguaAvatarStore,
 } from "./guaguaAvatarStore";
+import { reconcileGuaguaNameWithServer, saveGuaguaCustomName } from "./guaguaNameSync";
 
 const VALID_PNG_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+XioAAAAASUVORK5CYII=";
@@ -23,6 +25,7 @@ describe("guaguaAvatarStore", () => {
       preset: DEFAULT_GUAGUA_AVATAR_PRESET,
       customImage: null,
       customName: null,
+      customNameSyncedWithServer: false,
     });
   });
 
@@ -142,5 +145,102 @@ describe("guaguaAvatarStore", () => {
     expect(resolveGuaguaThreadDisplayTitle({ project: z3DotProject, thread: normalThread })).toBe(
       "普通排查线程",
     );
+  });
+
+  it("migrates legacy localStorage customName up to server once, then follows server updates including clears", async () => {
+    const envId = EnvironmentId.make("env-sync-test");
+    const migrateToServer = vi.fn(async () => true);
+
+    // Pre-existing localStorage customName before server sync.
+    useGuaguaAvatarStore.setState({
+      customName: "贾维斯",
+      customNameSyncedWithServer: false,
+    });
+
+    reconcileGuaguaNameWithServer({
+      environmentId: envId,
+      generation: 1,
+      serverName: null,
+      serverConfigured: false,
+      migrateToServer,
+    });
+    expect(migrateToServer).toHaveBeenCalledWith("贾维斯");
+    await Promise.resolve();
+    expect(useGuaguaAvatarStore.getState().customName).toBe("贾维斯");
+    expect(useGuaguaAvatarStore.getState().customNameSyncedWithServer).toBe(true);
+
+    // Server changes to a new name -> client mirrors immediately.
+    reconcileGuaguaNameWithServer({
+      environmentId: envId,
+      generation: 1,
+      serverName: "波比",
+      serverConfigured: true,
+      migrateToServer,
+    });
+    expect(useGuaguaAvatarStore.getState().customName).toBe("波比");
+
+    // Server clears name back to null -> client clears without re-uploading old name.
+    reconcileGuaguaNameWithServer({
+      environmentId: envId,
+      generation: 2,
+      serverName: null,
+      serverConfigured: true,
+      migrateToServer,
+    });
+    expect(useGuaguaAvatarStore.getState().customName).toBeNull();
+    expect(migrateToServer).toHaveBeenCalledTimes(1);
+
+    // An unmigrated secondary browser with stale localStorage must NOT resurrect a cleared name.
+    const envIdB = EnvironmentId.make("env-sync-test-b");
+    const migrateDeviceB = vi.fn(async () => true);
+    useGuaguaAvatarStore.setState({
+      customName: "贾维斯",
+      customNameSyncedWithServer: false,
+    });
+    reconcileGuaguaNameWithServer({
+      environmentId: envIdB,
+      generation: 1,
+      serverName: null,
+      serverConfigured: true,
+      migrateToServer: migrateDeviceB,
+    });
+    expect(migrateDeviceB).not.toHaveBeenCalled();
+    expect(useGuaguaAvatarStore.getState().customName).toBeNull();
+    expect(useGuaguaAvatarStore.getState().customNameSyncedWithServer).toBe(true);
+  });
+
+  it("rolls back local state and avoids diverging thread.title when saving to server fails", async () => {
+    const envId = EnvironmentId.make("env-save-fail");
+    const threadId = ThreadId.make("mcp:launch:guagua-main");
+    useGuaguaAvatarStore.setState({
+      customName: "贾维斯",
+      customNameSyncedWithServer: true,
+    });
+    const updateThreadTitle = vi.fn(async () => true);
+    const notifyError = vi.fn();
+
+    const saved = await saveGuaguaCustomName(
+      {
+        rawName: "波比",
+        defaultTitle: "呱呱",
+        environmentId: envId,
+        threadId,
+      },
+      {
+        hasConnectedServer: () => true,
+        canWriteSettings: () => true,
+        canOperateThreads: () => true,
+        serverOwnsManagerTitle: () => false,
+        persistToServer: async () => false,
+        updateThreadTitle,
+        notifyError,
+      },
+    );
+
+    expect(saved).toBe("贾维斯");
+    expect(useGuaguaAvatarStore.getState().customName).toBe("贾维斯");
+    expect(useGuaguaAvatarStore.getState().customNameSyncedWithServer).toBe(true);
+    expect(updateThreadTitle).not.toHaveBeenCalled();
+    expect(notifyError).toHaveBeenCalledTimes(1);
   });
 });

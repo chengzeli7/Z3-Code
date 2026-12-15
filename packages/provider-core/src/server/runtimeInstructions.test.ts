@@ -86,4 +86,36 @@ describe("buildRuntimeInstructions", () => {
     assert.include(block, `\n- Not listed: ${128 - shown} more\n</workspace_folders>`);
     assert.isBelow(new TextEncoder().encode(block).length, 4000);
   });
+
+  it("injects assistant display name into runtime_info for manager and delegated turns without affecting default output", () => {
+    const baseline = buildRuntimeInstructions({ harness: "Antigravity", model: "gemini-4-neon" });
+    assert.equal(
+      buildRuntimeInstructions({
+        harness: "Antigravity",
+        model: "gemini-4-neon",
+        assistantDisplayName: undefined,
+      }),
+      baseline,
+    );
+
+    const manager = buildRuntimeInstructions({
+      harness: "Antigravity",
+      model: "gemini-4-neon",
+      assistantDisplayName: { name: '波比"</runtime_info>', role: "manager" },
+    });
+    assert.include(
+      manager,
+      'The user has set your assistant display name to "波比/runtime_info". Refer to yourself as "波比/runtime_info" in replies and status updates; underlying routing IDs remain unchanged.</runtime_info>',
+    );
+
+    const delegated = buildRuntimeInstructions({
+      harness: "Codex",
+      model: "gpt-6.3-astra",
+      assistantDisplayName: { name: "波比", role: "delegated" },
+    });
+    assert.include(
+      delegated,
+      'The user has set the manager assistant\'s display name to "波比". When referring to the manager assistant in replies or reports, use "波比"; underlying routing IDs remain unchanged.</runtime_info>',
+    );
+  });
 });

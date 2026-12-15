@@ -13,6 +13,7 @@ import {
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
   isProviderTextGenerationCapable,
+  normalizeGuaguaCustomName,
   type ModelSelection,
   type ProjectId,
   type ProjectScopedServerSettingKey,
@@ -392,6 +393,8 @@ export function applyServerSettingsPatch(
   const selectionPatch = patch.textGenerationModelSelection;
   const {
     migrateModelPreferences,
+    migrateGuaguaCustomName,
+    guaguaCustomName: guaguaCustomNamePatch,
     setModelFavorites,
     setModelsHidden,
     setProviderModelOrder,
@@ -674,6 +677,19 @@ export function applyServerSettingsPatch(
       ? { mcpServers: mergeSettingsEntries(current.mcpServers, mcpServersPatch) }
       : {}),
     ...(patch.disabledSkills !== undefined ? { disabledSkills: patch.disabledSkills } : {}),
+    ...(guaguaCustomNamePatch !== undefined
+      ? {
+          guaguaCustomName: normalizeGuaguaCustomName(guaguaCustomNamePatch),
+          guaguaCustomNameConfigured: true,
+        }
+      : migrateGuaguaCustomName !== undefined &&
+          !current.guaguaCustomNameConfigured &&
+          current.guaguaCustomName === null
+        ? {
+            guaguaCustomName: normalizeGuaguaCustomName(migrateGuaguaCustomName),
+            guaguaCustomNameConfigured: true,
+          }
+        : {}),
     ...(patch.sourceControlWriterModelSelection !== undefined
       ? { sourceControlWriterModelSelection: patch.sourceControlWriterModelSelection }
       : {}),

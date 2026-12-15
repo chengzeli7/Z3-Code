@@ -1,4 +1,8 @@
-import { USER_AVATAR_IMAGE_MAX_LENGTH } from "@t3tools/contracts/settings";
+import {
+  GUAGUA_CUSTOM_NAME_MAX_LENGTH,
+  normalizeGuaguaCustomName,
+  USER_AVATAR_IMAGE_MAX_LENGTH,
+} from "@t3tools/contracts/settings";
 import {
   isGuaguaManagerThread,
   type GuaguaManagerIdentity,
@@ -23,7 +27,7 @@ import { m, type MessageResolver } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
 
 export const GUAGUA_AVATAR_STORAGE_KEY = "t3code:guagua-avatar:v1";
-export const GUAGUA_CUSTOM_NAME_MAX_LENGTH = 24;
+export { GUAGUA_CUSTOM_NAME_MAX_LENGTH, normalizeGuaguaCustomName };
 export const DEFAULT_GUAGUA_DISPLAY_NAME_MSG = msg("Guagua");
 
 const VALID_GUAGUA_AVATAR_DATA_URL_PATTERN =
@@ -84,29 +88,6 @@ export function normalizeGuaguaAvatarDataUrl(value: unknown): string | null {
   if (trimmed.length === 0 || trimmed.length > USER_AVATAR_IMAGE_MAX_LENGTH) return null;
   if (!VALID_GUAGUA_AVATAR_DATA_URL_PATTERN.test(trimmed)) return null;
   return trimmed;
-}
-
-export function normalizeGuaguaCustomName(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const chars: Array<string> = [];
-  for (const ch of value) {
-    const code = ch.codePointAt(0);
-    if (code === undefined) continue;
-    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029) {
-      if (chars.at(-1) !== " ") {
-        chars.push(" ");
-      }
-      continue;
-    }
-    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
-      continue;
-    }
-    chars.push(ch);
-  }
-  const trimmed = chars.join("").trim();
-  if (trimmed.length === 0) return null;
-  const truncated = Array.from(trimmed).slice(0, GUAGUA_CUSTOM_NAME_MAX_LENGTH).join("").trim();
-  return truncated.length > 0 ? truncated : null;
 }
 
 export function resolveGuaguaDisplayName(
@@ -215,12 +196,15 @@ interface GuaguaAvatarPersistedState {
   readonly preset: GuaguaAvatarPreset;
   readonly customImage: string | null;
   readonly customName: string | null;
+  readonly customNameSyncedWithServer?: boolean;
 }
 
 interface GuaguaAvatarStoreState extends GuaguaAvatarPersistedState {
+  readonly customNameSyncedWithServer: boolean;
   readonly setPreset: (preset: GuaguaAvatarPreset) => void;
   readonly setCustomImage: (dataUrl: string | null) => void;
   readonly setCustomName: (name: string | null) => void;
+  readonly syncCustomNameFromServer: (name: string | null) => void;
 }
 
 export const useGuaguaAvatarStore = create<GuaguaAvatarStoreState>()(
@@ -229,6 +213,7 @@ export const useGuaguaAvatarStore = create<GuaguaAvatarStoreState>()(
       preset: DEFAULT_GUAGUA_AVATAR_PRESET,
       customImage: null,
       customName: null,
+      customNameSyncedWithServer: false,
       setPreset: (preset) => {
         if (!isGuaguaAvatarPreset(preset)) return;
         set({ preset, customImage: null });
@@ -245,6 +230,12 @@ export const useGuaguaAvatarStore = create<GuaguaAvatarStoreState>()(
       setCustomName: (name) => {
         set({ customName: normalizeGuaguaCustomName(name) });
       },
+      syncCustomNameFromServer: (name) => {
+        set({
+          customName: normalizeGuaguaCustomName(name),
+          customNameSyncedWithServer: true,
+        });
+      },
     }),
     {
       name: GUAGUA_AVATAR_STORAGE_KEY,
@@ -256,6 +247,7 @@ export const useGuaguaAvatarStore = create<GuaguaAvatarStoreState>()(
         preset: state.preset,
         customImage: state.customImage,
         customName: state.customName,
+        customNameSyncedWithServer: state.customNameSyncedWithServer,
       }),
       merge: (persistedState, currentState) => {
         const persisted = persistedState as Partial<GuaguaAvatarPersistedState> | undefined;
@@ -266,6 +258,7 @@ export const useGuaguaAvatarStore = create<GuaguaAvatarStoreState>()(
             : DEFAULT_GUAGUA_AVATAR_PRESET,
           customImage: normalizeGuaguaAvatarDataUrl(persisted?.customImage ?? null),
           customName: normalizeGuaguaCustomName(persisted?.customName ?? null),
+          customNameSyncedWithServer: persisted?.customNameSyncedWithServer === true,
         };
       },
     },

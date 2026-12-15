@@ -27,6 +27,7 @@ function resetAvatarStore(): Disposable {
       preset: DEFAULT_GUAGUA_AVATAR_PRESET,
       customImage: null,
       customName: null,
+      customNameSyncedWithServer: false,
     });
   };
   clear();
@@ -189,9 +190,18 @@ describe("Guagua standalone console UI", () => {
       "trump",
       "tibo",
     ]);
-    expect(
-      screen.container.querySelector('[data-guagua-avatar-upload-tile="true"]'),
-    ).not.toBeNull();
+    const uploadTile = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-avatar-upload-tile="true"]',
+    );
+    expect(uploadTile).not.toBeNull();
+    expect(uploadTile?.textContent).toContain("Upload");
+    // Plan B: removed Reset button, duplicate top upload button, and preset subtitle text.
+    expect(screen.container.querySelector('[data-guagua-name-reset="true"]')).toBeNull();
+    expect(screen.container.querySelector('[data-guagua-avatar-upload-button="true"]')).toBeNull();
+    const avatarPanelText =
+      screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "";
+    expect(avatarPanelText).not.toContain("Black & Tan Dachshund");
+    expect(avatarPanelText).not.toContain("Upload image");
 
     await screen.getByRole("button", { name: "White Samoyed" }).click();
     expect(useGuaguaAvatarStore.getState().preset).toBe("samoyed");
@@ -204,8 +214,30 @@ describe("Guagua standalone console UI", () => {
     await screen.getByRole("button", { name: "OpenAI tibo" }).click();
     expect(useGuaguaAvatarStore.getState().preset).toBe("tibo");
     expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
+    expect(
+      screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "",
+    ).not.toContain("OpenAI tibo");
 
-    // Name input: IME composing Enter must not commit, normal Enter commits, Reset restores default.
+    // Upload tile triggers the hidden file input and highlights when a custom image is active.
+    const fileInput = screen.container.querySelector<HTMLInputElement>(
+      '[data-guagua-avatar-file-input="true"]',
+    )!;
+    const clickSpy = vi.spyOn(fileInput, "click").mockImplementation(() => {});
+    uploadTile?.click();
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    clickSpy.mockRestore();
+
+    useGuaguaAvatarStore
+      .getState()
+      .setCustomImage(
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+XioAAAAASUVORK5CYII=",
+      );
+    await expect
+      .element(screen.getByRole("button", { name: "Upload custom image" }))
+      .toHaveAttribute("aria-pressed", "true");
+    useGuaguaAvatarStore.getState().setPreset("tibo");
+
+    // Name input: IME composing Enter must not commit, normal Enter commits, clearing restores default.
     const nameInput = screen.container.querySelector<HTMLInputElement>(
       '[data-guagua-name-input="true"]',
     )!;
@@ -226,12 +258,14 @@ describe("Guagua standalone console UI", () => {
     await expect
       .element(screen.getByRole("dialog", { name: "马斯克助理 details" }))
       .toBeInTheDocument();
+    // Plan B: no Reset button even after setting a custom name.
+    expect(screen.container.querySelector('[data-guagua-name-reset="true"]')).toBeNull();
 
-    const resetButton = screen.container.querySelector<HTMLButtonElement>(
-      '[data-guagua-name-reset="true"]',
+    // Clearing the input and pressing Enter restores the default name.
+    await screen.getByLabelText("Display name").fill("");
+    nameInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: false, bubbles: true }),
     );
-    expect(resetButton).not.toBeNull();
-    resetButton?.click();
     expect(useGuaguaAvatarStore.getState().customName).toBeNull();
     await expect
       .element(screen.getByRole("dialog", { name: "Guagua details" }))
@@ -295,6 +329,12 @@ describe("Guagua standalone console UI", () => {
     await expect.element(screen.getByRole("button", { name: "黄仁勋" })).toBeInTheDocument();
     await expect.element(screen.getByRole("button", { name: "川普" })).toBeInTheDocument();
     await expect.element(screen.getByRole("button", { name: "OpenAI tibo" })).toBeInTheDocument();
+    expect(
+      screen.container.querySelector('[data-guagua-avatar-upload-tile="true"]')?.textContent,
+    ).toContain("上传");
+    expect(
+      screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "",
+    ).not.toContain("铁包金腊肠");
   });
 
   it("hides the Z3 Dot project prefix and renders Guagua avatar and custom name in ChatHeader", async () => {

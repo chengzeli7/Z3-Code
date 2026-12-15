@@ -55,9 +55,10 @@ import { GuestShareIndicator } from "./GuestShareControls";
 import { GuaguaAvatar } from "./GuaguaAvatar";
 import {
   normalizeGuaguaCustomName,
-  useGuaguaAvatarStore,
+  useGuaguaDefaultDisplayName,
   useGuaguaDisplayNameIf,
 } from "~/guaguaAvatarStore";
+import { saveGuaguaCustomName } from "~/guaguaNameSync";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
@@ -104,6 +105,7 @@ export const ChatHeader = memo(function ChatHeader({
 }: ChatHeaderProps) {
   const gt = useGT();
   const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
+  const defaultGuaguaName = useGuaguaDefaultDisplayName();
   const displayThreadTitle =
     isGuaguaManager && guaguaDisplayName !== null ? guaguaDisplayName : activeThreadTitle;
   const projects = useProjects();
@@ -210,11 +212,15 @@ export const ChatHeader = memo(function ChatHeader({
   const commitRename = (title: string) => {
     setRenaming(null);
     if (isGuaguaManager) {
-      // Keep the server thread title untouched so manager-thread routing stays intact.
       const normalized = normalizeGuaguaCustomName(title);
       const original = normalizeGuaguaCustomName(renamingTitle ?? displayThreadTitle);
       if (normalized === original) return;
-      useGuaguaAvatarStore.getState().setCustomName(normalized);
+      void saveGuaguaCustomName({
+        rawName: normalized,
+        defaultTitle: defaultGuaguaName,
+        environmentId: activeThreadEnvironmentId,
+        threadId: activeThreadId,
+      });
       return;
     }
     if (!readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)) return;

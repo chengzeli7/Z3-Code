@@ -148,4 +148,37 @@ describe("resolveClientPinOrderKey", () => {
 
     expect(key).toBe(pinOrderKeyBetween(null, "m"));
   });
+
+  it("keeps the Guagua manager thread locked via managerIdentity even after its real title is renamed", () => {
+    const renamedManager = makeShell({
+      id: "guagua-renamed",
+      projectId: dotProjectId,
+      title: "波比",
+      pinnedAt: "2026-12-10T09:00:00.000Z",
+      pinOrderKey: "g",
+    });
+    const incoming = makeShell({ id: "thread-new", title: "Incoming" });
+
+    const key = resolveClientPinOrderKey({
+      target: { environmentId: envId, threadId: ThreadId.make("thread-new") },
+      targetShell: incoming,
+      shells: [renamedManager, incoming],
+      getProject,
+      managerIdentity: {
+        projectId: dotProjectId,
+        threadId: "guagua-renamed",
+      },
+    });
+
+    expect(key).toBe(pinOrderKeyBetween("g", null));
+    const sorted = sortPinnedThreadsByOrderKey([
+      {
+        id: renamedManager.id,
+        createdAt: renamedManager.updatedAt,
+        pinOrderKey: renamedManager.pinOrderKey,
+      },
+      { id: incoming.id, createdAt: incoming.updatedAt, pinOrderKey: key },
+    ]);
+    expect(sorted.map((row) => row.id)).toEqual(["guagua-renamed", "thread-new"]);
+  });
 });

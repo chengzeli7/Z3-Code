@@ -405,6 +405,41 @@ export const UserAvatarImage = Schema.String.check(
 );
 export type UserAvatarImage = typeof UserAvatarImage.Type;
 
+export const GUAGUA_CUSTOM_NAME_MAX_LENGTH = 24;
+
+export function normalizeGuaguaCustomName(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const chars: Array<string> = [];
+  for (const ch of value) {
+    const code = ch.codePointAt(0);
+    if (code === undefined) continue;
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x2028 || code === 0x2029) {
+      if (chars.at(-1) !== " ") {
+        chars.push(" ");
+      }
+      continue;
+    }
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      continue;
+    }
+    chars.push(ch);
+  }
+  const trimmed = chars.join("").trim();
+  if (trimmed.length === 0) return null;
+  const truncated = Array.from(trimmed).slice(0, GUAGUA_CUSTOM_NAME_MAX_LENGTH).join("").trim();
+  return truncated.length > 0 ? truncated : null;
+}
+
+export const GuaguaCustomNameSetting = Schema.NullOr(Schema.String).pipe(
+  Schema.decodeTo(
+    Schema.NullOr(Schema.String),
+    SchemaTransformation.transform<string | null, string | null>({
+      decode: (value) => normalizeGuaguaCustomName(value),
+      encode: (value) => normalizeGuaguaCustomName(value),
+    }),
+  ),
+);
+
 export const ToolCallVisibility = Schema.Literals(["showAll", "hideSuccessful", "hideAll", "zen"]);
 export type ToolCallVisibility = typeof ToolCallVisibility.Type;
 
@@ -1815,6 +1850,12 @@ export const ServerSettings = Schema.Struct({
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  /** Custom display name for the Guagua manager assistant; null falls back to locale default. */
+  guaguaCustomName: GuaguaCustomNameSetting.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
+  /** True once a client explicitly saved or migrated `guaguaCustomName`, so old clients cannot resurrect cleared names. */
+  guaguaCustomNameConfigured: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2480,6 +2521,9 @@ export const ServerSettingsPatch = Schema.Struct({
    */
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
   disabledSkills: Schema.optionalKey(DisabledSkills),
+  guaguaCustomName: Schema.optionalKey(GuaguaCustomNameSetting),
+  /** Applied under the settings write lock only while `guaguaCustomNameConfigured` is still false. */
+  migrateGuaguaCustomName: Schema.optionalKey(GuaguaCustomNameSetting),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 

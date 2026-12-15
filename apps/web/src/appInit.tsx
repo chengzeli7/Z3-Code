@@ -69,6 +69,7 @@ import {
   serverEnvironment,
 } from "./state/server";
 import { resolveGuaguaThreadDisplayTitle, useGuaguaAvatarStore } from "./guaguaAvatarStore";
+import { startGuaguaNameSync } from "./guaguaNameSync";
 import { environmentShell } from "./state/shell";
 import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
 import { startWorkspaceFocus } from "./lib/workspaceFocus";
@@ -326,6 +327,7 @@ export function startAppServices(): AppRouter {
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
+  startGuaguaNameSync();
   startAgentOpenedPreviews();
   if (isElectron) startElectronBrowserHost();
   startPreviewTitleRecording();

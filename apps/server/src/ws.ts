@@ -221,6 +221,7 @@ import {
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
+import { syncGuaguaManagerThreadTitle } from "./orchestration-v2/guaguaAssistantDisplayName.ts";
 import { makeGuaguaManagerRoleResolver } from "./orchestration-v2/guaguaManagerRole.ts";
 import { isGuaguaControlProject } from "@t3tools/shared/guaguaManagerThread";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
@@ -3723,6 +3724,25 @@ export const layerWsRpc = (
             const settings = yield* providerInstanceMutation === undefined
               ? serverSettings.updateSettings(nextPatch)
               : serverSettings.updateProviderInstance(providerInstanceMutation, nextPatch);
+            if (
+              (patch.guaguaCustomName !== undefined ||
+                (patch.migrateGuaguaCustomName !== undefined &&
+                  settings.guaguaCustomName !== null)) &&
+              currentSession.scopes.includes(AuthOrchestrationOperateScope)
+            ) {
+              yield* syncGuaguaManagerThreadTitle({
+                customName: settings.guaguaCustomName,
+                commandId: CommandId.make(`guagua-name-sync:${NodeCrypto.randomUUID()}`),
+                resolveManagerIdentity: resolveConfigGuaguaManagerIdentity,
+                getThreadShell: (threadId) => threadManagement.getThreadShell(threadId),
+                dispatchTitleUpdate: (command) =>
+                  startup.enqueueCommand(
+                    ThreadMessageIntake.dispatchCommand(command, {
+                      managesProviders: currentSession.scopes.includes(AuthProvidersManageScope),
+                    }).pipe(Effect.provide(intakeContext)),
+                  ),
+              });
+            }
             const redacted = ServerSettings.redactServerSettingsForClient(settings, settingsClient);
             return sparseResult === true &&
               settingsDefaultsDigest === SERVER_SETTINGS_DEFAULTS_DIGEST

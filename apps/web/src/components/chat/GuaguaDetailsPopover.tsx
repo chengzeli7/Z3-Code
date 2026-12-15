@@ -2,18 +2,18 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { isGuaguaOpsThread } from "@t3tools/shared/guaguaManagerThread";
 import { useGT, useMessages } from "gt-react";
-import { PlusIcon, UploadIcon, XIcon } from "lucide-react";
+import { PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
   GUAGUA_AVATAR_PRESETS,
-  guaguaAvatarPresetMeta,
   normalizeGuaguaAvatarDataUrl,
   useGuaguaAvatarStore,
   useGuaguaDefaultDisplayName,
   useGuaguaDisplayName,
   type GuaguaAvatarPreset,
 } from "~/guaguaAvatarStore";
+import { saveGuaguaCustomName } from "~/guaguaNameSync";
 import { cn } from "~/lib/utils";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useProjects, useQuietThreadShells } from "../../state/entities";
@@ -195,7 +195,6 @@ export function GuaguaDetailsPopover(props: {
   const customName = useGuaguaAvatarStore((state) => state.customName);
   const setPreset = useGuaguaAvatarStore((state) => state.setPreset);
   const setCustomImage = useGuaguaAvatarStore((state) => state.setCustomImage);
-  const setCustomName = useGuaguaAvatarStore((state) => state.setCustomName);
   const guaguaDisplayName = useGuaguaDisplayName();
   const defaultGuaguaName = useGuaguaDefaultDisplayName();
 
@@ -204,7 +203,12 @@ export function GuaguaDetailsPopover(props: {
   const commitNameDraft = (rawValue: string) => {
     pendingNameDraftRef.current = null;
     setNameDraft(null);
-    setCustomName(rawValue);
+    void saveGuaguaCustomName({
+      rawName: rawValue,
+      defaultTitle: defaultGuaguaName,
+      environmentId: props.primaryEnvironmentId,
+      threadId: props.primaryThreadId,
+    });
   };
 
   const commitPendingNameDraft = () => {
@@ -242,9 +246,6 @@ export function GuaguaDetailsPopover(props: {
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
   }, [closeWithCommitStable]);
-
-  const activePresetMeta = guaguaAvatarPresetMeta(preset);
-  const activeAvatarLabel = customImage !== null ? gt`Custom image` : m(activePresetMeta.label);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
@@ -297,12 +298,6 @@ export function GuaguaDetailsPopover(props: {
       commitPendingNameDraft();
     }
     setActiveTab(nextTab);
-  };
-
-  const handleResetName = () => {
-    pendingNameDraftRef.current = null;
-    setNameDraft(null);
-    setCustomName(null);
   };
 
   return (
@@ -370,91 +365,50 @@ export function GuaguaDetailsPopover(props: {
         />
       ) : (
         <div role="tabpanel" data-guagua-details-panel="avatar" className="p-3">
-          <div className="flex items-start gap-2.5">
-            <GuaguaAvatarWithModelBadge
-              size="lg"
-              brand={props.previewBrand ?? "gemini"}
-              className="mt-0.5"
+          <div className="flex items-center gap-2.5">
+            <GuaguaAvatarWithModelBadge size="lg" brand={props.previewBrand ?? "gemini"} />
+            <input
+              type="text"
+              value={displayedNameInput}
+              placeholder={defaultGuaguaName}
+              aria-label={gt`Display name`}
+              data-guagua-name-input="true"
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={(event) => {
+                isComposingRef.current = false;
+                const nextValue = event.currentTarget.value;
+                pendingNameDraftRef.current = nextValue;
+                setNameDraft(nextValue);
+              }}
+              onChange={(event) => {
+                const nextValue = event.currentTarget.value;
+                pendingNameDraftRef.current = nextValue;
+                setNameDraft(nextValue);
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitNameDraft(event.currentTarget.value);
+                  event.currentTarget.blur();
+                } else if (event.key === "Escape" && nameDraft !== null) {
+                  event.preventDefault();
+                  event.nativeEvent.stopPropagation();
+                  pendingNameDraftRef.current = null;
+                  setNameDraft(null);
+                  event.currentTarget.blur();
+                }
+              }}
+              onBlur={(event) => {
+                isComposingRef.current = false;
+                if (pendingNameDraftRef.current !== null) {
+                  commitNameDraft(event.currentTarget.value);
+                }
+              }}
+              className="h-8 min-w-0 flex-1 rounded-lg border border-border/80 bg-background/70 px-2.5 text-xs font-medium text-foreground transition-colors outline-hidden placeholder:text-muted-foreground/75 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             />
-            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-              <div className="flex items-center gap-1.5">
-                <input
-                  type="text"
-                  value={displayedNameInput}
-                  placeholder={defaultGuaguaName}
-                  aria-label={gt`Display name`}
-                  data-guagua-name-input="true"
-                  onCompositionStart={() => {
-                    isComposingRef.current = true;
-                  }}
-                  onCompositionEnd={(event) => {
-                    isComposingRef.current = false;
-                    const nextValue = event.currentTarget.value;
-                    pendingNameDraftRef.current = nextValue;
-                    setNameDraft(nextValue);
-                  }}
-                  onChange={(event) => {
-                    const nextValue = event.currentTarget.value;
-                    pendingNameDraftRef.current = nextValue;
-                    setNameDraft(nextValue);
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-                    if (event.key === "Enter") {
-                      event.preventDefault();
-                      commitNameDraft(event.currentTarget.value);
-                      event.currentTarget.blur();
-                    } else if (event.key === "Escape" && nameDraft !== null) {
-                      event.preventDefault();
-                      event.nativeEvent.stopPropagation();
-                      pendingNameDraftRef.current = null;
-                      setNameDraft(null);
-                      event.currentTarget.blur();
-                    }
-                  }}
-                  onBlur={(event) => {
-                    isComposingRef.current = false;
-                    if (
-                      event.relatedTarget instanceof Element &&
-                      event.relatedTarget.closest('[data-guagua-name-reset="true"]')
-                    ) {
-                      return;
-                    }
-                    if (pendingNameDraftRef.current !== null) {
-                      commitNameDraft(event.currentTarget.value);
-                    }
-                  }}
-                  className="h-7 min-w-0 flex-1 rounded-md border border-border/80 bg-background/70 px-2 text-xs font-medium text-foreground transition-colors outline-hidden placeholder:text-muted-foreground/75 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                />
-                {customName !== null ? (
-                  <button
-                    type="button"
-                    data-guagua-name-reset="true"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={handleResetName}
-                    className="h-7 shrink-0 cursor-pointer rounded-md px-1.5 text-2xs font-medium text-muted-foreground transition-colors outline-hidden hover:bg-accent/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
-                    {gt`Reset`}
-                  </button>
-                ) : null}
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="min-w-0 truncate text-2xs text-muted-foreground">
-                  {activeAvatarLabel}
-                </span>
-                <Button
-                  type="button"
-                  size="xs"
-                  variant="outline"
-                  disabled={uploading}
-                  data-guagua-avatar-upload-button="true"
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <UploadIcon className="size-3" aria-hidden="true" />
-                  {gt`Upload image`}
-                </Button>
-              </div>
-            </div>
           </div>
 
           <input
@@ -510,13 +464,16 @@ export function GuaguaDetailsPopover(props: {
               data-guagua-avatar-upload-tile="true"
               onClick={() => fileInputRef.current?.click()}
               className={cn(
-                "flex aspect-square cursor-pointer items-center justify-center rounded-xl border border-dashed bg-muted/40 text-muted-foreground transition-colors outline-hidden hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50",
+                "flex aspect-square cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed bg-muted/40 text-muted-foreground transition-colors outline-hidden hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50",
                 customImage !== null
                   ? "border-primary text-primary ring-2 ring-inset ring-primary/80"
                   : "border-border/80",
               )}
             >
-              <PlusIcon className="size-4" aria-hidden="true" />
+              <PlusIcon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="text-3xs leading-none font-medium">
+                {gt({ context: "verb, upload custom avatar image" })`Upload`}
+              </span>
             </button>
           </div>
         </div>

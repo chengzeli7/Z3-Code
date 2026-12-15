@@ -17,7 +17,11 @@ import {
   ThreadId,
   sessionGrantsScope,
 } from "@t3tools/contracts";
-import { isGuaguaManagerThread, type GuaguaProjectLike } from "@t3tools/shared/guaguaManagerThread";
+import {
+  isGuaguaManagerThread,
+  type GuaguaManagerIdentity,
+  type GuaguaProjectLike,
+} from "@t3tools/shared/guaguaManagerThread";
 import { resolveGuaguaLockedPinOrder } from "@t3tools/shared/pinOrderKey";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
@@ -30,7 +34,7 @@ import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../component
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { environmentServerConfigsAtom } from "../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../state/server";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { orchestrationEnvironment } from "../state/orchestration";
 import { projectEnvironment } from "../state/projects";
@@ -159,10 +163,19 @@ export function resolveClientPinOrderKey(input: {
     environmentId: EnvironmentId,
     projectId: string,
   ) => GuaguaProjectLike | null;
+  readonly managerIdentity?: GuaguaManagerIdentity | null | undefined;
   readonly requestedOrderKey?: string | null | undefined;
   readonly fallbackTopOrderKey?: (firstKey: string | null) => string | undefined;
 }): string | undefined {
-  const { target, targetShell, shells, getProject, requestedOrderKey, fallbackTopOrderKey } = input;
+  const {
+    target,
+    targetShell,
+    shells,
+    getProject,
+    managerIdentity,
+    requestedOrderKey,
+    fallbackTopOrderKey,
+  } = input;
   const targetKey = scopedThreadKey(target);
 
   let primaryGuagua: PinOrderShellLike | null = null;
@@ -175,7 +188,7 @@ export function resolveClientPinOrderKey(input: {
     );
     envPinnedThreads.push({ id: shellKey, pinOrderKey: shell.pinOrderKey ?? null });
     const project = getProject(shell.environmentId as EnvironmentId, shell.projectId);
-    if (!isGuaguaManagerThread({ project, thread: shell })) continue;
+    if (!isGuaguaManagerThread({ project, thread: shell, managerIdentity })) continue;
     if (primaryGuagua === null || shell.updatedAt > primaryGuagua.updatedAt) {
       primaryGuagua = shell;
     }
@@ -189,6 +202,7 @@ export function resolveClientPinOrderKey(input: {
         isGuaguaManagerThread({
           project: getProject(target.environmentId, targetShell.projectId),
           thread: { ...targetShell, pinnedAt: targetShell.pinnedAt ?? "pinned" },
+          managerIdentity,
         });
 
   if (primaryGuagua === null && !targetIsPrimaryGuagua) {
@@ -231,6 +245,9 @@ function topOfPinnedRunOrderKey(
   target: ScopedThreadRef,
   requestedOrderKey?: string | null,
 ): string | undefined {
+  const managerIdentity =
+    appAtomRegistry.get(serverEnvironment.configValueAtom(target.environmentId))
+      ?.guaguaManagerIdentity ?? null;
   return resolveClientPinOrderKey({
     target,
     targetShell: readThreadShell(target),
@@ -239,6 +256,7 @@ function topOfPinnedRunOrderKey(
       readProject(
         scopeProjectRef(environmentId, projectId as Parameters<typeof scopeProjectRef>[1]),
       ),
+    managerIdentity,
     requestedOrderKey,
     fallbackTopOrderKey: (firstKey) => pinOrderKeyBetween(null, firstKey) ?? undefined,
   });
