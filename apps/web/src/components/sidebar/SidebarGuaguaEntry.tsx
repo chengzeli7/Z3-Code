@@ -3,6 +3,7 @@ import {
   hasUnseenCompletion,
   resolveThreadListRowStatus,
 } from "@t3tools/client-runtime/state/thread-status";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { memo } from "react";
 
 import { useGuaguaAvatarStore, useGuaguaDisplayName } from "~/guaguaAvatarStore";
@@ -67,7 +68,10 @@ const SidebarGuaguaWorkingRing = memo(function SidebarGuaguaWorkingRing({
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
   const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
-  const isWorking = status === "preparing" || status === "working";
+  const isWorking =
+    status === "preparing" ||
+    status === "working" ||
+    (status === "waiting" && backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks));
   if (!isWorking) return null;
   return (
     <span data-guagua-working-ring="true" aria-hidden="true" className="guagua-working-ring" />

@@ -10,6 +10,7 @@ import type {
   OrchestrationV2NativeChildWork,
 } from "@t3tools/contracts";
 import type {
+  AcpLiveBackgroundTask,
   AcpPromptBackgroundActivity,
   AcpSubagentTranscriptEntry,
 } from "@t3tools/provider-acp/server/adapter";
@@ -41,6 +42,8 @@ const INVOKE_SUBAGENT_STEP_TYPE = 127;
 const MAX_STEP_BYTES = 1024 * 1024;
 const MAX_INVOKE_ROWS = 200;
 const MAX_SCAN_BYTES = 8 * 1024 * 1024;
+const LIVE_TRANSCRIPT_STREAM_CAP = 64 * 1024 * 1024;
+const LIVE_TRANSCRIPT_CHUNK_BYTES = 256 * 1024;
 const MAX_CHILDREN = 16;
 const TRANSCRIPT_BYTE_CAP = 256 * 1024;
 const BATCH_TRANSCRIPT_BYTES = 512 * 1024;
@@ -1449,9 +1452,11 @@ interface DiskSwarmMember {
 }
 
 const BACKGROUND_TASK_STARTED = /^Tool is running as a background task with task id: (\S+)$/mu;
+const BACKGROUND_TASK_DESCRIPTION = /^Task Description:\s*(.+)$/mu;
 const BACKGROUND_TASK_FINISHED = /^Task id "([^"]+)" finished with result:/u;
 const BACKGROUND_TASK_CANCELLED =
-  /^(?:Created At: .*\nCompleted At: .*\n)*Task "([^"]+)" cancelled\.\s*$/u;
+  /^(?:Created At: .*\nCompleted At: .*\n)*Task "([^"]+)" (?:cancelled|killed)\.\s*$/u;
+const BACKGROUND_TASK_DESCRIPTION_CAP = 240;
 const RUNNING_STEP_STATUSES = new Set(["RUNNING", "PENDING", "IN_PROGRESS"]);
 const isRunningStep = (step: TranscriptStep) =>
   RUNNING_STEP_STATUSES.has(step.status?.trim().toUpperCase() ?? "");
@@ -1460,12 +1465,12 @@ const recordedSince = (step: TranscriptStep, agentStartedAt: number) => {
   return createdAt !== undefined && DateTime.toEpochMillis(createdAt) >= agentStartedAt;
 };
 
-/**
- * The task a system finish notice is from. The notice's header is its first `[Message] ` line,
- * and the task sends it itself, so the sender is the task id. The result text after it can quote
- * anything.
- */
-function finishedBackgroundTask(content: string) {
+function systemMessageHeader(content: string):
+  | {
+      readonly sender: string | undefined;
+      readonly bodyStart: string;
+    }
+  | undefined {
   const start = content.startsWith("[Message] ") ? 0 : content.indexOf("\n[Message] ") + 1;
   if (start === 0 && !content.startsWith("[Message] ")) return undefined;
   const end = content.indexOf("\n", start);
@@ -1477,48 +1482,183 @@ function finishedBackgroundTask(content: string) {
     .split(" ")
     .find((field) => field.startsWith("sender="))
     ?.slice("sender=".length);
-  const taskId = BACKGROUND_TASK_FINISHED.exec(header.slice(contentAt + " content=".length))?.[1];
-  return taskId !== undefined && taskId === sender ? taskId : undefined;
+  return {
+    sender,
+    bodyStart: header.slice(contentAt + " content=".length),
+  };
+}
+
+/**
+ * The task a system finish notice is from. The notice's header is its first `[Message] ` line,
+ * and the task sends it itself, so the sender is the task id. The result text after it can quote
+ * anything.
+ */
+function finishedBackgroundTask(content: string) {
+  const parsed = systemMessageHeader(content);
+  if (parsed === undefined) return undefined;
+  const taskId = BACKGROUND_TASK_FINISHED.exec(parsed.bodyStart)?.[1];
+  return taskId !== undefined && taskId === parsed.sender ? taskId : undefined;
+}
+
+const STOP_ALL_NOTICE_PREFIX =
+  "[Notice] All your subagents and background tasks have been stopped due to ";
+
+function isSystemStopAllNotice(content: string): boolean {
+  const parsed = systemMessageHeader(content);
+  if (parsed === undefined || parsed.sender !== "system") return false;
+  return (
+    parsed.bodyStart.startsWith(STOP_ALL_NOTICE_PREFIX) &&
+    STOP_NOTICE_REASONS.some((reason) => parsed.bodyStart.includes(reason))
+  );
+}
+
+interface LiveTranscriptBackgroundTask {
+  readonly taskId: string;
+  readonly kind: "command" | "background_task";
+  readonly description?: string | undefined;
+  readonly createdAtMs: number;
+}
+
+const SUBAGENT_LAUNCH_TOOL_NAMES = new Set(["invoke_subagent", "swarm"]);
+
+function isDaemonCommandArgs(args: unknown): boolean {
+  if (!Predicate.isObject(args)) return false;
+  const raw =
+    (args as Record<string, unknown>).IsDaemon ?? (args as Record<string, unknown>).is_daemon;
+  return raw === true || raw === "true";
+}
+
+function extractBackgroundTaskDescription(content: string, callArgs: unknown): string | undefined {
+  const fromContent = BACKGROUND_TASK_DESCRIPTION.exec(content)?.[1]?.trim();
+  if (fromContent !== undefined && fromContent.length > 0) {
+    return capText(fromContent, BACKGROUND_TASK_DESCRIPTION_CAP);
+  }
+  const record = Predicate.isObject(callArgs) ? (callArgs as Record<string, unknown>) : undefined;
+  const fallback = stringField(record, [
+    "toolSummary",
+    "CommandLine",
+    "command_line",
+    "commandLine",
+    "command",
+  ]);
+  return fallback === undefined ? undefined : capText(fallback, BACKGROUND_TASK_DESCRIPTION_CAP);
 }
 
 /**
  * agy returns a backgrounded command to the model as a `RUNNING` step that names a task id,
  * and never rewrites that step. The end arrives later as a system finish notice or as the result
- * of a `manage_task` cancel call. A task announced before `agentStartedAt` belonged to an earlier
- * agent process and died with it.
+ * of a `manage_task` cancel/kill call. A task announced before `agentStartedAt` belonged to an
+ * earlier agent process and died with it.
  */
-function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStartedAt: number) {
-  const live = new Set<string>();
-  let calls: ReadonlyArray<string | undefined> = [];
+function createLiveBackgroundTaskCollector(
+  agentStartedAt: number,
+  options?: {
+    readonly includeDaemons?: boolean;
+    readonly requirePlannerCall?: boolean;
+    readonly truncated?: boolean;
+    readonly floorStartToSecond?: boolean;
+  },
+) {
+  const includeDaemons = options?.includeDaemons === true;
+  const requirePlannerCall = options?.requirePlannerCall === true;
+  const minStartedAt =
+    options?.floorStartToSecond === true
+      ? Math.floor(agentStartedAt / 1000) * 1000
+      : agentStartedAt;
+  const live = new Map<string, LiveTranscriptBackgroundTask>();
+  let calls: ReadonlyArray<{ readonly name: string; readonly args: unknown }> = [];
   let resultIndex = 0;
-  for (const step of steps) {
-    if (step.type === "CHECKPOINT") continue;
+  let headCutOff = options?.truncated === true;
+
+  const push = (step: TranscriptStep) => {
+    if (step.type === "CHECKPOINT") return;
     // Results pair 1-to-1 with the planner's calls in order, as in the transcript projection.
     if (NON_TOOL_RESULT_STEP_TYPES.has(step.type)) {
+      headCutOff = false;
       calls =
-        step.type === "PLANNER_RESPONSE" ? (step.tool_calls ?? []).map((call) => call.name) : [];
+        step.type === "PLANNER_RESPONSE"
+          ? (step.tool_calls ?? []).map((call) => ({
+              name: call.name,
+              args: toolArguments(call.args),
+            }))
+          : [];
       resultIndex = 0;
-      const finished =
-        step.type === "SYSTEM_MESSAGE" && step.content !== undefined
-          ? finishedBackgroundTask(step.content)
-          : undefined;
-      if (finished !== undefined) live.delete(finished);
-      continue;
+      if (step.type === "SYSTEM_MESSAGE" && step.content !== undefined) {
+        if (isSystemStopAllNotice(step.content)) {
+          live.clear();
+        } else {
+          const finished = finishedBackgroundTask(step.content);
+          if (finished !== undefined) live.delete(finished);
+        }
+      }
+      return;
     }
+    if (headCutOff) return;
     const call = calls[resultIndex];
     resultIndex += 1;
     const content = step.content;
-    if (content === undefined) continue;
-    if (call === "manage_task") {
+    if (content === undefined) return;
+    const callName = call?.name.trim().toLowerCase();
+    if (callName === "manage_task") {
       const cancelled = BACKGROUND_TASK_CANCELLED.exec(content)?.[1];
       if (cancelled !== undefined) live.delete(cancelled);
-      continue;
+      return;
     }
-    if (!isRunningStep(step) || !recordedSince(step, agentStartedAt)) continue;
+    if (!isRunningStep(step)) return;
+    if (requirePlannerCall && callName === undefined) return;
+    const createdAt = parseTranscriptTimestamp(step.created_at);
+    if (createdAt === undefined) return;
+    const createdAtMs = DateTime.toEpochMillis(createdAt);
+    if (createdAtMs < minStartedAt) return;
     const taskId = BACKGROUND_TASK_STARTED.exec(content)?.[1];
-    if (taskId !== undefined) live.add(taskId);
+    if (taskId === undefined) return;
+    if (callName !== undefined && SUBAGENT_LAUNCH_TOOL_NAMES.has(callName)) return;
+    const isCommand = callName !== undefined && EXECUTE_TOOL_NAMES.has(callName);
+    if (!includeDaemons && isCommand && isDaemonCommandArgs(call?.args)) return;
+    const description = extractBackgroundTaskDescription(content, call?.args);
+    live.set(taskId, {
+      taskId,
+      kind: isCommand ? "command" : "background_task",
+      ...(description === undefined ? {} : { description }),
+      createdAtMs,
+    });
+  };
+
+  return { live, push };
+}
+
+function collectLiveBackgroundTasks(
+  steps: ReadonlyArray<TranscriptStep>,
+  agentStartedAt: number,
+  options?: {
+    readonly includeDaemons?: boolean;
+    readonly requirePlannerCall?: boolean;
+    readonly truncated?: boolean;
+    readonly floorStartToSecond?: boolean;
+  },
+): Map<string, LiveTranscriptBackgroundTask> {
+  const collector = createLiveBackgroundTaskCollector(agentStartedAt, options);
+  for (const step of steps) {
+    collector.push(step);
   }
-  return live.size > 0;
+  return collector.live;
+}
+
+async function isConfirmedMissingOrLink(targetPath: string): Promise<boolean> {
+  try {
+    const info = await NodeFSP.lstat(targetPath);
+    return info.isSymbolicLink();
+  } catch (error) {
+    const code =
+      typeof error === "object" && error !== null && "code" in error
+        ? (error as { readonly code?: unknown }).code
+        : undefined;
+    return code === "ENOENT" || code === "ENOTDIR";
+  }
+}
+
+function hasLiveBackgroundTask(steps: ReadonlyArray<TranscriptStep>, agentStartedAt: number) {
+  return collectLiveBackgroundTasks(steps, agentStartedAt, { includeDaemons: true }).size > 0;
 }
 
 async function readDiskSwarmMembersByConversationId(
@@ -2151,6 +2291,137 @@ async function readWorkerTranscriptProgress(
     await handle.close();
   }
 }
+
+/**
+ * Non-daemon background commands and tasks recorded in the root session's `transcript.jsonl`
+ * since `agentStartedAt` that have neither finished nor been cancelled/stopped.
+ * Returns `[]` when confirmed empty, or `undefined` when logs/inbox could not be read reliably
+ * (allowing callers to distinguish transient read failures from confirmed task completion).
+ */
+export const readAntigravityLiveBackgroundTasks = Effect.fn("readAntigravityLiveBackgroundTasks")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly sessionId: string;
+    readonly agentStartedAt: number;
+  }): Effect.fn.Return<ReadonlyArray<AcpLiveBackgroundTask> | undefined> {
+    if (!NATIVE_ID.test(input.sessionId)) return [];
+    const read = async (): Promise<ReadonlyArray<AcpLiveBackgroundTask> | undefined> => {
+      const profileRoot = await antigravityProfileRoot(input.profileDirectory);
+      if (profileRoot === undefined) {
+        return (await isConfirmedMissingOrLink(input.profileDirectory)) ? [] : undefined;
+      }
+      const transcriptSegments = [
+        "antigravity-acp",
+        "brain",
+        input.sessionId,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+      ] as const;
+      const transcript = await antigravityManagedPath(profileRoot, transcriptSegments, "file");
+      if (transcript === undefined) {
+        const rawPath = NodePath.join(profileRoot, ...transcriptSegments);
+        return (await isConfirmedMissingOrLink(rawPath)) ? [] : undefined;
+      }
+      const collector = createLiveBackgroundTaskCollector(input.agentStartedAt, {
+        includeDaemons: false,
+        requirePlannerCall: true,
+        floorStartToSecond: true,
+      });
+      const handle = await NodeFSP.open(
+        transcript.path,
+        NodeFS.constants.O_RDONLY | (NodeFS.constants.O_NOFOLLOW ?? 0),
+      );
+      try {
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size === 0) return [];
+        if (stat.size > LIVE_TRANSCRIPT_STREAM_CAP) return undefined;
+        const buffer = Buffer.allocUnsafe(Math.min(LIVE_TRANSCRIPT_CHUNK_BYTES, stat.size));
+        const decoder = new TextDecoder("utf-8", { fatal: false });
+        let offset = 0;
+        let remainder = "";
+        while (offset < stat.size) {
+          const toRead = Math.min(buffer.length, stat.size - offset);
+          const { bytesRead } = await handle.read(buffer, 0, toRead, offset);
+          // Concurrent truncation before reading the initial file size yields an incomplete view.
+          if (bytesRead <= 0) return undefined;
+          offset += bytesRead;
+          const chunk = decoder.decode(buffer.subarray(0, bytesRead), { stream: true });
+          const text = remainder + chunk;
+          const lines = text.split("\n");
+          remainder = lines.pop() ?? "";
+          for (const line of lines) {
+            if (line.trim().length === 0) continue;
+            const decoded = decodeTranscriptLine(line);
+            if (Option.isNone(decoded)) return undefined;
+            collector.push(decoded.value);
+          }
+        }
+        remainder += decoder.decode();
+        if (remainder.trim().length > 0) {
+          const decoded = decodeTranscriptLine(remainder);
+          if (Option.isNone(decoded)) return undefined;
+          collector.push(decoded.value);
+        }
+      } finally {
+        await handle.close();
+      }
+      const live = collector.live;
+      if (live.size === 0) return [];
+
+      // Reconcile against inbox notices so a finish or stop-all message clears immediately
+      // even before agy appends it to transcript.jsonl. Transient unreadable inbox fails as
+      // `undefined` so the watcher retries without dropping active tasks.
+      let stoppedAt: number | undefined;
+      await forEachInboxMessage(profileRoot, input.sessionId, (message) => {
+        if (isStopNotice(message) && (message.content ?? "").startsWith(STOP_ALL_NOTICE_PREFIX)) {
+          const noticeAt = messageTime(message, Number.NaN);
+          if (!Number.isNaN(noticeAt)) {
+            stoppedAt = Math.max(stoppedAt ?? noticeAt, noticeAt);
+          }
+          return;
+        }
+        if (
+          message.sender !== undefined &&
+          live.has(message.sender) &&
+          message.content !== undefined
+        ) {
+          const task = live.get(message.sender)!;
+          const msgAt = messageTime(message, Number.POSITIVE_INFINITY);
+          if (msgAt < task.createdAtMs) return;
+          const finishedId = BACKGROUND_TASK_FINISHED.exec(message.content.trim())?.[1];
+          if (finishedId === message.sender) {
+            live.delete(message.sender);
+          }
+        }
+      });
+      if (stoppedAt !== undefined) {
+        // `transcript.jsonl` timestamps have whole-second precision; match `stoppedByNotice`
+        // so a new task launched in the same second after a stop notice is never falsely cleared
+        // (same-second stops already clear earlier steps in order via `SYSTEM_MESSAGE` above).
+        const stoppedSecond = Math.floor(stoppedAt / 1000) * 1000;
+        for (const [taskId, task] of live) {
+          if (task.createdAtMs < stoppedSecond) {
+            live.delete(taskId);
+          }
+        }
+      }
+      return [...live.values()].map((task) => ({
+        taskId: task.taskId,
+        kind: task.kind,
+        ...(task.description === undefined ? {} : { description: task.description }),
+        awaited: true as const,
+        startedAtMillis: task.createdAtMs,
+      }));
+    };
+    return yield* Effect.tryPromise({
+      try: read,
+      catch: (cause) => new AntigravityChildWorkReadError({ cause }),
+    }).pipe(
+      Effect.orElseSucceed((): ReadonlyArray<AcpLiveBackgroundTask> | undefined => undefined),
+    );
+  },
+);
 
 /**
  * Native swarm work the watchdog cannot see over ACP. A worker the roster marks working counts by

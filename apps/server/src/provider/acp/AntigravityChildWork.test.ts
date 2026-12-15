@@ -12,6 +12,7 @@ import {
   readAntigravityChildrenAtWork,
   readAntigravityChildWork,
   readAntigravityDetachedChildrenAtWork,
+  readAntigravityLiveBackgroundTasks,
   readAntigravityPendingReply,
   readAntigravityPromptBackgroundActivity,
   readAntigravitySubagentTranscript,
@@ -1639,6 +1640,372 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
           { step_index: 9, type: "RUN_COMMAND", status: "RUNNING", content: "rendering..." },
         ]);
         expect((yield* activity())?.holdsDeadline).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "readAntigravityLiveBackgroundTasks tracks non-daemon root tasks and clears on finish, cancel, stop notice, or restart",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-live-bg-" });
+        const writeFile = (segments: ReadonlyArray<string>, body: string) => {
+          const target = path.join(profile, "antigravity-acp", "brain", ...segments);
+          return fs
+            .makeDirectory(path.dirname(target), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(target, body)));
+        };
+        const writeTranscript = (steps: ReadonlyArray<Record<string, unknown>>) =>
+          writeFile(
+            [ROOT, ".system_generated", "logs", "transcript.jsonl"],
+            `${steps.map((step) => JSON.stringify(step)).join("\n")}\n`,
+          );
+        const writeInboxMessage = (name: string, payload: Record<string, unknown>) =>
+          writeFile(
+            [ROOT, ".system_generated", "messages", `${name}.json`],
+            JSON.stringify(payload),
+          );
+
+        const agentStartedAt = Date.parse("2026-12-15T14:40:00Z");
+        const gradleTaskId = `${ROOT}/task-747`;
+        const daemonTaskId = `${ROOT}/task-748`;
+        const timerTaskId = `${ROOT}/task-749`;
+        const oldTaskId = `${ROOT}/task-700`;
+        const readLive = () =>
+          readAntigravityLiveBackgroundTasks({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            agentStartedAt,
+          });
+
+        const baseSteps: Array<Record<string, unknown>> = [
+          // Task from an earlier agy process before agentStartedAt must be ignored.
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-15T14:30:00Z",
+            status: "DONE",
+            tool_calls: [{ name: "run_command", args: { CommandLine: "old-build" } }],
+          },
+          {
+            step_index: 2,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-15T14:30:05Z",
+            content: `Created At: 2026-12-15T22:30:05+08:00\nTool is running as a background task with task id: ${oldTaskId}\nTask Description: old-build`,
+          },
+          // Current process launches a gradle command, a daemon dev server, a schedule timer, and a subagent.
+          {
+            step_index: 3,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-15T14:42:09Z",
+            status: "DONE",
+            tool_calls: [
+              {
+                name: "run_command",
+                args: { CommandLine: "~/.local/bin/android-gradle :app:testDebugUnitTest" },
+              },
+              {
+                name: "run_command",
+                args: { CommandLine: "vp run dev", IsDaemon: true },
+              },
+              {
+                name: "schedule",
+                args: { DurationSeconds: 60 },
+              },
+              {
+                name: "invoke_subagent",
+                args: { Role: "Reviewer", Prompt: "Review patch" },
+              },
+            ],
+          },
+          {
+            step_index: 4,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-15T14:42:10Z",
+            content: `Created At: 2026-12-15T22:42:10+08:00\nTool is running as a background task with task id: ${gradleTaskId}\nTask Description: ~/.local/bin/android-gradle :app:testDebugUnitTest`,
+          },
+          {
+            step_index: 5,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-15T14:42:10Z",
+            content: `Created At: 2026-12-15T22:42:10+08:00\nTool is running as a background task with task id: ${daemonTaskId}\nTask Description: vp run dev`,
+          },
+          {
+            step_index: 6,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-15T14:42:11Z",
+            content: `Created At: 2026-12-15T22:42:11+08:00\nTool is running as a background task with task id: ${timerTaskId}\nTask Description: Timer: 60s`,
+          },
+          {
+            step_index: 7,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-15T14:42:11Z",
+            content: `Created At: 2026-12-15T22:42:11+08:00\nTool is running as a background task with task id: ${ROOT}/task-750`,
+          },
+        ];
+
+        yield* writeTranscript(baseSteps);
+        expect(yield* readLive()).toEqual([
+          {
+            taskId: gradleTaskId,
+            kind: "command",
+            description: "~/.local/bin/android-gradle :app:testDebugUnitTest",
+            awaited: true,
+            startedAtMillis: Date.parse("2026-12-15T14:42:10Z"),
+          },
+          {
+            taskId: timerTaskId,
+            kind: "background_task",
+            description: "Timer: 60s",
+            awaited: true,
+            startedAtMillis: Date.parse("2026-12-15T14:42:11Z"),
+          },
+        ]);
+
+        // Quoted cancel/finish text from an unrelated tool does not clear live tasks.
+        yield* writeTranscript([
+          ...baseSteps,
+          {
+            step_index: 8,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-15T14:42:20Z",
+            status: "DONE",
+            tool_calls: [{ name: "view_file", args: {} }],
+          },
+          {
+            step_index: 9,
+            type: "GENERIC",
+            status: "DONE",
+            content: `Task "${gradleTaskId}" cancelled.\nTask "${timerTaskId}" killed.`,
+          },
+        ]);
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([
+          gradleTaskId,
+          timerTaskId,
+        ]);
+
+        // manage_task kill clears the timer; inbox finish notice clears gradle before transcript catches up.
+        yield* writeTranscript([
+          ...baseSteps,
+          {
+            step_index: 8,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-15T14:42:20Z",
+            status: "DONE",
+            tool_calls: [{ name: "manage_task", args: { Action: "kill", TaskId: timerTaskId } }],
+          },
+          {
+            step_index: 9,
+            type: "GENERIC",
+            status: "DONE",
+            content: `Created At: 2026-12-15T22:42:20+08:00\nCompleted At: 2026-12-15T22:42:20+08:00\nTask "${timerTaskId}" killed.`,
+          },
+        ]);
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([gradleTaskId]);
+
+        yield* writeInboxMessage("msg-gradle-done", {
+          id: "msg-gradle-done",
+          sender: gradleTaskId,
+          priority: "MESSAGE_PRIORITY_HIGH",
+          timestamp: "2026-12-15T14:43:23Z",
+          content: `Task id "${gradleTaskId}" finished with result:\nDuration: 1m12s\nCommand exited with code 1.`,
+        });
+        expect(yield* readLive()).toEqual([]);
+
+        // Stop-all system notice in inbox clears tasks started at or before the stop notice.
+        yield* fs.remove(
+          path.join(
+            profile,
+            "antigravity-acp",
+            "brain",
+            ROOT,
+            ".system_generated",
+            "messages",
+            "msg-gradle-done.json",
+          ),
+        );
+        yield* writeTranscript(baseSteps);
+        expect((yield* readLive())?.length).toBe(2);
+        yield* writeInboxMessage("msg-stop-all", {
+          id: "msg-stop-all",
+          sender: "system",
+          priority: "MESSAGE_PRIORITY_LOW",
+          timestamp: "2026-12-15T14:42:30Z",
+          content:
+            "[Notice] All your subagents and background tasks have been stopped due to user force cancellation.",
+        });
+        expect(yield* readLive()).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "readAntigravityLiveBackgroundTasks guards against same-second drops, stale notices, large logs, missing planner calls, and transient inbox corruption",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-live-bg-edge-" });
+        const writeFile = (segments: ReadonlyArray<string>, body: string) => {
+          const target = path.join(profile, "antigravity-acp", "brain", ...segments);
+          return fs
+            .makeDirectory(path.dirname(target), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(target, body)));
+        };
+        const writeTranscript = (steps: ReadonlyArray<Record<string, unknown>>) =>
+          writeFile(
+            [ROOT, ".system_generated", "logs", "transcript.jsonl"],
+            `${steps.map((step) => JSON.stringify(step)).join("\n")}\n`,
+          );
+        const writeInboxRaw = (name: string, body: string) =>
+          writeFile([ROOT, ".system_generated", "messages", `${name}.json`], body);
+        const removeInbox = (name: string) =>
+          fs.remove(
+            path.join(
+              profile,
+              "antigravity-acp",
+              "brain",
+              ROOT,
+              ".system_generated",
+              "messages",
+              `${name}.json`,
+            ),
+          );
+
+        const taskId = `${ROOT}/task-801`;
+        const olderTaskId = `${ROOT}/task-800`;
+        const orphanTaskId = `${ROOT}/task-802`;
+        // Runtime starts mid-second; transcript created_at has whole-second precision.
+        const agentStartedAt = Date.parse("2026-12-15T14:42:10.650Z");
+        const readLive = (startedAt = agentStartedAt) =>
+          readAntigravityLiveBackgroundTasks({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            agentStartedAt: startedAt,
+          });
+
+        // 1. Same-second start is preserved; orphaned RUNNING step without PLANNER_RESPONSE is ignored.
+        const sameSecondSteps: Array<Record<string, unknown>> = [
+          {
+            step_index: 1,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-15T14:42:10Z",
+            content: `Created At: 2026-12-15T22:42:10+08:00\nTool is running as a background task with task id: ${orphanTaskId}\nTask Description: dev-server`,
+          },
+          {
+            step_index: 2,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-15T14:42:10Z",
+            status: "DONE",
+            tool_calls: [{ name: "run_command", args: { CommandLine: "android-gradle build" } }],
+          },
+          {
+            step_index: 3,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-15T14:42:10Z",
+            content: `Created At: 2026-12-15T22:42:10+08:00\nTool is running as a background task with task id: ${taskId}\nTask Description: android-gradle build`,
+          },
+        ];
+        yield* writeTranscript(sameSecondSteps);
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([taskId]);
+
+        // 2. Historical finish message predating the task and non-stop system notices do not clear it.
+        yield* writeInboxRaw(
+          "msg-old-finish",
+          JSON.stringify({
+            id: "msg-old-finish",
+            sender: taskId,
+            priority: "MESSAGE_PRIORITY_HIGH",
+            timestamp: "2026-12-15T14:41:59Z",
+            content: `Task id "${taskId}" finished with result:\nOld run.`,
+          }),
+        );
+        yield* writeInboxRaw(
+          "msg-unrelated-notice",
+          JSON.stringify({
+            id: "msg-unrelated-notice",
+            sender: "system",
+            priority: "MESSAGE_PRIORITY_LOW",
+            timestamp: "2026-12-15T14:42:20Z",
+            content:
+              "[Notice] Audit log: previous tasks stopped due to user force cancellation were archived.",
+          }),
+        );
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([taskId]);
+
+        // 3. Same-second inbox stop notice clears strictly older tasks without dropping a same-second relaunch.
+        yield* writeTranscript([
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-15T14:42:09Z",
+            status: "DONE",
+            tool_calls: [{ name: "run_command", args: { CommandLine: "old-task" } }],
+          },
+          {
+            step_index: 2,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-15T14:42:09Z",
+            content: `Created At: 2026-12-15T22:42:09+08:00\nTool is running as a background task with task id: ${olderTaskId}\nTask Description: old-task`,
+          },
+          ...sameSecondSteps.slice(1),
+        ]);
+        yield* writeInboxRaw(
+          "msg-stop-same-sec",
+          JSON.stringify({
+            id: "msg-stop-same-sec",
+            sender: "system",
+            priority: "MESSAGE_PRIORITY_LOW",
+            timestamp: "2026-12-15T14:42:10.100Z",
+            content:
+              "[Notice] All your subagents and background tasks have been stopped due to user force cancellation.",
+          }),
+        );
+        expect((yield* readLive(Date.parse("2026-12-15T14:42:08Z")))?.map((t) => t.taskId)).toEqual(
+          [taskId],
+        );
+        yield* removeInbox("msg-stop-same-sec");
+
+        // 4. Transcript exceeding 8 MiB after task launch still retains the live task via streaming.
+        const chunkLine = JSON.stringify({
+          step_index: 4,
+          type: "PLANNER_RESPONSE",
+          created_at: "2026-12-15T14:42:15Z",
+          status: "DONE",
+          content: "x".repeat(256 * 1024),
+        });
+        const paddingLines = Array.from({ length: 36 }, () => chunkLine).join("\n");
+        yield* writeFile(
+          [ROOT, ".system_generated", "logs", "transcript.jsonl"],
+          `${sameSecondSteps
+            .slice(1)
+            .map((step) => JSON.stringify(step))
+            .join("\n")}\n${paddingLines}\n`,
+        );
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([taskId]);
+
+        // 5. Partial/corrupt JSON line in transcript.jsonl returns `undefined` instead of `[]`.
+        yield* writeFile(
+          [ROOT, ".system_generated", "logs", "transcript.jsonl"],
+          `${sameSecondSteps
+            .slice(1)
+            .map((step) => JSON.stringify(step))
+            .join("\n")}\n{"step_index":9,"type":"PLANNER_RESPONSE","content":"half-written`,
+        );
+        expect(yield* readLive()).toBeUndefined();
+
+        // 6. Transient partial/corrupt JSON in inbox returns `undefined` instead of empty `[]`.
+        yield* writeTranscript(sameSecondSteps.slice(1));
+        yield* writeInboxRaw("msg-partial", '{"id":"msg-partial","content":');
+        expect(yield* readLive()).toBeUndefined();
       }),
   );
 });
