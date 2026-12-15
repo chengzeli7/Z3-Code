@@ -93,6 +93,7 @@ interface LastStep {
   readonly status: number | null;
   readonly payload: Uint8Array | null;
   readonly reachedModel: boolean;
+  readonly hadPriorModelResponse: boolean;
   readonly plannerFinal: boolean;
 }
 
@@ -172,11 +173,17 @@ const lastStepAfter =
       database
         .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
         .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
+    const hadPriorModelResponse =
+      turnStartIndex >= 0 &&
+      database
+        .prepare("SELECT 1 FROM steps WHERE idx <= ? AND step_type = ? LIMIT 1")
+        .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
     return {
       type: row.type,
       status,
       payload: row.payload instanceof Uint8Array ? row.payload : null,
       reachedModel,
+      hadPriorModelResponse,
       plannerFinal,
     };
   };
@@ -252,6 +259,7 @@ function turnFailure(
       readonly failure: OrchestrationV2ProviderFailure;
       readonly threadDisposition: "reusable" | "broken";
       readonly resumeWith?: string;
+      readonly promptDropped?: true;
     }
   | undefined {
   const errorText =
@@ -323,18 +331,30 @@ function turnFailure(
   }
   const [, httpStatus, message, status] = apiError;
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
-  // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
+  // A 404 after the model answered in this turn is a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
+  // A 404 before the model answered on a session with prior model turns indicates an expired
+  // server-side handle rather than an unknown or unentitled model.
+  const staleSessionNotFound =
+    httpStatus === "404" &&
+    step?.reachedModel === false &&
+    step?.hadPriorModelResponse === true &&
+    (status === "NOT_FOUND" || /Requested entity was not found/i.test(message ?? ""));
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
     message: message!.trim(),
     code: status ?? null,
-    retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
+    retryable:
+      rateLimited || transientNotFound || staleSessionNotFound || Number(httpStatus) >= 500,
     resetAt: resetAtFrom(text, now) ?? null,
   });
-  return transientNotFound
-    ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
-    : reusable(failure);
+  if (transientNotFound) {
+    return { failure, threadDisposition: "reusable", resumeWith: "continue" };
+  }
+  if (staleSessionNotFound) {
+    return { failure, threadDisposition: "broken", promptDropped: true };
+  }
+  return reusable(failure);
 }
 
 const conversationSegments = ["antigravity-acp", "conversations"];

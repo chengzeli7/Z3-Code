@@ -189,4 +189,262 @@ describe("Spec: Delegated Completion Delivery", () => {
       Story.runs(parent, ["completed", "completed"]),
     );
   });
+
+  it.effect(
+    "recovers a stale-session 404 once in a fresh session and marks delegated completion delivered",
+    () => {
+      const parent = Thread.ref("stale-404-parent");
+      const child = Thread.ref("stale-404-child");
+      return story(
+        Story.runningTurn(parent, "delegate review on aging session"),
+        Story.when(
+          Thread.delegate(parent, "inspect patch", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /inspect patch/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "PATCH_VERIFIED")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        // Parent wake hits a stale-session 404 before any tool call or model output.
+        Story.turnStarts(parent, /PATCH_VERIFIED/),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+            waitForSettle: false,
+          }),
+        ),
+
+        // Engine opens a fresh native session with recovered context and retries the wake once.
+        Story.turnStarts(parent, /PATCH_VERIFIED/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.runs(parent, ["completed", "completed"]),
+        Story.projection(parent, (p) => {
+          const task = p.subagents[0];
+          assert.isDefined(task);
+          assert.equal(task.status, "completed");
+          assert.equal(task.completionDelivery?.state, "delivered");
+          const activeProviderThread = p.providerThreads.find(
+            (candidate) => candidate.id === p.thread.activeProviderThreadId,
+          );
+          assert.include(activeProviderThread?.nativeThreadRef?.nativeId ?? "", "native:fresh:");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "bounds stale-session 404 recovery to one retry and leaves delivery pending when the fresh session also fails",
+    () => {
+      const parent = Thread.ref("stale-404-bounded-parent");
+      const child = Thread.ref("stale-404-bounded-child");
+      return story(
+        Story.runningTurn(parent, "delegate task"),
+        Story.when(Thread.delegate(parent, "run check", { as: child, completionWake: "always" })),
+        Story.turnStarts(child, /run check/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "CHECK_RESULT")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        // First attempt hits stale-session 404 -> retries once in a fresh session.
+        Story.turnStarts(parent, /CHECK_RESULT/),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+            waitForSettle: false,
+          }),
+        ),
+
+        // Fresh session also fails with 404 -> must stop retrying and settle failed.
+        Story.turnStarts(parent, /CHECK_RESULT/),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+          }),
+        ),
+
+        Story.runs(parent, ["completed", "failed"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+          assert.isNull(p.runs[0]?.delegatedCompletion?.delivery ?? null);
+        }),
+      );
+    },
+  );
+
+  it.effect("does not retry stale-session 404 after a tool call has already executed", () => {
+    const parent = Thread.ref("stale-404-tool-parent");
+    const child = Thread.ref("stale-404-tool-child");
+    return story(
+      Story.runningTurn(parent, "delegate task"),
+      Story.when(Thread.delegate(parent, "build app", { as: child, completionWake: "always" })),
+      Story.turnStarts(child, /build app/),
+      Story.emit(Provider.turnCompleted(parent)),
+
+      Story.emit(Provider.assistantMessage(child, "BUILD_OK")),
+      Story.emit(Provider.turnCompleted(child)),
+
+      Story.turnStarts(parent, /BUILD_OK/),
+      Story.emit(
+        Provider.commandItem(parent, { id: "cmd-1", command: "echo hi", status: "completed" }),
+      ),
+      Story.emit(
+        Provider.turnFailed(parent, {
+          message: "Requested entity was not found.",
+          code: "NOT_FOUND",
+          retryable: true,
+          threadDisposition: "broken",
+          promptDropped: true,
+        }),
+      ),
+
+      Story.runs(parent, ["completed", "failed"]),
+      Story.projection(parent, (p) => {
+        assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+        assert.isNull(p.runs[0]?.delegatedCompletion?.delivery ?? null);
+        const activeProviderThread = p.providerThreads.find(
+          (candidate) => candidate.id === p.thread.activeProviderThreadId,
+        );
+        assert.notInclude(activeProviderThread?.nativeThreadRef?.nativeId ?? "", "native:fresh:");
+      }),
+    );
+  });
+
+  it.effect(
+    "keeps delegated completion pending on wake failure and redelivers once a later parent turn completes",
+    () => {
+      const parent = Thread.ref("failed-wake-parent");
+      const child = Thread.ref("failed-wake-child");
+      return story(
+        Story.runningTurn(parent, "delegate analysis"),
+        Story.when(
+          Thread.delegate(parent, "analyze logs", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /analyze logs/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "ANALYSIS_REPORT")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        // Wake run fails -> task returns to pending without looping automatically.
+        Story.turnStarts(parent, /ANALYSIS_REPORT/),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "Upstream error",
+            code: "INTERNAL",
+          }),
+        ),
+        Story.runs(parent, ["completed", "failed"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+          assert.isNull(p.runs[0]?.delegatedCompletion?.delivery ?? null);
+        }),
+
+        // A subsequent user turn succeeds -> pending delegated completion is reliably redelivered.
+        Story.when(Thread.send(parent, "please continue")),
+        Story.turnStarts(parent, "please continue"),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.turnStarts(parent, /ANALYSIS_REPORT/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.runs(parent, ["completed", "failed", "completed", "completed"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "delivered");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "does not duplicate a pending delegated completion if a later parent turn already acknowledged it",
+    () => {
+      const parent = Thread.ref("ack-after-fail-parent");
+      const child = Thread.ref("ack-after-fail-child");
+      return story(
+        Story.runningTurn(parent, "delegate job"),
+        Story.when(
+          Thread.delegate(parent, "compute summary", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /compute summary/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "SUMMARY_TEXT")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        // Wake run fails -> task returns to pending.
+        Story.turnStarts(parent, /SUMMARY_TEXT/),
+        Story.emit(Provider.turnFailed(parent, { message: "Temporary failure" })),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+        }),
+
+        // Next turn explicitly reads/acknowledges the task before completing -> no duplicate wake.
+        Story.when(Thread.send(parent, "check task status")),
+        Story.turnStarts(parent, "check task status"),
+        Story.when(Thread.acknowledgeDelegated(parent, child)),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.runs(parent, ["completed", "failed", "completed"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "acknowledged");
+          assert.isNull(p.runs[0]?.delegatedCompletion?.delivery ?? null);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "keeps delegated completion pending when a wake run ends interrupted without a user stop and redelivers later",
+    () => {
+      const parent = Thread.ref("unexpected-interrupt-parent");
+      const child = Thread.ref("unexpected-interrupt-child");
+      return story(
+        Story.runningTurn(parent, "delegate work"),
+        Story.when(
+          Thread.delegate(parent, "audit config", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /audit config/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "AUDIT_DONE")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        // Wake run ends interrupted unexpectedly (no user Stop request) -> stays pending, no loop.
+        Story.turnStarts(parent, /AUDIT_DONE/),
+        Story.emit(Provider.turnInterrupted(parent)),
+        Story.runs(parent, ["completed", "interrupted"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+          assert.isNull(p.runs[0]?.delegatedCompletion?.delivery ?? null);
+        }),
+
+        // Next completed parent turn redelivers the pending completion.
+        Story.when(Thread.send(parent, "resume")),
+        Story.turnStarts(parent, "resume"),
+        Story.emit(Provider.turnCompleted(parent)),
+        Story.turnStarts(parent, /AUDIT_DONE/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.runs(parent, ["completed", "interrupted", "completed", "completed"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "delivered");
+        }),
+      );
+    },
+  );
 });

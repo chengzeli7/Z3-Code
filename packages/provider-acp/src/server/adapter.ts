@@ -460,6 +460,8 @@ interface AcpPromptOutcomeFailure {
   readonly threadDisposition: "reusable" | "broken";
   /** The native session can carry on: the turn resends this prompt once before failing. */
   readonly resumeWith?: string;
+  /** The prompt failed before the model processed it, so a fresh session can safely retry once. */
+  readonly promptDropped?: true;
 }
 
 type AcpPromptOutcomeCheck = (
@@ -11074,11 +11076,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           options?: {
             readonly childTurnsContinue?: boolean;
             readonly threadDisposition?: "reusable" | "broken";
+            readonly promptDropped?: true;
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
           const settledStatus = context.interrupted ? "interrupted" : status;
           const threadDisposition = options?.threadDisposition ?? "reusable";
+          const promptDropped = settledStatus !== "completed" && options?.promptDropped === true;
           context.finalizedStatus = settledStatus;
           context.finalized = true;
           yield* cancelUnsettledReplyVerification(context);
@@ -11178,16 +11182,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               ? undefined
               : yield* flavor.executedModel(context.nativeThreadId);
           const settledTurn = providerTurnPayload(context, settledStatus, now);
+          const turnWithPromptDropped: OrchestrationV2ProviderTurn = promptDropped
+            ? { ...settledTurn, promptDropped: true as const }
+            : settledTurn;
           const turn: OrchestrationV2ProviderTurn =
             executedModel === undefined
-              ? settledTurn
+              ? turnWithPromptDropped
               : {
-                  ...settledTurn,
+                  ...turnWithPromptDropped,
                   model: executedModel,
-                  ...(settledTurn.turnTokenUsage === undefined
+                  ...(turnWithPromptDropped.turnTokenUsage === undefined
                     ? {}
                     : {
-                        turnTokenUsage: { ...settledTurn.turnTokenUsage, models: [executedModel] },
+                        turnTokenUsage: {
+                          ...turnWithPromptDropped.turnTokenUsage,
+                          models: [executedModel],
+                        },
                       }),
                 };
           yield* emitProviderEvent({
@@ -11275,6 +11285,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         retryStartedAt: context.providerRetry.startedAt,
                       }),
                   threadDisposition,
+                  ...(promptDropped ? { promptDropped: true as const } : {}),
                 }
               : {
                   type: "turn.terminal",
@@ -11285,6 +11296,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   status: settledStatus,
                   failure: null,
                   threadDisposition,
+                  ...(promptDropped ? { promptDropped: true as const } : {}),
                 },
           );
           yield* reportRuntimeGone;
@@ -12283,13 +12295,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }
                   if (failure !== undefined) {
                     yield* terminalizeOpenForegroundTools(context, "failed");
+                    const childTurnsContinue = hasSurvivingBackgroundWork(context);
+                    const turnHadSideEffects =
+                      context.tools.size > 0 ||
+                      context.subagents.size > 0 ||
+                      context.plans.size > 0 ||
+                      context.backgroundCommands.size > 0 ||
+                      context.promptSequence > 1 ||
+                      context.outcomeResumed ||
+                      childTurnsContinue;
                     // Unlike an RPC failure, the agent survives an idle error, so its
                     // background tools and subagents keep reporting to this run.
                     yield* finalizeTurn(context, "failed", failure, {
-                      childTurnsContinue: hasSurvivingBackgroundWork(context),
+                      childTurnsContinue,
                       ...(hiddenFailure === undefined
                         ? {}
-                        : { threadDisposition: hiddenFailure.threadDisposition }),
+                        : {
+                            threadDisposition: hiddenFailure.threadDisposition,
+                            ...(hiddenFailure.promptDropped === true && !turnHadSideEffects
+                              ? { promptDropped: true as const }
+                              : {}),
+                          }),
                     });
                     return;
                   }

@@ -3134,19 +3134,21 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      // The start, not the resume, found the native session gone (resume was skipped for a loaded
-      // thread), and nothing was prompted. Recover as a failed resume does, within this run.
+      // The start or initial prompt found the native session gone before any side effects.
+      // Recover as a failed resume does, at most once within this run.
       const recoverLostNativeSession = Effect.fn(
         "ProviderTurnStartService.recoverLostNativeSession",
       )(
         function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
-          error: ProviderAdapter.ProviderAdapterV2Error,
+          error: RunExecutionService.NativeSessionRecoveryReason,
         ) {
+          const isStaleSessionTerminal =
+            !("_tag" in error) && error.reason === "stale_native_session_terminal";
           if (
             resumeFellBack ||
-            !nativeSessionLoadFailed(error) ||
-            outcomeUnknown(error) ||
+            (!isStaleSessionTerminal &&
+              (!nativeSessionLoadFailed(error) || outcomeUnknown(error))) ||
             !(yield* isCurrentAttemptInStatus("running")) ||
             (yield* hasPendingWork(runningProviderThread))
           )
@@ -3155,8 +3157,17 @@ export const layer: Layer.Layer<
             driver: session.driver,
             providerThreadId: providerThread.id,
             runId,
-            reason: "native_session_lost_on_start",
-            errorTag: error._tag,
+            reason: isStaleSessionTerminal
+              ? "native_session_stale_on_prompt"
+              : "native_session_lost_on_start",
+            errorTag: "_tag" in error ? error._tag : error.reason,
+          });
+          yield* providerSessions.forgetLoadedProviderThread({
+            providerSessionId: session.providerSessionId,
+            threadId: projection.thread.id,
+            providerThread: runningProviderThread,
+            modelSelection: run.modelSelection,
+            runtimePolicy: resolvedRuntimePolicy,
           });
           const replacement = yield* session.ensureThread({
             threadId: projection.thread.id,
@@ -3232,7 +3243,13 @@ export const layer: Layer.Layer<
             deliveredItemIds: freshContext.deliveredItemIds,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
           };
-          yield* startWithHandoffs({ ...turnInput, providerThread: recoveredThread });
+          yield* startWithHandoffs({
+            ...turnInput,
+            ...(isStaleSessionTerminal
+              ? { providerTurnOrdinal: turnInput.providerTurnOrdinal + 1 }
+              : {}),
+            providerThread: recoveredThread,
+          });
           return recoveredThread;
         },
         Effect.mapError((cause) =>
