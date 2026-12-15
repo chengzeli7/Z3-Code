@@ -159,8 +159,26 @@ interface GuaguaWorkingThreadItem {
 
 export type GuaguaWorkingItem = GuaguaWorkingRunItem | GuaguaWorkingThreadItem;
 
+export type GuaguaBriefMetricTone = "ok" | "info" | "warning" | "error";
+
+interface GuaguaBriefMetric {
+  readonly key: string;
+  readonly label: string;
+  readonly value: string;
+  readonly subtext: string | null;
+  readonly tone: GuaguaBriefMetricTone;
+}
+
+interface GuaguaBriefAlert {
+  readonly label: string;
+  readonly tone: "warning" | "error";
+}
+
 export interface GuaguaSummaryCard extends GuaguaQuestionCardBase {
   readonly kind: "brief" | "linear" | "alert";
+  readonly dateLabel: string | null;
+  readonly briefMetrics: ReadonlyArray<GuaguaBriefMetric>;
+  readonly briefAlerts: ReadonlyArray<GuaguaBriefAlert>;
   readonly summaryLines: ReadonlyArray<string>;
   readonly shadowMode: boolean;
   readonly severity: "error" | "warning" | "info" | null;
@@ -700,12 +718,326 @@ function formatPrWatchRunDisplay(
   };
 }
 
+function isBriefMetricTone(value: string | null): value is GuaguaBriefMetricTone {
+  return value === "ok" || value === "info" || value === "warning" || value === "error";
+}
+
+function parseExplicitBriefMetrics(
+  data: Readonly<Record<string, unknown>> | null,
+): ReadonlyArray<GuaguaBriefMetric> | null {
+  const raw = data?.briefMetrics;
+  if (!Array.isArray(raw)) return null;
+  const parsed: GuaguaBriefMetric[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const key = readString(rec, "key");
+    const label = readString(rec, "label");
+    const value =
+      readString(rec, "value") ??
+      (typeof rec.value === "number" && Number.isFinite(rec.value) ? String(rec.value) : null);
+    const tone = readString(rec, "tone");
+    if (!key || !label || !value || !isBriefMetricTone(tone)) continue;
+    parsed.push({
+      key,
+      label,
+      value,
+      subtext: readString(rec, "subtext"),
+      tone,
+    });
+  }
+  return parsed.length > 0 ? parsed : null;
+}
+
+function parseExplicitBriefAlerts(
+  data: Readonly<Record<string, unknown>> | null,
+): ReadonlyArray<GuaguaBriefAlert> | null {
+  const raw = data?.briefAlerts;
+  if (!Array.isArray(raw)) return null;
+  const parsed: GuaguaBriefAlert[] = [];
+  for (const item of raw) {
+    const rec = asRecord(item);
+    if (!rec) continue;
+    const label = readString(rec, "label");
+    const tone = readString(rec, "tone");
+    if (!label || (tone !== "warning" && tone !== "error")) continue;
+    parsed.push({ label, tone });
+  }
+  if (raw.length > 0 && parsed.length === 0) return null;
+  return parsed;
+}
+
+function compactLegacyAlertDetail(raw: string): string {
+  const cleaned = raw.replace(/\s+/g, " ").trim();
+  return cleaned.length <= 28 ? cleaned : `${cleaned.slice(0, 27).trimEnd()}…`;
+}
+
+function deriveLegacyLinearMetric(linearLine: string, resolve: MessageResolver): GuaguaBriefMetric {
+  const label = resolve(msg("Linear active"));
+  const cleaned = linearLine
+    .replace(/^Linear(?:\s*活跃)?[：:]\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (/失败|异常|错误|unavailable|error/i.test(cleaned)) {
+    return {
+      key: "linear",
+      label,
+      value: resolve(msg("Read failed")),
+      subtext: null,
+      tone: "warning",
+    };
+  }
+  if (/暂无|无活跃/.test(cleaned)) {
+    return {
+      key: "linear",
+      label,
+      value: "0",
+      subtext: resolve(msg("None active")),
+      tone: "ok",
+    };
+  }
+  const countMatch = cleaned.match(/(\d+)\s*(?:条|个|项|issues?)?/i);
+  const parenMatch = cleaned.match(/[（(]([^）)]+)[）)]/);
+  const detailFromSep = cleaned
+    .replace(/[（(][^）)]*[）)]/g, "")
+    .split(/\s*[·，,]\s*/)
+    .slice(1)
+    .join(" · ")
+    .trim();
+  const detail = parenMatch?.[1]?.trim() || detailFromSep || null;
+  if (countMatch?.[1]) {
+    const count = Number(countMatch[1]);
+    return {
+      key: "linear",
+      label,
+      value: String(count),
+      subtext: detail ?? (count > 0 ? resolve(msg("In progress")) : resolve(msg("None active"))),
+      tone: count > 0 ? "info" : "ok",
+    };
+  }
+  return {
+    key: "linear",
+    label,
+    value: cleaned.length <= 12 ? cleaned : `${cleaned.slice(0, 11).trimEnd()}…`,
+    subtext: detail,
+    tone: "info",
+  };
+}
+
+function deriveLegacyQuotaMetric(
+  kaonQuotaLine: string,
+  resolve: MessageResolver,
+): GuaguaBriefMetric {
+  const label = resolve(msg("Quota"));
+  const cleaned = kaonQuotaLine
+    .replace(/^(?:Kaon\s*)?(?:额度|预算)[：:]\s*/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (/失败|超时|异常|不可用|error/i.test(cleaned)) {
+    return {
+      key: "quota",
+      label,
+      value: resolve(msg("Unavailable")),
+      subtext: resolve(msg("Check failed")),
+      tone: "warning",
+    };
+  }
+  if (/不足|耗尽|\b402\b/.test(cleaned)) {
+    const dollar = cleaned.match(/\$[\d.,]+/)?.[0];
+    return {
+      key: "quota",
+      label,
+      value: dollar ?? resolve(msg("Depleted")),
+      subtext: resolve(msg("Insufficient quota")),
+      tone: "error",
+    };
+  }
+
+  const remainingDollar =
+    cleaned.match(/(?:剩余|余量|可用)\s*(\$[\d.,]+)/)?.[1] ??
+    cleaned.match(/(\$[\d.,]+)\s*(?:剩余|可用)/)?.[1] ??
+    null;
+  const totalDollar = cleaned.match(/\/\s*(\$[\d.,]+)/)?.[1] ?? null;
+  if (remainingDollar) {
+    const remNum = Number(remainingDollar.replace(/[$,]/g, ""));
+    const totalNum = totalDollar ? Number(totalDollar.replace(/[$,]/g, "")) : null;
+    const ratio =
+      totalNum !== null && Number.isFinite(totalNum) && totalNum > 0 && Number.isFinite(remNum)
+        ? remNum / totalNum
+        : null;
+    const pctMatch = cleaned.match(/(\d+(?:\.\d+)?%)/)?.[1] ?? null;
+    const parenDetail = cleaned.match(/[（(]([^）)]+)[）)]/)?.[1]?.trim() ?? null;
+    return {
+      key: "quota",
+      label,
+      value: remainingDollar,
+      subtext: totalDollar
+        ? resolve(msg`Budget ${{ total: totalDollar }}`)
+        : pctMatch
+          ? resolve(msg`${{ percent: pctMatch }} left`)
+          : (parenDetail ?? resolve(msg("Daily remaining"))),
+      tone:
+        ratio !== null
+          ? ratio < 0.15
+            ? "error"
+            : ratio < 0.3
+              ? "warning"
+              : "ok"
+          : remNum <= 0
+            ? "error"
+            : "ok",
+    };
+  }
+
+  const usedFraction = cleaned.match(/已用\s*(\$[\d.,]+)\s*\/\s*(\$[\d.,]+)/);
+  if (usedFraction?.[1] && usedFraction[2]) {
+    const usedNum = Number(usedFraction[1].replace(/[$,]/g, ""));
+    const totalNum = Number(usedFraction[2].replace(/[$,]/g, ""));
+    const ratio =
+      Number.isFinite(usedNum) && Number.isFinite(totalNum) && totalNum > 0
+        ? usedNum / totalNum
+        : 0;
+    return {
+      key: "quota",
+      label,
+      value: usedFraction[1],
+      subtext: resolve(msg`Budget ${{ total: usedFraction[2] }}`),
+      tone: ratio >= 0.9 ? "error" : ratio >= 0.75 ? "warning" : "ok",
+    };
+  }
+
+  const dollarFraction = cleaned.match(/^(\$[\d.,]+)\s*\/\s*(\$[\d.,]+)/);
+  if (dollarFraction?.[1] && dollarFraction[2]) {
+    const remNum = Number(dollarFraction[1].replace(/[$,]/g, ""));
+    const totalNum = Number(dollarFraction[2].replace(/[$,]/g, ""));
+    const ratio =
+      Number.isFinite(remNum) && Number.isFinite(totalNum) && totalNum > 0
+        ? remNum / totalNum
+        : null;
+    return {
+      key: "quota",
+      label,
+      value: dollarFraction[1],
+      subtext: resolve(msg`Budget ${{ total: dollarFraction[2] }}`),
+      tone: ratio !== null ? (ratio < 0.15 ? "error" : ratio < 0.3 ? "warning" : "ok") : "ok",
+    };
+  }
+
+  const remainingPct =
+    cleaned.match(/(?:剩余|余量|可用)\s*(\d+(?:\.\d+)?)\s*%/)?.[1] ??
+    cleaned.match(/(\d+(?:\.\d+)?)\s*%\s*(?:剩余|可用)/)?.[1] ??
+    null;
+  if (remainingPct) {
+    const pct = Number(remainingPct);
+    return {
+      key: "quota",
+      label,
+      value: `${remainingPct}%`,
+      subtext: resolve(msg("Remaining")),
+      tone: pct < 15 ? "error" : pct < 30 ? "warning" : "ok",
+    };
+  }
+
+  const usedPct = cleaned.match(/已用\s*(\d+(?:\.\d+)?)\s*%/)?.[1] ?? null;
+  if (usedPct) {
+    const pct = Number(usedPct);
+    return {
+      key: "quota",
+      label,
+      value: `${usedPct}%`,
+      subtext: resolve(msg("Used")),
+      tone: pct >= 90 ? "error" : pct >= 75 ? "warning" : "ok",
+    };
+  }
+
+  const parenMatch = cleaned.match(/[（(]([^）)]+)[）)]/);
+  const main = cleaned.replace(/[（(][^）)]*[）)]/g, "").trim();
+  return {
+    key: "quota",
+    label,
+    value: main.length <= 12 ? main : `${main.slice(0, 11).trimEnd()}…`,
+    subtext: parenMatch?.[1]?.trim() ?? null,
+    tone: /低|紧张|预警|警告/.test(cleaned) ? "warning" : "ok",
+  };
+}
+
+function deriveLegacyBriefAlerts(input: {
+  readonly memoryText: string | null;
+  readonly feishuAuthLine: string | null;
+  readonly resolve: MessageResolver;
+}): ReadonlyArray<GuaguaBriefAlert> {
+  const alerts: GuaguaBriefAlert[] = [];
+
+  if (input.memoryText) {
+    const memMatch = input.memoryText.match(/(\d+(?:\.\d+)?)\s*%/);
+    if (memMatch?.[1]) {
+      const memPct = Number(memMatch[1]);
+      if (Number.isFinite(memPct) && memPct < 25) {
+        alerts.push({
+          label: input.resolve(msg`Low memory ${{ percent: memMatch[1] }}% (below 25% floor)`),
+          tone: memPct < 15 ? "error" : "warning",
+        });
+      }
+    }
+  }
+
+  if (input.feishuAuthLine) {
+    const line = input.feishuAuthLine.replace(/\s+/g, " ").trim();
+    const hoursMatch =
+      line.match(/(?:剩余|余|expires?\s*in|left)\s*(\d+(?:\.\d+)?)\s*(?:h|小时|hr|hours?)/i) ??
+      line.match(/(\d+(?:\.\d+)?)\s*(?:h|小时)\b/i);
+    const daysMatch =
+      line.match(/(?:剩余|余|expires?\s*in|left)\s*(\d+(?:\.\d+)?)\s*(?:d|天|days?)/i) ??
+      line.match(/(\d+(?:\.\d+)?)\s*(?:d|天)\b/i);
+    const remainingHours = hoursMatch?.[1]
+      ? Number(hoursMatch[1])
+      : daysMatch?.[1]
+        ? Number(daysMatch[1]) * 24
+        : null;
+
+    if (/已过期|失效|expired|invalid|未登录|失败|error|revoked|missing|断开/i.test(line)) {
+      alerts.push({
+        label: input.resolve(msg`Feishu auth error: ${{ detail: compactLegacyAlertDetail(line) }}`),
+        tone: "error",
+      });
+    } else if (remainingHours !== null && Number.isFinite(remainingHours) && remainingHours < 48) {
+      const displayHours = Number.isInteger(remainingHours)
+        ? `${remainingHours}h`
+        : `${Math.round(remainingHours)}h`;
+      alerts.push({
+        label: input.resolve(msg`Feishu auth expires in ${{ hours: displayHours }}`),
+        tone: remainingHours <= 12 ? "error" : "warning",
+      });
+    } else if (/即将过期|临期|预警|警告|warning|expiring|异常|需续期|续期/i.test(line)) {
+      alerts.push({
+        label: input.resolve(
+          msg`Feishu auth warning: ${{ detail: compactLegacyAlertDetail(line) }}`,
+        ),
+        tone: "warning",
+      });
+    } else if (remainingHours === null && !/正常|valid|有效|healthy|\bok\b|充裕/i.test(line)) {
+      alerts.push({
+        label: input.resolve(
+          msg`Feishu auth warning: ${{ detail: compactLegacyAlertDetail(line) }}`,
+        ),
+        tone: "warning",
+      });
+    }
+  }
+
+  return alerts;
+}
+
 function formatBriefCardDisplay(input: {
   readonly rawTitle: string;
   readonly data: Readonly<Record<string, unknown>> | null;
   readonly rawBody: string | null;
+  readonly resolve: MessageResolver;
 }): {
   readonly title: string;
+  readonly dateLabel: string | null;
+  readonly briefMetrics: ReadonlyArray<GuaguaBriefMetric>;
+  readonly briefAlerts: ReadonlyArray<GuaguaBriefAlert>;
   readonly summaryLines: ReadonlyArray<string>;
   readonly shadowMode: boolean;
 } {
@@ -722,6 +1054,88 @@ function formatBriefCardDisplay(input: {
         ?.trim() || "今日开盘";
 
   const explicitLines = readStringArray(input.data, "summaryLines");
+  const joinedExplicitLines = explicitLines.join("\n");
+
+  const openPrCount =
+    readNumber(input.data, "openPrCount") ??
+    (() => {
+      const match =
+        cleanedRaw.match(/开放\s*PR\s*(\d+)/) ??
+        joinedExplicitLines.match(/开放\s*PR[^0-9]*(\d+)/) ??
+        input.rawBody?.match(/开放\s*PR[^0-9\n]*(\d+)/);
+      return match?.[1] ? Number(match[1]) : null;
+    })();
+  const memoryText =
+    readString(input.data, "memoryText") ??
+    cleanedRaw.match(/内存余量\s*([\d.]+%)/)?.[1] ??
+    joinedExplicitLines.match(/内存余量[^0-9]*([\d.]+%)/)?.[1] ??
+    input.rawBody?.match(/内存余量[^0-9\n]*([\d.]+%)/)?.[1] ??
+    null;
+  const needsCount =
+    readNumber(input.data, "needsYouCount") ??
+    (() => {
+      const match =
+        cleanedRaw.match(/待拍板\s*(\d+)/) ??
+        joinedExplicitLines.match(/待拍板[^0-9]*(\d+)/) ??
+        input.rawBody?.match(/待拍板[^0-9\n]*(\d+)/);
+      return match?.[1] ? Number(match[1]) : null;
+    })();
+  const linearLine =
+    readString(input.data, "linearLine") ??
+    input.rawBody?.match(/Linear(?:\s*活跃)?[^：\n:]*[：:]\s*([^\n]+)/i)?.[1]?.trim() ??
+    null;
+  const kaonQuotaLine =
+    readString(input.data, "kaonQuotaLine") ??
+    input.rawBody?.match(/(?:Kaon\s*)?(?:额度|预算)[^：\n:]*[：:]\s*([^\n]+)/i)?.[1]?.trim() ??
+    null;
+  const feishuAuthLine =
+    readString(input.data, "feishuAuthLine") ??
+    input.rawBody?.match(/飞书(?:凭证|登录态|授权)[^：\n:]*[：:]\s*([^\n]+)/)?.[1]?.trim() ??
+    null;
+
+  const explicitMetrics = parseExplicitBriefMetrics(input.data);
+  let briefMetrics: ReadonlyArray<GuaguaBriefMetric>;
+  if (explicitMetrics !== null) {
+    briefMetrics = explicitMetrics;
+  } else {
+    const derivedMetrics: GuaguaBriefMetric[] = [];
+    if (needsCount !== null) {
+      derivedMetrics.push({
+        key: "needs",
+        label: input.resolve(msg("Needs decision")),
+        value: String(needsCount),
+        subtext:
+          needsCount > 0
+            ? input.resolve(msg("Pending your action"))
+            : input.resolve(msg("All clear")),
+        tone: needsCount > 0 ? "warning" : "ok",
+      });
+    }
+    if (openPrCount !== null) {
+      derivedMetrics.push({
+        key: "open_pr",
+        label: input.resolve(msg("Open PRs")),
+        value: String(openPrCount),
+        subtext:
+          openPrCount > 0 ? input.resolve(msg("Watching CI")) : input.resolve(msg("None open")),
+        tone: openPrCount > 0 ? "info" : "ok",
+      });
+    }
+    if (linearLine !== null) {
+      derivedMetrics.push(deriveLegacyLinearMetric(linearLine, input.resolve));
+    }
+    if (kaonQuotaLine !== null) {
+      derivedMetrics.push(deriveLegacyQuotaMetric(kaonQuotaLine, input.resolve));
+    }
+    briefMetrics = derivedMetrics;
+  }
+
+  const explicitAlerts = parseExplicitBriefAlerts(input.data);
+  const briefAlerts =
+    explicitAlerts !== null
+      ? explicitAlerts
+      : deriveLegacyBriefAlerts({ memoryText, feishuAuthLine, resolve: input.resolve });
+
   if (explicitLines.length > 0) {
     const compact: string[] = [];
     for (const line of explicitLines) {
@@ -732,28 +1146,10 @@ function formatBriefCardDisplay(input: {
       if (normalized.length > 0) compact.push(normalized);
       if (compact.length >= 2) break;
     }
-    return { title, summaryLines: compact, shadowMode };
+    return { title, dateLabel, briefMetrics, briefAlerts, summaryLines: compact, shadowMode };
   }
 
   // Legacy brief cards put open PR / memory stats into the title or body without `summaryLines`.
-  const openPrCount =
-    readNumber(input.data, "openPrCount") ??
-    (() => {
-      const match = cleanedRaw.match(/开放\s*PR\s*(\d+)/);
-      return match?.[1] ? Number(match[1]) : null;
-    })();
-  const memoryText =
-    readString(input.data, "memoryText") ??
-    cleanedRaw.match(/内存余量\s*([\d.]+%)/)?.[1] ??
-    input.rawBody?.match(/内存余量[^0-9]*([\d.]+%)/)?.[1] ??
-    null;
-  const needsCount =
-    readNumber(input.data, "needsYouCount") ??
-    (() => {
-      const match = cleanedRaw.match(/待拍板\s*(\d+)/);
-      return match?.[1] ? Number(match[1]) : null;
-    })();
-
   const derivedLines: string[] = [];
   const line1Parts: string[] = [];
   if (openPrCount !== null) {
@@ -768,7 +1164,14 @@ function formatBriefCardDisplay(input: {
   if (needsCount !== null && needsCount > 0) {
     derivedLines.push(`另有 ${needsCount} 条待你拍板`);
   }
-  return { title, summaryLines: derivedLines.slice(0, 2), shadowMode };
+  return {
+    title,
+    dateLabel,
+    briefMetrics,
+    briefAlerts,
+    summaryLines: derivedLines.slice(0, 2),
+    shadowMode,
+  };
 }
 
 function isAgentCreatedChildThread(
@@ -1152,10 +1555,14 @@ export function adaptGuaguaRelayModel(input: {
         rawTitle: view.title,
         data,
         rawBody: view.body,
+        resolve,
       });
       briefs.push({
         ...base,
         title: formattedBrief.title,
+        dateLabel: formattedBrief.dateLabel,
+        briefMetrics: formattedBrief.briefMetrics,
+        briefAlerts: formattedBrief.briefAlerts,
         kind: "brief",
         code: nextCode("B"),
         summaryLines: formattedBrief.summaryLines,
@@ -1172,6 +1579,9 @@ export function adaptGuaguaRelayModel(input: {
     if (kind === "linear") {
       briefs.push({
         ...base,
+        dateLabel: null,
+        briefMetrics: [],
+        briefAlerts: [],
         kind: "linear",
         code: nextCode("L"),
         summaryLines: readStringArray(data, "summaryLines").slice(0, 2),
@@ -1188,6 +1598,9 @@ export function adaptGuaguaRelayModel(input: {
     const rawSeverity = readString(data, "severity");
     alerts.push({
       ...base,
+      dateLabel: null,
+      briefMetrics: [],
+      briefAlerts: [],
       kind: "alert",
       code: nextCode("A"),
       summaryLines: [],

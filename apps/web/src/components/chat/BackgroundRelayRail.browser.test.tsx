@@ -133,6 +133,9 @@ function makeViewModel(): GuaguaRelayViewModel {
         workflow: "guagua-brief-card",
         askedAt: "2026-12-08T01:40:00.000Z",
         title: "今日开盘 · 12-08",
+        dateLabel: "12-08",
+        briefMetrics: [],
+        briefAlerts: [],
         body: "full brief",
         choices: [{ value: "已知晓，进入收件箱处理", description: null, requireReason: false }],
         links: [],
@@ -155,6 +158,9 @@ function makeViewModel(): GuaguaRelayViewModel {
         workflow: "guagua-feishu-alert",
         askedAt: "2026-12-08T01:41:00.000Z",
         title: "飞书凭证预警",
+        dateLabel: null,
+        briefMetrics: [],
+        briefAlerts: [],
         body: "alert body",
         choices: [{ value: "已知晓", description: null, requireReason: false }],
         links: [],
@@ -623,6 +629,9 @@ describe("BackgroundRelayRail", () => {
           workflow: "guagua-brief-card",
           askedAt: "2026-12-08T01:40:00.000Z",
           title: "今日开盘 · 12-08",
+          dateLabel: "12-08",
+          briefMetrics: [],
+          briefAlerts: [],
           body: "brief body",
           choices: [{ value: "已知晓，进入收件箱处理", description: null, requireReason: false }],
           links: [],
@@ -1536,5 +1545,251 @@ describe("BackgroundRelayRail", () => {
     await expect
       .poll(() => screen.container.querySelector('[data-guagua-working="R1"]'))
       .toBeNull();
+  });
+
+  it("renders Operate Mode 2x2 brief metrics, on-demand alerts, legacy noise-free derivation, standalone quick links, and details toggle", async () => {
+    using _reset = resetGuaguaStore();
+    const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
+      async () => true,
+    );
+
+    const briefSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        {
+          runId: "run-brief-v2",
+          workflow: "guagua-brief-card",
+          version: 3,
+          title: "今日开盘 · 12-15",
+          status: "waiting",
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          tags: ["bot:guagua"],
+          startedAt: "2026-12-15T01:00:00.000Z",
+          updatedAt: "2026-12-15T01:00:00.000Z",
+          endedAt: null,
+        },
+        {
+          runId: "run-brief-legacy",
+          workflow: "guagua-brief-card",
+          version: 2,
+          title: "呱呱今日开盘 · 12-14",
+          status: "waiting",
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          tags: ["bot:guagua"],
+          startedAt: "2026-12-14T01:00:00.000Z",
+          updatedAt: "2026-12-14T01:00:00.000Z",
+          endedAt: null,
+        },
+        {
+          runId: "run-linear-1",
+          workflow: "guagua-linear-triage",
+          version: 1,
+          title: "Linear · APP-456",
+          status: "waiting",
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          tags: ["bot:guagua"],
+          startedAt: "2026-12-15T01:05:00.000Z",
+          updatedAt: "2026-12-15T01:05:00.000Z",
+          endedAt: null,
+        },
+      ],
+      questions: [
+        {
+          runId: "run-brief-v2",
+          name: "open-brief",
+          kind: "brief",
+          askedAt: "2026-12-15T01:00:00.000Z",
+          thread: null,
+          request: {
+            title: "今日开盘 · 12-15",
+            choices: ["已知晓，进入收件箱处理"],
+            links: [
+              {
+                label: "PR #2031 fix(startup): preserve warm cache across cold restart",
+                url: "https://github.com/acme/demo-app/pull/2031",
+              },
+            ],
+            data: {
+              guaguaCardKind: "brief",
+              dateLabel: "12-15",
+              briefMetrics: [
+                {
+                  key: "needs",
+                  label: "待拍板",
+                  value: "2 条",
+                  subtext: "待你处理",
+                  tone: "warning",
+                },
+                {
+                  key: "open_pr",
+                  label: "开放 PR",
+                  value: "1 个",
+                  subtext: "持续盯守",
+                  tone: "info",
+                },
+                {
+                  key: "linear",
+                  label: "Linear 活跃",
+                  value: "4 条",
+                  subtext: "2 进行中",
+                  tone: "info",
+                },
+                { key: "quota", label: "额度", value: "$158", subtext: "总额 $200", tone: "ok" },
+              ],
+              briefAlerts: [{ label: "内存余量 21% · 低于 25% 红线", tone: "warning" }],
+              body: "完整开盘明细：PR #2031 等待复检。",
+            },
+          },
+        },
+        {
+          runId: "run-brief-legacy",
+          name: "open-brief",
+          kind: "brief",
+          askedAt: "2026-12-15T01:01:00.000Z",
+          thread: null,
+          request: {
+            title: "呱呱今日开盘 · 12-14",
+            choices: ["已知晓"],
+            data: {
+              guaguaCardKind: "brief",
+              dateLabel: "12-14",
+              needsYouCount: 0,
+              openPrCount: 1,
+              linearLine: "3 条活跃（1 进行中 / 2 待办）",
+              kaonQuotaLine: "剩余 $180 / $200",
+              memoryText: "54% 可用",
+              feishuAuthLine: "飞书正常（剩余 96h）",
+              body: "旧版开盘正文",
+            },
+          },
+        },
+        {
+          runId: "run-linear-1",
+          name: "triage-linear",
+          kind: "triage",
+          askedAt: "2026-12-15T01:05:00.000Z",
+          thread: null,
+          request: {
+            title: "APP-456 启动页白屏排查",
+            choices: ["已知晓"],
+            links: [
+              {
+                label: "APP-456 启动页冷启动耗时优化与缓存预热",
+                url: "https://linear.app/acme/issue/APP-456",
+              },
+            ],
+            data: {
+              guaguaCardKind: "linear",
+              summaryLines: ["High · In Progress"],
+              body: "Linear 详情正文",
+            },
+          },
+        },
+      ],
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        snapshot={briefSnapshot}
+        timestampFormat="24-hour"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={onAnswerQuestion}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    // Needs & working are empty, so rail auto-lands on Summary tab.
+    const b1Card = screen.container.querySelector<HTMLElement>('[data-guagua-summary="B1"]')!;
+    expect(b1Card).not.toBeNull();
+    // Deduplicated brief header displays code + Daily brief + soft date without repeating "今日开盘 · 12-15".
+    expect(b1Card.querySelector('[data-guagua-brief-header="B1"]')?.textContent).toContain("B1");
+    expect(b1Card.querySelector('[data-guagua-brief-header="B1"]')?.textContent).toContain(
+      "Daily brief",
+    );
+    expect(b1Card.querySelector('[data-guagua-brief-date="B1"]')?.textContent).toBe("12-15");
+    expect(b1Card.textContent).not.toContain("今日开盘 · 12-15");
+
+    // 2x2 metrics grid + on-demand warning alert strip.
+    const b1Metrics = b1Card.querySelector<HTMLElement>('[data-guagua-brief-metrics="B1"]')!;
+    expect(b1Metrics.className).toContain("grid-cols-2");
+    expect(b1Metrics.querySelectorAll("[data-guagua-brief-metric]")).toHaveLength(4);
+    expect(
+      b1Card.querySelector(
+        '[data-guagua-brief-alerts="B1"] [data-guagua-brief-alert-tone="warning"]',
+      )?.textContent,
+    ).toContain("内存余量 21%");
+
+    // Standalone quick link sits outside the bottom action bar and splits the PR prefix.
+    const b1Link = b1Card.querySelector<HTMLAnchorElement>('[data-guagua-summary-link="B1"]')!;
+    const b1Actions = b1Card.querySelector<HTMLElement>('[data-guagua-summary-actions="B1"]')!;
+    expect(b1Actions.contains(b1Link)).toBe(false);
+    expect(b1Card.querySelector('[data-guagua-summary-link-prefix="B1"]')?.textContent).toBe(
+      "PR #2031",
+    );
+    expect(b1Card.querySelector('[data-guagua-summary-link-title="B1"]')?.textContent).toBe(
+      "fix(startup): preserve warm cache across cold restart",
+    );
+
+    // Legacy healthy brief (B2) derives 4 tiles and renders zero alert strip / zero Feishu/memory clutter.
+    const b2Card = screen.container.querySelector<HTMLElement>('[data-guagua-summary="B2"]')!;
+    expect(b2Card.querySelectorAll("[data-guagua-brief-metric]")).toHaveLength(4);
+    expect(b2Card.querySelector('[data-guagua-brief-alerts="B2"]')).toBeNull();
+    expect(b2Card.textContent).not.toContain("飞书正常");
+    expect(b2Card.textContent).not.toContain("54%");
+
+    // Linear card (L1) keeps its dedicated title and renders standalone APP-456 quick link outside actions.
+    const l1Card = screen.container.querySelector<HTMLElement>('[data-guagua-summary="L1"]')!;
+    expect(l1Card.textContent).toContain("APP-456 启动页白屏排查");
+    const l1Link = l1Card.querySelector<HTMLAnchorElement>('[data-guagua-summary-link="L1"]')!;
+    const l1Actions = l1Card.querySelector<HTMLElement>('[data-guagua-summary-actions="L1"]')!;
+    expect(l1Actions.contains(l1Link)).toBe(false);
+    expect(l1Card.querySelector('[data-guagua-summary-link-prefix="L1"]')?.textContent).toBe(
+      "APP-456",
+    );
+
+    // Details toggle expands and collapses full body cleanly.
+    expect(b1Card.querySelector('[data-guagua-summary-body="B1"]')).toBeNull();
+    const toggleBtn = b1Card.querySelector<HTMLButtonElement>('[data-guagua-summary-toggle="B1"]')!;
+    await userEvent.click(toggleBtn);
+    expect(b1Card.querySelector('[data-guagua-summary-body="B1"]')?.textContent).toContain(
+      "完整开盘明细：PR #2031 等待复检。",
+    );
+    expect(toggleBtn.textContent).toContain("Collapse");
+    await userEvent.click(toggleBtn);
+    expect(b1Card.querySelector('[data-guagua-summary-body="B1"]')).toBeNull();
+    expect(toggleBtn.textContent).toContain("Details");
+
+    // Mark read & hide submits ack choice normally.
+    await userEvent.click(
+      b1Card.querySelector<HTMLButtonElement>('[data-guagua-summary-ack="B1"]')!,
+    );
+    expect(onAnswerQuestion).toHaveBeenCalledWith({
+      runId: "run-brief-v2",
+      name: "open-brief",
+      choice: "已知晓，进入收件箱处理",
+    });
   });
 });
