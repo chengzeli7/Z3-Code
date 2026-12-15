@@ -3297,19 +3297,21 @@ export const layer: Layer.Layer<
           }
           resumeFellBack = true;
           effectiveHandoffs = withRecoveryHandoff(handoff);
-          deliveryTarget = {
-            providerThread: recoveredThread,
-            budget: freshContext.budget,
-            deliveredItemIds: freshContext.deliveredItemIds,
-            retryHandoff: yield* prepareRetryHandoff(freshContext),
-          };
           const startExit = yield* Effect.exit(
-            startWithHandoffs({
-              ...turnInput,
-              ...(isStaleSessionTerminal
-                ? { providerTurnOrdinal: turnInput.providerTurnOrdinal + 1 }
-                : {}),
-              providerThread: recoveredThread,
+            Effect.gen(function* () {
+              deliveryTarget = {
+                providerThread: recoveredThread,
+                budget: freshContext.budget,
+                deliveredItemIds: freshContext.deliveredItemIds,
+                retryHandoff: yield* prepareRetryHandoff(freshContext),
+              };
+              return yield* startWithHandoffs({
+                ...turnInput,
+                ...(isStaleSessionTerminal
+                  ? { providerTurnOrdinal: turnInput.providerTurnOrdinal + 1 }
+                  : {}),
+                providerThread: recoveredThread,
+              });
             }),
           );
           if (Exit.isFailure(startExit)) {

@@ -539,4 +539,232 @@ describe("ProviderContinuationService", () => {
       );
     }),
   );
+
+  it.effect(
+    "manual Continue synchronously claims delegated completion even before async finalization clears the interrupted wake",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const threadId = ThreadId.make("thread:manual-continue-race");
+        const projectId = ProjectId.make("project:manual-continue-race");
+        const instanceId = ProviderInstanceId.make("codex");
+        const driver = ProviderDriverKind.make("codex");
+        const providerThreadId = ProviderThreadId.make("provider-thread:manual-continue-race");
+        const parentRunId = RunId.make("run:manual-continue-race:1");
+        const parentNodeId = NodeId.make("node:manual-continue-race:1");
+        const wakeRunId = RunId.make("run:manual-continue-race:2");
+        const wakeNodeId = NodeId.make("node:manual-continue-race:2");
+        const wakeMessageId = MessageId.make("message:manual-continue-race:wake");
+        const taskId = NodeId.make("node:manual-continue-race:task");
+        const continueMessageId = MessageId.make("message:manual-continue-race:continue");
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("command:manual-continue-race:create"),
+          threadId,
+          projectId,
+          title: "Manual continue race",
+          modelSelection: { instanceId, model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        // Seed an interrupted wake whose parent cohort still holds delivery (async reactor hasn't cleared it yet).
+        yield* eventSink.writeWithEffects({
+          effects: [],
+          events: [
+            {
+              id: EventId.make("event:manual-continue-race:pt"),
+              type: "provider-thread.updated",
+              threadId,
+              driver,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: providerThreadId,
+                appThreadId: threadId,
+                driver,
+                providerInstanceId: instanceId,
+                providerSessionId: null,
+                nativeThreadRef: {
+                  driver,
+                  nativeId: "native:manual-continue-race",
+                  strength: "strong",
+                },
+                nativeConversationHeadRef: null,
+                status: "idle",
+                ownerNodeId: null,
+                firstRunOrdinal: 1,
+                lastRunOrdinal: 2,
+                handoffIds: [],
+                forkedFrom: null,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make("event:manual-continue-race:parent-run"),
+              type: "run.created",
+              threadId,
+              runId: parentRunId,
+              nodeId: parentNodeId,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: parentRunId,
+                threadId,
+                ordinal: 1,
+                providerInstanceId: instanceId,
+                modelSelection: { instanceId, model: "gpt-5.4" },
+                providerThreadId,
+                rootNodeId: parentNodeId,
+                activeAttemptId: null,
+                userMessageId: MessageId.make("message:manual-continue-race:parent"),
+                status: "completed",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+                delegatedCompletion: {
+                  disposition: "open",
+                  nextGeneration: 2,
+                  delivery: {
+                    generation: 1,
+                    messageId: wakeMessageId,
+                    taskIds: [taskId],
+                  },
+                },
+              },
+            },
+            {
+              id: EventId.make("event:manual-continue-race:task"),
+              type: "subagent.updated",
+              threadId,
+              runId: parentRunId,
+              nodeId: taskId,
+              driver,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: taskId,
+                threadId,
+                runId: parentRunId,
+                parentNodeId,
+                origin: "app_owned",
+                createdBy: "agent",
+                driver,
+                providerInstanceId: instanceId,
+                providerThreadId: null,
+                childThreadId: null,
+                nativeTaskRef: null,
+                prompt: "Race task",
+                title: "Race task",
+                model: null,
+                completionWake: "always",
+                completionDelivery: { state: "claimed", observedByRunId: null },
+                status: "completed",
+                result: "RACE_DONE",
+                startedAt: now,
+                completedAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              id: EventId.make("event:manual-continue-race:wake-msg"),
+              type: "message.updated",
+              threadId,
+              runId: wakeRunId,
+              nodeId: wakeNodeId,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: wakeMessageId,
+                threadId,
+                runId: wakeRunId,
+                nodeId: wakeNodeId,
+                role: "user",
+                text: "Delegated task completed: RACE_DONE",
+                attachments: [],
+                streaming: false,
+                createdBy: "agent",
+                creationSource: "server",
+                createdAt: now,
+                updatedAt: now,
+                delegatedCompletion: {
+                  parentRunId,
+                  generation: 1,
+                  taskIds: [taskId],
+                },
+              },
+            },
+            {
+              id: EventId.make("event:manual-continue-race:wake-run"),
+              type: "run.created",
+              threadId,
+              runId: wakeRunId,
+              nodeId: wakeNodeId,
+              providerInstanceId: instanceId,
+              occurredAt: now,
+              payload: {
+                id: wakeRunId,
+                threadId,
+                ordinal: 2,
+                providerInstanceId: instanceId,
+                modelSelection: { instanceId, model: "gpt-5.4" },
+                providerThreadId,
+                rootNodeId: wakeNodeId,
+                activeAttemptId: null,
+                userMessageId: wakeMessageId,
+                status: "interrupted",
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                checkpointId: null,
+                contextHandoffId: null,
+              },
+            },
+          ],
+        });
+
+        // Dispatch manual Continue immediately before any async finalization clears generation 1.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("command:manual-continue-race:continue"),
+          threadId,
+          messageId: continueMessageId,
+          text: "",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          manualContinuationOfRunId: wakeRunId,
+          createdBy: "user",
+          creationSource: "web",
+        });
+
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        const parentRun = after.runs.find((run) => run.id === parentRunId);
+        const continuedMessage = after.messages.find((msg) => msg.id === continueMessageId);
+        assert.deepEqual(continuedMessage?.delegatedCompletion, {
+          parentRunId,
+          generation: 2,
+          taskIds: [taskId],
+        });
+        assert.deepEqual(parentRun?.delegatedCompletion, {
+          disposition: "open",
+          nextGeneration: 3,
+          delivery: {
+            generation: 2,
+            messageId: continueMessageId,
+            taskIds: [taskId],
+          },
+        });
+        assert.equal(after.subagents[0]?.completionDelivery?.state, "claimed");
+      }).pipe(Effect.provide(harnessLayer("continuation-manual-continue-race")), Effect.scoped),
+  );
 });

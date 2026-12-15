@@ -544,7 +544,7 @@ describe("Spec: Delegated Completion Delivery", () => {
         Story.emit(
           Provider.assistantMessage(
             partialParent,
-            "I reviewed the child report and started editing the config.",
+            "HTTP 404 means the route is missing. I checked the logs and changed the config.",
           ),
         ),
         Story.emit(
@@ -580,11 +580,20 @@ describe("Spec: Delegated Completion Delivery", () => {
         Story.emit(Provider.turnCompleted(noticeChild)),
 
         Story.turnStarts(noticeParent, /BANNER_CASE_DONE/),
+        // Stream a pure provider error notice across chunks on the same message id.
         Story.emit(
-          Provider.assistantMessage(
-            noticeParent,
-            "Agent execution terminated due to error: NOT_FOUND (code 404): Requested entity was not found.",
-          ),
+          Provider.assistantSnapshot(noticeParent, {
+            id: "error-banner-stream",
+            text: "Agent",
+            streaming: true,
+          }),
+        ),
+        Story.emit(
+          Provider.assistantSnapshot(noticeParent, {
+            id: "error-banner-stream",
+            text: "Agent execution terminated due to error: NOT_FOUND (code 404): Requested entity was not found.",
+            streaming: false,
+          }),
         ),
         Story.emit(
           Provider.turnFailed(noticeParent, {
@@ -697,7 +706,12 @@ describe("Spec: Delegated Completion Delivery", () => {
           assert.include(errorMessage, "The provider could not start this turn");
           assert.notInclude(errorMessage, "Requested entity was not found.");
           const attempt = p.attempts.find((candidate) => candidate.id === wakeRun.activeAttemptId);
+          const activeProviderThread = p.providerThreads.find(
+            (candidate) => candidate.id === p.thread.activeProviderThreadId,
+          );
+          assert.equal(attempt?.providerThreadId, activeProviderThread?.id);
           assert.include(attempt?.nativeThreadId ?? "", "native:fresh:");
+          assert.isNull(attempt?.providerTurnId);
           assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
           assert.equal(p.subagents[0]?.completionDelivery?.deferredAfterFailure, true);
         }),
@@ -756,7 +770,69 @@ describe("Spec: Delegated Completion Delivery", () => {
   );
 
   it.effect(
-    "exits cleanly without hanging or overwriting when ownership is lost during stale-session recovery",
+    "interrupts a replacement turn if Stop arrives in the window while replacement startTurn is in flight",
+    () => {
+      const parent = Thread.ref("stop-in-flight-recovery-parent");
+      const child = Thread.ref("stop-in-flight-recovery-child");
+      return story(
+        Story.runningTurn(parent, "delegate in-flight stop race"),
+        Story.when(
+          Thread.delegate(parent, "inspect in-flight race", {
+            as: child,
+            completionWake: "always",
+          }),
+        ),
+        Story.turnStarts(child, /inspect in-flight race/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.emit(Provider.assistantMessage(child, "IN_FLIGHT_STOP_PAYLOAD")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.turnStarts(parent, /IN_FLIGHT_STOP_PAYLOAD/),
+        Story.emit(
+          Provider.turnFailed(parent, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+            waitForSettle: false,
+          }),
+        ),
+
+        // Stop arrives while replacement startTurn is already in flight on the fresh session.
+        Story.call(Provider.startTurn, { threadId: parent, text: /IN_FLIGHT_STOP_PAYLOAD/ }),
+        Story.when(Thread.stop(parent)),
+        Story.call(Provider.interruptTurn, { threadId: parent }),
+        Story.succeed(Provider.interruptTurn),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.noWait(Provider.turnRunning(parent))),
+
+        // RunExecutionService must detect the pending Stop under the thread lock and interrupt the NEW turn too.
+        Story.call(Provider.interruptTurn, { threadId: parent }),
+        Story.succeed(Provider.interruptTurn),
+        Story.emit(Provider.turnInterrupted(parent)),
+
+        Story.runs(parent, ["completed", "interrupted"]),
+        Story.projection(parent, (p) => {
+          const wakeRun = p.runs[1];
+          assert.isDefined(wakeRun);
+          const attempt = p.attempts.find((candidate) => candidate.id === wakeRun.activeAttemptId);
+          assert.include(attempt?.nativeThreadId ?? "", "native:fresh:");
+          const turns = p.providerTurns.filter(
+            (turn) => turn.runAttemptId === wakeRun.activeAttemptId,
+          );
+          assert.equal(turns.length, 2);
+          assert.equal(attempt?.providerTurnId, turns[1]?.id);
+          assert.notEqual(attempt?.providerTurnId, turns[0]?.id);
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "disposed");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "exits cleanly on ownership loss during stale-session recovery without swallowing undelivered delegated tasks",
     () => {
       const parent = Thread.ref("ownership-lost-recovery-parent");
       const child = Thread.ref("ownership-lost-recovery-child");
@@ -795,10 +871,22 @@ describe("Spec: Delegated Completion Delivery", () => {
         Story.succeed(Provider.ensureThread),
 
         // Attempt 2 runs the steering instruction cleanly while attempt 1 exits on ownership_lost.
+        // Because attempt 1's wake was promptDropped (undelivered), the restart must NOT mark it delivered.
         Story.turnStarts(parent, "new steering instruction"),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "pending");
+          assert.equal(p.subagents[0]?.completionDelivery?.deferredAfterFailure, true);
+        }),
         Story.emit(Provider.turnCompleted(parent)),
 
-        Story.runs(parent, ["completed", "completed"]),
+        // Once the steering turn completes, the undelivered task is redelivered and settled.
+        Story.turnStarts(parent, /OWNERSHIP_PAYLOAD/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        Story.runs(parent, ["completed", "completed", "completed"]),
+        Story.projection(parent, (p) => {
+          assert.equal(p.subagents[0]?.completionDelivery?.state, "delivered");
+        }),
       );
     },
   );
@@ -893,6 +981,40 @@ describe("Spec: Delegated Completion Delivery", () => {
         Story.emit(Provider.turnCompleted(parent)),
 
         Story.runs(parent, ["rolled_back", "rolled_back", "completed"]),
+      );
+    },
+  );
+
+  it.effect(
+    "disposes late child completion and never wakes parent when the parent run rolled back before the child finished",
+    () => {
+      const parent = Thread.ref("rollback-before-child-parent");
+      const child = Thread.ref("rollback-before-child-child");
+      return story(
+        Story.runningTurn(parent, "delegate before early rollback"),
+        Story.when(
+          Thread.delegate(parent, "slow background task", { as: child, completionWake: "always" }),
+        ),
+        Story.turnStarts(child, /slow background task/),
+        Story.emit(Provider.turnCompleted(parent)),
+
+        // Roll back the parent run while the delegated child is still running.
+        Story.when(Thread.rollback(parent, 0, { restoreFiles: false })),
+        Story.call(Provider.rollbackThread, { threadId: parent }),
+        Story.succeed(Provider.rollbackThread),
+
+        // Child finishes after rollback -> must be disposed and must NOT wake the parent.
+        Story.emit(Provider.assistantMessage(child, "LATE_AFTER_ROLLBACK")),
+        Story.emit(Provider.turnCompleted(child)),
+
+        Story.runs(parent, ["rolled_back"]),
+        Story.projection(parent, (p) => {
+          const task = p.subagents[0];
+          assert.isDefined(task);
+          assert.equal(task.status, "completed");
+          assert.equal(task.completionDelivery?.state, "disposed");
+          assert.isNull(p.runs[0]?.delegatedCompletion?.delivery ?? null);
+        }),
       );
     },
   );

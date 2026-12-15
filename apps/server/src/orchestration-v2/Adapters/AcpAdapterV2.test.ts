@@ -1481,7 +1481,7 @@ describe("AcpAdapterV2", () => {
         retryable: true,
       } as const;
       let emitToolOnPrompt = false;
-      let emitAssistantText: string | undefined;
+      let emitAssistantChunks: ReadonlyArray<string> = [];
       let emitUpdate:
         | Parameters<AcpSessionRuntime.AcpSessionRuntime["Service"]["handleSessionUpdate"]>[0]
         | undefined;
@@ -1515,14 +1515,16 @@ describe("AcpAdapterV2", () => {
               },
               prompt: () =>
                 Effect.gen(function* () {
-                  if (emitAssistantText !== undefined && emitUpdate !== undefined) {
-                    yield* emitUpdate({
-                      sessionId: activeSession,
-                      update: {
-                        sessionUpdate: "agent_message_chunk",
-                        content: { type: "text", text: emitAssistantText },
-                      },
-                    });
+                  if (emitAssistantChunks.length > 0 && emitUpdate !== undefined) {
+                    for (const chunk of emitAssistantChunks) {
+                      yield* emitUpdate({
+                        sessionId: activeSession,
+                        update: {
+                          sessionUpdate: "agent_message_chunk",
+                          content: { type: "text", text: chunk },
+                        },
+                      });
+                    }
                   }
                   if (emitToolOnPrompt && emitUpdate !== undefined) {
                     yield* emitUpdate({
@@ -1587,9 +1589,11 @@ describe("AcpAdapterV2", () => {
           );
         });
 
-      // Pure provider error notice streamed before 404 still preserves promptDropped.
-      emitAssistantText =
-        "Agent execution terminated due to error: NOT_FOUND (code 404): Requested entity was not found.";
+      // Pure provider error notice streamed across multiple chunks still preserves promptDropped.
+      emitAssistantChunks = [
+        "Agent execution terminated ",
+        "due to error: NOT_FOUND (code 404): Requested entity was not found.",
+      ];
       const cleanEvents = yield* runTurn(1, providerThread);
       const cleanTerminal = cleanEvents.at(-1);
       if (cleanTerminal?.type !== "turn.terminal" || cleanTerminal.status !== "failed") {
@@ -1607,8 +1611,10 @@ describe("AcpAdapterV2", () => {
         true,
       );
 
-      // Partial substantive assistant text before 404 must strip promptDropped so the turn is never replayed.
-      emitAssistantText = "I inspected the failing service and started applying the patch.";
+      // Substantive assistant text that happens to start with "HTTP 404" must strip promptDropped.
+      emitAssistantChunks = [
+        "HTTP 404 means the route is missing. I checked the logs and changed the config.",
+      ];
       const partialThread = yield* runtime.ensureThread({
         threadId,
         modelSelection,
@@ -1625,7 +1631,7 @@ describe("AcpAdapterV2", () => {
       assert.isUndefined(partialTerminal.promptDropped);
 
       // Once a tool call occurred, promptDropped must be stripped so the turn is never replayed.
-      emitAssistantText = undefined;
+      emitAssistantChunks = [];
       emitToolOnPrompt = true;
       const freshThread = yield* runtime.ensureThread({
         threadId,

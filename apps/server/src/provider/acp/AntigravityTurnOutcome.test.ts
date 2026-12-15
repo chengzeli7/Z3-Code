@@ -85,6 +85,12 @@ const HTTP_NOT_FOUND_ERROR = errorPayload(
 const MODEL_NOT_FOUND_ERROR = errorPayload(
   "Error 404, Message: Requested model was not found., Status: NOT_FOUND, Details: []",
 );
+const MODEL_ACCESS_DENIED_404_ERROR = errorPayload(
+  "Error 404, Message: You do not have access to this model., Status: NOT_FOUND, Details: []",
+);
+const OTHER_RESOURCE_404_ERROR = errorPayload(
+  "Error 404, Message: Quota bucket not found., Status: NOT_FOUND, Details: []",
+);
 // Antigravity 1.5 with a Google account writes "STATUS (code NNN): message", then the HTTP body.
 const STATUS_NOT_FOUND_ERROR = Buffer.concat([
   Buffer.from([0x12, 0x37]),
@@ -396,20 +402,26 @@ describe("watchAntigravityPromptOutcome", () => {
           },
         );
       }
-      // Explicit model-not-found errors or 404s right after switching models must NOT be
-      // misclassified as stale session handles.
-      assert.deepEqual(
-        yield* turn([
-          [USER_INPUT, input],
-          [ERROR_MESSAGE, MODEL_NOT_FOUND_ERROR],
-        ]),
-        reusable({
-          class: "provider_error",
-          message: "Requested model was not found.",
-          code: "NOT_FOUND",
-          retryable: false,
-        }),
-      );
+      // Explicit model-not-found, unentitled-model, or unrelated resource 404s, as well as 404s
+      // right after switching models, must NOT be misclassified as stale session handles.
+      for (const [error, expectedMessage] of [
+        [MODEL_NOT_FOUND_ERROR, "Requested model was not found."],
+        [MODEL_ACCESS_DENIED_404_ERROR, "You do not have access to this model."],
+        [OTHER_RESOURCE_404_ERROR, "Quota bucket not found."],
+      ] as const) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, error],
+          ]),
+          reusable({
+            class: "provider_error",
+            message: expectedMessage,
+            code: "NOT_FOUND",
+            retryable: false,
+          }),
+        );
+      }
       assert.deepEqual(
         yield* turn(
           [

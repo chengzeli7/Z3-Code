@@ -1341,7 +1341,7 @@ export const layer: Layer.Layer<
         const pendingStaleSessionRecovery = yield* Ref.make<ProviderTerminalEvent | null>(null);
         let staleSessionRetryCount = 0;
         let rootTurnHadSideEffects = false;
-        const rootTurnAssistantTexts: Array<string> = [];
+        const rootTurnAssistantTexts = new Map<string, string>();
         let currentTurnInput: ProviderAdapter.ProviderAdapterV2TurnInput | undefined;
         const pendingBackgroundProviderTurns = new Set<ProviderTurnId>();
         const activeChildProviderTurns = yield* Ref.make<ReadonlySet<ProviderTurnId>>(new Set());
@@ -1999,7 +1999,7 @@ export const layer: Layer.Layer<
           isStaleSessionNotFoundCode(terminal.failure.code) &&
           terminal.childTurnsContinue !== true &&
           !rootTurnHadSideEffects &&
-          !rootTurnAssistantTexts.some(
+          ![...rootTurnAssistantTexts.values()].some(
             (text) => !isPureProviderErrorNotice(text, terminal.failure),
           ) &&
           staleSessionRetryCount < MAX_STALE_SESSION_RETRIES &&
@@ -2029,13 +2029,17 @@ export const layer: Layer.Layer<
             event.turnItem.runId === input.run.id &&
             event.turnItem.type === "assistant_message"
           ) {
-            rootTurnAssistantTexts.push(event.turnItem.text);
+            const key =
+              event.turnItem.messageId === null
+                ? `item:${event.turnItem.id}`
+                : `msg:${event.turnItem.messageId}`;
+            rootTurnAssistantTexts.set(key, event.turnItem.text);
           } else if (
             event.type === "message.updated" &&
             event.message.runId === input.run.id &&
             event.message.role === "assistant"
           ) {
-            rootTurnAssistantTexts.push(event.message.text);
+            rootTurnAssistantTexts.set(`msg:${event.message.id}`, event.message.text);
           }
           if (event.type === "turn.terminal" && isRecoverableStaleSessionTerminal(event)) {
             yield* Ref.set(pendingStaleSessionRecovery, event);
@@ -2072,15 +2076,18 @@ export const layer: Layer.Layer<
             rootTurnOwnershipChecked = true;
             // Stop plans under this lock from stored turns. Storing the first turn and rechecking
             // the attempt under it means Stop either saw the turn or already settled the run.
-            const [stored, owned] = yield* threadCommands.withLock(
+            const [stored, owned, interruptPending] = yield* threadCommands.withLock(
               input.run.threadId,
               Effect.all([
                 ingestDelivered(event, deliveredEvent),
                 shouldStartProviderTurn().pipe(Effect.orElseSucceed(() => true)),
+                input.hasUnpairedRunInterruptRequest === undefined
+                  ? Effect.succeed(false)
+                  : input.hasUnpairedRunInterruptRequest().pipe(Effect.orElseSucceed(() => false)),
               ]),
             );
             storedEventCount = stored;
-            if (!owned) {
+            if (!owned || interruptPending) {
               yield* Ref.get(latestProviderThread).pipe(
                 Effect.flatMap((providerThread) =>
                   input.session.interruptTurn({
@@ -2206,6 +2213,49 @@ export const layer: Layer.Layer<
                     currentTurnInput !== undefined
                   ) {
                     staleSessionRetryCount += 1;
+                    // Mark the stale-session provider turn as promptDropped right away so any
+                    // concurrent restart sees it was never delivered, while keeping it active until
+                    // recovery hands off or loses ownership.
+                    const endedTurn = yield* Ref.get(latestRootProviderTurn);
+                    const persistEndedTurn = Effect.fnUntraced(function* (
+                      turn: OrchestrationV2ProviderTurn,
+                      status: OrchestrationV2ProviderTurn["status"],
+                      completedAt: DateTime.Utc | null,
+                    ) {
+                      const now = completedAt ?? (yield* DateTime.now);
+                      const providerThread = yield* Ref.get(latestProviderThread);
+                      const updatedTurn: OrchestrationV2ProviderTurn = {
+                        ...turn,
+                        status,
+                        promptDropped: true,
+                        completedAt,
+                      };
+                      yield* idAllocator.allocate.event({ threadId: input.run.threadId }).pipe(
+                        Effect.flatMap((id) =>
+                          eventSink.writeWithEffects({
+                            effects: [],
+                            events: [
+                              {
+                                id,
+                                type: "provider-turn.updated" as const,
+                                threadId: input.run.threadId,
+                                runId: input.run.id,
+                                nodeId: turn.nodeId,
+                                driver: providerThread.driver,
+                                providerInstanceId: input.run.providerInstanceId,
+                                occurredAt: now,
+                                payload: updatedTurn,
+                              },
+                            ],
+                          }),
+                        ),
+                        Effect.andThen(Ref.set(latestRootProviderTurn, updatedTurn)),
+                        Effect.ignore,
+                      );
+                    });
+                    if (endedTurn !== null && !isTerminalProviderTurnStatus(endedTurn.status)) {
+                      yield* persistEndedTurn(endedTurn, endedTurn.status, null);
+                    }
                     // Stream.ensuring(close) ended the previous subscription when consumeProviderEvents exited;
                     // subscribe before starting the replacement turn so no events from the retry can be missed.
                     const nextSubscription =
@@ -2225,6 +2275,13 @@ export const layer: Layer.Layer<
                     if (Exit.isSuccess(recoveryExit)) {
                       const outcome = recoveryExit.value;
                       if (outcome.status === "recovered") {
+                        const previousTurn = yield* Ref.get(latestRootProviderTurn);
+                        if (
+                          previousTurn !== null &&
+                          !isTerminalProviderTurnStatus(previousTurn.status)
+                        ) {
+                          yield* persistEndedTurn(previousTurn, "failed", yield* DateTime.now);
+                        }
                         currentEventSubscription = nextSubscription;
                         yield* Ref.set(latestProviderThread, outcome.providerThread);
                         yield* Ref.set(latestAttempt, outcome.attempt);
@@ -2232,7 +2289,7 @@ export const layer: Layer.Layer<
                         yield* Ref.set(rootTerminalSeen, false);
                         yield* Ref.set(latestRootProviderTurn, null);
                         rootTurnOwnershipChecked = false;
-                        rootTurnAssistantTexts.length = 0;
+                        rootTurnAssistantTexts.clear();
                         yield* Ref.update(eventRouting, (routing) => ({
                           ...routing,
                           rootTurnEnded: false,
@@ -2242,35 +2299,12 @@ export const layer: Layer.Layer<
                       }
                       yield* nextSubscription.close;
                       if (outcome.status === "ownership_lost") {
-                        const endedTurn = yield* Ref.get(latestRootProviderTurn);
-                        if (endedTurn !== null && !isTerminalProviderTurnStatus(endedTurn.status)) {
-                          const completedAt = yield* DateTime.now;
-                          const providerThread = yield* Ref.get(latestProviderThread);
-                          yield* idAllocator.allocate.event({ threadId: input.run.threadId }).pipe(
-                            Effect.flatMap((id) =>
-                              eventSink.writeWithEffects({
-                                effects: [],
-                                events: [
-                                  {
-                                    id,
-                                    type: "provider-turn.updated" as const,
-                                    threadId: input.run.threadId,
-                                    runId: input.run.id,
-                                    nodeId: endedTurn.nodeId,
-                                    driver: providerThread.driver,
-                                    providerInstanceId: input.run.providerInstanceId,
-                                    occurredAt: completedAt,
-                                    payload: {
-                                      ...endedTurn,
-                                      status: "failed" as const,
-                                      completedAt,
-                                    },
-                                  },
-                                ],
-                              }),
-                            ),
-                            Effect.ignore,
-                          );
+                        const previousTurn = yield* Ref.get(latestRootProviderTurn);
+                        if (
+                          previousTurn !== null &&
+                          !isTerminalProviderTurnStatus(previousTurn.status)
+                        ) {
+                          yield* persistEndedTurn(previousTurn, "failed", yield* DateTime.now);
                         }
                         return;
                       }
@@ -2286,7 +2320,10 @@ export const layer: Layer.Layer<
                           driver: recoverable.driver,
                           providerThreadId:
                             outcome.providerThread?.id ?? recoverable.providerThreadId,
-                          providerTurnId: recoverable.providerTurnId,
+                          providerTurnId:
+                            outcome.attempt !== undefined
+                              ? failedProviderTurnId
+                              : recoverable.providerTurnId,
                           runOrdinal: recoverable.runOrdinal,
                           status: "interrupted",
                           failure: null,
@@ -2317,7 +2354,10 @@ export const layer: Layer.Layer<
                           ...makeFailedTerminalEvent(recoveryFailure, latestItemOrdinal + 1),
                           providerThreadId:
                             outcome.providerThread?.id ?? recoverable.providerThreadId,
-                          providerTurnId: recoverable.providerTurnId,
+                          providerTurnId:
+                            outcome.attempt !== undefined
+                              ? failedProviderTurnId
+                              : recoverable.providerTurnId,
                           threadDisposition: "broken",
                           ...(recoverable.promptDropped === true
                             ? { promptDropped: true as const }

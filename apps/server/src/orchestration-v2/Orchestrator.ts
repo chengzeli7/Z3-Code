@@ -2570,6 +2570,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const delivery = cohort?.delivery;
       if (
         parentRun === undefined ||
+        parentRun.status === "rolled_back" ||
         cohort?.disposition !== "open" ||
         delivery == null ||
         delivery.taskIds.length === 0 ||
@@ -2682,7 +2683,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const threadId = projection.thread.id;
     const parentIsLive = hasLiveRun({ runs: [parentRun] });
     const pendingTaskIds =
-      projection.thread.archivedAt === null && projection.thread.deletedAt === null
+      parentRun.status !== "rolled_back" &&
+      projection.thread.archivedAt === null &&
+      projection.thread.deletedAt === null
         ? projection.subagents
             .filter(
               (task) =>
@@ -2742,6 +2745,95 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...cohort,
           nextGeneration: cohort.nextGeneration + (nextDelivery === null ? 0 : 1),
           delivery: nextDelivery,
+        },
+      },
+    });
+    return parentRun.id;
+  });
+
+  /** Returns an undelivered wake's claimed tasks to deferred pending instead of falsely marking them delivered. */
+  const deferUndeliveredDelegatedCompletionDelivery = Effect.fn(
+    "Orchestrator.deferUndeliveredDelegatedCompletionDelivery",
+  )(function* (input: {
+    readonly command: OrchestrationV2ServerCommand;
+    readonly events: Ref.Ref<Array<OrchestrationV2DomainEvent>>;
+    readonly projection: Pick<
+      OrchestrationV2ThreadProjection,
+      "thread" | "runs" | "messages" | "subagents"
+    >;
+    readonly messageId: OrchestrationV2ConversationMessage["id"];
+    readonly now: DateTime.Utc;
+  }) {
+    const { projection, now } = input;
+    const message = projection.messages.find((row) => row.id === input.messageId);
+    const ownership = message?.delegatedCompletion;
+    if (ownership === undefined) return undefined;
+    let parentRun = projection.runs.find((run) => run.id === ownership.parentRunId);
+    let subagents: ReadonlyArray<OrchestrationV2Subagent> = projection.subagents;
+    if (parentRun === undefined) {
+      const parentRecords = yield* projectionStore
+        .getThreadRecords(projection.thread.id, ["runs", "subagents"], {
+          runIds: [ownership.parentRunId],
+          subagentRunIds: [ownership.parentRunId],
+        })
+        .pipe(mapDispatchError(input.command));
+      parentRun = parentRecords.runs.find((run) => run.id === ownership.parentRunId);
+      subagents = parentRecords.subagents;
+    }
+    const cohort = parentRun?.delegatedCompletion;
+    const delivery = cohort?.delivery;
+    if (
+      parentRun === undefined ||
+      cohort === undefined ||
+      cohort.disposition !== "open" ||
+      delivery == null ||
+      delivery.messageId !== input.messageId ||
+      delivery.generation !== ownership.generation
+    ) {
+      return undefined;
+    }
+    const threadId = projection.thread.id;
+    const emitEvent = emit(input.events, input.command);
+    const claimedIds = new Set(delivery.taskIds);
+    for (const task of subagents) {
+      if (task.origin !== "app_owned" || task.runId !== parentRun.id) continue;
+      if (
+        (claimedIds.has(task.id) && task.completionDelivery?.state === "claimed") ||
+        (isTerminalDelegatedTaskStatus(task.status) &&
+          task.completionDelivery?.state === "pending" &&
+          task.completionDelivery.deferredAfterFailure !== true)
+      ) {
+        yield* emitEvent({
+          type: "subagent.updated",
+          threadId,
+          runId: parentRun.id,
+          nodeId: task.id,
+          driver: task.driver,
+          providerInstanceId: task.providerInstanceId,
+          occurredAt: now,
+          payload: {
+            ...task,
+            completionDelivery: {
+              state: "pending",
+              observedByRunId: null,
+              deferredAfterFailure: true,
+            },
+            updatedAt: now,
+          },
+        });
+      }
+    }
+    yield* emitEvent({
+      type: "run.updated",
+      threadId,
+      runId: parentRun.id,
+      providerInstanceId: parentRun.providerInstanceId,
+      occurredAt: now,
+      payload: {
+        ...parentRun,
+        delegatedCompletion: {
+          ...cohort,
+          delivery: null,
         },
       },
     });
@@ -8292,14 +8384,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       payload: checkpointScope,
     });
     // The restart replaces the run's input, so the wake it was running can no longer be
-    // settled at its terminal. Its provider turn was running, so the wake already landed.
-    yield* acceptDelegatedCompletionDelivery({
-      command: input.command,
-      events: input.events,
-      projection: input.projection,
-      messageId: targetRun.userMessageId,
-      now,
-    });
+    // settled at its terminal. Only mark it delivered when a non-dropped provider turn landed;
+    // otherwise return its claimed tasks to deferred pending so nothing is silently swallowed.
+    const wakeDelivered = input.projection.providerTurns.some(
+      (turn) => turn.runAttemptId === targetRun.activeAttemptId && isDeliveredProviderTurn(turn),
+    );
+    if (wakeDelivered) {
+      yield* acceptDelegatedCompletionDelivery({
+        command: input.command,
+        events: input.events,
+        projection: input.projection,
+        messageId: targetRun.userMessageId,
+        now,
+      });
+    } else {
+      yield* deferUndeliveredDelegatedCompletionDelivery({
+        command: input.command,
+        events: input.events,
+        projection: input.projection,
+        messageId: targetRun.userMessageId,
+        now,
+      });
+    }
     const steeringOrdinal = yield* nextTurnItemOrdinal(input.projection);
     if (restartHandoff !== null) {
       const covered = restartHandoff.coveredRunOrdinals;
@@ -8976,7 +9082,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       const delivery = parentRun?.delegatedCompletion?.delivery;
       if (
-        parentRun?.delegatedCompletion?.disposition !== "open" ||
+        parentRun === undefined ||
+        parentRun.status === "rolled_back" ||
+        parentRun.delegatedCompletion?.disposition !== "open" ||
         delivery === null ||
         delivery === undefined ||
         delivery.generation !== requestedCompletion.generation ||
@@ -9035,32 +9143,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           parentRun.status !== "rolled_back" &&
           cohort !== undefined &&
           cohort.disposition === "open" &&
-          cohort.delivery == null &&
           !hasLiveRun({ runs: [parentRun] })
         ) {
-          const pendingTasks = parentRecords.subagents.filter(
-            (task) =>
-              task.origin === "app_owned" &&
-              task.runId === parentRun.id &&
-              sourceOwnership.taskIds.includes(task.id) &&
-              isTerminalDelegatedTaskStatus(task.status) &&
-              task.completionDelivery?.state === "pending",
-          );
-          if (pendingTasks.length > 0) {
-            const taskIds = pendingTasks.map((task) => task.id);
-            const generation = cohort.nextGeneration;
-            delegatedCompletion = {
-              parentRunId: parentRun.id,
-              generation,
-              taskIds,
-            };
-            inheritedDelegatedCompletionClaim = {
-              parentRun,
-              cohort,
-              tasks: pendingTasks,
-              generation,
-              taskIds,
-            };
+          // A manual/usage-limit continuation can race the async terminal-run reactor before
+          // finalizeDelegatedCompletionDelivery clears the interrupted run's delivery. Claim
+          // ownership synchronously under the thread lock so the delayed reactor becomes a no-op.
+          const sourceStillOwnsDelivery =
+            sourceRun !== undefined &&
+            cohort.delivery != null &&
+            cohort.delivery.messageId === sourceRun.userMessageId &&
+            cohort.delivery.generation === sourceOwnership.generation &&
+            !(yield* stopReachedRun(command, command.threadId, sourceRun.id));
+          if (cohort.delivery == null || sourceStillOwnsDelivery) {
+            const pendingTasks = parentRecords.subagents.filter(
+              (task) =>
+                task.origin === "app_owned" &&
+                task.runId === parentRun.id &&
+                sourceOwnership.taskIds.includes(task.id) &&
+                isTerminalDelegatedTaskStatus(task.status) &&
+                (task.completionDelivery?.state === "pending" ||
+                  (sourceStillOwnsDelivery && task.completionDelivery?.state === "claimed")),
+            );
+            if (pendingTasks.length > 0) {
+              const taskIds = pendingTasks.map((task) => task.id);
+              const generation = cohort.nextGeneration;
+              delegatedCompletion = {
+                parentRunId: parentRun.id,
+                generation,
+                taskIds,
+              };
+              inheritedDelegatedCompletionClaim = {
+                parentRun,
+                cohort,
+                tasks: pendingTasks,
+                generation,
+                taskIds,
+              };
+            }
           }
         }
       }
@@ -17223,6 +17342,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const cohort = input.parentRun?.delegatedCompletion;
     if (
       input.parentRun === undefined ||
+      input.parentRun.status === "rolled_back" ||
       input.parentProjection.thread.archivedAt !== null ||
       input.parentProjection.thread.deletedAt !== null ||
       (cohort !== undefined && cohort.disposition !== "open")
@@ -17973,6 +18093,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .map((task) => task.id);
       const canReserveFollowUp =
         input.reserveFollowUp !== false &&
+        parentRun.status !== "rolled_back" &&
         cohort.delivery == null &&
         cohort.disposition === "open" &&
         projection.thread.archivedAt === null &&

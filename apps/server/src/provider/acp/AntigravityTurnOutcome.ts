@@ -93,7 +93,10 @@ const TRANSPORT_ERROR_LINE =
   /\b(?:stream reading error|request failed: (?:Post|Get) "https?:\/\/[^"\n]{1,512}"): [^\n]{0,256}(?:unexpected EOF|(?<![A-Za-z0-9_])EOF|connection reset by peer|broken pipe|network is unreachable|no such host|TLS handshake timeout|i\/o timeout|context deadline exceeded|connection refused|use of closed network connection)(?![A-Za-z_])/;
 // Explicit unknown/unentitled model 404s must not be mistaken for an expired session handle.
 const MODEL_NOT_FOUND_MESSAGE =
-  /\b(?:model|models\/[^\s,;]+)\b[^\n]{0,120}\b(?:not found|does not exist|not supported|unavailable|unentitled|no access|not enabled|not authorized|permission)\b|\b(?:unknown|invalid|unsupported|unentitled)\s+model\b|\bnot found for API version\b/i;
+  /\b(?:model|models\/[^\s,;]+)\b[^\n]{0,120}\b(?:not found|does not exist|not supported|unavailable|unentitled|no access|not enabled|not authorized|permission)\b|\b(?:do not have access|no access|not authorized|permission denied|not entitled|not enabled|unsupported|unavailable|unknown|invalid|unentitled)\b[^\n]{0,80}\b(?:model|models\/[^\s,;]+)\b|\bnot found for API version\b/i;
+// Positive signal that a 404 came from an expired server-side session/entity handle rather than an unrelated resource error.
+const STALE_SESSION_NOT_FOUND_MESSAGE =
+  /\b(?:Requested entity was not found|session\s+not\s+found|conversation\s+not\s+found|cascade\s+not\s+found)\b/i;
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 interface LastStep {
@@ -361,7 +364,8 @@ function turnFailure(
     step?.hadPriorModelResponse === true &&
     options?.modelSwitched !== true &&
     !MODEL_NOT_FOUND_MESSAGE.test(text) &&
-    (isStaleSessionNotFoundCode(status) || /Requested entity was not found/i.test(message ?? ""));
+    isStaleSessionNotFoundCode(status) &&
+    STALE_SESSION_NOT_FOUND_MESSAGE.test(message ?? "");
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
     message: message!.trim(),
