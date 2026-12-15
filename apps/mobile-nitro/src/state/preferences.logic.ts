@@ -301,6 +301,8 @@ const Preferences = Schema.Struct({
   liveActivitiesEnabled: Schema.Boolean,
   /** Whether haptic ticks play while assistant replies stream in. */
   streamingHapticsEnabled: Schema.Boolean,
+  /** Open a thread at its last user message instead of its end. */
+  openThreadsAtLastUserMessage: Schema.Boolean,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
 });
@@ -349,6 +351,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   microphones: [],
   liveActivitiesEnabled: true,
   streamingHapticsEnabled: false,
+  openThreadsAtLastUserMessage: false,
   usageLimitsShowUsed: false,
 };
 
@@ -537,6 +540,11 @@ export function decodePreferences(raw: string | undefined): Preferences {
       Schema.Boolean,
       record.streamingHapticsEnabled,
       DEFAULT_PREFERENCES.streamingHapticsEnabled,
+    ),
+    openThreadsAtLastUserMessage: fieldOr(
+      Schema.Boolean,
+      record.openThreadsAtLastUserMessage,
+      DEFAULT_PREFERENCES.openThreadsAtLastUserMessage,
     ),
     usageLimitsShowUsed: fieldOr(
       Schema.Boolean,
