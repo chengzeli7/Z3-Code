@@ -81,6 +81,23 @@ vi.mock(import("../state/projects"), async (original) => {
       get projectsAtom() {
         return projectsAtom as never;
       },
+      projectAtom: ((ref: { readonly environmentId: string; readonly projectId: string }) =>
+        Atom.make(
+          testProjects.find(
+            (project) =>
+              project.environmentId === ref.environmentId && project.id === ref.projectId,
+          ) ?? null,
+        )) as never,
+    },
+  };
+});
+vi.mock(import("../state/server"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: ((id: string) => serverConfigAtom(id)) as never,
     },
   };
 });
@@ -122,11 +139,12 @@ import { ensureLocalApi } from "../localApi";
 
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+const serverConfigAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
-const projectsAtom = Atom.make(
-  ["project", "other"].map((id) => ({
+const testProjects = [
+  ...["project", "other"].map((id) => ({
     id,
     environmentId: "one",
     title: id,
@@ -137,7 +155,19 @@ const projectsAtom = Atom.make(
     updatedAt: "2026-09-13T07:00:00.000Z",
     scripts: [],
   })),
-);
+  {
+    id: "z3-dot",
+    environmentId: "one",
+    title: "Z3 Dot",
+    workspaceRoot: "/Users/chengze/.z3-code-dot",
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    createdAt: "2026-09-13T07:00:00.000Z",
+    updatedAt: "2026-09-13T07:00:00.000Z",
+    scripts: [],
+  },
+];
+const projectsAtom = Atom.make(testProjects);
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };
 
 class TestNotification extends EventTarget {
@@ -158,8 +188,12 @@ class TestNotification extends EventTarget {
 
 const thread = {
   id: "thread",
+  projectId: "project",
   title: "Test thread",
+  createdBy: "user" as "user" | "agent" | "system",
+  creationSource: "web" as "web" | "mobile" | "mcp" | "provider" | "server",
   originScheduledTaskId: undefined as ScheduledTaskId | undefined,
+  pinnedAt: null as string | null,
   archivedAt: null as string | null,
   hasPendingApprovals: false,
   hasPendingUserInput: false,
@@ -176,7 +210,7 @@ function toV2ThreadShell(input: typeof thread) {
   const latestTurn = input.latestTurn;
   return {
     id: input.id,
-    projectId: "project",
+    projectId: input.projectId,
     title: input.title,
     originScheduledTaskId: input.originScheduledTaskId,
     providerInstanceId: "codex",
@@ -192,8 +226,8 @@ function toV2ThreadShell(input: typeof thread) {
       relationshipToParent: null,
     },
     forkedFrom: null,
-    createdBy: "user",
-    creationSource: "web",
+    createdBy: input.createdBy,
+    creationSource: input.creationSource,
     latestRunId: latestTurn.turnId,
     activeRunId: null,
     status:
@@ -219,6 +253,7 @@ function toV2ThreadShell(input: typeof thread) {
     latestRunCompletedAt: latestTurn.completedAt
       ? DateTime.makeUnsafe(latestTurn.completedAt)
       : undefined,
+    pinnedAt: input.pinnedAt ? DateTime.makeUnsafe(input.pinnedAt) : null,
     archivedAt: input.archivedAt ? DateTime.makeUnsafe(input.archivedAt) : null,
     settledOverride: null,
     settledAt: null,
@@ -559,10 +594,10 @@ it("keeps new threads from a muted task quiet and resumes alerts after unmuting"
   const environmentId = EnvironmentId.make("one");
   const taskId = ScheduledTaskId.make("scheduled-task:nightly");
   const taskThread = (id: string) => ({ id, originScheduledTaskId: taskId });
-  const completed = (turnId: string) => ({
+  const completed = (turnId: string, completedAt = "2026-09-13T07:01:00.000Z") => ({
     turnId,
     state: "completed",
-    completedAt: "2026-09-13T07:01:00.000Z",
+    completedAt,
   });
   await setScheduledTaskMuted(environmentId, taskId, true);
   app.start();
@@ -632,4 +667,132 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
     }),
   );
   expect(TestNotification.sent.map(({ title }) => title)).toEqual(["Thread completed"]);
+});
+
+it("defaults agent-dispatched and scheduled-task threads to muted while alerting user and Marsk main console threads", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  state.inApp = true;
+  const envId = EnvironmentId.make("one");
+  const marskId = "mcp:launch:marsk-main";
+  const workerId = "mcp:launch:worker-task";
+  const taskId = ScheduledTaskId.make("scheduled-task:patrol");
+  const scheduledId = "scheduled-run-1";
+  const userId = "user-chat-1";
+
+  registry.set(serverConfigAtom("one"), {
+    guaguaManagerIdentity: { projectId: "z3-dot", threadId: marskId },
+  });
+
+  const marskThread = {
+    id: marskId,
+    projectId: "z3-dot",
+    title: "Marsk",
+    pinnedAt: "2026-09-13T07:00:00.000Z",
+    createdBy: "agent" as const,
+    creationSource: "mcp" as const,
+  };
+  const workerThread = {
+    id: workerId,
+    projectId: "project",
+    title: "Agent Worker",
+    createdBy: "agent" as const,
+    creationSource: "mcp" as const,
+  };
+  const scheduledThread = {
+    id: scheduledId,
+    projectId: "project",
+    title: "Nightly Patrol",
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    originScheduledTaskId: taskId,
+  };
+  const userThread = {
+    id: userId,
+    projectId: "project",
+    title: "User Chat",
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+  };
+  const completed = (turnId: string, completedAt = "2026-09-13T07:01:00.000Z") => ({
+    turnId,
+    state: "completed",
+    completedAt,
+  });
+
+  state.shells.set("one", shell(marskThread, workerThread, scheduledThread, userThread));
+  app.start();
+
+  // Agent-dispatched thread & scheduled task thread complete -> completely silent by default.
+  state.shells.set(
+    "one",
+    shell(
+      marskThread,
+      { ...workerThread, latestTurn: completed("worker-1") },
+      { ...scheduledThread, latestTurn: completed("scheduled-1") },
+      userThread,
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(0);
+  expect(state.toast).not.toHaveBeenCalled();
+  expect(state.sound).not.toHaveBeenCalled();
+  expect(state.badge).not.toHaveBeenCalledWith(1);
+
+  // Marsk main console (even launched via mcp:launch:...) alerts normally!
+  state.shells.set(
+    "one",
+    shell(
+      { ...marskThread, latestTurn: completed("marsk-1") },
+      { ...workerThread, latestTurn: completed("worker-1") },
+      { ...scheduledThread, latestTurn: completed("scheduled-1") },
+      userThread,
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(1);
+  expect(state.sound).toHaveBeenCalledTimes(1);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
+  // User-created chat alerts normally too.
+  state.shells.set(
+    "one",
+    shell(
+      { ...marskThread, latestTurn: completed("marsk-1") },
+      { ...workerThread, latestTurn: completed("worker-1") },
+      { ...scheduledThread, latestTurn: completed("scheduled-1") },
+      { ...userThread, latestTurn: completed("user-1") },
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(2);
+  expect(state.sound).toHaveBeenCalledTimes(2);
+  expect(state.badge).toHaveBeenLastCalledWith(2);
+
+  // Manually unmuting the agent-dispatched worker enables notifications on its next turn,
+  // and re-muting immediately closes its active notification and updates the badge.
+  const workerRef = { environmentId: envId, threadId: ThreadId.make(workerId) };
+  await setThreadMuted(workerRef, false, { defaultMuted: true });
+  state.shells.set(
+    "one",
+    shell(
+      { ...marskThread, latestTurn: completed("marsk-1") },
+      { ...workerThread, latestTurn: { turnId: "worker-2", state: "running", completedAt: null } },
+      { ...scheduledThread, latestTurn: completed("scheduled-1") },
+      { ...userThread, latestTurn: completed("user-1") },
+    ),
+  );
+  state.shells.set(
+    "one",
+    shell(
+      { ...marskThread, latestTurn: completed("marsk-1") },
+      { ...workerThread, latestTurn: completed("worker-2", "2026-09-13T07:02:00.000Z") },
+      { ...scheduledThread, latestTurn: completed("scheduled-1") },
+      { ...userThread, latestTurn: completed("user-1") },
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(3);
+  expect(state.sound).toHaveBeenCalledTimes(3);
+  expect(state.badge).toHaveBeenLastCalledWith(3);
+
+  await setThreadMuted(workerRef, true, { defaultMuted: true });
+  expect(TestNotification.sent[2]?.close).toHaveBeenCalledTimes(1);
+  expect(state.badge).toHaveBeenLastCalledWith(2);
 });

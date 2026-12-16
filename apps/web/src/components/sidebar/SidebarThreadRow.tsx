@@ -84,7 +84,7 @@ import type { MessageResolver } from "../../i18n/messages";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { useOpenPrLink } from "../../lib/openPullRequestLink";
 import { useUiStateStore } from "../../uiStateStore";
-import { setThreadMuted, useIsThreadMuted } from "../../threadMuteStore";
+import { resolveThreadMuteOptions, setThreadMuted, useIsThreadMuted } from "../../threadMuteStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { vcsEnvironment, vcsBranchRevalidation } from "../../state/vcs";
@@ -943,7 +943,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
-  const isMuted = useIsThreadMuted(threadRef, thread.source.originScheduledTaskId);
+  const muteOptions = resolveThreadMuteOptions({
+    thread: {
+      ...thread,
+      pinnedAt: props.isPinned ? (thread.pinnedAt ?? "pinned") : thread.pinnedAt,
+    },
+    project: props.project,
+    managerIdentity,
+  });
+  const isMuted = useIsThreadMuted(threadRef, muteOptions);
   const isUnread = !isMuted && hasUnseenCompletion({ ...thread, lastVisitedAt });
   const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
@@ -1457,7 +1465,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
 
   const handleUnmuteClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
-    void setThreadMuted(threadRef, false, thread.source.originScheduledTaskId);
+    void setThreadMuted(threadRef, false, muteOptions);
   };
   const scheduledTaskUnmuteLabel =
     thread.source.originScheduledTaskId === undefined

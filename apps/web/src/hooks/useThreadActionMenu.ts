@@ -33,7 +33,7 @@ import {
   type ThreadActionMenuId,
   type ThreadActionMenuState,
 } from "../components/threadActionMenu.logic";
-import { isThreadMuted, setThreadMuted } from "../threadMuteStore";
+import { isThreadMuted, resolveThreadMuteOptions, setThreadMuted } from "../threadMuteStore";
 import { titleRegenerationToast } from "../components/threadTitleRegenerationToast";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -159,6 +159,11 @@ export function useThreadActionMenu(input: {
       thread,
       managerIdentity,
     });
+    const muteOptions = resolveThreadMuteOptions({
+      thread,
+      project: threadProject,
+      managerIdentity,
+    });
     const supports = {
       settlement: configLoaded,
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
@@ -186,8 +191,8 @@ export function useThreadActionMenu(input: {
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
       canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
-      isMuted: isThreadMuted(threadRef, thread.source.originScheduledTaskId),
-      isScheduledTaskThread: thread.source.originScheduledTaskId !== undefined,
+      isMuted: isThreadMuted(threadRef, muteOptions),
+      isScheduledTaskThread: muteOptions.originScheduledTaskId !== undefined,
       isRegeneratingTitle,
       isRunning: !threadRuntimeCanArchive(thread.runtime),
       hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
@@ -347,10 +352,10 @@ export function useThreadActionMenu(input: {
           markThreadUnread(threadRef);
           return;
         case "mute":
-          await setThreadMuted(threadRef, true, thread.source.originScheduledTaskId);
+          await setThreadMuted(threadRef, true, muteOptions);
           return;
         case "unmute":
-          await setThreadMuted(threadRef, false, thread.source.originScheduledTaskId);
+          await setThreadMuted(threadRef, false, muteOptions);
           return;
         case "move-workspace":
           openThreadWorkspaceDialog(threadRef, "project");

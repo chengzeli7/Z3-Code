@@ -1,4 +1,9 @@
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
@@ -8,7 +13,11 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import * as Schema from "effect/Schema";
 import { useLayoutEffect, useState } from "react";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { readProject } from "../../state/entities";
+import { environmentServerConfigsAtom } from "../../state/server";
+import { resolveThreadMuteOptions, threadIsMuted } from "../../threadMuteStore";
 import {
   pickSnoozePreset,
   resolveSnoozePresets,
@@ -222,7 +231,60 @@ export function SidebarThreadGroup(props: {
   const sharedWake = props.outline.sharedWakeAt
     ? snoozeWakeLabel(props.outline.sharedWakeAt, { now: props.snoozeNow }, m)
     : null;
-  const dot = collapsed ? resolveSidebarFolderDot(members) : null;
+  const memberDefaultMutedMask = useAtomValue(environmentServerConfigsAtom, (configs) => {
+    if (!collapsed || members.length === 0) return "";
+    let mask = "";
+    for (let index = 0; index < members.length; index += 1) {
+      const member = members[index]!;
+      const project = readProject(scopeProjectRef(member.environmentId, member.projectId));
+      const managerIdentity = configs.get(member.environmentId)?.guaguaManagerIdentity ?? null;
+      if (resolveThreadMuteOptions({ thread: member, project, managerIdentity }).defaultMuted) {
+        mask += `${index},`;
+      }
+    }
+    return mask;
+  });
+  const memberDefaultMutedIndices =
+    memberDefaultMutedMask.length === 0
+      ? null
+      : new Set(
+          memberDefaultMutedMask
+            .split(",")
+            .filter(Boolean)
+            .map((value) => Number(value)),
+        );
+  const memberMutedMask = useClientSettings((settings) => {
+    if (!collapsed || members.length === 0) return "";
+    let mask = "";
+    for (let index = 0; index < members.length; index += 1) {
+      const member = members[index]!;
+      if (
+        threadIsMuted(settings, scopeThreadRef(member.environmentId, member.id), {
+          originScheduledTaskId: member.source.originScheduledTaskId,
+          defaultMuted: memberDefaultMutedIndices?.has(index) ?? false,
+        })
+      ) {
+        mask += `${index},`;
+      }
+    }
+    return mask;
+  });
+  const mutedMemberIndices =
+    memberMutedMask.length === 0
+      ? null
+      : new Set(
+          memberMutedMask
+            .split(",")
+            .filter(Boolean)
+            .map((value) => Number(value)),
+        );
+  const dot = collapsed
+    ? resolveSidebarFolderDot(
+        mutedMemberIndices === null
+          ? members
+          : members.filter((_, index) => !mutedMemberIndices.has(index)),
+      )
+    : null;
   const pullRequestCount = members.filter(hasVisiblePullRequest).length;
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;
   const { listeners, node, setNodeRef, transform, transition, isDragging } = useSortable({

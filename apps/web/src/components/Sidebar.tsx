@@ -128,7 +128,7 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
-import { isThreadMuted, setThreadMuted } from "../threadMuteStore";
+import { isThreadMuted, resolveThreadMuteOptions, setThreadMuted } from "../threadMuteStore";
 import {
   getThreadKeysToDeselectAfterDelete,
   useThreadSelectionStore,
@@ -3307,10 +3307,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
           null;
         const configLoaded = serverConfigs.has(thread.environmentId);
+        const threadProject = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
+        const managerIdentity = managerIdentityByEnvironmentId.get(thread.environmentId) ?? null;
         const isGuaguaManager = isGuaguaManagerThread({
-          project: projectByKey.get(`${thread.environmentId}:${thread.projectId}`),
+          project: threadProject,
           thread,
-          managerIdentity: managerIdentityByEnvironmentId.get(thread.environmentId) ?? null,
+          managerIdentity,
+        });
+        const muteOptions = resolveThreadMuteOptions({
+          thread,
+          project: threadProject,
+          managerIdentity,
         });
         const isRegeneratingTitle = thread.titleRegeneration != null;
         const isSettled = settledThreadKeysRef.current.has(threadKey);
@@ -3339,8 +3346,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               isSettled,
               isSnoozed,
               canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
-              isMuted: isThreadMuted(threadRef, thread.source.originScheduledTaskId),
-              isScheduledTaskThread: thread.source.originScheduledTaskId !== undefined,
+              isMuted: isThreadMuted(threadRef, muteOptions),
+              isScheduledTaskThread: muteOptions.originScheduledTaskId !== undefined,
               isRegeneratingTitle,
               isRunning: !threadRuntimeCanArchive(thread.runtime),
               hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
@@ -3464,10 +3471,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             markThreadUnread(threadRef);
             return;
           case "mute":
-            await setThreadMuted(threadRef, true, thread.source.originScheduledTaskId);
+            await setThreadMuted(threadRef, true, muteOptions);
             return;
           case "unmute":
-            await setThreadMuted(threadRef, false, thread.source.originScheduledTaskId);
+            await setThreadMuted(threadRef, false, muteOptions);
             return;
           case "copy-path":
             if (!threadWorkspacePath) {
