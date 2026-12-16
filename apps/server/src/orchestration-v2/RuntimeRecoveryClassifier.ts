@@ -1,4 +1,6 @@
 import type { OrchestrationV2ProviderFailure, ProviderDriverKind } from "@t3tools/contracts";
+import { makeProviderFailure, redactSensitiveText } from "@t3tools/provider-core/server/failure";
+import * as Cause from "effect/Cause";
 
 export type RuntimeRecoveryCategory =
   | "transient_transport_or_rate_limit"
@@ -21,6 +23,8 @@ export interface RuntimeRecoveryClassification {
   readonly retryAfterMs: number | null;
   /** Whether the provider reported a 413 / oversized payload where in-place /compact is unlikely to fit. */
   readonly skipInPlaceCompaction: boolean;
+  /** True ONLY for oversized payload errors (HTTP 413) where re-sending original attachments would fail again. */
+  readonly dropAttachmentsOnCleanResume: boolean;
 }
 
 export interface ClassifyProviderFailureInput {
@@ -79,6 +83,8 @@ const TRANSIENT_MESSAGE =
 const TRANSIENT_NOT_FOUND_CODE = /^(?:NOT_FOUND|404(?:\b|\s).*)$/i;
 
 const GENERIC_400_CODE = /^(?:INVALID_ARGUMENT|400|API_ERROR_400|BAD_REQUEST|400\b.*)$/i;
+const EXPLICIT_HTTP_400_MESSAGE =
+  /(?:^|\b(?:http|status|code|error)\s*[:=]?\s*)400\b|\b(?:invalid_argument|bad_request)\b/i;
 const EXPLICIT_VALIDATION_400_MESSAGE =
   /\b(?:invalid value for|managed requirements do not allow|goal objective must|missing required|unknown parameter|unrecognized field|unsupported parameter|unsupported model|unsupported media|unsupported mime|unsupported file|invalid image|invalid json|malformed|badly formed|invalid base64|invalid parameter|invalid tool|unknown tool|field required|does not match|out of range|model\s+[^\s,;]+\s+(?:not found|not supported|does not exist|is invalid)|invalid model|schema validation|must be (?:a|an|one of|at most|at least|non-empty)|expected (?:string|number|boolean|array|object)|cannot be empty)\b/i;
 const GENERIC_OPAQUE_PROVIDER_400_MESSAGE =
@@ -112,6 +118,7 @@ export function classifyProviderFailure(
       requiresCleanSession: false,
       retryAfterMs: null,
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -128,6 +135,7 @@ export function classifyProviderFailure(
       requiresCleanSession: false,
       retryAfterMs: null,
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -138,6 +146,7 @@ export function classifyProviderFailure(
       requiresCleanSession: false,
       retryAfterMs: null,
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -148,6 +157,7 @@ export function classifyProviderFailure(
       requiresCleanSession: false,
       retryAfterMs: null,
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -158,20 +168,20 @@ export function classifyProviderFailure(
       requiresCleanSession: false,
       retryAfterMs: null,
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
   // 2. Context overflow (check before generic 400 because Antigravity/Vertex can wrap token overflows in 400 INVALID_ARGUMENT).
   if (CONTEXT_OVERFLOW_CODE.test(code) || CONTEXT_OVERFLOW_MESSAGE.test(message)) {
+    const isHttp413 = HTTP_413_PATTERN.test(code) || HTTP_413_PATTERN.test(message);
     return {
       category: "context_overflow",
       reason: "context_window_exceeded",
       requiresCleanSession: false,
       retryAfterMs: null,
-      skipInPlaceCompaction:
-        HTTP_413_PATTERN.test(code) ||
-        HTTP_413_PATTERN.test(message) ||
-        threadDisposition === "broken",
+      skipInPlaceCompaction: isHttp413 || threadDisposition === "broken",
+      dropAttachmentsOnCleanResume: isHttp413,
     };
   }
 
@@ -183,6 +193,7 @@ export function classifyProviderFailure(
       requiresCleanSession: true,
       retryAfterMs: null,
       skipInPlaceCompaction: true,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -195,6 +206,7 @@ export function classifyProviderFailure(
       requiresCleanSession: false,
       retryAfterMs: null,
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -212,6 +224,7 @@ export function classifyProviderFailure(
         requiresCleanSession: false,
         retryAfterMs: null,
         skipInPlaceCompaction: false,
+        dropAttachmentsOnCleanResume: false,
       };
     }
     return {
@@ -223,6 +236,7 @@ export function classifyProviderFailure(
           ? null
           : Math.min(Math.max(retryAfterMs, MIN_INLINE_RETRY_AFTER_MS), MAX_INLINE_RETRY_AFTER_MS),
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -238,6 +252,7 @@ export function classifyProviderFailure(
       requiresCleanSession: false,
       retryAfterMs: null,
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -260,6 +275,7 @@ export function classifyProviderFailure(
           ? null
           : Math.min(Math.max(retryAfterMs, MIN_INLINE_RETRY_AFTER_MS), MAX_INLINE_RETRY_AFTER_MS),
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -272,6 +288,7 @@ export function classifyProviderFailure(
       requiresCleanSession: false,
       retryAfterMs: null,
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -288,6 +305,7 @@ export function classifyProviderFailure(
         requiresCleanSession: threadDisposition === "broken",
         retryAfterMs: null,
         skipInPlaceCompaction: true,
+        dropAttachmentsOnCleanResume: false,
       };
     }
     return {
@@ -296,6 +314,20 @@ export function classifyProviderFailure(
       requiresCleanSession: false,
       retryAfterMs: null,
       skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
+    };
+  }
+
+  // Explicit 400 / INVALID_ARGUMENT / BAD_REQUEST that did NOT match the opaque-400 allowlist
+  // must be hard-rejected BEFORE the generic `retryable` fallback below.
+  if (GENERIC_400_CODE.test(code) || EXPLICIT_HTTP_400_MESSAGE.test(message)) {
+    return {
+      category: "hard_reject",
+      reason: "non_opaque_400_rejected",
+      requiresCleanSession: false,
+      retryAfterMs: null,
+      skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -307,6 +339,7 @@ export function classifyProviderFailure(
       requiresCleanSession: threadDisposition === "broken",
       retryAfterMs: null,
       skipInPlaceCompaction: true,
+      dropAttachmentsOnCleanResume: false,
     };
   }
 
@@ -316,7 +349,113 @@ export function classifyProviderFailure(
     requiresCleanSession: false,
     retryAfterMs: null,
     skipInPlaceCompaction: false,
+    dropAttachmentsOnCleanResume: false,
   };
+}
+
+/**
+ * Unwraps nested wrapper errors (such as ProviderAdapterTurnStartError -> HTTP/RPC error)
+ * to extract underlying HTTP status/code/message/retryable metadata for accurate classification
+ * without leaking unredacted secrets.
+ */
+export function extractFailureFromCause(
+  rawCause: unknown,
+  fallbackMessage = "Provider turn failed.",
+): OrchestrationV2ProviderFailure {
+  const visited = new WeakSet<object>();
+  const state: {
+    code: string | null;
+    message: string | null;
+    retryable: boolean | null;
+  } = {
+    code: null,
+    message: null,
+    retryable: null,
+  };
+  let extractedClass: OrchestrationV2ProviderFailure["class"] = "provider_error";
+
+  const inspectNode = (node: unknown, depth: number): void => {
+    if (depth > 8 || node == null) return;
+    if (Cause.isCause(node)) {
+      inspectNode(Cause.squash(node), depth + 1);
+      return;
+    }
+    if (typeof node === "string") {
+      const trimmed = node.trim();
+      if (state.message === null && trimmed.length > 0) {
+        state.message = trimmed;
+      }
+      return;
+    }
+    if (typeof node !== "object") return;
+    if (visited.has(node)) return;
+    visited.add(node);
+
+    const record = node as Record<string, unknown>;
+    // Inspect nested `cause` / `error` / `response` first so inner HTTP status/code wins over generic wrapper text.
+    if ("cause" in record && record.cause !== undefined) {
+      inspectNode(record.cause, depth + 1);
+    }
+    if ("error" in record && record.error !== undefined && typeof record.error === "object") {
+      inspectNode(record.error, depth + 1);
+    }
+    if (
+      "response" in record &&
+      record.response !== undefined &&
+      typeof record.response === "object"
+    ) {
+      inspectNode(record.response, depth + 1);
+    }
+
+    if (state.code === null) {
+      for (const key of ["status", "statusCode", "httpStatus", "code", "errorCode"] as const) {
+        const val = record[key];
+        if (typeof val === "number" && Number.isFinite(val)) {
+          state.code = String(val);
+          break;
+        }
+        if (typeof val === "string" && val.trim().length > 0) {
+          state.code = val.trim();
+          break;
+        }
+      }
+    }
+    if (state.retryable === null && typeof record.retryable === "boolean") {
+      state.retryable = record.retryable;
+    }
+    if (state.message === null) {
+      for (const key of ["errorMessage", "detail", "message"] as const) {
+        const val = record[key];
+        if (typeof val === "string" && val.trim().length > 0) {
+          state.message = val.trim();
+          break;
+        }
+      }
+    }
+  };
+
+  inspectNode(rawCause, 0);
+
+  const normalizedCode = state.code?.trim() ?? "";
+  if (AUTH_OR_PERMISSION_CODE.test(normalizedCode)) {
+    extractedClass = "permission_error";
+  } else if (normalizedCode === "429" || /RATE_LIMIT/i.test(normalizedCode)) {
+    extractedClass = "usage_limit";
+  } else if (
+    /^(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|STREAM_IDLE_TIMEOUT|NETWORK_ERROR)$/i.test(
+      normalizedCode,
+    )
+  ) {
+    extractedClass = "transport_error";
+  }
+
+  return makeProviderFailure({
+    cause: rawCause,
+    class: extractedClass,
+    code: state.code,
+    message: redactSensitiveText(state.message ?? fallbackMessage),
+    retryable: state.retryable,
+  });
 }
 
 /**

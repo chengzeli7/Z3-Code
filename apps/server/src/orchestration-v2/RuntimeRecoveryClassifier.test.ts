@@ -6,6 +6,7 @@ import {
   MAX_INLINE_RETRY_AFTER_MS,
   classifyProviderFailure,
   computeRecoveryDelayMs,
+  extractFailureFromCause,
 } from "./RuntimeRecoveryClassifier.ts";
 
 const ANTIGRAVITY = ProviderDriverKind.make("antigravity");
@@ -168,6 +169,22 @@ describe("RuntimeRecoveryClassifier", () => {
     });
     assert.equal(specificDescriptive400.category, "hard_reject");
 
+    // Non-allowlisted 400 with retryable: true mid-turn MUST still be hard-rejected before generic retryable fallback.
+    const nonOpaqueRetryable400 = classifyProviderFailure({
+      driver: ANTIGRAVITY,
+      failure: failure({
+        code: "INVALID_ARGUMENT",
+        message: "Custom client constraint violated on request payload.",
+        retryable: true,
+      }),
+      threadDisposition: "reusable",
+      hadProgress: true,
+      isScheduledRun: false,
+      nowMs: NOW_MS,
+    });
+    assert.equal(nonOpaqueRetryable400.category, "hard_reject");
+    assert.equal(nonOpaqueRetryable400.reason, "non_opaque_400_rejected");
+
     const wrappedOpaque400 = classifyProviderFailure({
       driver: ANTIGRAVITY,
       failure: failure({
@@ -211,6 +228,7 @@ describe("RuntimeRecoveryClassifier", () => {
     });
     assert.equal(poisonedSignature.category, "suspected_state_jitter");
     assert.isTrue(poisonedSignature.requiresCleanSession);
+    assert.isFalse(poisonedSignature.dropAttachmentsOnCleanResume);
   });
 
   it("classifies context overflow across Antigravity, Claude, Codex, and HTTP 413", () => {
@@ -226,6 +244,7 @@ describe("RuntimeRecoveryClassifier", () => {
     });
     assert.equal(claudeTooLong.category, "context_overflow");
     assert.isFalse(claudeTooLong.skipInPlaceCompaction);
+    assert.isFalse(claudeTooLong.dropAttachmentsOnCleanResume);
 
     const http413 = classifyProviderFailure({
       driver: ANTIGRAVITY,
@@ -241,6 +260,49 @@ describe("RuntimeRecoveryClassifier", () => {
     });
     assert.equal(http413.category, "context_overflow");
     assert.isTrue(http413.skipInPlaceCompaction);
+    assert.isTrue(http413.dropAttachmentsOnCleanResume);
+  });
+
+  it("extracts nested HTTP status/code from wrapped start errors while redacting secrets", () => {
+    const wrapped503 = extractFailureFromCause({
+      _tag: "ProviderAdapterTurnStartError",
+      cause: { status: 503, message: "Service Unavailable" },
+    });
+    assert.equal(wrapped503.code, "503");
+    assert.equal(
+      classifyProviderFailure({
+        driver: ANTIGRAVITY,
+        failure: wrapped503,
+        threadDisposition: "reusable",
+        hadProgress: true,
+        isScheduledRun: false,
+        nowMs: NOW_MS,
+      }).category,
+      "transient_transport_or_rate_limit",
+    );
+
+    const wrapped401 = extractFailureFromCause({
+      _tag: "ProviderAdapterTurnStartError",
+      cause: {
+        statusCode: 401,
+        message:
+          "Unauthorized for https://open.feishu.cn/open-apis/bot/v2/hook/sec-leak-999 --token leaked_tok",
+      },
+    });
+    assert.equal(wrapped401.code, "401");
+    assert.notInclude(wrapped401.message, "sec-leak-999");
+    assert.notInclude(wrapped401.message, "leaked_tok");
+    assert.equal(
+      classifyProviderFailure({
+        driver: ANTIGRAVITY,
+        failure: wrapped401,
+        threadDisposition: "reusable",
+        hadProgress: true,
+        isScheduledRun: false,
+        nowMs: NOW_MS,
+      }).category,
+      "hard_reject",
+    );
   });
 
   it("hard rejects 401/403, 402 billing, safety refusals, and scheduled periodic tasks", () => {

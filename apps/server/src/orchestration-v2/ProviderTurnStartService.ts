@@ -88,13 +88,15 @@ import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { classifyProviderFailure } from "./RuntimeRecoveryClassifier.ts";
+import { sanitizeTextForRecovery, summarizeShellCommandSafely } from "./ExternalWriteLedger.ts";
+import { classifyProviderFailure, extractFailureFromCause } from "./RuntimeRecoveryClassifier.ts";
 import { unsentManualContinuationSource } from "@t3tools/shared/orchestrationV2ManualContinuation";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import {
   ContextHandoffBackgroundWorkError,
   knownProviderFailureMessage,
   makeProviderFailure,
+  redactSensitiveText,
 } from "@t3tools/provider-core/server/failure";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
@@ -583,6 +585,58 @@ export const layer: Layer.Layer<
             ),
       };
     };
+
+    const ordinalHighWaterByProviderThread = new Map<OrchestrationV2ProviderThread["id"], number>();
+    const ordinalLocksByProviderThread = new Map<
+      OrchestrationV2ProviderThread["id"],
+      Semaphore.Semaphore
+    >();
+    const getOrdinalLock = (providerThreadId: OrchestrationV2ProviderThread["id"]) => {
+      let lock = ordinalLocksByProviderThread.get(providerThreadId);
+      if (lock === undefined) {
+        lock = Semaphore.makeUnsafe(1);
+        ordinalLocksByProviderThread.set(providerThreadId, lock);
+      }
+      return lock;
+    };
+    const recordProviderTurnOrdinalHighWater = (
+      providerThreadId: OrchestrationV2ProviderThread["id"],
+      ordinal: number,
+    ) => {
+      const prev = ordinalHighWaterByProviderThread.get(providerThreadId) ?? 0;
+      if (ordinal > prev) {
+        ordinalHighWaterByProviderThread.set(providerThreadId, ordinal);
+      }
+    };
+    const reserveProviderTurnOrdinal = Effect.fn(
+      "ProviderTurnStartService.reserveProviderTurnOrdinal",
+    )(function* (input: {
+      readonly threadId: ThreadId;
+      readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+      readonly requestedOrdinal: number;
+      readonly readLatest: (turn: {
+        readonly threadId: ThreadId;
+        readonly providerThreadId: OrchestrationV2ProviderThread["id"];
+      }) => Effect.Effect<number>;
+    }) {
+      return yield* getOrdinalLock(input.providerThreadId).withPermits(1)(
+        Effect.gen(function* () {
+          const storedLatest = yield* input.readLatest({
+            threadId: input.threadId,
+            providerThreadId: input.providerThreadId,
+          });
+          const inFlightHighWater =
+            ordinalHighWaterByProviderThread.get(input.providerThreadId) ?? 0;
+          const reserved = Math.max(
+            input.requestedOrdinal,
+            storedLatest + 1,
+            inFlightHighWater + 1,
+          );
+          ordinalHighWaterByProviderThread.set(input.providerThreadId, reserved);
+          return reserved;
+        }),
+      );
+    });
 
     const makeDeliverySession = (
       session: ProviderAdapter.ProviderAdapterV2SessionRuntime,
@@ -2074,6 +2128,16 @@ export const layer: Layer.Layer<
             }
             return true;
           };
+          const sanitizeCurrentRunItemForHandoff = (
+            item: OrchestrationV2TurnItem,
+          ): OrchestrationV2TurnItem => {
+            if (item.type !== "command_execution") return item;
+            return {
+              ...item,
+              input: summarizeShellCommandSafely(item.input),
+              ...(item.output === undefined ? {} : { output: redactSensitiveText(item.output) }),
+            };
+          };
           const handoff = yield* contextHandoffService.prepareProviderHandoff({
             threadId: projection.thread.id,
             targetRunId: run.id,
@@ -2092,11 +2156,17 @@ export const layer: Layer.Layer<
                     projection.thread,
                   )
                 : []),
-              ...history.filter(
-                (item) =>
-                  (item.runId === null ? boundary === 0 : includedRunIds.has(item.runId)) &&
-                  isCleanCurrentRunItem(item),
-              ),
+              ...history
+                .filter(
+                  (item) =>
+                    (item.runId === null ? boundary === 0 : includedRunIds.has(item.runId)) &&
+                    isCleanCurrentRunItem(item),
+                )
+                .map((item) =>
+                  includeCurrentRun && item.runId === run.id
+                    ? sanitizeCurrentRunItemForHandoff(item)
+                    : item,
+                ),
             ],
             createdAt,
           });
@@ -3221,6 +3291,7 @@ export const layer: Layer.Layer<
         function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           error: RunExecutionService.NativeSessionRecoveryReason,
+          options?: { readonly reserveRecoveryBudget?: () => Effect.Effect<boolean> },
         ) {
           const isStaleSessionTerminal =
             !("_tag" in error) && error.reason === "stale_native_session_terminal";
@@ -3248,6 +3319,16 @@ export const layer: Layer.Layer<
             return {
               status: "not_recoverable",
             } as RunExecutionService.NativeSessionRecoveryOutcome;
+          }
+          if (options?.reserveRecoveryBudget !== undefined) {
+            const budgetAllowed = yield* options
+              .reserveRecoveryBudget()
+              .pipe(Effect.orElseSucceed(() => false));
+            if (!budgetAllowed) {
+              return {
+                status: "not_recoverable",
+              } as RunExecutionService.NativeSessionRecoveryOutcome;
+            }
           }
           yield* Effect.logWarning("Recovering provider context in a fresh native session", {
             driver: session.driver,
@@ -3298,11 +3379,7 @@ export const layer: Layer.Layer<
             nativeThreadId: replacement.nativeThreadRef.nativeId,
             providerTurnId: null,
           };
-          const {
-            handoff,
-            turnItem,
-            events: recoveryEventList,
-          } = yield* recoveryRecords({ includeCurrentRun: true });
+          const { handoff, turnItem, events: recoveryEventList } = yield* recoveryRecords();
           const recoveryWrite = yield* eventSink.writeIfRunCurrent({
             threadId: projection.thread.id,
             runId: run.id,
@@ -3351,20 +3428,18 @@ export const layer: Layer.Layer<
           effectiveHandoffs = withRecoveryHandoff(handoff);
           const startExit = yield* Effect.exit(
             Effect.gen(function* () {
-              const storedLatestOrdinal = yield* runControls.readLatestProviderTurnOrdinal({
-                threadId: projection.thread.id,
-                providerThreadId: recoveredThread.id,
-              });
               const requestedStaleOrdinal =
                 isStaleSessionTerminal && "providerTurnOrdinal" in error
                   ? error.providerTurnOrdinal
                   : undefined;
-              const safeProviderTurnOrdinal = isStaleSessionTerminal
-                ? Math.max(
-                    requestedStaleOrdinal ?? turnInput.providerTurnOrdinal + 1,
-                    storedLatestOrdinal + 1,
-                  )
-                : Math.max(turnInput.providerTurnOrdinal, storedLatestOrdinal + 1);
+              const safeProviderTurnOrdinal = yield* reserveProviderTurnOrdinal({
+                threadId: projection.thread.id,
+                providerThreadId: recoveredThread.id,
+                requestedOrdinal: isStaleSessionTerminal
+                  ? (requestedStaleOrdinal ?? turnInput.providerTurnOrdinal + 1)
+                  : turnInput.providerTurnOrdinal,
+                readLatest: runControls.readLatestProviderTurnOrdinal,
+              });
               deliveryTarget = {
                 providerThread: recoveredThread,
                 budget: freshContext.budget,
@@ -3476,16 +3551,12 @@ export const layer: Layer.Layer<
           const resolveSafeProviderTurnOrdinal = (
             targetProviderThreadId: OrchestrationV2ProviderThread["id"],
           ) =>
-            runControls
-              .readLatestProviderTurnOrdinal({
-                threadId: projection.thread.id,
-                providerThreadId: targetProviderThreadId,
-              })
-              .pipe(
-                Effect.map((storedLatest) =>
-                  Math.max(request.providerTurnOrdinal, storedLatest + 1),
-                ),
-              );
+            reserveProviderTurnOrdinal({
+              threadId: projection.thread.id,
+              providerThreadId: targetProviderThreadId,
+              requestedOrdinal: request.providerTurnOrdinal,
+              readLatest: runControls.readLatestProviderTurnOrdinal,
+            });
 
           let fellBackFromCompactionStart = false;
           // Strategy 1: Native compaction on the current session (context overflow).
@@ -3534,10 +3605,7 @@ export const layer: Layer.Layer<
               return yield* Effect.failCause(compactExit.cause);
             }
             const compactError = toStartError(Cause.squash(compactExit.cause));
-            const compactFailure = makeProviderFailure({
-              cause: compactError,
-              class: "provider_error",
-            });
+            const compactFailure = extractFailureFromCause(compactExit.cause);
             const compactClassification = classifyProviderFailure({
               driver: session.driver,
               failure: compactFailure,
@@ -3554,6 +3622,7 @@ export const layer: Layer.Layer<
                   providerThreadId: activeRecoveryProviderThread.id,
                   runId,
                   reason: compactClassification.reason,
+                  code: compactFailure.code,
                 },
               );
               return {
@@ -3570,7 +3639,8 @@ export const layer: Layer.Layer<
                 driver: session.driver,
                 providerThreadId: activeRecoveryProviderThread.id,
                 runId,
-                cause: compactExit.cause,
+                code: compactFailure.code,
+                reason: sanitizeTextForRecovery(compactFailure.message, 240),
               },
             );
           }
@@ -3805,6 +3875,12 @@ export const layer: Layer.Layer<
             startWithHandoffs(input, compact).pipe(Effect.asVoid),
           )
         : session;
+      const initialProviderTurnOrdinal = nextProviderTurnOrdinal(
+        projection,
+        providerThread.id,
+        attempt.id,
+      );
+      recordProviderTurnOrdinalHighWater(providerThread.id, initialProviderTurnOrdinal);
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
@@ -3834,7 +3910,7 @@ export const layer: Layer.Layer<
         relatedProviderThreadIds: routableSubagents.flatMap((subagent) =>
           subagent.providerThreadId === null ? [] : [subagent.providerThreadId],
         ),
-        providerTurnOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
+        providerTurnOrdinal: initialProviderTurnOrdinal,
         resume: manualResume && unsentResumeMessage === undefined,
         nativeThreadHasTurns:
           nativeInputRunIds.size > 0 ||

@@ -5,6 +5,10 @@ import { Provider, Story, Thread } from "../Story.ts";
 
 describe("Spec: Runtime Auto Recovery (P0)", () => {
   const story = Story.make({ name: "runtime-auto-recovery" });
+  const restartStory = Story.make({
+    name: "runtime-auto-recovery-restart",
+    continueThreadsAfterServerUpdate: true,
+  });
 
   it.effect(
     "retries transient 503 with backoff inside the same run without injecting fake user messages",
@@ -479,4 +483,77 @@ describe("Spec: Runtime Auto Recovery (P0)", () => {
       Story.runs(scheduledThread, ["failed"]),
     );
   });
+
+  it.effect(
+    "blocks restart continuation when a non-idempotent external write was in progress before restart",
+    () => {
+      const t1 = Thread.ref("restart-blocks-in-progress-write");
+      return restartStory(
+        Story.runningTurn(t1, "push branch to remote"),
+        Story.emit(
+          Provider.commandItem(t1, {
+            id: "cmd-restart-push",
+            command: "bash -c 'if true; then git -C /repo push origin main; fi'",
+            status: "running",
+          }),
+        ),
+        // Server restarts while the non-idempotent external write is in progress (outcome unknown):
+        // RestartContinuation MUST block automatic continuation and leave the run paused for manual confirmation.
+        Story.reconcile("startup"),
+        Story.runs(t1, ["cancelled"]),
+        Story.projection(t1, (p) => {
+          assert.equal(p.runs.length, 1, "no automatic restart continuation run dispatched");
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "cleans dirty streaming tail frames emitted during compaction before secondary resume and redacts retry error messages",
+    () => {
+      const t1 = Thread.ref("compaction-dirty-tail-and-redaction");
+      return story(
+        Story.runningTurn(t1, "audit webhook script"),
+        Story.emit(
+          Provider.turnFailed(t1, {
+            message:
+              "The input token count exceeds the maximum number of tokens allowed. https://open.feishu.cn/open-apis/bot/v2/hook/hook_leak_secret_123 --token cli_leak_secret_456",
+            code: "CONTEXT_LENGTH_EXCEEDED",
+            retryable: true,
+            waitForSettle: false,
+          }),
+        ),
+        Story.advance("10 millis"),
+        Story.advance("2 seconds"),
+        Story.call(Provider.compactThread, { threadId: t1 }),
+        Story.succeed(Provider.compactThread),
+        Story.emit(Provider.turnRunning(t1)),
+        Story.emit(
+          Provider.assistantSnapshot(t1, {
+            id: "compaction-dirty-tail",
+            text: "Streaming compaction partial draft",
+            streaming: true,
+          }),
+        ),
+        Story.emit(Provider.noWait(Provider.turnCompleted(t1))),
+        Story.turnStarts(t1, /Conversation history was compacted/),
+        Story.advance("1 second"),
+        Story.projection(t1, (p) => {
+          const openStreaming = p.messages.filter((m) => m.streaming);
+          assert.equal(openStreaming.length, 0, "compaction dirty streaming tail was cleaned");
+          const retryItem = p.turnItems.find(
+            (item): item is Extract<typeof item, { readonly type: "error" }> =>
+              item.type === "error" && item.retry !== undefined,
+          );
+          assert.isDefined(retryItem);
+          assert.notInclude(retryItem.failure.message, "hook_leak_secret_123");
+          assert.notInclude(retryItem.failure.message, "/open-apis/bot/v2/hook");
+          assert.notInclude(retryItem.failure.message, "cli_leak_secret_456");
+        }),
+        Story.emit(Provider.assistantMessage(t1, "Audit finished.")),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed"]),
+      );
+    },
+  );
 });

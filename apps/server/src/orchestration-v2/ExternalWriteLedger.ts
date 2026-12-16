@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- synchronous SHA-256 hashing produces secret-free structured summaries without yielding the ingestion fiber.
 import * as NodeCrypto from "node:crypto";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { redactSensitiveText } from "@t3tools/provider-core/server/failure";
 
 export type ExternalWriteState = "pending" | "in_progress" | "completed";
 
@@ -29,20 +30,6 @@ export interface ObservedExternalWriteChange {
   readonly changed: boolean;
 }
 
-const SENSITIVE_KEY_VALUE_PATTERN =
-  /((?<![\w-])[\w-]*(?:access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie|credential|password|passwd|private[_-]?key|secret|session[_-]?token|token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&'"]+)/giu;
-const SENSITIVE_JSON_FIELD_PATTERN =
-  /(["'][\w-]*(?:access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie|credential|password|passwd|private[_-]?key|secret|session[_-]?token|token)["']\s*:\s*["'])[^"']*(["'])/giu;
-const SENSITIVE_CLI_FLAG_VALUE_PATTERN =
-  /((?:^|[\s(])(?:--[\w-]*(?:token|api[-_]?key|secret|password|passwd|auth|credential|cookie|webhook|sign|bearer)|--user|-u)(?:\s+|=))(?:"[^"]*"|'[^']*'|[^\s;&|]+)/giu;
-const SENSITIVE_HEADER_QUOTED_PATTERN =
-  /((?:^|\s)(?:-H|--header)(?:\s+|=)(["']))([^"']*(?:auth|token|key|secret|cookie|session|credential|sign|bearer|password)[^"':]*\s*:\s*)[^"']*\2/giu;
-const SENSITIVE_HEADER_UNQUOTED_PATTERN =
-  /((?:^|\s)(?:-H|--header)(?:\s+|=)[^\s"'=]*(?:auth|token|key|secret|cookie|session|credential|sign|bearer|password)[^\s"'=:]*\s*:\s*)[^\s;&|]+/giu;
-const BEARER_OR_BASIC_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/giu;
-const COOKIE_HEADER_PATTERN = /\b(Cookie|Set-Cookie)\s*:\s*[^\r\n"']+/giu;
-const KNOWN_TOKEN_PREFIX_PATTERN =
-  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|lin_api_[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{16,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gu;
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"']+/giu;
 
 function shortTargetHash(value: string): string {
@@ -50,46 +37,11 @@ function shortTargetHash(value: string): string {
 }
 
 /**
- * Strips credentials, query params, hash fragments, AND URL paths so webhook URLs
- * (such as Feishu/Slack bot hooks whose secrets live in the path) can never leak to disk.
- */
-function redactUrlForRecovery(match: string): string {
-  const trailing = /[),.;!?]+$/u.exec(match)?.[0] ?? "";
-  const candidate = trailing.length === 0 ? match : match.slice(0, -trailing.length);
-  try {
-    const url = new URL(candidate);
-    const hasPathOrExtra =
-      (url.pathname.length > 0 && url.pathname !== "/") ||
-      url.search.length > 0 ||
-      url.hash.length > 0;
-    const redacted = hasPathOrExtra
-      ? `${url.protocol}//${url.host}/[REDACTED_PATH]`
-      : `${url.protocol}//${url.host}`;
-    return `${redacted}${trailing}`;
-  } catch {
-    return "[REDACTED_URL]";
-  }
-}
-
-function applySecretRedactions(value: string): string {
-  return value
-    .replace(URL_PATTERN, redactUrlForRecovery)
-    .replace(SENSITIVE_HEADER_QUOTED_PATTERN, "$1$3[REDACTED]$2")
-    .replace(SENSITIVE_HEADER_UNQUOTED_PATTERN, "$1[REDACTED]")
-    .replace(SENSITIVE_CLI_FLAG_VALUE_PATTERN, "$1[REDACTED]")
-    .replace(BEARER_OR_BASIC_PATTERN, "$1 [REDACTED]")
-    .replace(COOKIE_HEADER_PATTERN, "$1: [REDACTED]")
-    .replace(SENSITIVE_JSON_FIELD_PATTERN, "$1[REDACTED]$2")
-    .replace(SENSITIVE_KEY_VALUE_PATTERN, "$1[REDACTED]")
-    .replace(KNOWN_TOKEN_PREFIX_PATTERN, "[REDACTED]");
-}
-
-/**
  * Strictly redacts tokens, cookies, API keys, JWTs, CLI token flags, auth headers,
  * and URL paths/query/credentials before writing any diagnostic evidence or summary.
  */
 export function sanitizeTextForRecovery(value: string, maxLength = 320): string {
-  const sanitized = applySecretRedactions(value).replace(/\s+/g, " ").trim();
+  const sanitized = redactSensitiveText(value).replace(/\s+/g, " ").trim();
   if (sanitized.length <= maxLength) return sanitized;
   return `${sanitized.slice(0, Math.max(0, maxLength - 1))}…`;
 }
@@ -98,7 +50,7 @@ export function sanitizeTextForRecovery(value: string, maxLength = 320): string 
  * Preserves long-task constraints (head + tail) while strictly redacting secrets and URL paths.
  */
 export function formatObjectiveForCleanResume(value: string, maxLength = 4_000): string {
-  const sanitized = applySecretRedactions(value).trim();
+  const sanitized = redactSensitiveText(value).trim();
   if (sanitized.length <= maxLength) return sanitized;
   const separator = "\n...[middle omitted for length]...\n";
   const budget = Math.max(200, maxLength - separator.length);
@@ -145,15 +97,45 @@ function splitShellSegments(command: string): Array<string> {
       pushCurrent();
       continue;
     }
-    if (ch === "&" && command[i + 1] === "&") {
+    if (ch === "&") {
+      if (command[i + 1] === "&") {
+        pushCurrent();
+        i += 1;
+        continue;
+      }
+      // Keep `&>` / `&>>` and `>&` / `<&` redirections intact; treat standalone `&` as background command separator.
+      const prevChar = current.length > 0 ? current[current.length - 1] : undefined;
+      if (command[i + 1] === ">" || prevChar === ">" || prevChar === "<") {
+        current += ch;
+        continue;
+      }
       pushCurrent();
-      i += 1;
       continue;
     }
     if (ch === "|") {
       pushCurrent();
       if (command[i + 1] === "|") i += 1;
       continue;
+    }
+    // Split subshells `( ... )`, command substitutions `$( ... )` / `` `...` ``, and shell group braces `{ ... ; }`.
+    if (ch === "$" && command[i + 1] === "(") {
+      pushCurrent();
+      i += 1;
+      continue;
+    }
+    if (ch === "(" || ch === ")" || ch === "`") {
+      pushCurrent();
+      continue;
+    }
+    if (ch === "{" || ch === "}") {
+      const prev = i > 0 ? command[i - 1] : undefined;
+      const next = i + 1 < command.length ? command[i + 1] : undefined;
+      const prevIsBoundary = prev === undefined || /[\s;&|()]/.test(prev);
+      const nextIsBoundary = next === undefined || /[\s;&|()]/.test(next);
+      if (prevIsBoundary && nextIsBoundary) {
+        pushCurrent();
+        continue;
+      }
     }
     current += ch;
   }
@@ -215,10 +197,31 @@ function basenameOfExecutable(token: string): string {
   return (idx === -1 ? token : token.slice(idx + 1)).toLowerCase();
 }
 
+const SHELL_CONTROL_PREFIX_KEYWORDS = new Set([
+  "if",
+  "then",
+  "elif",
+  "else",
+  "fi",
+  "do",
+  "done",
+  "while",
+  "until",
+  "esac",
+  "time",
+  "!",
+  "coproc",
+  "exec",
+]);
+
 function stripCommandWrappers(tokens: ReadonlyArray<string>): ReadonlyArray<string> {
   let index = 0;
   while (index < tokens.length) {
     const token = tokens[index]!;
+    if (SHELL_CONTROL_PREFIX_KEYWORDS.has(token.toLowerCase())) {
+      index += 1;
+      continue;
+    }
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
       index += 1;
       continue;
@@ -457,11 +460,16 @@ function classifySingleShellSegment(segment: string, depth: number): ExternalWri
   const executable = basenameOfExecutable(tokens[0]!);
   const args = tokens.slice(1);
 
-  // Recursively inspect `sh -c "..."`, `bash -lc "..."`, `zsh -c "..."`.
-  if (depth < 2 && (executable === "sh" || executable === "bash" || executable === "zsh")) {
+  // Recursively inspect `sh -c "..."`, `bash -lc "..."`, `zsh -ec "..."`, `eval "..."`.
+  if (depth < 4 && (executable === "sh" || executable === "bash" || executable === "zsh")) {
     for (let i = 0; i < args.length; i += 1) {
       const flag = args[i]!;
-      if (flag === "-c" || flag === "-lc" || flag === "-ec" || flag === "-ceu") {
+      if (flag === "--") break;
+      if (flag === "-o" || flag === "+o") {
+        i += 1;
+        continue;
+      }
+      if (/^-[a-zA-Z]*c$/.test(flag)) {
         const inner = args[i + 1];
         if (inner !== undefined) {
           const innerMatch = classifyShellCommandExternalWriteDepth(inner, depth + 1);
@@ -470,6 +478,10 @@ function classifySingleShellSegment(segment: string, depth: number): ExternalWri
         break;
       }
     }
+  }
+  if (depth < 4 && executable === "eval" && args.length > 0) {
+    const innerMatch = classifyShellCommandExternalWriteDepth(args.join(" "), depth + 1);
+    if (innerMatch !== null) return innerMatch;
   }
 
   const urls = extractUrlHostsAndPaths(segment);

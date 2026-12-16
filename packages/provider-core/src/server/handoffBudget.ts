@@ -11,6 +11,7 @@ import type {
 import { withMessageSenderNote } from "@t3tools/contracts";
 
 import * as Config from "effect/Config";
+import { redactSensitiveText } from "./failure.ts";
 
 export const DEFAULT_HANDOFF_TOKEN_CAP = 16_000;
 const HANDOFF_BYTE_CAP = 64_000;
@@ -163,13 +164,13 @@ export function historicalMessage(
       break;
     case "command_execution":
       text = [
-        `Command: ${item.input}`,
+        `Command: ${redactSensitiveText(item.input)}`,
         `Exit code: ${item.exitCode ?? "unknown"}`,
-        item.output ?? "",
+        redactSensitiveText(item.output ?? ""),
       ].join("\n");
       break;
     case "error":
-      text = item.failure.message;
+      text = redactSensitiveText(item.failure.message);
       break;
     case "run_interrupt_result":
       text = item.message;

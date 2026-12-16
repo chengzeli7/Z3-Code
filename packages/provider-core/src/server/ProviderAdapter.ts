@@ -634,6 +634,7 @@ export interface ProviderAdapterV2TurnInput {
   readonly authorizeAdapterRetry?: (input: {
     readonly reason: string;
     readonly countsAsAutoContinuation?: boolean;
+    readonly mode?: "check" | "reserve";
   }) => Effect.Effect<boolean>;
 }
 

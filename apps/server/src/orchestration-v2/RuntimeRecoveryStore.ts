@@ -89,7 +89,7 @@ export type RecoveryPlanDecision =
 
 export interface ExternalRecoveryReservationInput {
   readonly taskKey: string;
-  readonly kind: "stale_session" | "adapter_retry";
+  readonly kind: "stale_session" | "adapter_retry" | "restart_continuation";
   readonly progressFingerprint: string;
   readonly externalWrites: ReadonlyArray<ExternalWriteLedgerEntry>;
   readonly countsAsAutoContinuation: boolean;
@@ -680,6 +680,9 @@ export function redactFailureEvidence(record: FailureEvidenceRecord): FailureEvi
 export interface RuntimeRecoveryStoreShape {
   readonly getBudget: (taskKey: string) => Effect.Effect<TaskRecoveryBudgetState>;
   readonly planAndCommitRecovery: (input: RecoveryPlanInput) => Effect.Effect<RecoveryPlanDecision>;
+  readonly checkExternalRecovery: (
+    input: ExternalRecoveryReservationInput,
+  ) => Effect.Effect<ExternalRecoveryReservationResult>;
   readonly tryReserveExternalRecovery: (
     input: ExternalRecoveryReservationInput,
   ) => Effect.Effect<ExternalRecoveryReservationResult>;
@@ -709,6 +712,12 @@ function makeInMemoryRuntimeRecoveryStore(): RuntimeRecoveryStoreShape {
       tasks.set(input.taskKey, decision.nextState);
       return decision;
     }),
+    checkExternalRecovery: (input) =>
+      Effect.map(DateTime.now, (now) => {
+        const nowIso = DateTime.formatIso(now);
+        const current = tasks.get(input.taskKey) ?? emptyTaskRecoveryBudget(input.taskKey, nowIso);
+        return evaluateExternalRecoveryReservation(current, input, nowIso);
+      }),
     tryReserveExternalRecovery: (input) =>
       Effect.map(DateTime.now, (now) => {
         const nowIso = DateTime.formatIso(now);
@@ -776,6 +785,7 @@ export function makeDiskBackedRuntimeRecoveryStore(
     const tasks = new Map<string, TaskRecoveryBudgetState>();
     let loaded = false;
     let flushCounter = 0;
+    let storageCorruptedReason: string | null = null;
 
     const cleanupTempFileQuietly = (tmpPath: string) => {
       try {
@@ -798,17 +808,28 @@ export function makeDiskBackedRuntimeRecoveryStore(
           }
           return null;
         }
+        storageCorruptedReason = "recovery_store_corrupted_or_unreadable";
         return {
           operation: "load_budgets_decode",
           path: budgetsPath,
-          cause: "Persisted recovery budget file failed schema validation.",
+          cause:
+            "Persisted recovery budget file failed schema validation; preserving file intact and pausing automatic recovery.",
         };
       } catch (cause) {
+        storageCorruptedReason = "recovery_store_corrupted_or_unreadable";
         return { operation: "load_budgets", path: budgetsPath, cause };
       }
     };
 
     const flushBudgetsSync = (nowMs: number): PersistenceWarning | null => {
+      // Never overwrite a corrupted or unreadable budgets file with empty in-memory state.
+      if (storageCorruptedReason !== null) {
+        return {
+          operation: "flush_budgets_skipped_corrupted",
+          path: budgetsPath,
+          cause: "Skipped overwriting persisted recovery budget file because initial load failed.",
+        };
+      }
       const tmpPath = `${budgetsPath}.tmp.${process.pid}.${nowMs}.${++flushCounter}`;
       try {
         NodeFS.mkdirSync(storageDir, { recursive: true });
@@ -895,11 +916,39 @@ export function makeDiskBackedRuntimeRecoveryStore(
         const loadWarning = ensureLoadedSync();
         const nowIso = DateTime.formatIso(now);
         const current = tasks.get(input.taskKey) ?? emptyTaskRecoveryBudget(input.taskKey, nowIso);
+        if (storageCorruptedReason !== null) {
+          yield* logWarnings([loadWarning]);
+          return {
+            decision: "stop" as const,
+            category: input.classification.category,
+            reason: storageCorruptedReason,
+            manualConfirmationRequired: true,
+            captureEvidence: false,
+            nextState: current,
+          };
+        }
         const decision = evaluateTaskRecoveryPlan(current, { ...input, random }, nowIso);
         tasks.set(input.taskKey, decision.nextState);
         const flushWarning = flushBudgetsSync(DateTime.toEpochMillis(now));
         yield* logWarnings([loadWarning, flushWarning]);
         return decision;
+      }),
+      checkExternalRecovery: Effect.fn("RuntimeRecoveryStore.checkExternalRecovery")(function* (
+        input: ExternalRecoveryReservationInput,
+      ) {
+        const now = yield* DateTime.now;
+        const loadWarning = ensureLoadedSync();
+        yield* logWarnings([loadWarning]);
+        const nowIso = DateTime.formatIso(now);
+        const current = tasks.get(input.taskKey) ?? emptyTaskRecoveryBudget(input.taskKey, nowIso);
+        if (storageCorruptedReason !== null) {
+          return {
+            allowed: false,
+            reason: storageCorruptedReason,
+            nextState: current,
+          };
+        }
+        return evaluateExternalRecoveryReservation(current, input, nowIso);
       }),
       tryReserveExternalRecovery: Effect.fn("RuntimeRecoveryStore.tryReserveExternalRecovery")(
         function* (input: ExternalRecoveryReservationInput) {
@@ -908,6 +957,14 @@ export function makeDiskBackedRuntimeRecoveryStore(
           const nowIso = DateTime.formatIso(now);
           const current =
             tasks.get(input.taskKey) ?? emptyTaskRecoveryBudget(input.taskKey, nowIso);
+          if (storageCorruptedReason !== null) {
+            yield* logWarnings([loadWarning]);
+            return {
+              allowed: false,
+              reason: storageCorruptedReason,
+              nextState: current,
+            };
+          }
           const result = evaluateExternalRecoveryReservation(current, input, nowIso);
           tasks.set(input.taskKey, result.nextState);
           const flushWarning = flushBudgetsSync(DateTime.toEpochMillis(now));

@@ -170,6 +170,24 @@ describe("handoff budget", () => {
       }),
     );
     assert.equal(historyResponseItems([command!], "Activity")[1]?.type, "message");
+
+    const sensitiveCommand = historicalMessage({
+      ...base,
+      type: "command_execution",
+      input:
+        'curl -X POST --token cli_handoff_secret -H "Authorization: Bearer bearer_handoff_secret" https://open.feishu.cn/open-apis/bot/v2/hook/feishu_handoff_path_secret',
+      output: 'Response with X-Api-Key: output_key_secret and {"access_token":"out_tok_secret"}',
+      exitCode: 0,
+    });
+    assert.isNotNull(sensitiveCommand);
+    assert.notInclude(sensitiveCommand!.text, "cli_handoff_secret");
+    assert.notInclude(sensitiveCommand!.text, "bearer_handoff_secret");
+    assert.notInclude(sensitiveCommand!.text, "feishu_handoff_path_secret");
+    assert.notInclude(sensitiveCommand!.text, "/open-apis/bot/v2/hook");
+    assert.notInclude(sensitiveCommand!.text, "output_key_secret");
+    assert.notInclude(sensitiveCommand!.text, "out_tok_secret");
+    assert.include(sensitiveCommand!.text, "https://open.feishu.cn/[REDACTED_PATH]");
+    assert.include(sensitiveCommand!.text, "[REDACTED]");
   });
 
   it("omits oversized multilingual items whole, preserves original constraints and recent work", () => {

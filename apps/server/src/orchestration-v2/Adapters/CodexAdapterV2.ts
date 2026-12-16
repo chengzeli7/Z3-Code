@@ -7,6 +7,10 @@ import {
   revertCodexThreadFromKnownTurns,
 } from "../../provider/CodexThreadRevert.ts";
 import { historyResponseItems } from "@t3tools/provider-core/server/handoffBudget";
+import {
+  classifyDynamicToolExternalWrite,
+  classifyShellCommandExternalWrite,
+} from "../ExternalWriteLedger.ts";
 import { makeProviderTextDeltaCoalescer } from "./ProviderTextDeltaCoalescer.ts";
 import { repeatsAttachmentPrompt } from "./promptSuggestion.ts";
 import {
@@ -8355,6 +8359,36 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.forkIn(scope, { startImmediately: true }),
         );
 
+        const hasUnsettledExternalWriteInTurn = Effect.fnUntraced(function* (nativeTurnId: string) {
+          const unknownOutcome = (yield* Ref.get(unknownOutcomeCommandItemsByTurn)).get(
+            nativeTurnId,
+          );
+          if (unknownOutcome !== undefined && unknownOutcome.size > 0) {
+            return true;
+          }
+          const commands = (yield* Ref.get(runningCommandItemsByTurn)).get(nativeTurnId);
+          if (commands !== undefined) {
+            for (const item of commands.values()) {
+              if (classifyShellCommandExternalWrite(item.command) !== null) {
+                return true;
+              }
+            }
+          }
+          const tools = (yield* Ref.get(runningDynamicToolsByTurn)).get(nativeTurnId);
+          if (tools !== undefined) {
+            for (const item of tools.values()) {
+              const toolName =
+                item.type === "mcpToolCall"
+                  ? `${item.server}.${item.tool}`
+                  : [trimText(item.namespace), item.tool].filter(Boolean).join(".");
+              if (classifyDynamicToolExternalWrite(toolName, item.arguments) !== null) {
+                return true;
+              }
+            }
+          }
+          return false;
+        });
+
         // Continue persisted history with empty input instead of resending the user message.
         const retryTerminalFailure = Effect.fn("CodexAdapterV2.retryTerminalFailure")(function* (
           terminal: Parameters<typeof finalizeCodexTurn>[0],
@@ -8397,14 +8431,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               )
                 return false;
 
+              if (yield* hasUnsettledExternalWriteInTurn(terminal.nativeTurnId)) {
+                return false;
+              }
+
               if (context.input.authorizeAdapterRetry !== undefined) {
-                const authorized = yield* context.input
+                const preflightAuthorized = yield* context.input
                   .authorizeAdapterRetry({
                     reason: `codex_${reason}`,
                     countsAsAutoContinuation: false,
+                    mode: "check",
                   })
                   .pipe(Effect.orElseSucceed(() => false));
-                if (!authorized) return false;
+                if (!preflightAuthorized) return false;
               }
 
               context.turnRetryAttempts = { ...context.turnRetryAttempts, [reason]: attempt };
@@ -8440,20 +8479,58 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.andThen(
                   Effect.gen(function* () {
                     const nativeThreadId = yield* getNativeThreadId(context.providerThread);
-                    const claimed = yield* turnTerminalizationPermit.withPermits(1)(
+                    const claimOutcome = yield* turnTerminalizationPermit.withPermits(1)(
                       Effect.gen(function* () {
                         if (
                           (yield* Ref.get(activeTurns)).get(terminal.nativeTurnId) !== context ||
                           goalStops.has(nativeThreadId) ||
                           (yield* Ref.get(interruptingNativeTurns)).has(terminal.nativeTurnId)
                         )
-                          return false;
+                          return "aborted" as const;
+                        // Re-check both local unsettled external writes and the server-owned
+                        // shared recovery budget AFTER backoff sleep, immediately before dispatch,
+                        // so async tool events or budget exhaustion during sleep cannot race past.
+                        const hasExternalWriteAfterSleep = yield* hasUnsettledExternalWriteInTurn(
+                          terminal.nativeTurnId,
+                        );
+                        const reservedAfterSleep =
+                          !hasExternalWriteAfterSleep &&
+                          (context.input.authorizeAdapterRetry === undefined
+                            ? true
+                            : yield* context.input
+                                .authorizeAdapterRetry({
+                                  reason: `codex_${reason}`,
+                                  countsAsAutoContinuation: false,
+                                  mode: "reserve",
+                                })
+                                .pipe(Effect.orElseSucceed(() => false)));
+                        if (!reservedAfterSleep) {
+                          const failedAt = yield* DateTime.now;
+                          yield* Ref.update(providerRetries, (current) => {
+                            const updated = new Map(current);
+                            updated.delete(context.providerTurnId);
+                            return updated;
+                          });
+                          yield* emitProviderEvent({
+                            type: "turn_item.updated",
+                            driver: CODEX_PROVIDER,
+                            turnItem: codexRetryTurnItem(context, state, "failed", failedAt),
+                          });
+                          yield* Deferred.succeed(pending, undefined).pipe(Effect.ignore);
+                          return "denied" as const;
+                        }
                         turnContinuations.set(nativeThreadId, { context, retry: state });
                         yield* finalizeCodexTurn({ ...terminal, continueRun: true });
-                        return true;
+                        return "claimed" as const;
                       }),
                     );
-                    if (!claimed) return;
+                    if (claimOutcome === "denied") {
+                      // Must run outside `turnTerminalizationPermit` because `finalizeCodexTurn`
+                      // acquires the permit itself when `continueRun` is not set.
+                      yield* finalizeCodexTurn(terminal);
+                      return;
+                    }
+                    if (claimOutcome !== "claimed") return;
                     // Notifications before the RPC response also take the terminalization permit.
                     yield* startNativeTurn(
                       {

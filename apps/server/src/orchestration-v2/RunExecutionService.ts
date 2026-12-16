@@ -781,6 +781,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly recoverLostNativeSession?: (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     error: NativeSessionRecoveryReason,
+    options?: { readonly reserveRecoveryBudget?: () => Effect.Effect<boolean> },
   ) => Effect.Effect<NativeSessionRecoveryOutcome, ProviderAdapter.ProviderAdapterV2Error>;
   /** Root run id of the logical task chain (across restart continuations) for persistent recovery budgets. */
   readonly recoveryRootRunId?: RunId;
@@ -2196,11 +2197,23 @@ export const layer: Layer.Layer<
                 signal: "runtime-auto-recovery",
               });
             const startedAt = activeRecoveryRetryItem?.startedAt ?? now;
+            const sanitizedFailure = makeProviderFailure({
+              class: override.failure.class,
+              code: override.failure.code,
+              message: override.failure.message,
+              retryable: override.failure.retryable,
+              ...(override.failure.resetAt === undefined
+                ? {}
+                : { resetAt: override.failure.resetAt }),
+              ...(override.failure.verificationUrl === undefined
+                ? {}
+                : { verificationUrl: override.failure.verificationUrl }),
+            });
             activeRecoveryRetryItem = {
               id,
               itemOrdinal,
               startedAt,
-              failure: override.failure,
+              failure: sanitizedFailure,
               retry: override.retry,
             };
           }
@@ -3010,6 +3023,7 @@ export const layer: Layer.Layer<
                       );
                       return;
                     }
+                    yield* cleanupDirtyTailFrames();
                     const compactionSucceeded = compactionTerminal?.status === "completed";
                     const nextStrategy: Exclude<RuntimeRecoveryStrategy, "none"> =
                       compactionSucceeded ? "retry_in_place" : "clean_session_resume";
@@ -3250,7 +3264,7 @@ export const layer: Layer.Layer<
                         ...(cleanSessionFallbackPrompt === undefined
                           ? {}
                           : { cleanSessionFallbackPrompt }),
-                        skipOriginalAttachments: failedClassification.skipInPlaceCompaction,
+                        skipOriginalAttachments: failedClassification.dropAttachmentsOnCleanResume,
                       }),
                     );
                     if (Exit.isSuccess(recoveryExit)) {
@@ -3262,7 +3276,8 @@ export const layer: Layer.Layer<
                             attemptNumber: decision.attemptNumber,
                             maxAttempts: decision.maxAttempts,
                             hadProgress,
-                            skipOriginalAttachments: failedClassification.skipInPlaceCompaction,
+                            skipOriginalAttachments:
+                              failedClassification.dropAttachmentsOnCleanResume,
                           });
                         }
                         currentEventSubscription = nextSubscription;
@@ -3625,16 +3640,21 @@ export const layer: Layer.Layer<
             function* (retryRequest: {
               readonly reason: string;
               readonly countsAsAutoContinuation?: boolean;
+              readonly mode?: "check" | "reserve";
             }) {
               if (input.message.scheduledTaskId !== undefined) return false;
               if (externalWriteLedger.hasInProgressWrites()) return false;
-              const reservation = yield* recoveryStore.tryReserveExternalRecovery({
+              const reservationInput = {
                 taskKey: taskRecoveryKey,
-                kind: "adapter_retry",
+                kind: "adapter_retry" as const,
                 progressFingerprint: buildProgressFingerprint(),
                 externalWrites: externalWriteLedger.snapshot(),
                 countsAsAutoContinuation: retryRequest.countsAsAutoContinuation === true,
-              });
+              };
+              const reservation =
+                retryRequest.mode === "check"
+                  ? yield* recoveryStore.checkExternalRecovery(reservationInput)
+                  : yield* recoveryStore.tryReserveExternalRecovery(reservationInput);
               return reservation.allowed;
             },
           ),
@@ -3687,88 +3707,103 @@ export const layer: Layer.Layer<
                 ))
               : input.session.startTurn(turnInput).pipe(
                   Effect.catch((error) =>
-                    input.recoverLostNativeSession === undefined
+                    input.recoverLostNativeSession === undefined ||
+                    input.message.scheduledTaskId !== undefined ||
+                    externalWriteLedger.hasInProgressWrites()
                       ? Effect.fail(error)
-                      : input.recoverLostNativeSession(turnInput, error).pipe(
-                          Effect.flatMap((outcome) => {
-                            if (outcome.status === "recovered") {
-                              return Ref.set(latestProviderThread, outcome.providerThread).pipe(
-                                Effect.andThen(Ref.set(latestAttempt, outcome.attempt)),
-                              );
-                            }
-                            if (outcome.status === "cancelled") {
-                              startSkippedByRecovery = true;
-                              return Effect.gen(function* () {
-                                if (outcome.providerThread !== undefined) {
-                                  yield* Ref.set(latestProviderThread, outcome.providerThread);
-                                }
-                                if (outcome.attempt !== undefined) {
-                                  yield* Ref.set(latestAttempt, outcome.attempt);
-                                }
-                                yield* Fiber.interrupt(providerEventFiber);
-                                const providerThread = yield* Ref.get(latestProviderThread);
-                                const currentAttempt = yield* Ref.get(latestAttempt);
-                                const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
-                                const openSubagents = yield* Ref.get(openRunOwnedSubagents);
-                                const interruptedTerminal: ProviderTerminalEvent = {
-                                  ...makeFailedTerminalEvent(
-                                    makeProviderFailure({
-                                      class: "provider_error",
-                                      message: "Interrupted",
-                                    }),
-                                    latestItemOrdinal + 1,
-                                  ),
-                                  providerThreadId: providerThread.id,
-                                  status: "interrupted",
-                                  failure: null,
-                                  threadDisposition: "broken",
-                                  promptDropped: true,
-                                };
-                                yield* writeFinalRunEvents({
-                                  run: input.run,
-                                  rootNode: input.rootNode,
-                                  checkpointScope: input.checkpointScope,
-                                  providerThread,
-                                  attempt: {
-                                    ...currentAttempt,
+                      : input
+                          .recoverLostNativeSession(turnInput, error, {
+                            reserveRecoveryBudget: () =>
+                              recoveryStore
+                                .tryReserveExternalRecovery({
+                                  taskKey: taskRecoveryKey,
+                                  kind: "stale_session",
+                                  progressFingerprint: buildProgressFingerprint(),
+                                  externalWrites: externalWriteLedger.snapshot(),
+                                  countsAsAutoContinuation: true,
+                                })
+                                .pipe(Effect.map((reservation) => reservation.allowed)),
+                          })
+                          .pipe(
+                            Effect.flatMap((outcome) => {
+                              if (outcome.status === "recovered") {
+                                return Ref.set(latestProviderThread, outcome.providerThread).pipe(
+                                  Effect.andThen(Ref.set(latestAttempt, outcome.attempt)),
+                                );
+                              }
+                              if (outcome.status === "cancelled") {
+                                startSkippedByRecovery = true;
+                                return Effect.gen(function* () {
+                                  if (outcome.providerThread !== undefined) {
+                                    yield* Ref.set(latestProviderThread, outcome.providerThread);
+                                  }
+                                  if (outcome.attempt !== undefined) {
+                                    yield* Ref.set(latestAttempt, outcome.attempt);
+                                  }
+                                  yield* Fiber.interrupt(providerEventFiber);
+                                  const providerThread = yield* Ref.get(latestProviderThread);
+                                  const currentAttempt = yield* Ref.get(latestAttempt);
+                                  const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
+                                  const openSubagents = yield* Ref.get(openRunOwnedSubagents);
+                                  const interruptedTerminal: ProviderTerminalEvent = {
+                                    ...makeFailedTerminalEvent(
+                                      makeProviderFailure({
+                                        class: "provider_error",
+                                        message: "Interrupted",
+                                      }),
+                                      latestItemOrdinal + 1,
+                                    ),
                                     providerThreadId: providerThread.id,
-                                  },
-                                  writeIfRunCurrent: {
-                                    activeAttemptId: input.attempt.id,
-                                    expectedStatus: "running",
-                                  },
-                                  openRunOwnedSubagents: openSubagents,
-                                  terminal: interruptedTerminal,
-                                  failureItemPersisted: true,
-                                  refreshAfterTurn,
-                                });
-                              }).pipe(
-                                Effect.catchCause((writeCause) =>
-                                  Effect.logWarning(
-                                    "orchestration V2 failed to finalize cancelled recovery",
-                                    { runId: input.run.id, cause: writeCause },
+                                    status: "interrupted",
+                                    failure: null,
+                                    threadDisposition: "broken",
+                                    promptDropped: true,
+                                  };
+                                  yield* writeFinalRunEvents({
+                                    run: input.run,
+                                    rootNode: input.rootNode,
+                                    checkpointScope: input.checkpointScope,
+                                    providerThread,
+                                    attempt: {
+                                      ...currentAttempt,
+                                      providerThreadId: providerThread.id,
+                                    },
+                                    writeIfRunCurrent: {
+                                      activeAttemptId: input.attempt.id,
+                                      expectedStatus: "running",
+                                    },
+                                    openRunOwnedSubagents: openSubagents,
+                                    terminal: interruptedTerminal,
+                                    failureItemPersisted: true,
+                                    refreshAfterTurn,
+                                  });
+                                }).pipe(
+                                  Effect.catchCause((writeCause) =>
+                                    Effect.logWarning(
+                                      "orchestration V2 failed to finalize cancelled recovery",
+                                      { runId: input.run.id, cause: writeCause },
+                                    ),
                                   ),
-                                ),
-                              );
-                            }
-                            if (outcome.status === "ownership_lost") {
-                              startSkippedByRecovery = true;
-                              return Fiber.interrupt(providerEventFiber).pipe(Effect.asVoid);
-                            }
-                            if (outcome.status === "failed") {
-                              return Effect.gen(function* () {
-                                if (outcome.providerThread !== undefined) {
-                                  yield* Ref.set(latestProviderThread, outcome.providerThread);
-                                }
-                                if (outcome.attempt !== undefined) {
-                                  yield* Ref.set(latestAttempt, outcome.attempt);
-                                }
-                                return yield* outcome.error;
-                              });
-                            }
-                            return Effect.fail(error);
-                          }),
-                        ),
+                                );
+                              }
+                              if (outcome.status === "ownership_lost") {
+                                startSkippedByRecovery = true;
+                                return Fiber.interrupt(providerEventFiber).pipe(Effect.asVoid);
+                              }
+                              if (outcome.status === "failed") {
+                                return Effect.gen(function* () {
+                                  if (outcome.providerThread !== undefined) {
+                                    yield* Ref.set(latestProviderThread, outcome.providerThread);
+                                  }
+                                  if (outcome.attempt !== undefined) {
+                                    yield* Ref.set(latestAttempt, outcome.attempt);
+                                  }
+                                  return yield* outcome.error;
+                                });
+                              }
+                              return Effect.fail(error);
+                            }),
+                          ),
                   ),
                 );
         yield* Effect.andThen(shouldStart, startTurn).pipe(

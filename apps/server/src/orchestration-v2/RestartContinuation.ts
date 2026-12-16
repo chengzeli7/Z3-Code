@@ -20,6 +20,8 @@ import type {
 
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
+import { ExternalWriteLedger } from "./ExternalWriteLedger.ts";
+import { RuntimeRecoveryStore, makeTaskRecoveryKey } from "./RuntimeRecoveryStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
   type BackgroundWorkLossCause,
@@ -255,7 +257,10 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
     const projection = yield* threads.getThreadRecords(
       input.threadId,
       ["messages", "runs", "providerTurns", "attempts", "runtimeRequests", "turnItems"],
-      { messageIds: [messageId], turnItemTypes: ["secret_request"] },
+      {
+        messageIds: [messageId],
+        turnItemTypes: ["secret_request", "command_execution", "dynamic_tool"],
+      },
     );
     if (
       !resolveProjectSettings(enabled, projection.thread.projectId).settings
@@ -318,6 +323,80 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
       messageIds: [source.userMessageId],
     })).messages.find((message) => message.id === source.userMessageId);
     if (sourceMessage !== undefined && isNativeMaintenanceCommand(sourceMessage)) return;
+    if (sourceMessage?.scheduledTaskId !== undefined) {
+      yield* Effect.logInfo(
+        "Not continuing restarted scheduled task run; waiting for next scheduled cycle",
+        {
+          threadId: input.threadId,
+          sourceRunId: input.sourceRunId,
+          scheduledTaskId: sourceMessage.scheduledTaskId,
+        },
+      );
+      return;
+    }
+
+    // Resolve the logical root run across restart continuation chains so budget and external write
+    // ledgers stay shared across server restarts.
+    const runsById = new Map(projection.runs.map((candidate) => [candidate.id, candidate]));
+    const chainRunIds = new Set<RunId>([source.id]);
+    let recoveryRootRunId = source.id;
+    let ancestorId = source.restartContinuationOfRunId;
+    while (ancestorId !== undefined && !chainRunIds.has(ancestorId)) {
+      chainRunIds.add(ancestorId);
+      recoveryRootRunId = ancestorId;
+      ancestorId = runsById.get(ancestorId)?.restartContinuationOfRunId;
+    }
+    const taskRecoveryKey = makeTaskRecoveryKey(input.threadId, recoveryRootRunId);
+    const recoveryStore = yield* RuntimeRecoveryStore;
+    const persistedBudget = yield* recoveryStore.getBudget(taskRecoveryKey);
+    const externalWriteLedger = new ExternalWriteLedger(persistedBudget.externalWrites);
+    let completedToolItems = 0;
+    for (const item of projection.turnItems) {
+      if (item.runId === null || !chainRunIds.has(item.runId)) continue;
+      if (item.type === "command_execution" || item.type === "dynamic_tool") {
+        externalWriteLedger.observeTurnItem(item, DateTime.formatIso(item.updatedAt));
+        if (item.status === "completed") completedToolItems += 1;
+      }
+    }
+    const externalWrites = externalWriteLedger.snapshot();
+    if (externalWriteLedger.hasInProgressWrites()) {
+      yield* recoveryStore.persistExternalWrites(taskRecoveryKey, externalWrites);
+      yield* Effect.logWarning(
+        "Not continuing restarted run because non-idempotent external write(s) were in progress with unknown outcome; manual confirmation required",
+        {
+          threadId: input.threadId,
+          sourceRunId: input.sourceRunId,
+          inProgressWrites: externalWriteLedger.inProgressEntries().map((entry) => ({
+            kind: entry.kind,
+            summary: entry.summary,
+          })),
+        },
+      );
+      return;
+    }
+    const progressFingerprint = [
+      `tools=${completedToolItems}`,
+      `writes_done=${externalWriteLedger.completedCount()}`,
+      `writes_open=0`,
+    ].join("|");
+    const reservation = yield* recoveryStore.tryReserveExternalRecovery({
+      taskKey: taskRecoveryKey,
+      kind: "restart_continuation",
+      progressFingerprint,
+      externalWrites,
+      countsAsAutoContinuation: true,
+    });
+    if (!reservation.allowed) {
+      yield* Effect.logWarning(
+        "Not continuing restarted run: shared recovery budget or circuit breaker denied continuation",
+        {
+          threadId: input.threadId,
+          sourceRunId: input.sourceRunId,
+          reason: reservation.reason,
+        },
+      );
+      return;
+    }
     const note = restartContinuationNote(
       source,
       projection.runs,

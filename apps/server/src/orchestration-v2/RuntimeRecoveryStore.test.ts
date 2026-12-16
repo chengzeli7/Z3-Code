@@ -35,6 +35,7 @@ describe("RuntimeRecoveryStore", () => {
             requiresCleanSession: false,
             retryAfterMs: null,
             skipInPlaceCompaction: false,
+            dropAttachmentsOnCleanResume: false,
           },
           progressFingerprint: "tools=1|text=100",
           hadProgress: true,
@@ -80,6 +81,7 @@ describe("RuntimeRecoveryStore", () => {
           requiresCleanSession: false,
           retryAfterMs: null,
           skipInPlaceCompaction: false,
+          dropAttachmentsOnCleanResume: false,
         };
         // Attempt 1: establishes baseline fingerprint
         const r1 = yield* store.planAndCommitRecovery({
@@ -142,6 +144,7 @@ describe("RuntimeRecoveryStore", () => {
           requiresCleanSession: false,
           retryAfterMs: null,
           skipInPlaceCompaction: true,
+          dropAttachmentsOnCleanResume: false,
         };
         // 1st state jitter -> light retry in place
         const j1 = yield* store.planAndCommitRecovery({
@@ -196,6 +199,7 @@ describe("RuntimeRecoveryStore", () => {
             requiresCleanSession: false,
             retryAfterMs: null,
             skipInPlaceCompaction: false,
+            dropAttachmentsOnCleanResume: false,
           },
           progressFingerprint: "step=4",
           hadProgress: true,
@@ -220,6 +224,7 @@ describe("RuntimeRecoveryStore", () => {
               requiresCleanSession: false,
               retryAfterMs: null,
               skipInPlaceCompaction: false,
+              dropAttachmentsOnCleanResume: false,
             },
             progressFingerprint: step,
             hadProgress: true,
@@ -240,6 +245,7 @@ describe("RuntimeRecoveryStore", () => {
             requiresCleanSession: false,
             retryAfterMs: null,
             skipInPlaceCompaction: false,
+            dropAttachmentsOnCleanResume: false,
           },
           progressFingerprint: "step=7",
           hadProgress: true,
@@ -341,6 +347,7 @@ describe("RuntimeRecoveryStore", () => {
             requiresCleanSession: false,
             retryAfterMs: null,
             skipInPlaceCompaction: false,
+            dropAttachmentsOnCleanResume: false,
           },
           progressFingerprint: "tools=0|writes_open=1",
           hadProgress: true,
@@ -383,13 +390,71 @@ describe("RuntimeRecoveryStore", () => {
         // 3rd auto-continuation across stale-session/adapter is blocked by MAX_TASK_AUTO_CONTINUATIONS (2).
         const r3 = yield* reloadedStore.tryReserveExternalRecovery({
           taskKey: sharedKey,
-          kind: "stale_session",
+          kind: "restart_continuation",
           progressFingerprint: "step=3",
           externalWrites: [],
           countsAsAutoContinuation: true,
         });
         assert.isFalse(r3.allowed);
         assert.equal(r3.reason, "auto_continuation_cap_reached");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "preserves a corrupted budgets.json file untouched and safely pauses automatic recovery",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const storageDir = path.join(dir, "rr-corrupt");
+        yield* fs.makeDirectory(storageDir, { recursive: true });
+        const budgetsPath = path.join(storageDir, "budgets.json");
+        const corruptContent = '{"version":1,"tasks":"NOT_A_VALID_RECORD"}';
+        yield* fs.writeFileString(budgetsPath, corruptContent);
+
+        const store = yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
+        const taskKey = makeTaskRecoveryKey(
+          ThreadId.make("thread-corrupt"),
+          RunId.make("run-corrupt"),
+        );
+
+        const decision = yield* store.planAndCommitRecovery({
+          taskKey,
+          classification: {
+            category: "transient_transport_or_rate_limit",
+            reason: "transient_upstream_error",
+            requiresCleanSession: false,
+            retryAfterMs: null,
+            skipInPlaceCompaction: false,
+            dropAttachmentsOnCleanResume: false,
+          },
+          progressFingerprint: "tools=0",
+          hadProgress: false,
+          externalWrites: [],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(decision.decision, "stop");
+        if (decision.decision === "stop") {
+          assert.isTrue(decision.manualConfirmationRequired);
+          assert.equal(decision.reason, "recovery_store_corrupted_or_unreadable");
+        }
+
+        const reserved = yield* store.tryReserveExternalRecovery({
+          taskKey,
+          kind: "restart_continuation",
+          progressFingerprint: "tools=0",
+          externalWrites: [],
+          countsAsAutoContinuation: true,
+        });
+        assert.isFalse(reserved.allowed);
+        assert.equal(reserved.reason, "recovery_store_corrupted_or_unreadable");
+
+        // The corrupted file on disk must NEVER be overwritten with empty state.
+        const stillOnDisk = yield* fs.readFileString(budgetsPath);
+        assert.equal(stillOnDisk, corruptContent);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });
