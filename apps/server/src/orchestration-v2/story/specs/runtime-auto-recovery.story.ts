@@ -180,7 +180,7 @@ describe("Spec: Runtime Auto Recovery (P0)", () => {
   );
 
   it.effect(
-    "guards in-progress non-idempotent external write with verify-first directive and pauses for manual confirmation if stuck",
+    "immediately pauses for manual confirmation on first failure while a non-idempotent external write is in progress",
     () => {
       const t1 = Thread.ref("external-write-guard");
       return story(
@@ -188,23 +188,12 @@ describe("Spec: Runtime Auto Recovery (P0)", () => {
         Story.emit(
           Provider.commandItem(t1, {
             id: "cmd-push",
-            command: "git push origin feat/auto-recovery",
+            command: "git -C /repo push origin feat/auto-recovery",
             status: "running",
           }),
         ),
-        // 1st transient failure while git push is in_progress -> MUST inject verify-first directive, never blind replay.
-        Story.emit(
-          Provider.turnFailed(t1, {
-            message: "Service Unavailable (503)",
-            code: "503",
-            retryable: true,
-            waitForSettle: false,
-          }),
-        ),
-        Story.advance("10 millis"),
-        Story.advance("3 seconds"),
-        Story.turnStarts(t1, /MUST NOT blindly replay/),
-        // 2nd failure with zero progress and same in_progress external write -> pause for manual confirmation!
+        // First failure while git -C /repo push is still in_progress (outcome unknown) MUST immediately
+        // pause for manual confirmation with zero blind auto-replays.
         Story.emit(
           Provider.turnFailed(t1, {
             message: "Service Unavailable (503)",
@@ -221,7 +210,173 @@ describe("Spec: Runtime Auto Recovery (P0)", () => {
           assert.isDefined(errorItem);
           assert.include(errorItem.failure.message, "manual confirmation");
           assert.include(errorItem.failure.message, "git_remote_write");
+          assert.include(errorItem.failure.message, "op=git:push");
+          assert.notInclude(errorItem.failure.message, "/repo");
+          assert.equal(p.providerTurns.length, 1, "zero blind auto-replay turns started");
         }),
+      );
+    },
+  );
+
+  it.effect(
+    "stops immediately if compaction fails with hard-reject 401, and uses accurate clean-session prompt if compaction fails transiently",
+    () => {
+      const authFailThread = Thread.ref("compact-fail-401");
+      const transientFailThread = Thread.ref("compact-fail-503");
+      return story(
+        // Case 1: Compaction fails with 401 Unauthorized -> must NOT fall back to clean-session resume.
+        Story.runningTurn(authFailThread, "analyze huge logs"),
+        Story.emit(
+          Provider.turnFailed(authFailThread, {
+            message: "The input token count exceeds the maximum number of tokens allowed.",
+            code: "CONTEXT_LENGTH_EXCEEDED",
+            retryable: true,
+            waitForSettle: false,
+          }),
+        ),
+        Story.advance("10 millis"),
+        Story.advance("2 seconds"),
+        Story.call(Provider.compactThread, { threadId: authFailThread }),
+        Story.succeed(Provider.compactThread),
+        Story.emit(Provider.turnRunning(authFailThread)),
+        Story.emit(
+          Provider.turnFailed(authFailThread, {
+            message: "Unauthorized",
+            class: "permission_error",
+            code: "401",
+            retryable: true,
+          }),
+        ),
+        Story.runs(authFailThread, ["failed"]),
+
+        // Case 2: Compaction fails with 503 -> falls back to clean_session_resume without claiming compaction succeeded.
+        Story.runningTurn(transientFailThread, "summarize architecture"),
+        Story.emit(
+          Provider.turnFailed(transientFailThread, {
+            message: "The input token count exceeds the maximum number of tokens allowed.",
+            code: "CONTEXT_LENGTH_EXCEEDED",
+            retryable: true,
+            waitForSettle: false,
+          }),
+        ),
+        Story.advance("10 millis"),
+        Story.advance("2 seconds"),
+        Story.call(Provider.compactThread, { threadId: transientFailThread }),
+        Story.succeed(Provider.compactThread),
+        Story.emit(Provider.turnRunning(transientFailThread)),
+        Story.emit(
+          Provider.turnFailed(transientFailThread, {
+            message: "Service Unavailable (503)",
+            code: "503",
+            retryable: true,
+            waitForSettle: false,
+          }),
+        ),
+        Story.turnStarts(
+          transientFailThread,
+          /^(?!.*Conversation history was compacted)[\s\S]*reset to a clean session/,
+        ),
+        Story.emit(Provider.assistantMessage(transientFailThread, "Recovered cleanly.")),
+        Story.emit(Provider.turnCompleted(transientFailThread)),
+        Story.runs(transientFailThread, ["completed"]),
+      );
+    },
+  );
+
+  it.effect(
+    "allocates strictly monotonic providerTurnOrdinal when 503 retry is followed by stale-session 404",
+    () => {
+      const t1 = Thread.ref("ordinal-503-then-404");
+      return story(
+        Story.runningTurn(t1, "check deployment status"),
+        // 1st failure: transient 503 -> retries in place with ordinal 2.
+        Story.emit(
+          Provider.turnFailed(t1, {
+            message: "Service Unavailable (503)",
+            code: "503",
+            retryable: true,
+            waitForSettle: false,
+          }),
+        ),
+        Story.advance("10 millis"),
+        Story.advance("3 seconds"),
+        Story.turnStarts(t1, /check deployment status/),
+        // 2nd failure: stale-session 404 -> rotates to fresh native session with ordinal 3 (never collides on 2!).
+        Story.emit(
+          Provider.turnFailed(t1, {
+            message: "Requested entity was not found.",
+            code: "NOT_FOUND",
+            retryable: true,
+            threadDisposition: "broken",
+            promptDropped: true,
+            waitForSettle: false,
+          }),
+        ),
+        Story.turnStarts(t1, /check deployment status/),
+        Story.emit(Provider.assistantMessage(t1, "Deployment healthy.")),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed"]),
+        Story.projection(t1, (p) => {
+          const ordinals = p.providerTurns.map((turn) => turn.ordinal).toSorted((a, b) => a - b);
+          assert.deepEqual(ordinals, [1, 2, 3]);
+        }),
+      );
+    },
+  );
+
+  it.effect(
+    "preserves long-task trailing constraints on clean-session resume and prevents delayed idle flush from reopening dirty streaming tail",
+    () => {
+      const t1 = Thread.ref("long-task-and-dirty-tail");
+      const longPrompt = [
+        "HEAD_GOAL: audit runtime recovery.",
+        "Detailed context paragraph. ".repeat(80),
+        "TAIL_RULE: NEVER merge to main or restart live service.",
+      ].join("\n");
+      return story(
+        Story.runningTurn(t1, longPrompt),
+        Story.emit(
+          Provider.commandItem(t1, {
+            id: "cmd-audit",
+            command: "git status -sb",
+            status: "completed",
+          }),
+        ),
+        Story.emit(
+          Provider.assistantSnapshot(t1, {
+            id: "dirty-tail-msg",
+            text: "Partial unclosed draft before crash",
+            streaming: true,
+          }),
+        ),
+        // Poisoned thinking signature triggers immediate clean-session resume after dirty-tail cleanup.
+        Story.emit(
+          Provider.turnFailed(t1, {
+            message: "Antigravity's saved conversation can no longer be sent to the model.",
+            code: "INVALID_THINKING_SIGNATURE",
+            retryable: true,
+            threadDisposition: "broken",
+            waitForSettle: false,
+          }),
+        ),
+        Story.advance("10 millis"),
+        // Advance past the 800ms idle flush timer and recovery backoff; dirty tail must stay closed.
+        Story.advance("4 seconds"),
+        Story.turnStarts(
+          t1,
+          /HEAD_GOAL: audit runtime recovery\.[\s\S]*TAIL_RULE: NEVER merge to main or restart live service\./,
+        ),
+        Story.projection(t1, (p) => {
+          const streamingMessages = p.messages.filter((m) => m.streaming);
+          assert.equal(
+            streamingMessages.length,
+            0,
+            "delayed idle flush must not reopen closed dirty streaming tail",
+          );
+        }),
+        Story.emit(Provider.assistantMessage(t1, "Audit complete.")),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.runs(t1, ["completed"]),
       );
     },
   );

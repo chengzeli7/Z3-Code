@@ -45,12 +45,12 @@ export const BACKOFF_JITTER_RATIO = 0.2;
 const AUTH_OR_PERMISSION_CODE =
   /^(?:401|403|UNAUTHENTICATED|PERMISSION_DENIED|VALIDATION_REQUIRED|AUTH_REQUIRED|API_ERROR_401|API_ERROR_403|-32000)$/i;
 const AUTH_OR_PERMISSION_MESSAGE =
-  /\b(?:401|403|unauthorized|unauthenticated|forbidden|permission denied|invalid api key|authentication required|needs you to sign in|verify your google account|access denied)\b/i;
+  /(?:(?:^|\b(?:http|status|code|error)\s*[:=]?\s*)(?:401|403)\b|\b(?:unauthorized|unauthenticated|forbidden|permission denied|invalid api key|authentication required|needs you to sign in|verify your google account|access denied)\b)/i;
 
 const BILLING_OR_BALANCE_CODE =
   /^(?:402|API_ERROR_402|PAYMENT_REQUIRED|INSUFFICIENT_BALANCE|INSUFFICIENT_CREDITS|BILLING_ERROR)$/i;
 const BILLING_OR_BALANCE_MESSAGE =
-  /\b(?:402|payment required|insufficient balance|insufficient credits|credit balance is too low|out of credits|billing|quota exceeded.*billing|exceeded your current quota.*plan and billing)\b/i;
+  /(?:(?:^|\b(?:http|status|code|error)\s*[:=]?\s*)402\b|\b(?:payment required|insufficient balance|insufficient credits|credit balance is too low|out of credits|billing|quota exceeded.*billing|exceeded your current quota.*plan and billing)\b)/i;
 
 const SAFETY_REFUSAL_CODE =
   /^(?:SAFETY|RECITATION|PROHIBITED_CONTENT|BLOCKLIST|SPII|CONTENT_FILTER|POLICY_VIOLATION|REFUSAL)$/i;
@@ -72,17 +72,17 @@ const POISONED_SESSION_MESSAGE =
   /\b(?:invalid\s+`?signature`?\s+in\s+`?thinking`?\s+block|thinking\.signature:\s*field required|invalid_encrypted_content|saved conversation can no longer be sent)\b/i;
 
 const TRANSIENT_HTTP_OR_GRPC_CODE =
-  /^(?:408|429|500|502|503|504|529|API_ERROR_408|API_ERROR_429|API_ERROR_500|API_ERROR_502|API_ERROR_503|API_ERROR_504|API_ERROR_529|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|OVERLOADED|OVERLOADED_ERROR|RESOURCE_EXHAUSTED|RATE_LIMIT_EXCEEDED|RATE_LIMITED|STREAM_IDLE_TIMEOUT|NETWORK_ERROR|TIMEOUT|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|5\d\d\b.*|429\b.*)/i;
+  /^(?:408|429|500|502|503|504|529|API_ERROR_408|API_ERROR_429|API_ERROR_500|API_ERROR_502|API_ERROR_503|API_ERROR_504|API_ERROR_529|INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|OVERLOADED|OVERLOADED_ERROR|SERVER_OVERLOADED|SERVEROVERLOADED|RESOURCE_EXHAUSTED|RATE_LIMIT_EXCEEDED|RATE_LIMITED|STREAM_IDLE_TIMEOUT|NETWORK_ERROR|TIMEOUT|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|5\d\d\b.*|429\b.*)/i;
 const TRANSIENT_MESSAGE =
-  /\b(?:500|502|503|504|529|bad gateway|service unavailable|gateway timeout|internal server error|overloaded|too many requests|rate limit|stream idle timeout|network issue|unexpected eof|connection reset|broken pipe|tls handshake timeout|i\/o timeout|context deadline exceeded|socket hang up|temporarily unavailable|event stream closed unexpectedly|stream ended without)\b/i;
+  /(?:(?:^|\b(?:http|status|code|error)\s*[:=]?\s*)(?:500|502|503|504|529)\b|\b(?:bad gateway|service unavailable|gateway timeout|internal server error|overloaded|too many requests|rate limit|stream idle timeout|network issue|unexpected eof|connection reset|broken pipe|tls handshake timeout|i\/o timeout|context deadline exceeded|socket hang up|temporarily unavailable|event stream closed unexpectedly|stream ended without)\b)/i;
 
 const TRANSIENT_NOT_FOUND_CODE = /^(?:NOT_FOUND|404(?:\b|\s).*)$/i;
 
 const GENERIC_400_CODE = /^(?:INVALID_ARGUMENT|400|API_ERROR_400|BAD_REQUEST|400\b.*)$/i;
 const EXPLICIT_VALIDATION_400_MESSAGE =
-  /\b(?:invalid value for|managed requirements do not allow|goal objective must|missing required|unknown parameter|unrecognized field|unsupported parameter|unsupported model|model\s+[^\s,;]+\s+(?:not found|not supported|does not exist|is invalid)|invalid model|schema validation|must be (?:a|an|one of|at most|at least|non-empty)|expected (?:string|number|boolean|array|object)|cannot be empty)\b/i;
+  /\b(?:invalid value for|managed requirements do not allow|goal objective must|missing required|unknown parameter|unrecognized field|unsupported parameter|unsupported model|unsupported media|unsupported mime|unsupported file|invalid image|invalid json|malformed|badly formed|invalid base64|invalid parameter|invalid tool|unknown tool|field required|does not match|out of range|model\s+[^\s,;]+\s+(?:not found|not supported|does not exist|is invalid)|invalid model|schema validation|must be (?:a|an|one of|at most|at least|non-empty)|expected (?:string|number|boolean|array|object)|cannot be empty)\b/i;
 const GENERIC_OPAQUE_PROVIDER_400_MESSAGE =
-  /^(?:request contains an invalid argument\.?|invalid argument\.?|bad request\.?|provider turn failed\.?|antigravity stopped this turn because of an error\.?|api error:?\s*400\b.*)$/i;
+  /^(?:(?:(?:invalid_argument|bad_request|bad request)\s*(?:\(code\s+400\))?\s*[:,-]?\s*)?(?:request contains an invalid argument\.?|invalid argument\.?|bad request\.?|provider turn failed\.?|provider error\.?|antigravity stopped this turn because of an error\.?)|error\s+400,\s*message:\s*request contains an invalid argument\.?(?:,\s*status:\s*invalid_argument)?|api error:?\s*400(?:\s*(?:bad request|invalid_argument|invalid argument))?\.?)$/i;
 
 function computeRetryAfterMs(resetAt: string | null | undefined, nowMs: number): number | null {
   if (resetAt == null) return null;
@@ -276,7 +276,8 @@ export function classifyProviderFailure(
   }
 
   const isOpaque400 =
-    GENERIC_400_CODE.test(code) ||
+    (GENERIC_400_CODE.test(code) &&
+      (message.length === 0 || GENERIC_OPAQUE_PROVIDER_400_MESSAGE.test(message))) ||
     (failure.class === "provider_error" && GENERIC_OPAQUE_PROVIDER_400_MESSAGE.test(message));
 
   if (isOpaque400) {

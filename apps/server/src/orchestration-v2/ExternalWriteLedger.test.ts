@@ -16,6 +16,7 @@ import {
   classifyDynamicToolExternalWrite,
   classifyShellCommandExternalWrite,
   sanitizeTextForRecovery,
+  summarizeShellCommandSafely,
 } from "./ExternalWriteLedger.ts";
 
 const at = DateTime.makeUnsafe("2026-12-16T10:00:00.000Z");
@@ -79,6 +80,20 @@ describe("ExternalWriteLedger", () => {
       classifyShellCommandExternalWrite("git push origin main")?.kind,
       "git_remote_write",
     );
+    assert.equal(
+      classifyShellCommandExternalWrite("git -C /repo push origin feat")?.kind,
+      "git_remote_write",
+    );
+    assert.equal(
+      classifyShellCommandExternalWrite("FOO=1 git -c user.name=bot -C /repo push")?.kind,
+      "git_remote_write",
+    );
+    assert.equal(
+      classifyShellCommandExternalWrite('bash -c "git -C /repo push origin main"')?.kind,
+      "git_remote_write",
+    );
+    assert.isNull(classifyShellCommandExternalWrite("git -C /repo push --dry-run origin main"));
+    assert.isNull(classifyShellCommandExternalWrite("git -C /repo push -n origin main"));
     assert.isNull(classifyShellCommandExternalWrite("git push --dry-run origin main"));
     assert.isNull(classifyShellCommandExternalWrite("git status -sb"));
     assert.equal(
@@ -155,15 +170,55 @@ describe("ExternalWriteLedger", () => {
     assert.include(prompt, "MUST NOT blindly replay");
   });
 
-  it("redacts tokens, cookies, API keys, JWTs, and URL query strings", () => {
+  it("redacts webhook path secrets, CLI --token flags, Authorization headers, and emits structured summaries only", () => {
+    const webhookCmd =
+      'curl -X POST -H "Authorization: CustomAuthSecret999" -H "X-Api-Key: secret_api_777" --token space_token_abc123 https://open.feishu.cn/open-apis/bot/v2/hook/sec-9f8e7d6c5b4a3210 -d \'{"msg_type":"text"}\'';
+    const match = classifyShellCommandExternalWrite(webhookCmd);
+    assert.isNotNull(match);
+    assert.equal(match?.kind, "feishu_write");
+    assert.include(match?.summary ?? "", "op=feishu:webhook");
+    assert.include(match?.summary ?? "", "host=open.feishu.cn");
+    assert.include(match?.summary ?? "", "ref=");
+    assert.notInclude(match?.summary ?? "", "sec-9f8e7d6c5b4a3210");
+    assert.notInclude(match?.summary ?? "", "/open-apis/bot/v2/hook");
+    assert.notInclude(match?.summary ?? "", "CustomAuthSecret999");
+    assert.notInclude(match?.summary ?? "", "secret_api_777");
+    assert.notInclude(match?.summary ?? "", "space_token_abc123");
+
+    const safeStepSummary = summarizeShellCommandSafely(
+      'gh api /repos/org/repo --token cli_secret_val -H "Authorization: Bearer bearer_xyz"',
+    );
+    assert.notInclude(safeStepSummary, "cli_secret_val");
+    assert.notInclude(safeStepSummary, "bearer_xyz");
+
     const raw =
-      'curl -H "Authorization: Bearer secret_token_123" -H "Cookie: sid=abc123; csrf=xyz" https://open.feishu.cn/hook?token=supersecret {"api_key":"sk-abcdefghijklmnop12345","jwt":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature123456"}';
-    const sanitized = sanitizeTextForRecovery(raw, 500);
+      'curl --token space_tok_555 -H "Authorization: Bearer secret_token_123" -H "Cookie: sid=abc123; csrf=xyz" https://open.feishu.cn/open-apis/bot/v2/hook/hook_secret_path_999?token=supersecret {"api_key":"sk-abcdefghijklmnop12345","jwt":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature123456"}';
+    const sanitized = sanitizeTextForRecovery(raw, 600);
+    assert.notInclude(sanitized, "space_tok_555");
     assert.notInclude(sanitized, "secret_token_123");
     assert.notInclude(sanitized, "sid=abc123");
+    assert.notInclude(sanitized, "hook_secret_path_999");
     assert.notInclude(sanitized, "supersecret");
     assert.notInclude(sanitized, "sk-abcdefghijklmnop12345");
     assert.notInclude(sanitized, "signature123456");
+    assert.include(sanitized, "https://open.feishu.cn/[REDACTED_PATH]");
     assert.include(sanitized, "[REDACTED]");
+  });
+
+  it("preserves head objective and trailing constraints for long prompts on clean_session_resume", () => {
+    const longPrompt = [
+      "HEAD_OBJECTIVE: Implement server-side recovery.",
+      "middle filler ".repeat(400),
+      "TAIL_CONSTRAINT: NEVER merge to main or restart live service.",
+    ].join("\n");
+    const prompt = buildInternalContinuationPrompt({
+      mode: "clean_session_resume",
+      originalUserPrompt: longPrompt,
+      completedStepSummaries: [],
+      externalWrites: [],
+      failureReason: "Request contains an invalid argument.",
+    });
+    assert.include(prompt, "HEAD_OBJECTIVE: Implement server-side recovery.");
+    assert.include(prompt, "TAIL_CONSTRAINT: NEVER merge to main or restart live service.");
   });
 });

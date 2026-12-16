@@ -87,6 +87,20 @@ export type RecoveryPlanDecision =
       readonly nextState: TaskRecoveryBudgetState;
     };
 
+export interface ExternalRecoveryReservationInput {
+  readonly taskKey: string;
+  readonly kind: "stale_session" | "adapter_retry";
+  readonly progressFingerprint: string;
+  readonly externalWrites: ReadonlyArray<ExternalWriteLedgerEntry>;
+  readonly countsAsAutoContinuation: boolean;
+}
+
+export interface ExternalRecoveryReservationResult {
+  readonly allowed: boolean;
+  readonly reason: string | null;
+  readonly nextState: TaskRecoveryBudgetState;
+}
+
 export interface FailureEvidenceRecord {
   readonly recordedAt: string;
   readonly taskKey: string;
@@ -276,14 +290,11 @@ export function evaluateTaskRecoveryPlan(
     };
   }
 
-  // If the exact same external write(s) remained in_progress across a prior recovery attempt
-  // without making progress, stop and wait for manual user confirmation rather than looping.
-  if (
-    hasInProgressWrites &&
-    current.lastInProgressWriteKeys.length > 0 &&
-    !madeProgressSinceLastRecovery &&
-    inProgressKeys.some((key) => current.lastInProgressWriteKeys.includes(key))
-  ) {
+  // Hard server-side safety guard: when ANY non-idempotent external write was cut short in
+  // `in_progress` (remote outcome unknown), NEVER blindly auto-replay the turn because the
+  // server cannot intercept shell/external tool re-execution inside provider subprocesses.
+  // Immediately pause and require manual user confirmation.
+  if (hasInProgressWrites) {
     return {
       decision: "stop",
       category: input.classification.category,
@@ -306,7 +317,7 @@ export function evaluateTaskRecoveryPlan(
       decision: "stop",
       category: input.classification.category,
       reason: "task_recovery_budget_exhausted",
-      manualConfirmationRequired: hasInProgressWrites,
+      manualConfirmationRequired: false,
       captureEvidence,
       nextState: {
         ...baseUpdated,
@@ -324,7 +335,7 @@ export function evaluateTaskRecoveryPlan(
         decision: "stop",
         category: input.classification.category,
         reason: "transient_retry_cap_reached",
-        manualConfirmationRequired: hasInProgressWrites,
+        manualConfirmationRequired: false,
         captureEvidence: false,
         nextState: {
           ...baseUpdated,
@@ -341,7 +352,7 @@ export function evaluateTaskRecoveryPlan(
         decision: "stop",
         category: input.classification.category,
         reason: "auto_continuation_cap_reached",
-        manualConfirmationRequired: hasInProgressWrites,
+        manualConfirmationRequired: false,
         captureEvidence: false,
         nextState: {
           ...baseUpdated,
@@ -365,7 +376,7 @@ export function evaluateTaskRecoveryPlan(
       attemptNumber,
       maxAttempts: MAX_TRANSIENT_RETRIES_PER_TURN,
       countsAsAutoContinuation,
-      requiresVerifyFirst: hasInProgressWrites,
+      requiresVerifyFirst: false,
       captureEvidence: false,
       nextState: {
         ...baseUpdated,
@@ -374,7 +385,7 @@ export function evaluateTaskRecoveryPlan(
         transientRetries: current.transientRetries + 1,
         consecutiveZeroProgress: nextConsecutiveZeroProgress,
         lastProgressFingerprint: input.progressFingerprint,
-        lastInProgressWriteKeys: inProgressKeys,
+        lastInProgressWriteKeys: [],
       },
     };
   }
@@ -400,7 +411,7 @@ export function evaluateTaskRecoveryPlan(
         attemptNumber: 1,
         maxAttempts: MAX_STATE_JITTER_LIGHT_RETRIES + MAX_STATE_JITTER_CONTROLLED_RESUMES,
         countsAsAutoContinuation: false,
-        requiresVerifyFirst: hasInProgressWrites,
+        requiresVerifyFirst: false,
         captureEvidence: true,
         nextState: {
           ...baseUpdated,
@@ -408,7 +419,7 @@ export function evaluateTaskRecoveryPlan(
           stateJitterLightRetries: current.stateJitterLightRetries + 1,
           consecutiveZeroProgress: nextConsecutiveZeroProgress,
           lastProgressFingerprint: input.progressFingerprint,
-          lastInProgressWriteKeys: inProgressKeys,
+          lastInProgressWriteKeys: [],
         },
       };
     }
@@ -419,7 +430,7 @@ export function evaluateTaskRecoveryPlan(
         decision: "stop",
         category: input.classification.category,
         reason: "state_jitter_recovery_cap_reached",
-        manualConfirmationRequired: hasInProgressWrites,
+        manualConfirmationRequired: false,
         captureEvidence: true,
         nextState: {
           ...baseUpdated,
@@ -433,7 +444,7 @@ export function evaluateTaskRecoveryPlan(
         decision: "stop",
         category: input.classification.category,
         reason: "auto_continuation_cap_reached",
-        manualConfirmationRequired: hasInProgressWrites,
+        manualConfirmationRequired: false,
         captureEvidence: true,
         nextState: {
           ...baseUpdated,
@@ -456,7 +467,7 @@ export function evaluateTaskRecoveryPlan(
       attemptNumber: current.stateJitterLightRetries + 1,
       maxAttempts: MAX_STATE_JITTER_LIGHT_RETRIES + MAX_STATE_JITTER_CONTROLLED_RESUMES,
       countsAsAutoContinuation: true,
-      requiresVerifyFirst: hasInProgressWrites,
+      requiresVerifyFirst: false,
       captureEvidence: true,
       nextState: {
         ...baseUpdated,
@@ -465,7 +476,7 @@ export function evaluateTaskRecoveryPlan(
         stateJitterControlledResumes: current.stateJitterControlledResumes + 1,
         consecutiveZeroProgress: nextConsecutiveZeroProgress,
         lastProgressFingerprint: input.progressFingerprint,
-        lastInProgressWriteKeys: inProgressKeys,
+        lastInProgressWriteKeys: [],
       },
     };
   }
@@ -476,7 +487,7 @@ export function evaluateTaskRecoveryPlan(
       decision: "stop",
       category: input.classification.category,
       reason: "context_overflow_recovery_cap_reached",
-      manualConfirmationRequired: hasInProgressWrites,
+      manualConfirmationRequired: false,
       captureEvidence: true,
       nextState: {
         ...baseUpdated,
@@ -490,7 +501,7 @@ export function evaluateTaskRecoveryPlan(
       decision: "stop",
       category: input.classification.category,
       reason: "auto_continuation_cap_reached",
-      manualConfirmationRequired: hasInProgressWrites,
+      manualConfirmationRequired: false,
       captureEvidence: true,
       nextState: {
         ...baseUpdated,
@@ -517,7 +528,7 @@ export function evaluateTaskRecoveryPlan(
     attemptNumber: 1,
     maxAttempts: MAX_CONTEXT_OVERFLOW_RECOVERIES,
     countsAsAutoContinuation: true,
-    requiresVerifyFirst: hasInProgressWrites,
+    requiresVerifyFirst: false,
     captureEvidence: true,
     nextState: {
       ...baseUpdated,
@@ -526,7 +537,121 @@ export function evaluateTaskRecoveryPlan(
       contextOverflowRecoveries: current.contextOverflowRecoveries + 1,
       consecutiveZeroProgress: nextConsecutiveZeroProgress,
       lastProgressFingerprint: input.progressFingerprint,
-      lastInProgressWriteKeys: inProgressKeys,
+      lastInProgressWriteKeys: [],
+    },
+  };
+}
+
+/**
+ * Pure shared-budget gate for adapter-level retries (ACP outcome resume, Codex capacity retry)
+ * and stale-session 404 recoveries so no recovery path can bypass task-wide caps,
+ * zero-progress circuit breaking, or the external-write safety guard.
+ */
+export function evaluateExternalRecoveryReservation(
+  current: TaskRecoveryBudgetState,
+  input: ExternalRecoveryReservationInput,
+  nowIso: string,
+): ExternalRecoveryReservationResult {
+  const mergedWrites = mergeExternalWrites(current.externalWrites, input.externalWrites);
+  const inProgressKeys = mergedWrites
+    .filter((entry) => entry.state === "in_progress")
+    .map((entry) => entry.itemId)
+    .toSorted();
+  const baseUpdated: TaskRecoveryBudgetState = {
+    ...current,
+    externalWrites: mergedWrites,
+    updatedAt: nowIso,
+  };
+
+  if (current.circuitTrippedReason !== null) {
+    return { allowed: false, reason: current.circuitTrippedReason, nextState: baseUpdated };
+  }
+
+  if (inProgressKeys.length > 0) {
+    return {
+      allowed: false,
+      reason: "external_write_unknown_outcome_requires_confirmation",
+      nextState: {
+        ...baseUpdated,
+        lastInProgressWriteKeys: inProgressKeys,
+      },
+    };
+  }
+
+  const madeProgressSinceLastRecovery =
+    current.lastProgressFingerprint === null ||
+    current.lastProgressFingerprint !== input.progressFingerprint;
+  const nextConsecutiveZeroProgress =
+    current.totalRecoveryRequests === 0
+      ? 0
+      : madeProgressSinceLastRecovery
+        ? 0
+        : current.consecutiveZeroProgress + 1;
+
+  if (nextConsecutiveZeroProgress >= MAX_CONSECUTIVE_ZERO_PROGRESS) {
+    return {
+      allowed: false,
+      reason: "zero_progress_circuit_open",
+      nextState: {
+        ...baseUpdated,
+        consecutiveZeroProgress: nextConsecutiveZeroProgress,
+        lastProgressFingerprint: input.progressFingerprint,
+        circuitTrippedReason: "zero_progress_circuit_open",
+      },
+    };
+  }
+
+  if (current.totalRecoveryRequests >= MAX_TASK_RECOVERY_REQUESTS) {
+    return {
+      allowed: false,
+      reason: "task_recovery_budget_exhausted",
+      nextState: {
+        ...baseUpdated,
+        consecutiveZeroProgress: nextConsecutiveZeroProgress,
+        lastProgressFingerprint: input.progressFingerprint,
+        circuitTrippedReason: "task_recovery_budget_exhausted",
+      },
+    };
+  }
+
+  if (input.countsAsAutoContinuation && current.autoContinuations >= MAX_TASK_AUTO_CONTINUATIONS) {
+    return {
+      allowed: false,
+      reason: "auto_continuation_cap_reached",
+      nextState: {
+        ...baseUpdated,
+        consecutiveZeroProgress: nextConsecutiveZeroProgress,
+        lastProgressFingerprint: input.progressFingerprint,
+      },
+    };
+  }
+
+  const countsAsTransientRetry = input.kind === "adapter_retry" && !input.countsAsAutoContinuation;
+  if (countsAsTransientRetry && current.transientRetries >= MAX_TRANSIENT_RETRIES_PER_TURN) {
+    return {
+      allowed: false,
+      reason: "transient_retry_cap_reached",
+      nextState: {
+        ...baseUpdated,
+        consecutiveZeroProgress: nextConsecutiveZeroProgress,
+        lastProgressFingerprint: input.progressFingerprint,
+      },
+    };
+  }
+
+  return {
+    allowed: true,
+    reason: null,
+    nextState: {
+      ...baseUpdated,
+      totalRecoveryRequests: current.totalRecoveryRequests + 1,
+      autoContinuations: current.autoContinuations + (input.countsAsAutoContinuation ? 1 : 0),
+      transientRetries: current.transientRetries + (countsAsTransientRetry ? 1 : 0),
+      staleSessionRecoveries:
+        current.staleSessionRecoveries + (input.kind === "stale_session" ? 1 : 0),
+      consecutiveZeroProgress: nextConsecutiveZeroProgress,
+      lastProgressFingerprint: input.progressFingerprint,
+      lastInProgressWriteKeys: [],
     },
   };
 }
@@ -555,10 +680,9 @@ export function redactFailureEvidence(record: FailureEvidenceRecord): FailureEvi
 export interface RuntimeRecoveryStoreShape {
   readonly getBudget: (taskKey: string) => Effect.Effect<TaskRecoveryBudgetState>;
   readonly planAndCommitRecovery: (input: RecoveryPlanInput) => Effect.Effect<RecoveryPlanDecision>;
-  readonly recordStaleSessionRecovery: (
-    taskKey: string,
-    progressFingerprint: string,
-  ) => Effect.Effect<TaskRecoveryBudgetState>;
+  readonly tryReserveExternalRecovery: (
+    input: ExternalRecoveryReservationInput,
+  ) => Effect.Effect<ExternalRecoveryReservationResult>;
   readonly persistExternalWrites: (
     taskKey: string,
     externalWrites: ReadonlyArray<ExternalWriteLedgerEntry>,
@@ -585,19 +709,13 @@ function makeInMemoryRuntimeRecoveryStore(): RuntimeRecoveryStoreShape {
       tasks.set(input.taskKey, decision.nextState);
       return decision;
     }),
-    recordStaleSessionRecovery: (taskKey, progressFingerprint) =>
+    tryReserveExternalRecovery: (input) =>
       Effect.map(DateTime.now, (now) => {
         const nowIso = DateTime.formatIso(now);
-        const current = tasks.get(taskKey) ?? emptyTaskRecoveryBudget(taskKey, nowIso);
-        const next: TaskRecoveryBudgetState = {
-          ...current,
-          totalRecoveryRequests: current.totalRecoveryRequests + 1,
-          staleSessionRecoveries: current.staleSessionRecoveries + 1,
-          lastProgressFingerprint: progressFingerprint,
-          updatedAt: nowIso,
-        };
-        tasks.set(taskKey, next);
-        return next;
+        const current = tasks.get(input.taskKey) ?? emptyTaskRecoveryBudget(input.taskKey, nowIso);
+        const result = evaluateExternalRecoveryReservation(current, input, nowIso);
+        tasks.set(input.taskKey, result.nextState);
+        return result;
       }),
     persistExternalWrites: (taskKey, externalWrites) =>
       Effect.map(DateTime.now, (now) => {
@@ -643,6 +761,12 @@ function encodeJsonPretty(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
+interface PersistenceWarning {
+  readonly operation: string;
+  readonly path: string;
+  readonly cause: unknown;
+}
+
 export function makeDiskBackedRuntimeRecoveryStore(
   storageDir: string,
 ): Effect.Effect<RuntimeRecoveryStoreShape> {
@@ -651,119 +775,171 @@ export function makeDiskBackedRuntimeRecoveryStore(
     const evidenceDir = NodePath.join(storageDir, "evidence");
     const tasks = new Map<string, TaskRecoveryBudgetState>();
     let loaded = false;
+    let flushCounter = 0;
 
-    const ensureLoadedSync = () => {
-      if (loaded) return;
+    const cleanupTempFileQuietly = (tmpPath: string) => {
+      try {
+        NodeFS.rmSync(tmpPath, { force: true });
+      } catch {
+        // Best-effort temp cleanup.
+      }
+    };
+
+    const ensureLoadedSync = (): PersistenceWarning | null => {
+      if (loaded) return null;
       loaded = true;
       try {
-        if (!NodeFS.existsSync(budgetsPath)) return;
+        if (!NodeFS.existsSync(budgetsPath)) return null;
         const raw = NodeFS.readFileSync(budgetsPath, "utf8");
         const decoded = decodePersistedBudgetFile(raw);
         if (decoded._tag === "Some") {
           for (const [key, value] of Object.entries(decoded.value.tasks)) {
             tasks.set(key, value);
           }
+          return null;
         }
-      } catch {
-        // Corrupt or unreadable budget file fails open to fresh in-memory state.
+        return {
+          operation: "load_budgets_decode",
+          path: budgetsPath,
+          cause: "Persisted recovery budget file failed schema validation.",
+        };
+      } catch (cause) {
+        return { operation: "load_budgets", path: budgetsPath, cause };
       }
     };
 
-    let flushCounter = 0;
-    const flushBudgetsSync = (nowMs: number) => {
+    const flushBudgetsSync = (nowMs: number): PersistenceWarning | null => {
+      const tmpPath = `${budgetsPath}.tmp.${process.pid}.${nowMs}.${++flushCounter}`;
       try {
         NodeFS.mkdirSync(storageDir, { recursive: true });
         const payload = encodeJsonPretty({ version: 1, tasks: pruneTasks(tasks, nowMs) });
-        const tmpPath = `${budgetsPath}.tmp.${process.pid}.${nowMs}.${++flushCounter}`;
         NodeFS.writeFileSync(tmpPath, payload, "utf8");
         NodeFS.renameSync(tmpPath, budgetsPath);
-      } catch {
-        // Persistence errors must never abort live run execution.
+        return null;
+      } catch (cause) {
+        cleanupTempFileQuietly(tmpPath);
+        return { operation: "flush_budgets", path: budgetsPath, cause };
       }
     };
 
-    const pruneEvidenceFilesSync = () => {
+    const pruneEvidenceFilesSync = (): PersistenceWarning | null => {
       try {
         const entries = NodeFS.readdirSync(evidenceDir);
         const jsonFiles = entries.filter((name) => name.endsWith(".json")).toSorted();
-        if (jsonFiles.length <= MAX_RETAINED_EVIDENCE_FILES) return;
+        if (jsonFiles.length <= MAX_RETAINED_EVIDENCE_FILES) return null;
         const toRemove = jsonFiles.slice(0, jsonFiles.length - MAX_RETAINED_EVIDENCE_FILES);
         for (const fileName of toRemove) {
           NodeFS.rmSync(NodePath.join(evidenceDir, fileName), { force: true });
         }
-      } catch {
-        // Ignore cleanup errors.
+        return null;
+      } catch (cause) {
+        return { operation: "prune_evidence", path: evidenceDir, cause };
       }
     };
 
-    const writeEvidenceSync = (record: FailureEvidenceRecord): string | null => {
+    const writeEvidenceSync = (
+      record: FailureEvidenceRecord,
+    ): {
+      readonly filePath: string | null;
+      readonly warnings: ReadonlyArray<PersistenceWarning>;
+    } => {
+      const warnings: Array<PersistenceWarning> = [];
+      const sanitized = redactFailureEvidence(record);
+      const safeTs = sanitized.recordedAt.replaceAll(":", "-").replaceAll(".", "-");
+      const safeThread = sanitized.threadId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48);
+      const safeRun = sanitized.runId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48);
+      const filePath = NodePath.join(evidenceDir, `${safeTs}-${safeThread}-${safeRun}.json`);
+      const tmpPath = `${filePath}.tmp.${process.pid}.${++flushCounter}`;
       try {
-        const sanitized = redactFailureEvidence(record);
-        const safeTs = sanitized.recordedAt.replaceAll(":", "-").replaceAll(".", "-");
-        const safeThread = sanitized.threadId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48);
-        const safeRun = sanitized.runId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48);
-        const filePath = NodePath.join(evidenceDir, `${safeTs}-${safeThread}-${safeRun}.json`);
         NodeFS.mkdirSync(evidenceDir, { recursive: true });
-        NodeFS.writeFileSync(filePath, encodeJsonPretty(sanitized), "utf8");
-        pruneEvidenceFilesSync();
-        return filePath;
-      } catch {
-        return null;
+        NodeFS.writeFileSync(tmpPath, encodeJsonPretty(sanitized), "utf8");
+        NodeFS.renameSync(tmpPath, filePath);
+        const pruneWarning = pruneEvidenceFilesSync();
+        if (pruneWarning !== null) warnings.push(pruneWarning);
+        return { filePath, warnings };
+      } catch (cause) {
+        cleanupTempFileQuietly(tmpPath);
+        warnings.push({ operation: "write_evidence", path: filePath, cause });
+        return { filePath: null, warnings };
       }
+    };
+
+    const logWarnings = (warnings: ReadonlyArray<PersistenceWarning | null>) => {
+      const active = warnings.filter((warning): warning is PersistenceWarning => warning !== null);
+      if (active.length === 0) return Effect.void;
+      return Effect.forEach(
+        active,
+        (warning) =>
+          Effect.logWarning("RuntimeRecoveryStore persistence error", {
+            operation: warning.operation,
+            path: warning.path,
+            cause: warning.cause,
+          }),
+        { discard: true },
+      );
     };
 
     return {
-      getBudget: (taskKey) =>
-        Effect.map(DateTime.now, (now) => {
-          ensureLoadedSync();
-          const nowIso = DateTime.formatIso(now);
-          return tasks.get(taskKey) ?? emptyTaskRecoveryBudget(taskKey, nowIso);
-        }),
+      getBudget: Effect.fn("RuntimeRecoveryStore.getBudget")(function* (taskKey: string) {
+        const now = yield* DateTime.now;
+        const loadWarning = ensureLoadedSync();
+        yield* logWarnings([loadWarning]);
+        const nowIso = DateTime.formatIso(now);
+        return tasks.get(taskKey) ?? emptyTaskRecoveryBudget(taskKey, nowIso);
+      }),
       planAndCommitRecovery: Effect.fn("RuntimeRecoveryStore.planAndCommitRecovery")(function* (
         input: RecoveryPlanInput,
       ) {
         const now = yield* DateTime.now;
         const random = input.random ?? (yield* Random.next);
-        ensureLoadedSync();
+        const loadWarning = ensureLoadedSync();
         const nowIso = DateTime.formatIso(now);
         const current = tasks.get(input.taskKey) ?? emptyTaskRecoveryBudget(input.taskKey, nowIso);
         const decision = evaluateTaskRecoveryPlan(current, { ...input, random }, nowIso);
         tasks.set(input.taskKey, decision.nextState);
-        flushBudgetsSync(DateTime.toEpochMillis(now));
+        const flushWarning = flushBudgetsSync(DateTime.toEpochMillis(now));
+        yield* logWarnings([loadWarning, flushWarning]);
         return decision;
       }),
-      recordStaleSessionRecovery: (taskKey, progressFingerprint) =>
-        Effect.map(DateTime.now, (now) => {
-          ensureLoadedSync();
+      tryReserveExternalRecovery: Effect.fn("RuntimeRecoveryStore.tryReserveExternalRecovery")(
+        function* (input: ExternalRecoveryReservationInput) {
+          const now = yield* DateTime.now;
+          const loadWarning = ensureLoadedSync();
           const nowIso = DateTime.formatIso(now);
-          const current = tasks.get(taskKey) ?? emptyTaskRecoveryBudget(taskKey, nowIso);
-          const next: TaskRecoveryBudgetState = {
-            ...current,
-            totalRecoveryRequests: current.totalRecoveryRequests + 1,
-            staleSessionRecoveries: current.staleSessionRecoveries + 1,
-            lastProgressFingerprint: progressFingerprint,
-            updatedAt: nowIso,
-          };
-          tasks.set(taskKey, next);
-          flushBudgetsSync(DateTime.toEpochMillis(now));
-          return next;
-        }),
-      persistExternalWrites: (taskKey, externalWrites) =>
-        externalWrites.length === 0
-          ? Effect.void
-          : Effect.map(DateTime.now, (now) => {
-              ensureLoadedSync();
-              const nowIso = DateTime.formatIso(now);
-              const current = tasks.get(taskKey) ?? emptyTaskRecoveryBudget(taskKey, nowIso);
-              tasks.set(taskKey, {
-                ...current,
-                externalWrites: mergeExternalWrites(current.externalWrites, externalWrites),
-                updatedAt: nowIso,
-              });
-              flushBudgetsSync(DateTime.toEpochMillis(now));
-            }),
-      recordFailureEvidence: (record) => Effect.sync(() => writeEvidenceSync(record)),
-    } satisfies RuntimeRecoveryStoreShape;
+          const current =
+            tasks.get(input.taskKey) ?? emptyTaskRecoveryBudget(input.taskKey, nowIso);
+          const result = evaluateExternalRecoveryReservation(current, input, nowIso);
+          tasks.set(input.taskKey, result.nextState);
+          const flushWarning = flushBudgetsSync(DateTime.toEpochMillis(now));
+          yield* logWarnings([loadWarning, flushWarning]);
+          return result;
+        },
+      ),
+      persistExternalWrites: Effect.fn("RuntimeRecoveryStore.persistExternalWrites")(function* (
+        taskKey: string,
+        externalWrites: ReadonlyArray<ExternalWriteLedgerEntry>,
+      ) {
+        if (externalWrites.length === 0) return;
+        const now = yield* DateTime.now;
+        const loadWarning = ensureLoadedSync();
+        const nowIso = DateTime.formatIso(now);
+        const current = tasks.get(taskKey) ?? emptyTaskRecoveryBudget(taskKey, nowIso);
+        tasks.set(taskKey, {
+          ...current,
+          externalWrites: mergeExternalWrites(current.externalWrites, externalWrites),
+          updatedAt: nowIso,
+        });
+        const flushWarning = flushBudgetsSync(DateTime.toEpochMillis(now));
+        yield* logWarnings([loadWarning, flushWarning]);
+      }),
+      recordFailureEvidence: Effect.fn("RuntimeRecoveryStore.recordFailureEvidence")(function* (
+        record: FailureEvidenceRecord,
+      ) {
+        const { filePath, warnings } = writeEvidenceSync(record);
+        yield* logWarnings(warnings);
+        return filePath;
+      }),
+    };
   });
 }
 
@@ -771,8 +947,7 @@ export const layer = Layer.effect(
   RuntimeRecoveryStore,
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
-    return yield* makeDiskBackedRuntimeRecoveryStore(
-      NodePath.join(config.stateDir, "runtime-recovery"),
-    );
+    const storageDir = NodePath.join(config.stateDir, "runtime-recovery");
+    return yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
   }),
 );

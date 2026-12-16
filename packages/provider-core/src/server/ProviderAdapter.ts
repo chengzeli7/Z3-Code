@@ -626,6 +626,15 @@ export interface ProviderAdapterV2TurnInput {
     readonly threadId: ThreadId;
     readonly providerThreadId: ProviderThreadId;
   }) => Effect.Effect<number>;
+  /**
+   * Optional server-owned recovery budget gate for adapter-internal retries/continuations.
+   * When provided, adapters must reserve budget through this gate before retrying internally
+   * so retries share the task's persistent budget, zero-progress breaker, and external-write guard.
+   */
+  readonly authorizeAdapterRetry?: (input: {
+    readonly reason: string;
+    readonly countsAsAutoContinuation?: boolean;
+  }) => Effect.Effect<boolean>;
 }
 
 export type ProviderAdapterV2ResumeTurnInput = Omit<

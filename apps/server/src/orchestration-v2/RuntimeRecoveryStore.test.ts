@@ -276,12 +276,12 @@ describe("RuntimeRecoveryStore", () => {
           class: "provider_error",
           code: "INVALID_ARGUMENT",
           message:
-            'Bearer top_secret_bearer_xyz Cookie: session=secret_cookie_123 api_key="sk-secretkey1234567890"',
+            'curl --token cli_space_token_999 -H "Authorization: Bearer top_secret_bearer_xyz" -H "Cookie: session=secret_cookie_123" api_key="sk-secretkey1234567890"',
           retryable: true,
         },
         progressFingerprint: "tools=1",
         tailContextSummary: [
-          "https://open.feishu.cn/open-apis/im/v1/messages?access_token=secret_query_val",
+          "https://open.feishu.cn/open-apis/bot/v2/hook/feishu_webhook_path_secret_777?access_token=secret_query_val",
         ],
         externalWrites: [],
         budget: {
@@ -297,11 +297,99 @@ describe("RuntimeRecoveryStore", () => {
       });
       assert.isNotNull(evidencePath);
       const raw = yield* fs.readFileString(evidencePath!);
+      assert.notInclude(raw, "cli_space_token_999");
       assert.notInclude(raw, "top_secret_bearer_xyz");
       assert.notInclude(raw, "secret_cookie_123");
       assert.notInclude(raw, "sk-secretkey1234567890");
+      assert.notInclude(raw, "feishu_webhook_path_secret_777");
+      assert.notInclude(raw, "/open-apis/bot/v2/hook");
       assert.notInclude(raw, "secret_query_val");
       assert.include(raw, "[REDACTED]");
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "immediately pauses for manual confirmation on first failure with an in_progress external write and shares budget across adapter/stale-session reservations",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const storageDir = path.join(dir, "rr-guard");
+        const store = yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
+        const writeTaskKey = makeTaskRecoveryKey(
+          ThreadId.make("thread-write-guard"),
+          RunId.make("run-write-guard"),
+        );
+
+        // Immediately persisted in_progress external write survives restart and blocks first failure auto-replay.
+        yield* store.persistExternalWrites(writeTaskKey, [
+          {
+            itemId: "item-push-1",
+            kind: "git_remote_write",
+            summary: "op=git:push ref=deadbeef1234",
+            state: "in_progress",
+            updatedAt: "2026-12-16T10:00:00.000Z",
+          },
+        ]);
+        const reloadedStore = yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
+        const stopDecision = yield* reloadedStore.planAndCommitRecovery({
+          taskKey: writeTaskKey,
+          classification: {
+            category: "transient_transport_or_rate_limit",
+            reason: "transient_upstream_error",
+            requiresCleanSession: false,
+            retryAfterMs: null,
+            skipInPlaceCompaction: false,
+          },
+          progressFingerprint: "tools=0|writes_open=1",
+          hadProgress: true,
+          externalWrites: [],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(stopDecision.decision, "stop");
+        if (stopDecision.decision === "stop") {
+          assert.isTrue(stopDecision.manualConfirmationRequired);
+          assert.equal(stopDecision.reason, "external_write_unknown_outcome_requires_confirmation");
+        }
+
+        // Adapter retries and stale-session recoveries share the exact same task budget.
+        const sharedKey = makeTaskRecoveryKey(
+          ThreadId.make("thread-shared"),
+          RunId.make("run-shared"),
+        );
+        const r1 = yield* reloadedStore.tryReserveExternalRecovery({
+          taskKey: sharedKey,
+          kind: "stale_session",
+          progressFingerprint: "step=1",
+          externalWrites: [],
+          countsAsAutoContinuation: true,
+        });
+        assert.isTrue(r1.allowed);
+        assert.equal(r1.nextState.autoContinuations, 1);
+
+        const r2 = yield* reloadedStore.tryReserveExternalRecovery({
+          taskKey: sharedKey,
+          kind: "adapter_retry",
+          progressFingerprint: "step=2",
+          externalWrites: [],
+          countsAsAutoContinuation: true,
+        });
+        assert.isTrue(r2.allowed);
+        assert.equal(r2.nextState.autoContinuations, 2);
+
+        // 3rd auto-continuation across stale-session/adapter is blocked by MAX_TASK_AUTO_CONTINUATIONS (2).
+        const r3 = yield* reloadedStore.tryReserveExternalRecovery({
+          taskKey: sharedKey,
+          kind: "stale_session",
+          progressFingerprint: "step=3",
+          externalWrites: [],
+          countsAsAutoContinuation: true,
+        });
+        assert.isFalse(r3.allowed);
+        assert.equal(r3.reason, "auto_continuation_cap_reached");
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

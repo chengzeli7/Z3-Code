@@ -8367,6 +8367,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           if (
             terminal.status !== "failed" ||
             context.subagent !== null ||
+            context.input.message.scheduledTaskId !== undefined ||
             (context.input.message.attachments.length === 0 &&
               context.input.message.text.trim().toLowerCase() === "/compact")
           )
@@ -8395,6 +8396,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (yield* Ref.get(interruptingNativeTurns)).has(terminal.nativeTurnId)
               )
                 return false;
+
+              if (context.input.authorizeAdapterRetry !== undefined) {
+                const authorized = yield* context.input
+                  .authorizeAdapterRetry({
+                    reason: `codex_${reason}`,
+                    countsAsAutoContinuation: false,
+                  })
+                  .pipe(Effect.orElseSucceed(() => false));
+                if (!authorized) return false;
+              }
 
               context.turnRetryAttempts = { ...context.turnRetryAttempts, [reason]: attempt };
               const pending = yield* Deferred.make<ActiveCodexTurnContext | undefined>();

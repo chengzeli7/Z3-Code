@@ -154,6 +154,49 @@ describe("RuntimeRecoveryClassifier", () => {
     assert.equal(explicitField400.category, "hard_reject");
     assert.equal(explicitField400.reason, "explicit_field_validation_400");
 
+    const specificDescriptive400 = classifyProviderFailure({
+      driver: ANTIGRAVITY,
+      failure: failure({
+        code: "INVALID_ARGUMENT",
+        message: "Invalid image format: webp is not supported by this endpoint.",
+        retryable: null,
+      }),
+      threadDisposition: "reusable",
+      hadProgress: true,
+      isScheduledRun: false,
+      nowMs: NOW_MS,
+    });
+    assert.equal(specificDescriptive400.category, "hard_reject");
+
+    const wrappedOpaque400 = classifyProviderFailure({
+      driver: ANTIGRAVITY,
+      failure: failure({
+        code: "INVALID_ARGUMENT",
+        message: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+        retryable: true,
+      }),
+      threadDisposition: "reusable",
+      hadProgress: true,
+      isScheduledRun: false,
+      nowMs: NOW_MS,
+    });
+    assert.equal(wrappedOpaque400.category, "suspected_state_jitter");
+
+    const unrelatedNumbersMessage = classifyProviderFailure({
+      driver: ANTIGRAVITY,
+      failure: failure({
+        code: "CUSTOM_ERROR",
+        message: "Processed 500 items up to line 401 before stopping.",
+        retryable: false,
+      }),
+      threadDisposition: "reusable",
+      hadProgress: true,
+      isScheduledRun: false,
+      nowMs: NOW_MS,
+    });
+    assert.equal(unrelatedNumbersMessage.category, "hard_reject");
+    assert.equal(unrelatedNumbersMessage.reason, "adapter_marked_non_retryable");
+
     const poisonedSignature = classifyProviderFailure({
       driver: ANTIGRAVITY,
       failure: failure({

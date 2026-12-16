@@ -1,4 +1,4 @@
-import { MessageId, ProviderDriverKind, ThreadId } from "@t3tools/contracts";
+import { MessageId, ProviderDriverKind, RunId, ThreadId } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
 import { assert, it } from "vite-plus/test";
@@ -14,7 +14,7 @@ type Step =
   | { readonly dueAt: number | null };
 
 const createdAt = DateTime.makeUnsafe(0);
-const snapshot = (id: string, text: string, streaming: boolean) =>
+const snapshot = (id: string, text: string, streaming: boolean, runId: RunId | null = null) =>
   ({
     type: "message.updated",
     driver: ProviderDriverKind.make("codex"),
@@ -23,7 +23,7 @@ const snapshot = (id: string, text: string, streaming: boolean) =>
       creationSource: "provider",
       id: MessageId.make(id),
       threadId: ThreadId.make("thread"),
-      runId: null,
+      runId,
       nodeId: null,
       role: "assistant",
       text,
@@ -199,4 +199,18 @@ it.each(paragraphCases)("paragraph streaming holds and idle-delivers $name", ({ 
         step.shows,
       );
   }
+});
+
+it("discardRun drops held snapshots for the discarded run without affecting other runs", () => {
+  const filter = makeAssistantStreamingFilter("paragraph", 800);
+  const rootEvent = snapshot("m-root", "Partial dirty draft", true, RunId.make("run-1"));
+  const childEvent = snapshot("m-child", "Child draft", true, RunId.make("run-child"));
+
+  assert.isNull(filter.filter(rootEvent, 0));
+  assert.isNull(filter.filter(childEvent, 100));
+  assert.equal(filter.nextIdleFlushAt(), 800);
+
+  filter.discardRun("run-1");
+  assert.equal(filter.nextIdleFlushAt(), 900);
+  assert.deepEqual(filter.takeIdleFlushes(1_000).map(shown), ["Child draft"]);
 });

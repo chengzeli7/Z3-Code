@@ -1,3 +1,5 @@
+// oxlint-disable effecttsgo/node-builtin-import -- synchronous SHA-256 hashing produces secret-free structured summaries without yielding the ingestion fiber.
+import * as NodeCrypto from "node:crypto";
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 
 export type ExternalWriteState = "pending" | "in_progress" | "completed";
@@ -22,67 +24,695 @@ export interface ExternalWriteMatch {
   readonly summary: string;
 }
 
+export interface ObservedExternalWriteChange {
+  readonly entry: ExternalWriteLedgerEntry;
+  readonly changed: boolean;
+}
+
 const SENSITIVE_KEY_VALUE_PATTERN =
   /((?<![\w-])[\w-]*(?:access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie|credential|password|passwd|private[_-]?key|secret|session[_-]?token|token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&'"]+)/giu;
 const SENSITIVE_JSON_FIELD_PATTERN =
   /(["'][\w-]*(?:access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie|credential|password|passwd|private[_-]?key|secret|session[_-]?token|token)["']\s*:\s*["'])[^"']*(["'])/giu;
+const SENSITIVE_CLI_FLAG_VALUE_PATTERN =
+  /((?:^|[\s(])(?:--[\w-]*(?:token|api[-_]?key|secret|password|passwd|auth|credential|cookie|webhook|sign|bearer)|--user|-u)(?:\s+|=))(?:"[^"]*"|'[^']*'|[^\s;&|]+)/giu;
+const SENSITIVE_HEADER_QUOTED_PATTERN =
+  /((?:^|\s)(?:-H|--header)(?:\s+|=)(["']))([^"']*(?:auth|token|key|secret|cookie|session|credential|sign|bearer|password)[^"':]*\s*:\s*)[^"']*\2/giu;
+const SENSITIVE_HEADER_UNQUOTED_PATTERN =
+  /((?:^|\s)(?:-H|--header)(?:\s+|=)[^\s"'=]*(?:auth|token|key|secret|cookie|session|credential|sign|bearer|password)[^\s"'=:]*\s*:\s*)[^\s;&|]+/giu;
 const BEARER_OR_BASIC_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/giu;
-const COOKIE_HEADER_PATTERN = /\b(Cookie|Set-Cookie)\s*:\s*[^\r\n]+/giu;
+const COOKIE_HEADER_PATTERN = /\b(Cookie|Set-Cookie)\s*:\s*[^\r\n"']+/giu;
 const KNOWN_TOKEN_PREFIX_PATTERN =
   /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|lin_api_[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{16,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gu;
 const URL_PATTERN = /\bhttps?:\/\/[^\s<>"']+/giu;
 
+function shortTargetHash(value: string): string {
+  return NodeCrypto.createHash("sha256").update(value).digest("hex").slice(0, 12);
+}
+
+/**
+ * Strips credentials, query params, hash fragments, AND URL paths so webhook URLs
+ * (such as Feishu/Slack bot hooks whose secrets live in the path) can never leak to disk.
+ */
 function redactUrlForRecovery(match: string): string {
   const trailing = /[),.;!?]+$/u.exec(match)?.[0] ?? "";
   const candidate = trailing.length === 0 ? match : match.slice(0, -trailing.length);
   try {
     const url = new URL(candidate);
-    url.username = "";
-    url.password = "";
-    url.search = "";
-    url.hash = "";
-    return `${url.toString()}${trailing}`;
+    const hasPathOrExtra =
+      (url.pathname.length > 0 && url.pathname !== "/") ||
+      url.search.length > 0 ||
+      url.hash.length > 0;
+    const redacted = hasPathOrExtra
+      ? `${url.protocol}//${url.host}/[REDACTED_PATH]`
+      : `${url.protocol}//${url.host}`;
+    return `${redacted}${trailing}`;
   } catch {
     return "[REDACTED_URL]";
   }
 }
 
-/**
- * Strictly redacts tokens, cookies, API keys, JWTs, and URL query/credentials
- * before writing any diagnostic evidence or ledger summary to disk or prompts.
- */
-export function sanitizeTextForRecovery(value: string, maxLength = 320): string {
-  const sanitized = value
+function applySecretRedactions(value: string): string {
+  return value
     .replace(URL_PATTERN, redactUrlForRecovery)
+    .replace(SENSITIVE_HEADER_QUOTED_PATTERN, "$1$3[REDACTED]$2")
+    .replace(SENSITIVE_HEADER_UNQUOTED_PATTERN, "$1[REDACTED]")
+    .replace(SENSITIVE_CLI_FLAG_VALUE_PATTERN, "$1[REDACTED]")
     .replace(BEARER_OR_BASIC_PATTERN, "$1 [REDACTED]")
     .replace(COOKIE_HEADER_PATTERN, "$1: [REDACTED]")
     .replace(SENSITIVE_JSON_FIELD_PATTERN, "$1[REDACTED]$2")
     .replace(SENSITIVE_KEY_VALUE_PATTERN, "$1[REDACTED]")
-    .replace(KNOWN_TOKEN_PREFIX_PATTERN, "[REDACTED]")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(KNOWN_TOKEN_PREFIX_PATTERN, "[REDACTED]");
+}
+
+/**
+ * Strictly redacts tokens, cookies, API keys, JWTs, CLI token flags, auth headers,
+ * and URL paths/query/credentials before writing any diagnostic evidence or summary.
+ */
+export function sanitizeTextForRecovery(value: string, maxLength = 320): string {
+  const sanitized = applySecretRedactions(value).replace(/\s+/g, " ").trim();
   if (sanitized.length <= maxLength) return sanitized;
   return `${sanitized.slice(0, Math.max(0, maxLength - 1))}…`;
 }
 
-// Shell command matchers for non-idempotent external writes.
-const LARK_CLI_WRITE =
-  /\blark-cli\b[^\n]*(?:\b(?:send|reply|create|update|write|append|delete|remove|upload|share|publish|post|patch|put|set-permission|add-member|transfer)\b|\bim\s+\+messages\s+(?:send|reply)\b|\bdocs\s+\+(?:create|update)\b)/i;
-const FEISHU_WEBHOOK_OR_API_WRITE =
-  /\b(?:curl|wget|http|python3?|node)\b[^\n]*(?:open\.feishu\.cn|open\.larksuite\.com|feishu\.cn\/open-apis\/bot\/v2\/hook|larksuite\.com\/open-apis\/bot\/v2\/hook)/i;
+/**
+ * Preserves long-task constraints (head + tail) while strictly redacting secrets and URL paths.
+ */
+export function formatObjectiveForCleanResume(value: string, maxLength = 4_000): string {
+  const sanitized = applySecretRedactions(value).trim();
+  if (sanitized.length <= maxLength) return sanitized;
+  const separator = "\n...[middle omitted for length]...\n";
+  const budget = Math.max(200, maxLength - separator.length);
+  const headLength = Math.floor(budget * 0.5);
+  const tailLength = budget - headLength;
+  return `${sanitized.slice(0, headLength).trimEnd()}${separator}${sanitized.slice(-tailLength).trimStart()}`;
+}
 
-const LINEAR_CLI_OR_API_WRITE =
-  /(?:\blinear\b[^\n]*\b(?:create|update|delete|comment|close|assign|archive)\b|api\.linear\.app\/graphql[^\n]*mutation\b)/i;
+function splitShellSegments(command: string): Array<string> {
+  const segments: Array<string> = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
 
-const GIT_PUSH_WRITE = /\bgit\b(?:\s+-[^\s]+|\s+--[^\s=]+(?:=[^\s]+)?)*\s+push\b/i;
-const GIT_DRY_RUN = /(?:--dry-run|-n\b)/i;
-const GH_WRITE =
-  /\bgh\b[^\n]*\b(?:pr\s+(?:create|merge|close|reopen|comment|review|edit|ready)|issue\s+(?:create|close|reopen|comment|edit|delete|transfer)|release\s+(?:create|delete|edit|upload)|repo\s+(?:create|delete|rename|archive)|api\b[^\n]*(?:-X|--method)\s*(?:POST|PUT|PATCH|DELETE))\b/i;
-const PACKAGE_OR_CONTAINER_PUBLISH =
-  /\b(?:(?:npm|pnpm|yarn|bun)\s+publish|docker\s+push|twine\s+upload|cargo\s+publish|gem\s+push)\b/i;
-const EXTERNAL_HTTP_MUTATION =
-  /\b(?:curl|wget)\b[^\n]*(?:(?:-X|--request)\s*(?:POST|PUT|PATCH|DELETE)\b|(?:-d|--data|--data-raw|--data-binary|-F|--form)\b)/i;
-const LOCALHOST_TARGET = /\bhttps?:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0)(?::\d+)?\b/i;
+  const pushCurrent = () => {
+    const trimmed = current.trim();
+    if (trimmed.length > 0) segments.push(trimmed);
+    current = "";
+  };
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote !== null) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "\n" || ch === ";") {
+      pushCurrent();
+      continue;
+    }
+    if (ch === "&" && command[i + 1] === "&") {
+      pushCurrent();
+      i += 1;
+      continue;
+    }
+    if (ch === "|") {
+      pushCurrent();
+      if (command[i + 1] === "|") i += 1;
+      continue;
+    }
+    current += ch;
+  }
+  pushCurrent();
+  return segments;
+}
+
+function tokenizeShellWords(segment: string): Array<string> {
+  const tokens: Array<string> = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+  let hasToken = false;
+
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]!;
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      hasToken = true;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escaped = true;
+      hasToken = true;
+      continue;
+    }
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      hasToken = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (hasToken) {
+        tokens.push(current);
+        current = "";
+        hasToken = false;
+      }
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  if (hasToken) tokens.push(current);
+  return tokens;
+}
+
+function basenameOfExecutable(token: string): string {
+  const idx = token.lastIndexOf("/");
+  return (idx === -1 ? token : token.slice(idx + 1)).toLowerCase();
+}
+
+function stripCommandWrappers(tokens: ReadonlyArray<string>): ReadonlyArray<string> {
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index]!;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      index += 1;
+      continue;
+    }
+    const base = basenameOfExecutable(token);
+    if (base === "env" || base === "command" || base === "nohup") {
+      index += 1;
+      while (index < tokens.length && tokens[index]!.startsWith("-")) {
+        const flag = tokens[index]!;
+        index += 1;
+        if (flag === "-u" || flag === "--unset" || flag === "-C" || flag === "--chdir") {
+          index += 1;
+        }
+      }
+      continue;
+    }
+    if (base === "sudo") {
+      index += 1;
+      while (index < tokens.length && tokens[index]!.startsWith("-")) {
+        const flag = tokens[index]!;
+        index += 1;
+        if (flag === "-u" || flag === "-g" || flag === "-p" || flag === "-C") {
+          index += 1;
+        }
+      }
+      continue;
+    }
+    if (base === "timeout") {
+      index += 1;
+      while (index < tokens.length && tokens[index]!.startsWith("-")) {
+        const flag = tokens[index]!;
+        index += 1;
+        if (flag === "-k" || flag === "-s") index += 1;
+      }
+      if (index < tokens.length) index += 1; // duration argument
+      continue;
+    }
+    if (base === "ze-heavy-guard") {
+      const separatorIndex = tokens.indexOf("--", index + 1);
+      if (separatorIndex !== -1) {
+        index = separatorIndex + 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return tokens.slice(index);
+}
+
+const GIT_GLOBAL_FLAGS_WITH_VALUE = new Set([
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--config-env",
+  "--exec-path",
+  "--list-cmds",
+]);
+
+function extractGitSubcommand(args: ReadonlyArray<string>): {
+  readonly subcommand: string | null;
+  readonly subcommandArgs: ReadonlyArray<string>;
+} {
+  let index = 0;
+  while (index < args.length) {
+    const token = args[index]!;
+    if (token === "--") {
+      index += 1;
+      break;
+    }
+    if (GIT_GLOBAL_FLAGS_WITH_VALUE.has(token)) {
+      index += 2;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      index += 1;
+      continue;
+    }
+    return { subcommand: token.toLowerCase(), subcommandArgs: args.slice(index + 1) };
+  }
+  return { subcommand: null, subcommandArgs: [] };
+}
+
+function extractUrlHostsAndPaths(
+  text: string,
+): Array<{ readonly host: string; readonly pathname: string }> {
+  const results: Array<{ readonly host: string; readonly pathname: string }> = [];
+  for (const match of text.matchAll(URL_PATTERN)) {
+    const raw = match[0];
+    const trailing = /[),.;!?]+$/u.exec(raw)?.[0] ?? "";
+    const candidate = trailing.length === 0 ? raw : raw.slice(0, -trailing.length);
+    try {
+      const parsed = new URL(candidate);
+      results.push({ host: parsed.host.toLowerCase(), pathname: parsed.pathname });
+    } catch {
+      // Ignore malformed URLs.
+    }
+  }
+  return results;
+}
+
+function isLocalhostHost(host: string): boolean {
+  const normalized = host
+    .replace(/^\[|\]$/g, "")
+    .replace(/:\d+$/, "")
+    .toLowerCase();
+  return (
+    normalized === "localhost" ||
+    normalized === "127.0.0.1" ||
+    normalized === "::1" ||
+    normalized === "0.0.0.0"
+  );
+}
+
+function isFeishuHost(host: string): boolean {
+  const hostname = host.replace(/:\d+$/, "").toLowerCase();
+  return (
+    hostname === "open.feishu.cn" ||
+    hostname === "open.larksuite.com" ||
+    hostname.endsWith(".feishu.cn") ||
+    hostname.endsWith(".larksuite.com")
+  );
+}
+
+function formatStructuredSummary(input: {
+  readonly op: string;
+  readonly host?: string | undefined;
+  readonly hashSource: string;
+}): string {
+  const parts = [`op=${input.op}`];
+  if (input.host !== undefined && input.host.length > 0) {
+    parts.push(`host=${input.host}`);
+  }
+  parts.push(`ref=${shortTargetHash(input.hashSource)}`);
+  return parts.join(" ");
+}
+
+const LARK_CLI_WRITE_VERBS = new Set([
+  "send",
+  "reply",
+  "create",
+  "update",
+  "write",
+  "append",
+  "delete",
+  "remove",
+  "upload",
+  "share",
+  "publish",
+  "post",
+  "patch",
+  "put",
+  "set-permission",
+  "add-member",
+  "transfer",
+  "+create",
+  "+update",
+]);
+
+const LINEAR_CLI_WRITE_VERBS = new Set([
+  "create",
+  "update",
+  "delete",
+  "comment",
+  "close",
+  "assign",
+  "archive",
+]);
+
+const GH_MUTATING_SUBCOMMANDS: Record<string, ReadonlySet<string>> = {
+  pr: new Set(["create", "merge", "close", "reopen", "comment", "review", "edit", "ready"]),
+  issue: new Set(["create", "close", "reopen", "comment", "edit", "delete", "transfer"]),
+  release: new Set(["create", "delete", "edit", "upload"]),
+  repo: new Set(["create", "delete", "rename", "archive"]),
+};
+
+function detectHttpMethod(args: ReadonlyArray<string>): {
+  readonly method: string;
+  readonly isMutating: boolean;
+} {
+  let explicitMethod: string | null = null;
+  let hasBodyFlag = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]!;
+    if (token === "-X" || token === "--request" || token === "--method") {
+      const next = args[i + 1];
+      if (next !== undefined) {
+        explicitMethod = next.toUpperCase();
+        i += 1;
+      }
+      continue;
+    }
+    if (token.startsWith("-X") && token.length > 2) {
+      explicitMethod = token.slice(2).toUpperCase();
+      continue;
+    }
+    if (token.startsWith("--request=") || token.startsWith("--method=")) {
+      explicitMethod = token.slice(token.indexOf("=") + 1).toUpperCase();
+      continue;
+    }
+    if (
+      token === "-d" ||
+      token === "--data" ||
+      token === "--data-raw" ||
+      token === "--data-binary" ||
+      token === "--data-urlencode" ||
+      token === "--json" ||
+      token === "-F" ||
+      token === "--form" ||
+      token === "-T" ||
+      token === "--upload-file" ||
+      token.startsWith("--data=") ||
+      token.startsWith("--data-raw=") ||
+      token.startsWith("--json=") ||
+      token.startsWith("--post-data") ||
+      token.startsWith("--post-file") ||
+      token.startsWith("--body-data") ||
+      token.startsWith("--body-file")
+    ) {
+      hasBodyFlag = true;
+    }
+  }
+  const method = explicitMethod ?? (hasBodyFlag ? "POST" : "GET");
+  const isMutating =
+    method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+  return { method, isMutating };
+}
+
+function classifySingleShellSegment(segment: string, depth: number): ExternalWriteMatch | null {
+  const rawTokens = tokenizeShellWords(segment);
+  const tokens = stripCommandWrappers(rawTokens);
+  if (tokens.length === 0) return null;
+
+  const executable = basenameOfExecutable(tokens[0]!);
+  const args = tokens.slice(1);
+
+  // Recursively inspect `sh -c "..."`, `bash -lc "..."`, `zsh -c "..."`.
+  if (depth < 2 && (executable === "sh" || executable === "bash" || executable === "zsh")) {
+    for (let i = 0; i < args.length; i += 1) {
+      const flag = args[i]!;
+      if (flag === "-c" || flag === "-lc" || flag === "-ec" || flag === "-ceu") {
+        const inner = args[i + 1];
+        if (inner !== undefined) {
+          const innerMatch = classifyShellCommandExternalWriteDepth(inner, depth + 1);
+          if (innerMatch !== null) return innerMatch;
+        }
+        break;
+      }
+    }
+  }
+
+  const urls = extractUrlHostsAndPaths(segment);
+  const primaryHost = urls[0]?.host;
+
+  // 1. Feishu / Lark CLI or webhook/API writes.
+  if (executable === "lark-cli") {
+    const lowerArgs = args.map((token) => token.toLowerCase());
+    const matchedVerb = lowerArgs.find((token) => LARK_CLI_WRITE_VERBS.has(token));
+    if (matchedVerb !== undefined) {
+      return {
+        kind: "feishu_write",
+        summary: formatStructuredSummary({
+          op: `lark-cli:${matchedVerb}`,
+          host: primaryHost,
+          hashSource: segment,
+        }),
+      };
+    }
+  }
+
+  if (
+    executable === "curl" ||
+    executable === "wget" ||
+    executable === "http" ||
+    executable === "python" ||
+    executable === "python3" ||
+    executable === "node"
+  ) {
+    const feishuTarget = urls.find((entry) => isFeishuHost(entry.host));
+    if (feishuTarget !== undefined) {
+      const isWebhook = /\/open-apis\/bot\/v2\/hook\b/i.test(feishuTarget.pathname);
+      const httpInfo = detectHttpMethod(args);
+      if (
+        isWebhook ||
+        httpInfo.isMutating ||
+        executable === "python" ||
+        executable === "python3" ||
+        executable === "node"
+      ) {
+        return {
+          kind: "feishu_write",
+          summary: formatStructuredSummary({
+            op: isWebhook ? "feishu:webhook" : `http:${httpInfo.method}`,
+            host: feishuTarget.host,
+            hashSource: segment,
+          }),
+        };
+      }
+    }
+  }
+
+  // 2. Linear CLI or GraphQL mutation writes.
+  if (executable === "linear") {
+    const matchedVerb = args
+      .map((token) => token.toLowerCase())
+      .find((token) => LINEAR_CLI_WRITE_VERBS.has(token));
+    if (matchedVerb !== undefined) {
+      return {
+        kind: "linear_write",
+        summary: formatStructuredSummary({
+          op: `linear:${matchedVerb}`,
+          host: primaryHost,
+          hashSource: segment,
+        }),
+      };
+    }
+  }
+  if (urls.some((entry) => entry.host === "api.linear.app") && /\bmutation\b/i.test(segment)) {
+    return {
+      kind: "linear_write",
+      summary: formatStructuredSummary({
+        op: "linear:graphql-mutation",
+        host: "api.linear.app",
+        hashSource: segment,
+      }),
+    };
+  }
+
+  // 3. Git remote push (including global flags such as `git -C /repo push`, `git -c k=v push`).
+  if (executable === "git") {
+    const { subcommand, subcommandArgs } = extractGitSubcommand(args);
+    if (subcommand === "push") {
+      const isDryRun = subcommandArgs.some((arg) => arg === "--dry-run" || arg === "-n");
+      if (!isDryRun) {
+        return {
+          kind: "git_remote_write",
+          summary: formatStructuredSummary({
+            op: "git:push",
+            host: primaryHost,
+            hashSource: segment,
+          }),
+        };
+      }
+    }
+  }
+
+  // 4. GitHub CLI mutations (`gh pr create`, `gh issue create`, `gh release create`, mutating `gh api`).
+  if (executable === "gh") {
+    const nonFlagArgs = args.filter((arg) => !arg.startsWith("-"));
+    const group = nonFlagArgs[0]?.toLowerCase();
+    const action = nonFlagArgs[1]?.toLowerCase();
+    if (
+      group !== undefined &&
+      action !== undefined &&
+      GH_MUTATING_SUBCOMMANDS[group]?.has(action)
+    ) {
+      return {
+        kind: "git_remote_write",
+        summary: formatStructuredSummary({
+          op: `gh:${group}:${action}`,
+          host: primaryHost,
+          hashSource: segment,
+        }),
+      };
+    }
+    if (group === "api") {
+      const httpInfo = detectHttpMethod(args);
+      const hasGhFieldFlag = args.some(
+        (arg) =>
+          arg === "-f" ||
+          arg === "-F" ||
+          arg === "--field" ||
+          arg === "--raw-field" ||
+          arg === "--input" ||
+          arg.startsWith("--field=") ||
+          arg.startsWith("--raw-field=") ||
+          arg.startsWith("--input="),
+      );
+      if (httpInfo.isMutating || hasGhFieldFlag) {
+        return {
+          kind: "git_remote_write",
+          summary: formatStructuredSummary({
+            op: `gh:api:${httpInfo.isMutating ? httpInfo.method : "POST"}`,
+            host: primaryHost,
+            hashSource: segment,
+          }),
+        };
+      }
+    }
+  }
+
+  // 5. Package / container registry publish.
+  if (
+    ((executable === "npm" ||
+      executable === "pnpm" ||
+      executable === "yarn" ||
+      executable === "bun" ||
+      executable === "cargo") &&
+      args.some((arg) => arg.toLowerCase() === "publish")) ||
+    ((executable === "docker" || executable === "gem") &&
+      args.some((arg) => arg.toLowerCase() === "push")) ||
+    (executable === "twine" && args.some((arg) => arg.toLowerCase() === "upload"))
+  ) {
+    const verb =
+      executable === "twine"
+        ? "upload"
+        : executable === "docker" || executable === "gem"
+          ? "push"
+          : "publish";
+    return {
+      kind: "git_remote_write",
+      summary: formatStructuredSummary({
+        op: `${executable}:${verb}`,
+        host: primaryHost,
+        hashSource: segment,
+      }),
+    };
+  }
+
+  // 6. External HTTP mutations (excluding localhost targets).
+  if (executable === "curl" || executable === "wget") {
+    const httpInfo = detectHttpMethod(args);
+    const hasOnlyLocalTargets =
+      urls.length > 0 && urls.every((entry) => isLocalhostHost(entry.host));
+    if (httpInfo.isMutating && !hasOnlyLocalTargets) {
+      return {
+        kind: "external_http_write",
+        summary: formatStructuredSummary({
+          op: `http:${httpInfo.method}`,
+          host: primaryHost,
+          hashSource: segment,
+        }),
+      };
+    }
+  }
+
+  return null;
+}
+
+function classifyShellCommandExternalWriteDepth(
+  command: string,
+  depth: number,
+): ExternalWriteMatch | null {
+  const trimmed = command.trim();
+  if (trimmed.length === 0) return null;
+  for (const segment of splitShellSegments(trimmed)) {
+    const match = classifySingleShellSegment(segment, depth);
+    if (match !== null) return match;
+  }
+  return null;
+}
+
+export function classifyShellCommandExternalWrite(command: string): ExternalWriteMatch | null {
+  return classifyShellCommandExternalWriteDepth(command, 0);
+}
+
+/**
+ * Produces a strictly secret-free structured summary for ANY shell command
+ * (used for failure evidence and continuation step summaries without storing raw arguments/URLs).
+ */
+export function summarizeShellCommandSafely(command: string): string {
+  const trimmed = command.trim();
+  if (trimmed.length === 0) return "op=shell:empty";
+  const externalWrite = classifyShellCommandExternalWrite(trimmed);
+  if (externalWrite !== null) return externalWrite.summary;
+
+  const firstSegment = splitShellSegments(trimmed)[0] ?? trimmed;
+  const tokens = stripCommandWrappers(tokenizeShellWords(firstSegment));
+  const rawExec = tokens[0] === undefined ? "shell" : basenameOfExecutable(tokens[0]);
+  const safeExec = /^[a-z0-9._-]+$/i.test(rawExec) ? rawExec : "shell";
+
+  let safeSub: string | undefined;
+  if (safeExec === "git") {
+    const { subcommand } = extractGitSubcommand(tokens.slice(1));
+    if (subcommand !== null && /^[a-z0-9._-]+$/i.test(subcommand)) {
+      safeSub = subcommand;
+    }
+  } else {
+    const next = tokens[1];
+    if (next !== undefined && /^[a-z0-9][a-z0-9._:-]{0,31}$/i.test(next) && !next.includes("=")) {
+      safeSub = next.toLowerCase();
+    }
+  }
+
+  const urls = extractUrlHostsAndPaths(trimmed);
+  const host = urls[0]?.host;
+  return formatStructuredSummary({
+    op: safeSub === undefined ? `shell:${safeExec}` : `shell:${safeExec}:${safeSub}`,
+    host,
+    hashSource: trimmed,
+  });
+}
 
 // MCP / dynamic tool name matchers.
 const READ_ONLY_TOOL_PREFIX =
@@ -96,29 +726,12 @@ const GIT_OR_PR_WRITE_TOOL =
 const AGENT_OUTBOUND_WRITE_TOOL =
   /(?:^|[:./_-])(?:t3_thread_send|t3_thread_launch|create_threads|delegate_task|send_message|t3_mcp_server_update)$/i;
 
-export function classifyShellCommandExternalWrite(command: string): ExternalWriteMatch | null {
-  const trimmed = command.trim();
-  if (trimmed.length === 0) return null;
-  if (LARK_CLI_WRITE.test(trimmed) || FEISHU_WEBHOOK_OR_API_WRITE.test(trimmed)) {
-    return { kind: "feishu_write", summary: `shell: ${sanitizeTextForRecovery(trimmed, 160)}` };
+function stableInputHashSource(toolName: string, input: unknown): string {
+  try {
+    return `${toolName}:${JSON.stringify(input ?? null)}`;
+  } catch {
+    return toolName;
   }
-  if (LINEAR_CLI_OR_API_WRITE.test(trimmed)) {
-    return { kind: "linear_write", summary: `shell: ${sanitizeTextForRecovery(trimmed, 160)}` };
-  }
-  if (
-    (GIT_PUSH_WRITE.test(trimmed) && !GIT_DRY_RUN.test(trimmed)) ||
-    GH_WRITE.test(trimmed) ||
-    PACKAGE_OR_CONTAINER_PUBLISH.test(trimmed)
-  ) {
-    return { kind: "git_remote_write", summary: `shell: ${sanitizeTextForRecovery(trimmed, 160)}` };
-  }
-  if (EXTERNAL_HTTP_MUTATION.test(trimmed) && !LOCALHOST_TARGET.test(trimmed)) {
-    return {
-      kind: "external_http_write",
-      summary: `shell: ${sanitizeTextForRecovery(trimmed, 160)}`,
-    };
-  }
-  return null;
 }
 
 export function classifyDynamicToolExternalWrite(
@@ -158,22 +771,31 @@ export function classifyDynamicToolExternalWrite(
   const leafName = normalized.split(/[:./]/).at(-1) ?? normalized;
   if (READ_ONLY_TOOL_PREFIX.test(leafName)) return null;
 
+  const safeToolOp = sanitizeTextForRecovery(normalized, 80).replace(/\s+/g, "_");
+  const hashSource = stableInputHashSource(safeToolOp, input);
+
   if (FEISHU_WRITE_TOOL.test(normalized)) {
-    return { kind: "feishu_write", summary: `tool: ${sanitizeTextForRecovery(normalized, 120)}` };
+    return {
+      kind: "feishu_write",
+      summary: formatStructuredSummary({ op: `tool:${safeToolOp}`, hashSource }),
+    };
   }
   if (LINEAR_WRITE_TOOL.test(normalized)) {
-    return { kind: "linear_write", summary: `tool: ${sanitizeTextForRecovery(normalized, 120)}` };
+    return {
+      kind: "linear_write",
+      summary: formatStructuredSummary({ op: `tool:${safeToolOp}`, hashSource }),
+    };
   }
   if (GIT_OR_PR_WRITE_TOOL.test(normalized)) {
     return {
       kind: "git_remote_write",
-      summary: `tool: ${sanitizeTextForRecovery(normalized, 120)}`,
+      summary: formatStructuredSummary({ op: `tool:${safeToolOp}`, hashSource }),
     };
   }
   if (AGENT_OUTBOUND_WRITE_TOOL.test(normalized)) {
     return {
       kind: "agent_outbound_write",
-      summary: `tool: ${sanitizeTextForRecovery(normalized, 120)}`,
+      summary: formatStructuredSummary({ op: `tool:${safeToolOp}`, hashSource }),
     };
   }
   return null;
@@ -225,10 +847,10 @@ export class ExternalWriteLedger {
     }
   }
 
-  observeTurnItem(
+  observeTurnItemChange(
     item: OrchestrationV2TurnItem,
     updatedAtIso: string,
-  ): ExternalWriteLedgerEntry | null {
+  ): ObservedExternalWriteChange | null {
     const match = classifyTurnItemExternalWrite(item);
     if (match === null) return null;
     const previous = this.entries.get(item.id);
@@ -240,8 +862,20 @@ export class ExternalWriteLedger {
       state: nextState,
       updatedAt: updatedAtIso,
     };
+    const changed =
+      previous === undefined ||
+      previous.state !== entry.state ||
+      previous.kind !== entry.kind ||
+      previous.summary !== entry.summary;
     this.entries.set(item.id, entry);
-    return entry;
+    return { entry, changed };
+  }
+
+  observeTurnItem(
+    item: OrchestrationV2TurnItem,
+    updatedAtIso: string,
+  ): ExternalWriteLedgerEntry | null {
+    return this.observeTurnItemChange(item, updatedAtIso)?.entry ?? null;
   }
 
   snapshot(): ReadonlyArray<ExternalWriteLedgerEntry> {
@@ -311,7 +945,9 @@ export function buildInternalContinuationPrompt(input: InternalContinuationPromp
     input.originalUserPrompt !== undefined &&
     input.originalUserPrompt.trim().length > 0
   ) {
-    lines.push(`Current task objective: ${sanitizeTextForRecovery(input.originalUserPrompt, 400)}`);
+    lines.push(
+      `Current task objective and constraints:\n${formatObjectiveForCleanResume(input.originalUserPrompt)}`,
+    );
   }
 
   if (input.completedStepSummaries.length > 0) {

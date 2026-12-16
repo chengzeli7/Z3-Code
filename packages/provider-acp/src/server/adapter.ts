@@ -13314,13 +13314,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       tool.status === "inProgress" ||
                       tool.status === "requiresAction",
                   );
-                  if (
+                  const canResumeOutcomeLocally =
                     hiddenFailure !== undefined &&
                     resumeWith !== undefined &&
                     steersWithPrompt &&
                     !context.outcomeResumed &&
                     context.input.message.scheduledTaskId === undefined &&
-                    !hasOpenToolsAtOutcomeFailure
+                    !hasOpenToolsAtOutcomeFailure;
+                  const adapterRetryAuthorized =
+                    canResumeOutcomeLocally &&
+                    (context.input.authorizeAdapterRetry === undefined
+                      ? true
+                      : yield* context.input
+                          .authorizeAdapterRetry({
+                            reason: "acp_outcome_resume",
+                            countsAsAutoContinuation: true,
+                          })
+                          .pipe(Effect.orElseSucceed(() => false)));
+                  if (
+                    adapterRetryAuthorized &&
+                    hiddenFailure !== undefined &&
+                    resumeWith !== undefined
                   ) {
                     context.outcomeResumed = true;
                     yield* reportProviderRetry({
