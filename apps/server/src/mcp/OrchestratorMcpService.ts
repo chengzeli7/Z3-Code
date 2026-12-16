@@ -130,6 +130,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as LaunchCompletionNoticeTracker from "./LaunchCompletionNoticeTracker.ts";
 import {
   clientModeCeiling,
   type McpInvocationScope,
@@ -4119,7 +4120,7 @@ const make = Effect.gen(function* () {
       }
       const earlierPosition =
         timeline.hasEarlier || start > 0 ? (items[0]?.position ?? null) : null;
-      return {
+      const result = {
         thread,
         recentRuns,
         items,
@@ -4128,6 +4129,15 @@ const make = Effect.gen(function* () {
         ...(earlierPosition === null ? {} : { earlierPosition }),
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
       } satisfies OrchestratorMcpThreadReadResult;
+      if (scope.thread !== undefined) {
+        yield* LaunchCompletionNoticeTracker.recordLaunchTerminalRead({
+          callerId: scope.thread.threadId,
+          readInput: input,
+          read: result,
+          threads: threadManagement,
+        });
+      }
+      return result;
     }),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);

@@ -15,6 +15,7 @@ import {
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
@@ -27,6 +28,7 @@ import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
+import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
 import * as RemoteLaunchReceiptStore from "../../../peer/RemoteLaunchReceiptStore.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -52,6 +54,7 @@ import {
   refuseAgentModePick,
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
+import * as LaunchCompletionNoticeTracker from "../../LaunchCompletionNoticeTracker.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
@@ -246,6 +249,31 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
 
 const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
 
+const childSentMessageToCaller = Effect.fn("mcp.childSentMessageToCaller")(function* (input: {
+  readonly threads: ThreadManagement.ThreadManagementService["Service"];
+  readonly callerId: ThreadId;
+  readonly childThreadId: ThreadId;
+  readonly environmentId: EnvironmentId | undefined;
+  readonly runRequestedAt: DateTime.Utc | undefined;
+}) {
+  const { messages } = yield* input.threads
+    .getThreadRecords(input.callerId, ["messages"], { messageRoles: ["user"] })
+    .pipe(Effect.catchCause(() => Effect.succeed({ messages: [] as const })));
+  return messages.some((message) => {
+    if (message.notification !== undefined) return false;
+    const fromChild =
+      input.environmentId === undefined
+        ? message.senderThreadId === input.childThreadId
+        : message.linkedSender?.environmentId === input.environmentId &&
+          message.linkedSender?.threadId === input.childThreadId;
+    if (!fromChild) return false;
+    return (
+      input.runRequestedAt === undefined ||
+      !DateTime.isLessThan(message.createdAt, input.runRequestedAt)
+    );
+  });
+});
+
 /**
  * For `notifyOnCompletion`: queues one message to the caller once the launch's first run and the
  * work it delegated end. Best effort and detached from the tool call: a restart, a lost link or
@@ -258,14 +286,16 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
       readonly threadId: ThreadId;
       readonly projectId: ProjectId;
       readonly runId: RunId;
+      readonly runRequestedAt?: DateTime.Utc | undefined;
       readonly link: string | undefined;
     },
     environmentId?: EnvironmentId,
   ) {
     const { scope, threads } = yield* loadCaller();
     const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
+    const tracker = yield* LaunchCompletionNoticeTracker.LaunchCompletionNoticeTracker;
     const wait = { threadId: launched.threadId, runId: launched.runId };
-    const status =
+    const waited =
       environmentId === undefined
         ? yield* threads
             .waitForThread({
@@ -277,7 +307,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
             .pipe(
               Effect.map((result) => {
                 const run = result.timedOut ? undefined : (result.resultRun ?? result.run);
-                return run == null ? undefined : runOutcome(run);
+                return run == null ? undefined : { status: runOutcome(run), finalRunId: run.id };
               }),
             )
         : Option.isNone(forwarding)
@@ -297,20 +327,76 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
                 Effect.map(
                   Option.match({
                     onNone: () => undefined,
-                    onSome: (result) => result.resultRun?.status ?? result.status,
+                    onSome: (result) => ({
+                      status: result.resultRun?.status ?? result.status,
+                      finalRunId: result.resultRun?.runId ?? result.runId ?? launched.runId,
+                    }),
                   }),
                 ),
               );
+    if (
+      waited === undefined ||
+      LaunchCompletionNoticeTracker.shouldSuppressLaunchNoticeStatus(waited.status)
+    ) {
+      return;
+    }
+    const { status, finalRunId } = waited;
     // An archived or deleted caller is not woken; loadCaller refuses a deleted one.
     const { caller } = yield* loadCaller();
-    if (status === undefined || caller === undefined || caller.archivedAt !== null) return;
+    if (caller === undefined || caller.archivedAt !== null) return;
+
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (environmentId === undefined) {
+      const childShell = yield* threads.getThreadShell(launched.threadId);
+      if (
+        childShell === null ||
+        childShell.deletedAt !== null ||
+        childShell.archivedAt !== null ||
+        childShell.settledOverride === "settled" ||
+        childShell.settledAt !== null ||
+        (childShell.settledOverride !== "active" &&
+          tracker.hasPendingSettle(launched.threadId, finalRunId, nowMs))
+      ) {
+        return;
+      }
+    } else if (Option.isSome(forwarding)) {
+      const remoteChild = yield* forwarding.value
+        .readThread(scope, environmentId, {
+          threadId: launched.threadId,
+          limit: 1,
+          runLimit: 0,
+        })
+        .pipe(Effect.catchCause(() => Effect.undefined));
+      if (remoteChild?.thread.archived === true || remoteChild?.thread.settled === true) return;
+    }
+
+    const targetKey = LaunchCompletionNoticeTracker.launchTargetKey(
+      environmentId,
+      launched.threadId,
+    );
+    if (tracker.hasReadTerminalRun(launched.callerId, targetKey, finalRunId, nowMs)) return;
+
+    if (
+      status === "completed" &&
+      (yield* childSentMessageToCaller({
+        threads,
+        callerId: launched.callerId,
+        childThreadId: launched.threadId,
+        environmentId,
+        runRequestedAt: launched.runRequestedAt,
+      }))
+    ) {
+      return;
+    }
+
     const key = `${environmentId ?? "here"}:${launched.threadId}:${launched.runId}`;
     const where = environmentId === undefined ? "" : ` environmentId ${environmentId}`;
+    const messageId = MessageId.make(`message:launch-notice:${key}`);
     yield* threads.dispatch({
       type: "message.dispatch",
       commandId: CommandId.make(`server:launch-notice:${key}`),
       threadId: launched.callerId,
-      messageId: MessageId.make(`message:launch-notice:${key}`),
+      messageId,
       text: `The thread you launched, ${launched.link ?? launched.threadId}, ended: ${status}. Read it with t3_thread_read threadId ${launched.threadId}${where}.`,
       notification: {
         source: { kind: "system" },
@@ -326,6 +412,22 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
       dispatchMode: { type: "queue_after_active" },
       createdBy: "agent",
       creationSource: "server",
+    });
+    const afterDispatchMs = yield* Clock.currentTimeMillis;
+    if (tracker.hasReadTerminalRun(launched.callerId, targetKey, finalRunId, afterDispatchMs)) {
+      yield* LaunchCompletionNoticeTracker.cancelQueuedLaunchNotices({
+        callerId: launched.callerId,
+        noticeMessageIds: [messageId],
+        threads,
+      });
+      return;
+    }
+    tracker.noteDispatchedNotice({
+      callerId: launched.callerId,
+      targetKey,
+      runId: finalRunId,
+      messageId,
+      nowMs: afterDispatchMs,
     });
   },
   (effect) => effect.pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach, Effect.asVoid),
@@ -691,6 +793,7 @@ const launchesThread = McpToolAccess.startsThreads(
           threadId: thread.id,
           projectId: thread.projectId,
           runId: run.id,
+          runRequestedAt: run.requestedAt,
           link,
         });
       return {
