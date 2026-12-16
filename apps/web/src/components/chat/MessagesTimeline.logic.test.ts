@@ -5386,3 +5386,241 @@ describe("mid-turn steer timeline ordering", () => {
     ]);
   });
 });
+
+describe("P0 thinking stream and subagent wait status row", () => {
+  const threadId = ThreadId.make("thread-p0-thinking");
+  const runId = RunId.make("run-p0-thinking");
+  const atIso = (seconds: number) => `2026-12-16T06:50:${String(seconds % 60).padStart(2, "0")}Z`;
+  const atUtc = (seconds: number) => DateTime.makeUnsafe(atIso(seconds));
+
+  const subagentEntry = (
+    id: string,
+    status: OrchestrationV2TurnItem["status"],
+    origin: "app_owned" | "provider_native" = "app_owned",
+  ): TimelineEntry => ({
+    id,
+    kind: "event",
+    createdAt: atIso(2),
+    projectedItem: {
+      position: 0,
+      visibility: "local",
+      sourceThreadId: threadId,
+      sourceItemId: TurnItemId.make(`item:${id}`),
+      item: {
+        id: TurnItemId.make(`item:${id}`),
+        threadId,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status,
+        title: `Subagent ${id}`,
+        startedAt: atUtc(2),
+        completedAt: status === "completed" ? atUtc(12) : null,
+        updatedAt: atUtc(12),
+        type: "subagent",
+        subagentId: NodeId.make(id),
+        origin,
+        driver: ProviderDriverKind.make("antigravity"),
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        childThreadId: null,
+        prompt: `Work ${id}`,
+        result: null,
+      },
+    },
+  });
+
+  const reasoningEntry = (input: {
+    readonly id: string;
+    readonly startSec: number;
+    readonly endSec?: number;
+    readonly text: string;
+    readonly streaming?: boolean;
+  }): TimelineEntry => ({
+    id: input.id,
+    kind: "work",
+    createdAt: atIso(input.startSec),
+    entry: {
+      id: input.id,
+      runId,
+      createdAt: atIso(input.startSec),
+      label: input.streaming ? "Thinking" : "Thought",
+      tone: "thinking",
+      itemType: "reasoning",
+      detail: input.text,
+      toolLifecycleStatus: input.streaming ? "inProgress" : "completed",
+      projectedItem: {
+        position: 0,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make(input.id),
+        item: {
+          id: TurnItemId.make(input.id),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: input.streaming ? "running" : "completed",
+          title: null,
+          startedAt: atUtc(input.startSec),
+          completedAt: input.streaming ? null : atUtc(input.endSec ?? input.startSec),
+          updatedAt: atUtc(input.endSec ?? input.startSec),
+          type: "reasoning",
+          text: input.text,
+          streaming: input.streaming ?? false,
+        },
+      },
+    },
+  });
+
+  it("aggregates active delegated and native subagents with progress even after trailing reasoning", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        subagentEntry("sub-a", "completed", "app_owned"),
+        subagentEntry("sub-b", "running", "provider_native"),
+        reasoningEntry({
+          id: "reason-wait",
+          startSec: 13,
+          endSec: 15,
+          text: "Waiting for the remaining child agent to finish.",
+          streaming: true,
+        }),
+      ],
+      latestRun: { runId, status: "running", startedAt: atIso(0), completedAt: null },
+      runningRunId: runId,
+      isWorking: true,
+      activeTurnStartedAt: atIso(0),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    const thinking = rows.find((row) => row.kind === "thinking");
+    expect(thinking).toMatchObject({
+      kind: "thinking",
+      id: "live-activity-row",
+      label: "Waiting on 2 subagents · 1/2 done",
+      subagentWait: {
+        totalCount: 2,
+        activeCount: 1,
+        completedCount: 1,
+        failedCount: 0,
+      },
+    });
+    expect(rows.some((row) => row.kind === "work-live")).toBe(false);
+  });
+
+  it("prioritizes a real running tool action over subagent wait status", () => {
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: [
+        subagentEntry("sub-a", "running", "app_owned"),
+        {
+          id: "cmd-running",
+          kind: "work",
+          createdAt: atIso(5),
+          entry: {
+            id: "cmd-running",
+            runId,
+            createdAt: atIso(5),
+            label: "Running rg",
+            command: "rg thinkingStatus",
+            requestKind: "command",
+            tone: "tool",
+            itemType: "command_execution",
+            toolLifecycleStatus: "inProgress",
+          },
+        },
+      ],
+      latestRun: { runId, status: "running", startedAt: atIso(0), completedAt: null },
+      runningRunId: runId,
+      isWorking: true,
+      activeTurnStartedAt: atIso(0),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+
+    expect(rows.find((row) => row.kind === "work-live")).toMatchObject({
+      id: "live-activity-row",
+      active: true,
+      entry: { id: "cmd-running" },
+    });
+    expect(rows.some((row) => row.kind === "thinking")).toBe(false);
+  });
+
+  it("auto-collapses thinking into a duration summary when the first effective reply character arrives, while preserving manual expand", () => {
+    const baseInput = {
+      latestRun: { runId, status: "running" as const, startedAt: atIso(0), completedAt: null },
+      runningRunId: runId,
+      isWorking: true,
+      activeTurnStartedAt: atIso(0),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    };
+    const thought = reasoningEntry({
+      id: "reason-1",
+      startSec: 2,
+      endSec: 40,
+      text: "Inspecting timeline derivation and status rows.",
+      streaming: false,
+    });
+    const makeAssistant = (text: string): TimelineEntry => ({
+      id: "assistant-stream",
+      kind: "message",
+      createdAt: atIso(40),
+      message: {
+        id: MessageId.make("assistant-stream"),
+        role: "assistant",
+        text,
+        runId,
+        createdAt: atIso(40),
+        updatedAt: atIso(41),
+        streaming: true,
+      },
+    });
+
+    // Blank streaming placeholder keeps live thinking open.
+    const blankState = deriveMessagesTimelineRowsWithState({
+      ...baseInput,
+      timelineEntries: [thought, makeAssistant("   ")],
+    });
+    expect(blankState.rows.some((row) => row.kind === "work-live")).toBe(true);
+    expect(blankState.rows.some((row) => row.kind === "work-toggle")).toBe(false);
+
+    // First effective character collapses reasoning to a concise duration summary.
+    const effectiveInput = {
+      ...baseInput,
+      timelineEntries: [thought, makeAssistant("Done")],
+    };
+    const collapsedState = deriveMessagesTimelineRowsWithState(effectiveInput, blankState);
+    expect(collapsedState.rows).toEqual(deriveMessagesTimelineRows(effectiveInput));
+    const toggleRow = collapsedState.rows.find((row) => row.kind === "work-toggle");
+    expect(toggleRow).toMatchObject({
+      kind: "work-toggle",
+      summaryKind: "reasoning",
+      summary: "Thought for 38s",
+      expanded: false,
+    });
+    expect(collapsedState.rows.some((row) => row.kind === "work" && row.isExpandedToolGroup)).toBe(
+      false,
+    );
+
+    // Manually expanded thinking block is never force-collapsed when reply arrives.
+    const manualExpandedRows = deriveMessagesTimelineRows({
+      ...effectiveInput,
+      expandedWorkGroupIds: new Set([toggleRow!.kind === "work-toggle" ? toggleRow!.groupId : ""]),
+    });
+    expect(manualExpandedRows.find((row) => row.kind === "work-toggle")).toMatchObject({
+      summary: "Thought for 38s",
+      expanded: true,
+    });
+    expect(manualExpandedRows.some((row) => row.kind === "work" && row.isExpandedToolGroup)).toBe(
+      true,
+    );
+  });
+});

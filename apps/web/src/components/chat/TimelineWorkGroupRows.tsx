@@ -1,10 +1,11 @@
 import { AssistantTurnAvatar } from "./ChatAvatar";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
-import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
+import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
+import * as DateTime from "effect/DateTime";
+import type { EnvironmentId, WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { type ToolActivityIcon } from "@t3tools/contracts";
 import {
-  liveThoughtLine,
   resolveViewedImageAsset,
   workEntriesViewedImagePaths,
 } from "@t3tools/client-runtime/work-log/presentation";
@@ -15,14 +16,15 @@ import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { T, useGT, useMessages } from "gt-react";
-import { memo, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, use, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import { Minimize2Icon, XIcon } from "lucide-react";
+import { ChevronDownIcon, Minimize2Icon, SquareIcon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
   liveWorkEntryLabel,
@@ -66,7 +68,21 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import {
+  deriveThinkingStallState,
+  flushThrottledStageState,
+  formatLongThinkingLabel,
+  formatLongThinkingStageLabel,
+  INITIAL_THROTTLED_STAGE_STATE,
+  LONG_THINKING_HINT_THRESHOLD_SECONDS,
+  nextThrottledStageState,
+  resolveReasoningStageTitle,
+  type SubagentWaitSummary,
+  type ThinkingStallState,
+  type ThrottledStageState,
+} from "./thinkingStatus.logic";
 import { useMcpServerIcon } from "./McpServerIconsContext";
+import { V2LifecycleRow } from "./V2LifecycleRow";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -451,28 +467,317 @@ function CompactingLabel({ createdAt }: { createdAt: string | null }) {
   );
 }
 
-export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "thinking" }> }) {
+function parseServerClampedMs(iso: string | null | undefined, serverNowMs: number): number | null {
+  if (!iso) return null;
+  const parsed = Date.parse(iso);
+  if (!Number.isFinite(parsed)) return null;
+  return Math.min(parsed, serverNowMs);
+}
+
+function useThrottledStageLabel(candidate: string): string {
+  const [displayed, setDisplayed] = useState(() => candidate.trim());
+  const displayedRef = useRef(displayed);
+  const stateRef = useRef<ThrottledStageState | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- schedules wall-clock window.setTimeout throttling (>=1.5s) for live thought stage transitions
+  useEffect(() => {
+    const nowMs = Date.now();
+    const baseState =
+      stateRef.current ??
+      nextThrottledStageState(INITIAL_THROTTLED_STAGE_STATE, displayedRef.current, nowMs);
+    const next = nextThrottledStageState(baseState, candidate, nowMs);
+    stateRef.current = next;
+
+    if (next.pendingDueAtMs !== null) {
+      const delay = Math.max(0, next.pendingDueAtMs - nowMs);
+      const timer = window.setTimeout(() => {
+        const current = stateRef.current;
+        if (!current) return;
+        const flushed = flushThrottledStageState(current, Date.now());
+        stateRef.current = flushed;
+        displayedRef.current = flushed.displayed;
+        setDisplayed(flushed.displayed);
+      }, delay);
+      return () => window.clearTimeout(timer);
+    }
+
+    if (next.displayed === displayedRef.current) {
+      return undefined;
+    }
+
+    const immediateTimer = window.setTimeout(() => {
+      displayedRef.current = next.displayed;
+      setDisplayed(next.displayed);
+    }, 0);
+    return () => window.clearTimeout(immediateTimer);
+  }, [candidate]);
+
+  return displayed;
+}
+
+const NORMAL_THINKING_STALL_STATE: ThinkingStallState = {
+  phase: "normal",
+  stallSeconds: 0,
+  elapsedSeconds: 0,
+};
+
+function useThinkingStallState(input: {
+  readonly active: boolean;
+  readonly progressKey: string;
+  readonly phaseStartedAt: string | null | undefined;
+  readonly displayStartedAt: string | null | undefined;
+  readonly environmentId: EnvironmentId;
+}): ThinkingStallState {
+  const { active, progressKey, phaseStartedAt, displayStartedAt, environmentId } = input;
+  const [stall, setStall] = useState<ThinkingStallState>(NORMAL_THINKING_STALL_STATE);
+  const trackerRef = useRef<{
+    progressKey: string;
+    phaseStartedAt: string | null;
+    stallSinceMs: number;
+    displayStartedAtMs: number;
+  } | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to wall-clock timers, secondTick, and document visibilitychange while thinking is active
+  useEffect(() => {
+    if (!active) return;
+    const nowAtMount = toServerClock(environmentId, Date.now());
+    const normalizedPhaseStartedAt = phaseStartedAt ?? null;
+    const existing = trackerRef.current;
+    if (existing === null || existing.phaseStartedAt !== normalizedPhaseStartedAt) {
+      const phaseMs = parseServerClampedMs(normalizedPhaseStartedAt, nowAtMount) ?? nowAtMount;
+      const displayMs = parseServerClampedMs(displayStartedAt, nowAtMount) ?? phaseMs;
+      trackerRef.current = {
+        progressKey,
+        phaseStartedAt: normalizedPhaseStartedAt,
+        stallSinceMs: phaseMs,
+        displayStartedAtMs: displayMs,
+      };
+    } else if (existing.progressKey !== progressKey) {
+      const displayMs =
+        parseServerClampedMs(displayStartedAt, nowAtMount) ?? existing.displayStartedAtMs;
+      trackerRef.current = {
+        progressKey,
+        phaseStartedAt: normalizedPhaseStartedAt,
+        stallSinceMs: nowAtMount,
+        displayStartedAtMs: displayMs,
+      };
+    }
+
+    let wakeTimer: number | undefined;
+    let unsubscribeTick: (() => void) | undefined;
+
+    const clearSchedules = () => {
+      if (wakeTimer !== undefined) {
+        window.clearTimeout(wakeTimer);
+        wakeTimer = undefined;
+      }
+      unsubscribeTick?.();
+      unsubscribeTick = undefined;
+    };
+
+    const publish = (serverNow: number) => {
+      const tracker = trackerRef.current;
+      if (!tracker) return;
+      const next = deriveThinkingStallState({
+        stallSinceMs: tracker.stallSinceMs,
+        displayStartedAtMs: tracker.displayStartedAtMs,
+        nowMs: serverNow,
+      });
+      setStall((current) =>
+        current.phase === next.phase &&
+        current.stallSeconds === next.stallSeconds &&
+        current.elapsedSeconds === next.elapsedSeconds
+          ? current
+          : next,
+      );
+    };
+
+    const sync = (fromEventOrTimer: boolean) => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        clearSchedules();
+        return;
+      }
+      const tracker = trackerRef.current;
+      if (!tracker) return;
+      const serverNow = toServerClock(environmentId, Date.now());
+      const stallMs = serverNow - tracker.stallSinceMs;
+      const thresholdMs = LONG_THINKING_HINT_THRESHOLD_SECONDS * 1_000;
+      if (stallMs < thresholdMs) {
+        unsubscribeTick?.();
+        unsubscribeTick = undefined;
+        if (wakeTimer !== undefined) window.clearTimeout(wakeTimer);
+        if (fromEventOrTimer) {
+          publish(serverNow);
+        }
+        wakeTimer = window.setTimeout(
+          () => {
+            wakeTimer = undefined;
+            sync(true);
+          },
+          Math.max(50, thresholdMs - stallMs + 25),
+        );
+        return;
+      }
+      if (wakeTimer !== undefined) {
+        window.clearTimeout(wakeTimer);
+        wakeTimer = undefined;
+      }
+      if (fromEventOrTimer) {
+        publish(serverNow);
+      } else {
+        wakeTimer = window.setTimeout(() => {
+          wakeTimer = undefined;
+          publish(toServerClock(environmentId, Date.now()));
+        }, 0);
+      }
+      unsubscribeTick ??= secondTick.subscribe(() => {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+        publish(toServerClock(environmentId, Date.now()));
+      });
+    };
+
+    const handleVisibilityChange = () => sync(true);
+    sync(false);
+    if (typeof document === "undefined") {
+      return clearSchedules;
+    }
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      clearSchedules();
+    };
+  }, [active, progressKey, phaseStartedAt, displayStartedAt, environmentId]);
+
+  return active ? stall : NORMAL_THINKING_STALL_STATE;
+}
+
+function ThinkingInterruptHint({
+  onInterrupt,
+  canOperateThread,
+}: {
+  readonly onInterrupt: (() => void) | undefined;
+  readonly canOperateThread: boolean;
+}) {
+  const gt = useGT();
+  if (!onInterrupt || !canOperateThread) {
+    return (
+      <span className="shrink-0 text-xs text-muted-foreground">
+        <T>Taking a while</T>
+      </span>
+    );
+  }
+  return (
+    <Button
+      type="button"
+      variant="ghost-muted"
+      size="micro"
+      className="shrink-0"
+      aria-label={gt`Interrupt thinking`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onInterrupt();
+      }}
+    >
+      <SquareIcon aria-hidden="true" className="size-2.5 fill-current" />
+      <T>Interrupt</T>
+    </Button>
+  );
+}
+
+function SubagentWaitTimelineRow({
+  rowId,
+  label,
+  subagentWait,
+  live,
+}: {
+  readonly rowId: string;
+  readonly label: string;
+  readonly subagentWait: SubagentWaitSummary;
+  readonly live: boolean;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const expandKey = `subagent-wait:${rowId}`;
+  const [expanded, setExpanded] = useState(() =>
+    ctx.workGroupViewState.expandedEntries.has(expandKey),
+  );
+  const toggleExpanded = (open: boolean) => {
+    ctx.onToggleWorkEntry(rowId);
+    if (open) ctx.workGroupViewState.expandedEntries.add(expandKey);
+    else ctx.workGroupViewState.expandedEntries.delete(expandKey);
+    setExpanded(open);
+  };
+  return (
+    <Collapsible open={expanded} onOpenChange={toggleExpanded} data-subagent-wait-row>
+      <CollapsibleTrigger
+        aria-label={label}
+        aria-expanded={expanded}
+        className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center gap-1.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      >
+        <LiveActivityRow label={label} iconName="bot" active={live} shimmer={live} />
+        <ChevronDownIcon
+          aria-hidden
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
+            expanded && "rotate-180",
+          )}
+        />
+      </CollapsibleTrigger>
+      <CollapsiblePanel animate={false}>
+        {expanded ? (
+          <div className="mt-1 mb-1 rounded-lg border border-border/60 bg-card/30 p-1">
+            {subagentWait.subagents.map(({ item }) => (
+              <V2LifecycleRow
+                key={item.id}
+                environmentId={ctx.activeThreadEnvironmentId}
+                item={item}
+                runs={ctx.runs}
+                onOpenThread={ctx.onOpenThread}
+              />
+            ))}
+          </div>
+        ) : null}
+      </CollapsiblePanel>
+    </Collapsible>
+  );
+}
+
+function ActiveThinkingTimelineRow({
+  row,
+  live,
+}: {
+  readonly row: Extract<TimelineRow, { kind: "thinking" }>;
+  readonly live: boolean;
+}) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const m = useMessages();
-  const {
-    isCompacting,
-    isPreparingWorktree,
-    liveAnswerPreview,
-    providerStartingLabel,
-    providerStarting,
-  } = use(TimelineRowActivityCtx);
-  if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
-  // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
-  const live = ctx.pendingApprovals.size === 0;
+  const { liveAnswerPreview, providerStartingLabel, providerStarting } =
+    use(TimelineRowActivityCtx);
+  const rawStageLabel =
+    providerStartingLabel !== null ? "" : (row.label ?? liveAnswerPreview ?? "");
+  const throttledStageLabel = useThrottledStageLabel(rawStageLabel);
+  const stall = useThinkingStallState({
+    active: live && providerStartingLabel === null,
+    progressKey: `${row.groupId ?? ""}\0${rawStageLabel}`,
+    phaseStartedAt: row.phaseStartedAt ?? row.createdAt,
+    displayStartedAt: row.phaseStartedAt ?? row.createdAt,
+    environmentId: ctx.activeThreadEnvironmentId,
+  });
+
+  const resolvedLabel =
+    providerStartingLabel !== null
+      ? m(providerStartingLabel)
+      : stall.phase !== "normal"
+        ? throttledStageLabel.length > 0
+          ? formatLongThinkingStageLabel(throttledStageLabel, stall.elapsedSeconds, m)
+          : formatLongThinkingLabel(stall.elapsedSeconds, m)
+        : throttledStageLabel.length > 0
+          ? throttledStageLabel
+          : gt`Thinking`;
+
   const activity = (
     <LiveActivityRow
-      label={
-        (providerStartingLabel === null ? null : m(providerStartingLabel)) ??
-        row.label ??
-        liveAnswerPreview ??
-        gt`Thinking`
-      }
+      label={resolvedLabel}
       iconName="brain"
       iconNode={
         providerStarting === null ? undefined : (
@@ -487,18 +792,62 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       shimmer={live}
     />
   );
+
+  const showInterruptHint =
+    live && providerStartingLabel === null && stall.phase === "interruptible";
   const { groupId } = row;
-  if (groupId === undefined) return activity;
-  return (
+  if (groupId === undefined) {
+    if (!showInterruptHint) return activity;
+    return (
+      <div className="flex min-h-6 w-full max-w-full items-center gap-2">
+        <div className="min-w-0 max-w-full">{activity}</div>
+        <ThinkingInterruptHint
+          onInterrupt={ctx.onInterrupt}
+          canOperateThread={ctx.canOperateThread}
+        />
+      </div>
+    );
+  }
+  const disclosureButton = (
     <button
       type="button"
-      className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      className="group/live-work flex min-h-6 min-w-0 flex-1 max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       aria-expanded={row.expanded === true}
       onClick={() => ctx.onToggleWorkGroup(groupId, row.id)}
     >
       {activity}
     </button>
   );
+  if (!showInterruptHint) return disclosureButton;
+  return (
+    <div className="flex min-h-6 w-full max-w-full items-center gap-2">
+      {disclosureButton}
+      <ThinkingInterruptHint
+        onInterrupt={ctx.onInterrupt}
+        canOperateThread={ctx.canOperateThread}
+      />
+    </div>
+  );
+}
+
+export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "thinking" }> }) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const { isCompacting, isPreparingWorktree, providerStartingLabel } = use(TimelineRowActivityCtx);
+  if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
+  // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
+  const live = ctx.pendingApprovals.size === 0;
+  if (row.subagentWait !== undefined && providerStartingLabel === null) {
+    return (
+      <SubagentWaitTimelineRow
+        rowId={row.id}
+        label={row.label ?? gt`Waiting on a subagent`}
+        subagentWait={row.subagentWait}
+        live={live}
+      />
+    );
+  }
+  return <ActiveThinkingTimelineRow row={row} live={live} />;
 }
 
 function LiveActivityRow({
@@ -628,6 +977,19 @@ export function LiveWorkEntryTimelineRow({
   row: Extract<TimelineRow, { kind: "work-live" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const item = row.entry.projectedItem?.item;
+  const pendingApproval =
+    item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
+  if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
+  return <ActiveLiveWorkEntryTimelineRow row={row} />;
+}
+
+function ActiveLiveWorkEntryTimelineRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "work-live" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
   const serverIcon = useMcpServerIcon(row.entry.toolSource?.key);
   const gt = useGT();
   const m = useMessages();
@@ -639,23 +1001,66 @@ export function LiveWorkEntryTimelineRow({
   const label = liveWorkEntryLabel(row.entry, ctx.workspaceRoot, row.active, m, ctx.windowsHost);
   const threadLabel = threadReadLabel(label, row.entry, threadTarget, m);
 
-  const item = row.entry.projectedItem?.item;
-  const pendingApproval =
-    item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
-  if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
-
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
-  const thoughtLine =
-    row.thought && !row.expanded
-      ? liveThoughtLine(sliceThoughtPreviewSource(row.thought.detail ?? ""))
-      : "";
+  const rawThoughtLine =
+    row.thought && !row.expanded ? resolveReasoningStageTitle(row.thought) : "";
+  const thoughtLine = useThrottledStageLabel(rawThoughtLine);
   const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
+  const isActiveReasoning = row.active && !failed && row.entry.itemType === "reasoning";
+  const projectedItem = row.entry.projectedItem?.item;
+  const reasoningStartedAt =
+    projectedItem?.type === "reasoning" && projectedItem.startedAt !== null
+      ? DateTime.formatIso(projectedItem.startedAt)
+      : row.entry.createdAt;
+  const reasoningUpdatedAt =
+    projectedItem?.type === "reasoning"
+      ? DateTime.formatIso(projectedItem.updatedAt)
+      : row.entry.createdAt;
+  const reasoningStall = useThinkingStallState({
+    active: isActiveReasoning,
+    progressKey: `${row.entry.id}\0${rawThoughtLine}\0${(row.entry.detail ?? "").length}`,
+    phaseStartedAt: reasoningUpdatedAt,
+    displayStartedAt: reasoningStartedAt,
+    environmentId: ctx.activeThreadEnvironmentId,
+  });
 
-  return (
+  const showInterruptHint = isActiveReasoning && reasoningStall.phase === "interruptible";
+  const statusLabel: ReactNode = thoughtIsStatus ? (
+    row.active ? (
+      reasoningStall.phase !== "normal" ? (
+        formatLongThinkingLabel(reasoningStall.elapsedSeconds, m)
+      ) : (
+        gt`Thinking`
+      )
+    ) : (
+      gt`Thought`
+    )
+  ) : row.entry.itemType === "reasoning" ? (
+    isActiveReasoning && reasoningStall.phase !== "normal" ? (
+      formatLongThinkingLabel(reasoningStall.elapsedSeconds, m)
+    ) : (
+      <ChatMarkdown
+        inline
+        text={sliceThoughtPreviewSource(row.entry.detail ?? label)}
+        cwd={ctx.markdownCwd}
+        parseRawHtml={false}
+        extensions={
+          row.active ? thoughtPreviewMarkdown(gt`Thinking`) : thoughtPreviewMarkdown(gt`Thought`)
+        }
+      />
+    )
+  ) : threadLabel ? (
+    <ThreadReadLabel label={threadLabel} linked={false} />
+  ) : (
+    label
+  );
+
+  const disclosureButton = (
     <button
       type="button"
       className={cn(
-        "group/live-work flex w-full max-w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+        "group/live-work flex min-w-0 max-w-full cursor-pointer rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+        showInterruptHint ? "flex-1" : "w-full",
         thoughtLine ? "flex-col items-start" : "min-h-6 items-center",
       )}
       aria-label={
@@ -693,37 +1098,24 @@ export function LiveWorkEntryTimelineRow({
         />
       ) : null}
       <LiveActivityRow
-        label={
-          thoughtIsStatus ? (
-            row.active ? (
-              gt`Thinking`
-            ) : (
-              gt`Thought`
-            )
-          ) : row.entry.itemType === "reasoning" ? (
-            <ChatMarkdown
-              inline
-              text={sliceThoughtPreviewSource(row.entry.detail ?? label)}
-              cwd={ctx.markdownCwd}
-              parseRawHtml={false}
-              extensions={
-                row.active
-                  ? thoughtPreviewMarkdown(gt`Thinking`)
-                  : thoughtPreviewMarkdown(gt`Thought`)
-              }
-            />
-          ) : threadLabel ? (
-            <ThreadReadLabel label={threadLabel} linked={false} />
-          ) : (
-            label
-          )
-        }
+        label={statusLabel}
         iconName={workEntryIconName(row.entry)}
         toolIcon={row.entry.toolIcon ?? row.entry.toolSource?.icon ?? serverIcon}
         failed={failed}
         active={row.active}
       />
     </button>
+  );
+
+  if (!showInterruptHint) return disclosureButton;
+  return (
+    <div className="flex w-full max-w-full items-end gap-2">
+      {disclosureButton}
+      <ThinkingInterruptHint
+        onInterrupt={ctx.onInterrupt}
+        canOperateThread={ctx.canOperateThread}
+      />
+    </div>
   );
 }
 

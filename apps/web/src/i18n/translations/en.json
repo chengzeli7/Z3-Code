@@ -6011,6 +6011,8 @@
   "a0b97c9362aecc7b": "Jensen Huang",
   "9448ec3f82ef1079": "Donald Trump",
   "d0e69ebdcfc8ae8d": "OpenAI tibo",
+  "8df2dbefb38f01e9": "Setting not saved",
+  "b17960a16cc445b4": "The save failed. Try reconnecting and saving again.",
   "1526b2291263031f": "Unable to open link.",
   "0e9bcadb0926d4dd": "Unable to open System Settings.",
   "1fa5fc7da32a345d": "Open VSX returned malformed theme details.",
@@ -8911,9 +8913,7 @@
     ["environments"],
     "."
   ],
-  "8df2dbefb38f01e9": "Setting not saved",
   "98fbae839ccbf26f": ["Could not save on ", ["label"], ": ", ["error"]],
-  "b17960a16cc445b4": "The save failed. Try reconnecting and saving again.",
   "917a4fde1c0f4874": "Update older servers to save this setting.",
   "80d6f348b2263cd0": "Setting saved on some environments",
   "e75521c17d51ef09": ["Saved on ", ["environments"], "."],
@@ -11372,6 +11372,7 @@
     ["scriptName"],
     ". Show setup progress."
   ],
+  "4cd183885608cc4c": "Interrupt thinking",
   "ff6edf13509031be": "Setting up worktree…",
   "eb06160a98c4dd18": [
     "Working for ",
@@ -11390,6 +11391,8 @@
     }
   ],
   "e9b38212eb281365": "Compacting…",
+  "6146b5c9f21d6a69": "Taking a while",
+  "4fcc7241ab90d2cd": "Interrupt",
   "a78b9776c0784943": "Agent",
   "0492d000917ad57f": "Your prompt contains \"ultrathink\" in the text. Remove it to change this option.",
   "866b2e7be2433828": "Default",
@@ -11691,6 +11694,39 @@
   "782f53e41d8cb118": "Full access",
   "6420d1b544e25bc0": "Allow commands and edits without prompts.",
   "f3e628efe079a3fc": [["organization"], " limits threads to ", ["mode"], "."],
+  "f44c357f9a9d7b7c": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": ["Waiting on a subagent · ", ["completed"], "/", ["total"], " done"],
+        "other": ["Waiting on ", ["count"], " subagents · ", ["completed"], "/", ["total"], " done"]
+      }
+    ]
+  ],
+  "b03445533f5ebf74": [
+    [
+      "count",
+      "plural",
+      {
+        "=1": ["Waiting on a subagent · ", ["failed"], "/", ["total"], " failed"],
+        "other": ["Waiting on ", ["count"], " subagents · ", ["failed"], "/", ["total"], " failed"]
+      }
+    ]
+  ],
+  "2ff13b9800d0bf3e": ["Still thinking · ", ["duration"]],
+  "aeaf4db219cc758c": [["stageLabel"], " · ", ["duration"]],
+  "cd25d2883864d845": ["Thought for ", ["duration"]],
+  "3393eb59901fa8ec": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Thought for ", ["duration"], " · ", ["count"], " step"],
+        "other": ["Thought for ", ["duration"], " · ", ["count"], " steps"]
+      }
+    ]
+  ],
   "cbe29abb29b7b6e7": "Environment and worktree",
   "4a5b2fa42b4f00e5": "Branch and pull request",
   "aa3c0b142e86e0b7": "Changes",
