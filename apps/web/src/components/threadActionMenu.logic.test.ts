@@ -138,4 +138,27 @@ describe("buildSidebarThreadMenuItems", () => {
       "delete",
     ]);
   });
+
+  it("always keeps Mute / Unmute notifications visible for regular and scheduled threads", () => {
+    const regularUnmuted = buildSidebarThreadMenuItems({
+      ...baseState,
+      isMuted: false,
+      isScheduledTaskThread: false,
+      confirmsDelete: true,
+    });
+    const snoozeIdx = regularUnmuted.findIndex((item) => item.id === "snooze");
+    expect(regularUnmuted[snoozeIdx + 1]?.id).toBe("mute");
+    expect(regularUnmuted[snoozeIdx + 1]?.disabled).not.toBe(true);
+
+    const scheduledMuted = buildSidebarThreadMenuItems({
+      ...baseState,
+      isMuted: true,
+      isScheduledTaskThread: true,
+      canOperate: false,
+      confirmsDelete: true,
+    });
+    const unmuteItem = scheduledMuted.find((item) => item.id === "unmute");
+    expect(unmuteItem).toBeDefined();
+    expect(unmuteItem?.disabled).not.toBe(true);
+  });
 });
