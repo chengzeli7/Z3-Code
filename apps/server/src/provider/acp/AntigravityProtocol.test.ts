@@ -12,6 +12,8 @@ import {
   antigravitySubagentOutput,
   antigravityToolOutlivesPrompt,
   classifyAntigravitySubagentToolCall,
+  createAntigravityPromptSteerBoundary,
+  isAntigravitySubagentToolCallId,
   isAntigravityUserInputRequest,
   makeAntigravityUserInputResponse,
   normalizeAntigravitySessionUpdate,
@@ -1128,5 +1130,202 @@ describe("Antigravity served reads", () => {
       }).toolCall,
     );
     expect(foreignCall.data.rawInput).toEqual({ message: "Hello", toolSummary: "Send greeting" });
+  });
+});
+
+describe("Antigravity prompt steer boundary", () => {
+  const ROOT_SESSION = "15f78023-01c3-44ef-af38-5b9225ea347b";
+  const CHILD_SESSION = "27a588a9-13bf-4ffd-8c47-81c40241da27";
+
+  it("identifies background subagent tool call ids prefixed with a foreign conversation uuid", () => {
+    expect(isAntigravitySubagentToolCallId(ROOT_SESSION, `${CHILD_SESSION}:call_12345`)).toBe(true);
+    expect(isAntigravitySubagentToolCallId(ROOT_SESSION, `${ROOT_SESSION}:call_12345`)).toBe(false);
+    expect(isAntigravitySubagentToolCallId(ROOT_SESSION, "call_12345")).toBe(false);
+    expect(isAntigravitySubagentToolCallId(ROOT_SESSION, "toolu_vrtx_01abc")).toBe(false);
+    expect(isAntigravitySubagentToolCallId(ROOT_SESSION, "interaction_9960062f")).toBe(false);
+    expect(isAntigravitySubagentToolCallId(ROOT_SESSION, "trajectory:4")).toBe(false);
+  });
+
+  it("ignores background subagent tool calls and permission requests while the root agent is idle", () => {
+    const boundary = createAntigravityPromptSteerBoundary();
+    const usageNotification: EffectAcpSchema.SessionNotification = {
+      sessionId: ROOT_SESSION,
+      update: { sessionUpdate: "usage_update", used: 1000, size: 100_000 },
+    };
+    const subagentToolNotification: EffectAcpSchema.SessionNotification = {
+      sessionId: ROOT_SESSION,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: `${CHILD_SESSION}:call_9572387545866240706`,
+        kind: "read",
+        title: "Read AndroidManifest.xml",
+        status: "in_progress",
+      },
+    };
+
+    // Root finishes its first reply with usage_update, then a background subagent emits tool calls.
+    expect(
+      boundary.onSessionUpdate({
+        notification: {
+          sessionId: ROOT_SESSION,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "First reply." },
+          },
+        },
+        ingestsOutput: true,
+        hasPendingSteers: false,
+        hasCompletedPreSteerReply: false,
+        isKnownToolCall: false,
+      }),
+    ).toBe("none");
+    expect(
+      boundary.onSessionUpdate({
+        notification: usageNotification,
+        ingestsOutput: false,
+        hasPendingSteers: false,
+        hasCompletedPreSteerReply: false,
+        isKnownToolCall: false,
+      }),
+    ).toBe("none");
+    expect(
+      boundary.onSessionUpdate({
+        notification: subagentToolNotification,
+        ingestsOutput: true,
+        hasPendingSteers: false,
+        hasCompletedPreSteerReply: false,
+        isKnownToolCall: false,
+      }),
+    ).toBe("none");
+    expect(
+      boundary.onPermissionRequest?.({
+        request: {
+          sessionId: ROOT_SESSION,
+          toolCall: { toolCallId: `${CHILD_SESSION}:call_9572387545866240706` },
+          options: [],
+        },
+        hasPendingSteers: false,
+        hasCompletedPreSteerReply: false,
+        isKnownToolCall: false,
+      }),
+    ).toBe("none");
+
+    // Because the root agent is idle, a steer must NOT be deferred even while the prompt stays open.
+    expect(
+      boundary.onSteerQueued({
+        previousPromptSettled: false,
+        hasPendingSteers: false,
+        hasAssistantReply: true,
+      }),
+    ).toBe("finalize_prior_reply");
+
+    // A second steer arriving before the first steer emits chunks sees the first steer's reply in flight.
+    expect(
+      boundary.onSteerQueued({
+        previousPromptSettled: false,
+        hasPendingSteers: false,
+        hasAssistantReply: false,
+      }),
+    ).toBe("defer");
+
+    // When the first steer finishes with usage_update, a subagent tool call must NOT release the second steer.
+    expect(
+      boundary.onSessionUpdate({
+        notification: {
+          sessionId: ROOT_SESSION,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Answer to first steer." },
+          },
+        },
+        ingestsOutput: true,
+        hasPendingSteers: true,
+        hasCompletedPreSteerReply: false,
+        isKnownToolCall: false,
+      }),
+    ).toBe("none");
+    expect(
+      boundary.onSessionUpdate({
+        notification: usageNotification,
+        ingestsOutput: false,
+        hasPendingSteers: true,
+        hasCompletedPreSteerReply: false,
+        isKnownToolCall: false,
+      }),
+    ).toBe("mark_reply_complete");
+    expect(
+      boundary.onSessionUpdate({
+        notification: {
+          sessionId: ROOT_SESSION,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: `${CHILD_SESSION}:call_70661927219453684`,
+            kind: "read",
+            title: "Read ChatView.java",
+            status: "in_progress",
+          },
+        },
+        ingestsOutput: true,
+        hasPendingSteers: true,
+        hasCompletedPreSteerReply: true,
+        isKnownToolCall: false,
+      }),
+    ).toBe("none");
+
+    // Only root agent output releases the deferred second steer.
+    expect(
+      boundary.onSessionUpdate({
+        notification: {
+          sessionId: ROOT_SESSION,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Answering second steer." },
+          },
+        },
+        ingestsOutput: true,
+        hasPendingSteers: true,
+        hasCompletedPreSteerReply: true,
+        isKnownToolCall: false,
+      }),
+    ).toBe("release_deferred");
+  });
+
+  it("does not defer a steer when the root agent is idle after a tool-only step with no assistant text", () => {
+    const boundary = createAntigravityPromptSteerBoundary();
+    expect(
+      boundary.onSessionUpdate({
+        notification: {
+          sessionId: ROOT_SESSION,
+          update: {
+            sessionUpdate: "agent_thought_chunk",
+            content: { type: "text", text: "Spawning background subagent." },
+          },
+        },
+        ingestsOutput: true,
+        hasPendingSteers: false,
+        hasCompletedPreSteerReply: false,
+        isKnownToolCall: false,
+      }),
+    ).toBe("none");
+    expect(
+      boundary.onSessionUpdate({
+        notification: {
+          sessionId: ROOT_SESSION,
+          update: { sessionUpdate: "usage_update", used: 1000, size: 100_000 },
+        },
+        ingestsOutput: false,
+        hasPendingSteers: false,
+        hasCompletedPreSteerReply: false,
+        isKnownToolCall: false,
+      }),
+    ).toBe("none");
+
+    expect(
+      boundary.onSteerQueued({
+        previousPromptSettled: false,
+        hasPendingSteers: false,
+        hasAssistantReply: false,
+      }),
+    ).toBe("none");
   });
 });

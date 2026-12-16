@@ -3664,6 +3664,301 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
           assert.deepEqual(steerEvents(run), [[steerId, "pending", false]]);
         }).pipe(Effect.provide(layerSession)),
     );
+
+    it.effect(
+      "keeps steers before their answers when a background subagent emits tool calls and auto-approved permissions while the root agent is idle",
+      () =>
+        Effect.gen(function* () {
+          const opened = yield* openSessionWithRunningCommand(
+            {},
+            undefined,
+            { agentVersion: "1.5.11", holdsFirstPrompt: true },
+            { initialToolCalls: [], skipInitialReply: true, skipInitialUsage: true },
+          );
+          const { session, providerThread, usage, send, requestPermission, startTurn, until } =
+            opened;
+          const threadId = ThreadId.make("thread-antigravity-wake");
+          const runId = RunId.make("run-antigravity-wake-1");
+          const childSessionId = "27a588a9-13bf-4ffd-8c47-81c40241da27";
+          const firstSteerId = MessageId.make("message-antigravity-subagent-steer-1");
+          const secondSteerId = MessageId.make("message-antigravity-subagent-steer-2");
+
+          const sendSubagentTool = (callSuffix: string) =>
+            Effect.gen(function* () {
+              const toolCallId = `${childSessionId}:call_${callSuffix}`;
+              yield* send({
+                sessionUpdate: "tool_call",
+                toolCallId,
+                kind: "read",
+                title: `Read file_${callSuffix}.ts`,
+                status: "in_progress",
+              });
+              yield* send({
+                sessionUpdate: "tool_call_update",
+                toolCallId,
+                status: "completed",
+              });
+            });
+
+          yield* startTurn(1, false);
+          const initialAnswer = "Subagent is running; here is the first summary.";
+          yield* send({
+            sessionUpdate: "agent_message_chunk",
+            messageId: "step-397",
+            content: { type: "text", text: initialAnswer },
+          });
+          yield* send(usage);
+          // Background subagent keeps issuing tool calls and an auto-approved permission while the root is idle.
+          yield* sendSubagentTool("before_steer_1");
+          yield* requestPermission(
+            {
+              sessionId: "mock-session-1",
+              toolCall: {
+                toolCallId: `${childSessionId}:call_perm_before_steer_1`,
+                kind: "read",
+                title: "Read AndroidManifest.xml",
+              },
+              options: [{ optionId: "allow_once", name: "Allow", kind: "allow_once" }],
+            },
+            { requestId: "req-subagent-perm-1", method: "session/request_permission" },
+          );
+          const beforeSteer1 = yield* until(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === `${childSessionId}:call_before_steer_1` &&
+              event.turnItem.status === "completed",
+          );
+          const providerTurnId = beforeSteer1.flatMap((event) =>
+            event.type === "provider_turn.updated" ? [event.providerTurn.id] : [],
+          )[0]!;
+
+          yield* session.steerTurn({
+            threadId,
+            runId,
+            providerThread,
+            providerTurnId,
+            message: makeSteerMessage(
+              firstSteerId,
+              "Which existing features conflict with the PRD?",
+            ),
+          });
+          const firstSteerThought = "Checking conflicts against onboarding and greeting editor.";
+          const firstSteerAnswer =
+            "Two core features conflict with the dynamic opening experiment.";
+          yield* send({
+            sessionUpdate: "agent_thought_chunk",
+            messageId: "step-399",
+            content: { type: "text", text: firstSteerThought },
+          });
+          yield* sendSubagentTool("during_steer_1");
+          yield* send({
+            sessionUpdate: "agent_message_chunk",
+            messageId: "step-399",
+            content: { type: "text", text: firstSteerAnswer },
+          });
+          yield* send(usage);
+          // Right after steer 1's answer finishes, the subagent emits another tool call.
+          yield* sendSubagentTool("after_steer_1");
+          const afterSteer1 = yield* until(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.nativeItemRef?.nativeId === `${childSessionId}:call_after_steer_1` &&
+              event.turnItem.status === "completed",
+          );
+
+          yield* session.steerTurn({
+            threadId,
+            runId,
+            providerThread,
+            providerTurnId,
+            message: makeSteerMessage(secondSteerId, "Double check the order of replies."),
+          });
+          const secondSteerThought = "Inspecting reply ordering in the projection store.";
+          const secondSteerAnswer = "Confirmed: each steer stays ahead of its answer.";
+          yield* send({
+            sessionUpdate: "agent_thought_chunk",
+            messageId: "step-401",
+            content: { type: "text", text: secondSteerThought },
+          });
+          yield* send(usage);
+          yield* send({
+            sessionUpdate: "tool_call",
+            toolCallId: "call_root_check",
+            kind: "execute",
+            title: "Run git status",
+            status: "in_progress",
+            rawInput: { CommandLine: "git status" },
+          });
+          yield* send({
+            sessionUpdate: "tool_call_update",
+            toolCallId: "call_root_check",
+            status: "completed",
+            rawOutput: { output: "clean", exit_code: 0 },
+          });
+          yield* send({
+            sessionUpdate: "agent_message_chunk",
+            messageId: "step-403",
+            content: { type: "text", text: secondSteerAnswer },
+          });
+          yield* send(usage);
+          yield* opened.releaseSteer;
+          const afterSteer2 = yield* until((event) => event.type === "turn.terminal");
+
+          // Neither steer was falsely deferred or moved after its own answer.
+          assert.deepEqual(steerEvents([...beforeSteer1, ...afterSteer1, ...afterSteer2]), []);
+
+          // Replay through ProviderEventIngestor + ProjectionStore to verify persisted positions.
+          const now = yield* DateTime.now;
+          const eventSink = yield* EventSink.EventSinkV2;
+          const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
+          const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+          const idAllocator = yield* IdAllocator.IdAllocatorV2;
+          const providerSessionId = ProviderSessionId.make("provider-session-antigravity-wake");
+          const instanceId = ProviderInstanceId.make("antigravity-wake-test");
+          yield* eventSink.write({
+            events: [
+              {
+                id: yield* idAllocator.allocate.event({ threadId }),
+                type: "thread.created",
+                threadId,
+                occurredAt: now,
+                payload: {
+                  createdBy: "user",
+                  creationSource: "web",
+                  id: threadId,
+                  projectId: ProjectId.make("project-antigravity-wake"),
+                  title: "Antigravity wake",
+                  providerInstanceId: instanceId,
+                  modelSelection: { instanceId, model: "gemini-test-low" },
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  branch: null,
+                  worktreePath: null,
+                  branchPullRequest: null,
+                  activeOrderKey: null,
+                  activeProviderThreadId: providerThread.id,
+                  lineage: {
+                    parentThreadId: null,
+                    relationshipToParent: null,
+                    rootThreadId: threadId,
+                  },
+                  forkedFrom: null,
+                  createdAt: now,
+                  updatedAt: now,
+                  archivedAt: null,
+                  settledOverride: null,
+                  settledAt: null,
+                  lastVisitedAt: null,
+                  deletedAt: null,
+                },
+              },
+            ],
+          });
+          const ingest = (event: ProviderAdapter.ProviderAdapterV2Event) =>
+            ingestor.ingestNormalized({
+              providerSessionId,
+              providerInstanceId: instanceId,
+              threadId,
+              event,
+            });
+          const makePersistedSteerItem = (
+            messageId: MessageId,
+            text: string,
+          ): OrchestrationV2TurnItem => ({
+            id: idAllocator.derive.userTurnItem({ messageId }),
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: providerThread.id,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "user_message",
+            createdBy: "user",
+            creationSource: "web",
+            messageId,
+            inputIntent: "steer",
+            text,
+            attachments: [],
+          });
+
+          for (const event of beforeSteer1) yield* ingest(event);
+          yield* ingest({
+            type: "turn_item.updated",
+            driver: ProviderDriverKind.make("antigravity"),
+            turnItem: makePersistedSteerItem(
+              firstSteerId,
+              "Which existing features conflict with the PRD?",
+            ),
+          });
+          for (const event of afterSteer1) yield* ingest(event);
+          yield* ingest({
+            type: "turn_item.updated",
+            driver: ProviderDriverKind.make("antigravity"),
+            turnItem: makePersistedSteerItem(secondSteerId, "Double check the order of replies."),
+          });
+          for (const event of afterSteer2) yield* ingest(event);
+
+          const snapshot = yield* projectionStore.getThreadSnapshot(threadId);
+          const items = [...snapshot.projection.turnItems].sort(
+            (left, right) => left.ordinal - right.ordinal,
+          );
+          const initialItem = items.find(
+            (item) => item.type === "assistant_message" && item.text === initialAnswer,
+          );
+          const steer1Item = items.find(
+            (item) => item.type === "user_message" && item.messageId === firstSteerId,
+          );
+          const steer1ThoughtItem = items.find(
+            (item) => item.type === "reasoning" && item.text === firstSteerThought,
+          );
+          const steer1AnswerItem = items.find(
+            (item) => item.type === "assistant_message" && item.text === firstSteerAnswer,
+          );
+          const steer2Item = items.find(
+            (item) => item.type === "user_message" && item.messageId === secondSteerId,
+          );
+          const steer2ThoughtItem = items.find(
+            (item) => item.type === "reasoning" && item.text === secondSteerThought,
+          );
+          const steer2AnswerItem = items.find(
+            (item) => item.type === "assistant_message" && item.text === secondSteerAnswer,
+          );
+
+          assert.isDefined(initialItem);
+          assert.isDefined(steer1Item);
+          assert.isDefined(steer1ThoughtItem);
+          assert.isDefined(steer1AnswerItem);
+          assert.isDefined(steer2Item);
+          assert.isDefined(steer2ThoughtItem);
+          assert.isDefined(steer2AnswerItem);
+
+          assert.equal(
+            initialItem?.type === "assistant_message" && initialItem.phase,
+            "final_answer",
+          );
+          assert.equal(
+            steer1AnswerItem?.type === "assistant_message" && steer1AnswerItem.phase,
+            "final_answer",
+          );
+          assert.equal(
+            steer2AnswerItem?.type === "assistant_message" && steer2AnswerItem.phase,
+            "final_answer",
+          );
+          assert.isBelow(initialItem!.ordinal, steer1Item!.ordinal);
+          assert.isBelow(steer1Item!.ordinal, steer1ThoughtItem!.ordinal);
+          assert.isBelow(steer1ThoughtItem!.ordinal, steer1AnswerItem!.ordinal);
+          assert.isBelow(steer1AnswerItem!.ordinal, steer2Item!.ordinal);
+          assert.isBelow(steer2Item!.ordinal, steer2ThoughtItem!.ordinal);
+          assert.isBelow(steer2ThoughtItem!.ordinal, steer2AnswerItem!.ordinal);
+        }).pipe(Effect.provide(layerIngest)),
+    );
   });
 
   // Files as agy 1.5.12 wrote them: the launch sits in the child's inbox, and the child's report

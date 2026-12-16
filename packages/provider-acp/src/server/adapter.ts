@@ -743,6 +743,11 @@ export interface AcpAdapterV2Flavor {
    */
   readonly promptSteerBoundary?: () => AcpPromptSteerBoundary;
   /**
+   * Whether a root-session tool call id belongs to a background subagent rather than the root
+   * agent's own reply step (for example Antigravity's `<childSessionId>:<callId>` updates).
+   */
+  readonly isSubagentToolCall?: (sessionId: string, toolCallId: string) => boolean;
+  /**
    * Native fork from an earlier turn. `nativeTurnId` reads the agent's id for a running
    * turn's prompt, which the turn keeps as its native ref; forking from that turn sends
    * `forkMeta(id)` as the `session/fork` `_meta`.
@@ -7313,7 +7318,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             toolStatus(toolCall.status);
           const now = yield* DateTime.now;
           const nativeItemId = `${context.nativeThreadId}:tool:${toolCall.toolCallId}`;
-          if (!context.itemOrdinals.has(nativeItemId)) {
+          const isSubagentTool =
+            flavor.isSubagentToolCall?.(context.nativeThreadId, toolCall.toolCallId) === true;
+          if (!isSubagentTool && !context.itemOrdinals.has(nativeItemId)) {
             yield* closeTextStreamsForNewTool(context);
           }
           const ordinal = yield* resolveItemOrdinal(context, nativeItemId);
@@ -8431,7 +8438,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
 
         const holdingAgentRequest =
-          (generation: number) =>
+          (generation: number, options?: { readonly resumesRootReply?: boolean }) =>
           <A, E, R>(effect: Effect.Effect<A, E, R>) =>
             Effect.suspend(() =>
               !followsAgentWorkState &&
@@ -8455,12 +8462,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           const context = yield* Ref.get(activeTurn);
                           if (context !== null) yield* settleIdleWork(context);
                           if (context !== null && flavor.wakeOnDetachedRequest) {
-                            // The agent goes on with its reply once the request is answered.
-                            if (flavor.replyEndsWithUsageUpdate === true) {
-                              context.replyOpen = true;
-                              yield* cancelUnsettledReplyVerification(context);
+                            if (options?.resumesRootReply !== false) {
+                              // The agent goes on with its reply once the request is answered.
+                              if (flavor.replyEndsWithUsageUpdate === true) {
+                                context.replyOpen = true;
+                                yield* cancelUnsettledReplyVerification(context);
+                              }
+                              context.steerBoundary?.onReplyResumed?.();
                             }
-                            context.steerBoundary?.onReplyResumed?.();
                             yield* rearmDeferredFinalize(context);
                           }
                         }),
@@ -8598,6 +8607,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* rearmDeferredFinalize(context);
                 yield* scheduleUnsettledReplyVerification(context);
               } else if (acpRootSessionUpdateIngestsOutput(notification)) {
+                const isSubagentToolUpdate =
+                  (update.sessionUpdate === "tool_call" ||
+                    update.sessionUpdate === "tool_call_update") &&
+                  flavor.isSubagentToolCall?.(notification.sessionId, update.toolCallId) === true;
                 const isRunningCommandProgress =
                   !context.replyOpen &&
                   flavor.postSettleCommandHold !== undefined &&
@@ -8608,7 +8621,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     const existing = context.tools.get(update.toolCallId);
                     return existing !== undefined && isDetachableOpenPromptCommand(existing);
                   })();
-                if (!isRunningCommandProgress) {
+                if (!isSubagentToolUpdate && !isRunningCommandProgress) {
                   context.replyOpen = true;
                   yield* cancelUnsettledReplyVerification(context);
                 }
@@ -10363,7 +10376,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     cause,
                   }),
               ),
-              holdingAgentRequest(handlerGeneration),
+              holdingAgentRequest(handlerGeneration, {
+                resumesRootReply:
+                  flavor.isSubagentToolCall?.(
+                    nativeParams.sessionId,
+                    nativeParams.toolCall.toolCallId,
+                  ) !== true,
+              }),
             ),
           );
           yield* targetRuntime.handleElicitation((params, requestContext) =>
@@ -14164,6 +14183,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       // Close and mark the finished prior reply before the steer prompt launches
                       // so an immediate steer chunk cannot merge into the previous segment.
                       yield* finalizePreSteerReply(context, existingReply);
+                    } else if (decision === "none") {
+                      yield* closeTextStreams(context);
                     } else if (decision === "defer") {
                       pendingSteer = {
                         messageId: turnInput.message.messageId,

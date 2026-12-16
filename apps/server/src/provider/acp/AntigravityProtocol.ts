@@ -1296,6 +1296,18 @@ export function antigravitySubagentOutput(toolCall: AcpToolCallState): string | 
   return typeof output === "string" && output.trim() ? boundText(output.trim()) : undefined;
 }
 
+const ANTIGRAVITY_CONVERSATION_ID_PREFIX =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):/i;
+
+/**
+ * Antigravity streams background subagents' tool calls on the root ACP session with
+ * `<childConversationId>:<callId>` tool call ids. Those belong to the child, not the root reply.
+ */
+export function isAntigravitySubagentToolCallId(sessionId: string, toolCallId: string): boolean {
+  const match = ANTIGRAVITY_CONVERSATION_ID_PREFIX.exec(toolCallId);
+  return match !== null && match[1] !== sessionId;
+}
+
 /**
  * Antigravity ends each model reply with `usage_update`. When a prompt-steer arrives while a
  * reply is in flight, `agy acp` can finish that reply first and then handle the steer in a
@@ -1303,22 +1315,22 @@ export function antigravitySubagentOutput(toolCall: AcpToolCallState): string | 
  */
 export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
   let replyOpen = false;
+  // True once a root model step ended with `usage_update` and no newer root work has started.
+  let idleAfterUsage = false;
   // The first reply after a steer that ends in text answers it; later tool calls must not fold it.
   let answeringSteer = false;
   let replyEndsInText = false;
-  // That answer is final, so the adapter no longer reports it as a reply a new steer follows.
-  let answeredSteer = false;
   return {
     onSteerQueued: ({ previousPromptSettled, hasPendingSteers, hasAssistantReply }) => {
-      if (!replyOpen && !hasPendingSteers && (hasAssistantReply || answeredSteer)) {
+      if (!replyOpen && !hasPendingSteers && (idleAfterUsage || previousPromptSettled)) {
+        // Dispatching this steer wakes the idle root agent immediately; any follow-up steer
+        // arriving before its first chunk must see a reply in flight and defer behind it.
+        replyOpen = true;
+        idleAfterUsage = false;
         answeringSteer = true;
-        return "finalize_prior_reply";
+        return hasAssistantReply ? "finalize_prior_reply" : "none";
       }
-      if (replyOpen || hasPendingSteers || !previousPromptSettled) {
-        return "defer";
-      }
-      answeringSteer = true;
-      return "none";
+      return "defer";
     },
     onSessionUpdate: ({
       notification,
@@ -1330,23 +1342,24 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
       const update = notification.update;
       if (update.sessionUpdate === "usage_update") {
         replyOpen = false;
+        idleAfterUsage = true;
         const answered = replyEndsInText;
         replyEndsInText = false;
         if (hasPendingSteers) return "mark_reply_complete";
         if (!answeringSteer || !answered) return "none";
         answeringSteer = false;
-        answeredSteer = true;
         return "finalize_reply";
       }
       if (
         !ingestsOutput ||
         ((update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") &&
-          isKnownToolCall)
+          (isKnownToolCall ||
+            isAntigravitySubagentToolCallId(notification.sessionId, update.toolCallId)))
       ) {
         return "none";
       }
       replyOpen = true;
-      answeredSteer = false;
+      idleAfterUsage = false;
       if (update.sessionUpdate === "agent_message_chunk") replyEndsInText = true;
       if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
         replyEndsInText = false;
@@ -1355,24 +1368,34 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
       answeringSteer = true;
       return "release_deferred";
     },
-    onPermissionRequest: ({ hasPendingSteers, hasCompletedPreSteerReply, isKnownToolCall }) => {
-      if (isKnownToolCall) return "none";
+    onPermissionRequest: ({
+      request,
+      hasPendingSteers,
+      hasCompletedPreSteerReply,
+      isKnownToolCall,
+    }) => {
+      if (
+        isKnownToolCall ||
+        isAntigravitySubagentToolCallId(request.sessionId, request.toolCall.toolCallId)
+      ) {
+        return "none";
+      }
       replyOpen = true;
-      answeredSteer = false;
+      idleAfterUsage = false;
       if (!hasCompletedPreSteerReply || !hasPendingSteers) return "none";
       answeringSteer = true;
       return "release_deferred";
     },
     onUserInputRequest: ({ hasPendingSteers, hasCompletedPreSteerReply }) => {
       replyOpen = true;
-      answeredSteer = false;
+      idleAfterUsage = false;
       if (!hasCompletedPreSteerReply || !hasPendingSteers) return "none";
       answeringSteer = true;
       return "release_deferred";
     },
     onReplyResumed: () => {
       replyOpen = true;
-      answeredSteer = false;
+      idleAfterUsage = false;
     },
   };
 }
