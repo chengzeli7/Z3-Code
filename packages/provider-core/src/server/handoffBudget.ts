@@ -11,6 +11,7 @@ import type {
 import { withMessageSenderNote } from "@t3tools/contracts";
 
 import * as Config from "effect/Config";
+import { redactSensitiveText } from "./failure.ts";
 
 export const DEFAULT_HANDOFF_TOKEN_CAP = 16_000;
 const HANDOFF_BYTE_CAP = 64_000;
@@ -156,29 +157,29 @@ export function historicalMessage(
   let text: string;
   switch (item.type) {
     case "user_message":
-      text = withMessageSenderNote(item, item.text);
+      text = redactSensitiveText(withMessageSenderNote(item, item.text));
       break;
     case "assistant_message":
-      text = item.text;
+      text = redactSensitiveText(item.text);
       break;
     case "command_execution":
       text = [
-        `Command: ${item.input}`,
+        `Command: ${redactSensitiveText(item.input)}`,
         `Exit code: ${item.exitCode ?? "unknown"}`,
-        item.output ?? "",
+        redactSensitiveText(item.output ?? ""),
       ].join("\n");
       break;
     case "error":
-      text = item.failure.message;
+      text = redactSensitiveText(item.failure.message);
       break;
     case "run_interrupt_result":
-      text = item.message;
+      text = redactSensitiveText(item.message);
       break;
     case "file_change":
       text = `File change: ${item.changes?.length ? item.changes.map((change) => change.path).join(", ") : item.fileName}`;
       break;
     case "proposed_plan":
-      text = item.markdown;
+      text = redactSensitiveText(item.markdown);
       break;
     default:
       return null;

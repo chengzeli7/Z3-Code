@@ -13327,11 +13327,33 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       : yield* settle.checkPromptOutcome(result);
                   const hiddenFailure = outcome === "completed" ? undefined : outcome;
                   const resumeWith = hiddenFailure?.resumeWith;
-                  if (
+                  const hasOpenToolsAtOutcomeFailure = [...context.tools.values()].some(
+                    (tool) =>
+                      tool.status === "pending" ||
+                      tool.status === "inProgress" ||
+                      tool.status === "requiresAction",
+                  );
+                  const canResumeOutcomeLocally =
                     hiddenFailure !== undefined &&
                     resumeWith !== undefined &&
                     steersWithPrompt &&
-                    !context.outcomeResumed
+                    !context.outcomeResumed &&
+                    context.input.message.scheduledTaskId === undefined &&
+                    !hasOpenToolsAtOutcomeFailure;
+                  const adapterRetryAuthorized =
+                    canResumeOutcomeLocally &&
+                    (context.input.authorizeAdapterRetry === undefined
+                      ? true
+                      : yield* context.input
+                          .authorizeAdapterRetry({
+                            reason: "acp_outcome_resume",
+                            countsAsAutoContinuation: true,
+                          })
+                          .pipe(Effect.orElseSucceed(() => false)));
+                  if (
+                    adapterRetryAuthorized &&
+                    hiddenFailure !== undefined &&
+                    resumeWith !== undefined
                   ) {
                     context.outcomeResumed = true;
                     yield* reportProviderRetry({

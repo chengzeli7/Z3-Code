@@ -2,6 +2,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { assert, describe, it } from "@effect/vitest";
 import {
   ContextHandoffId,
+  MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
@@ -170,6 +171,50 @@ describe("handoff budget", () => {
       }),
     );
     assert.equal(historyResponseItems([command!], "Activity")[1]?.type, "message");
+
+    const sensitiveCommand = historicalMessage({
+      ...base,
+      type: "command_execution",
+      input:
+        'curl -X POST --token cli_handoff_secret -H "Authorization: Bearer bearer_handoff_secret" https://open.feishu.cn/open-apis/bot/v2/hook/feishu_handoff_path_secret',
+      output: 'Response with X-Api-Key: output_key_secret and {"access_token":"out_tok_secret"}',
+      exitCode: 0,
+    });
+    assert.isNotNull(sensitiveCommand);
+    assert.notInclude(sensitiveCommand!.text, "cli_handoff_secret");
+    assert.notInclude(sensitiveCommand!.text, "bearer_handoff_secret");
+    assert.notInclude(sensitiveCommand!.text, "feishu_handoff_path_secret");
+    assert.notInclude(sensitiveCommand!.text, "/open-apis/bot/v2/hook");
+    assert.notInclude(sensitiveCommand!.text, "output_key_secret");
+    assert.notInclude(sensitiveCommand!.text, "out_tok_secret");
+    assert.include(sensitiveCommand!.text, "https://open.feishu.cn/[REDACTED_PATH]");
+    assert.include(sensitiveCommand!.text, "[REDACTED]");
+
+    const sensitiveUser = historicalMessage({
+      ...base,
+      type: "user_message",
+      messageId: MessageId.make("msg-secret-user"),
+      text: "Send alert to https://open.feishu.cn/open-apis/bot/v2/hook/user_hook_secret --token user_tok_999",
+      attachments: [],
+      inputIntent: "turn_start",
+      createdBy: "user",
+      creationSource: "web",
+    });
+    assert.isNotNull(sensitiveUser);
+    assert.notInclude(sensitiveUser!.text, "user_hook_secret");
+    assert.notInclude(sensitiveUser!.text, "user_tok_999");
+    assert.include(sensitiveUser!.text, "https://open.feishu.cn/[REDACTED_PATH]");
+
+    const sensitiveAssistant = historicalMessage({
+      ...base,
+      type: "assistant_message",
+      messageId: MessageId.make("msg-secret-assistant"),
+      text: "Called endpoint with Authorization: Bearer assistant_bearer_secret",
+      streaming: false,
+    });
+    assert.isNotNull(sensitiveAssistant);
+    assert.notInclude(sensitiveAssistant!.text, "assistant_bearer_secret");
+    assert.include(sensitiveAssistant!.text, "[REDACTED]");
   });
 
   it("omits oversized multilingual items whole, preserves original constraints and recent work", () => {

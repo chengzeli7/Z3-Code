@@ -27,10 +27,10 @@ import {
 import * as IdAllocator from "./IdAllocator.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
-it("redacts credentials and URL secrets from provider failures", () => {
+it("redacts credentials, CLI flags, auth headers, and URL path/query secrets from provider failures", () => {
   const failure = makeProviderFailure({
     message:
-      'request failed: Authorization: Bearer bearer-secret https://user:pass@example.test/path?access_token=url-secret#fragment {"token":"json-secret"} api_key=key-secret sk-abcdefghijklmnop',
+      'curl --token space-cli-secret -H "Authorization: Bearer bearer-secret" -H "X-Api-Key: header-api-secret" https://user:pass@example.test/open-apis/bot/v2/hook/webhook-path-secret?access_token=url-secret#fragment {"token":"json-secret"} api_key=key-secret sk-abcdefghijklmnop',
     code: "provider_rejected",
     class: "provider_error",
   });
@@ -38,7 +38,11 @@ it("redacts credentials and URL secrets from provider failures", () => {
   assert.equal(failure.class, "provider_error");
   assert.equal(failure.code, "provider_rejected");
   assert.include(failure.message, "[REDACTED]");
-  assert.include(failure.message, "https://example.test/path");
+  assert.include(failure.message, "https://example.test/[REDACTED_PATH]");
+  assert.notInclude(failure.message, "space-cli-secret");
+  assert.notInclude(failure.message, "header-api-secret");
+  assert.notInclude(failure.message, "webhook-path-secret");
+  assert.notInclude(failure.message, "/open-apis/bot/v2/hook");
   assert.notInclude(failure.message, "bearer-secret");
   assert.notInclude(failure.message, "user:pass");
   assert.notInclude(failure.message, "url-secret");
