@@ -8531,6 +8531,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       return;
                     }
                     if (claimOutcome !== "claimed") return;
+                    const nextRetryOrdinal =
+                      context.input.reserveProviderTurnOrdinal === undefined
+                        ? context.providerTurnOrdinal + 1
+                        : yield* context.input
+                            .reserveProviderTurnOrdinal({
+                              threadId: context.input.threadId,
+                              providerThreadId: context.providerThread.id,
+                              requestedOrdinal: context.providerTurnOrdinal + 1,
+                            })
+                            .pipe(Effect.orElseSucceed(() => context.providerTurnOrdinal + 1));
                     // Notifications before the RPC response also take the terminalization permit.
                     yield* startNativeTurn(
                       {
@@ -8550,7 +8560,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                                 ],
                               },
                             }),
-                        providerTurnOrdinal: context.providerTurnOrdinal + 1,
+                        providerTurnOrdinal: nextRetryOrdinal,
                       },
                       [],
                     ).pipe(

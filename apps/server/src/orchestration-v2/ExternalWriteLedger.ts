@@ -59,8 +59,9 @@ export function formatObjectiveForCleanResume(value: string, maxLength = 4_000):
   return `${sanitized.slice(0, headLength).trimEnd()}${separator}${sanitized.slice(-tailLength).trimStart()}`;
 }
 
-function splitShellSegments(command: string): Array<string> {
+function splitShellSegments(command: string, depth = 0): Array<string> {
   const segments: Array<string> = [];
+  const nestedSubstitutions: Array<string> = [];
   let current = "";
   let quote: "'" | '"' | null = null;
   let escaped = false;
@@ -84,6 +85,56 @@ function splitShellSegments(command: string): Array<string> {
       continue;
     }
     if (quote !== null) {
+      // Double-quoted strings in POSIX/bash/zsh execute `$(...)` and `` `...` `` substitutions.
+      if (quote === '"' && ch === "$" && command[i + 1] === "(") {
+        let j = i + 2;
+        let parenDepth = 1;
+        let innerQuote: "'" | '"' | null = null;
+        let innerEscaped = false;
+        while (j < command.length && parenDepth > 0) {
+          const innerCh = command[j]!;
+          if (innerEscaped) {
+            innerEscaped = false;
+          } else if (innerCh === "\\" && innerQuote !== "'") {
+            innerEscaped = true;
+          } else if (innerQuote !== null) {
+            if (innerCh === innerQuote) innerQuote = null;
+          } else if (innerCh === "'" || innerCh === '"') {
+            innerQuote = innerCh;
+          } else if (innerCh === "(") {
+            parenDepth += 1;
+          } else if (innerCh === ")") {
+            parenDepth -= 1;
+          }
+          j += 1;
+        }
+        const innerEnd = parenDepth === 0 ? j - 1 : j;
+        const innerCmd = command.slice(i + 2, innerEnd).trim();
+        if (innerCmd.length > 0) nestedSubstitutions.push(innerCmd);
+        current += command.slice(i, j);
+        i = j - 1;
+        continue;
+      }
+      if (quote === '"' && ch === "`") {
+        let j = i + 1;
+        let innerEscaped = false;
+        while (j < command.length) {
+          const innerCh = command[j]!;
+          if (innerEscaped) {
+            innerEscaped = false;
+          } else if (innerCh === "\\") {
+            innerEscaped = true;
+          } else if (innerCh === "`") {
+            break;
+          }
+          j += 1;
+        }
+        const innerCmd = command.slice(i + 1, j).trim();
+        if (innerCmd.length > 0) nestedSubstitutions.push(innerCmd);
+        current += command.slice(i, Math.min(j + 1, command.length));
+        i = j;
+        continue;
+      }
       current += ch;
       if (ch === quote) quote = null;
       continue;
@@ -140,6 +191,11 @@ function splitShellSegments(command: string): Array<string> {
     current += ch;
   }
   pushCurrent();
+  if (depth < 4) {
+    for (const inner of nestedSubstitutions) {
+      segments.push(...splitShellSegments(inner, depth + 1));
+    }
+  }
   return segments;
 }
 

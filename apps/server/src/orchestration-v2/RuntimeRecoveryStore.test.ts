@@ -1,13 +1,36 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderDriverKind, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  MessageId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
+import * as ServerSettings from "../serverSettings.ts";
+import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as ProviderTurnControlService from "./ProviderTurnControlService.ts";
+import * as ProviderTurnStartService from "./ProviderTurnStartService.ts";
+import * as RunFinalizationService from "./RunFinalizationService.ts";
+import * as RuntimeRequestService from "./RuntimeRequestService.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
+import * as ThreadTitleRegenerationService from "./ThreadTitleRegenerationService.ts";
 import {
   MAX_TASK_AUTO_CONTINUATIONS,
   MAX_TASK_RECOVERY_REQUESTS,
+  RuntimeRecoveryStore,
   makeDiskBackedRuntimeRecoveryStore,
   makeTaskRecoveryKey,
 } from "./RuntimeRecoveryStore.ts";
@@ -455,6 +478,174 @@ describe("RuntimeRecoveryStore", () => {
         // The corrupted file on disk must NEVER be overwritten with empty state.
         const stillOnDisk = yield* fs.readFileString(budgetsPath);
         assert.equal(stillOnDisk, corruptContent);
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "EffectWorker captures and injects the shared disk-backed RuntimeRecoveryStore into RestartContinuation",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const storageDir = path.join(dir, "worker-shared-rr");
+        const diskStore = yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
+
+        const blockedThreadId = ThreadId.make("thread:worker-blocked");
+        const blockedRunId = RunId.make("run:worker-blocked");
+        const cleanThreadId = ThreadId.make("thread:worker-clean");
+        const cleanRunId = RunId.make("run:worker-clean");
+        const now = yield* DateTime.now;
+        const providerInstanceId = ProviderInstanceId.make("antigravity");
+
+        // Pre-persist an in_progress external write ONLY in the disk-backed store (empty turnItems in projection).
+        yield* diskStore.persistExternalWrites(makeTaskRecoveryKey(blockedThreadId, blockedRunId), [
+          {
+            itemId: "item-disk-only-push",
+            kind: "git_remote_write",
+            summary: "op=git:push ref=1234567890ab",
+            state: "in_progress",
+            updatedAt: DateTime.formatIso(now),
+          },
+        ]);
+
+        const dispatched: Array<ThreadId> = [];
+        const makeRunRecord = (threadId: ThreadId, runId: RunId) => {
+          const userMessageId = MessageId.make(`msg:${runId}`);
+          const attemptId = RunAttemptId.make(`attempt:${runId}`);
+          return {
+            thread: {
+              id: threadId,
+              projectId: ProjectId.make("project:worker-rr"),
+              providerInstanceId,
+              status: "cancelled",
+              archivedAt: null,
+              deletedAt: null,
+              settledOverride: null,
+              snoozedUntil: null,
+              lineage: {
+                relationshipToParent: null,
+                parentThreadId: null,
+                forkedFrom: null,
+              },
+            },
+            messages: [
+              {
+                id: userMessageId,
+                role: "user",
+                text: "finish deployment",
+                attachments: [],
+                createdBy: "user",
+                creationSource: "web",
+              },
+            ],
+            runs: [
+              {
+                id: runId,
+                threadId,
+                ordinal: 1,
+                status: "cancelled",
+                providerInstanceId,
+                userMessageId,
+                activeAttemptId: attemptId,
+                modelSelection: { provider: "antigravity", model: "gemini-4-neon" },
+                requestedAt: now,
+                startedAt: now,
+                completedAt: now,
+                cancelReason: "server_restart",
+              },
+            ],
+            providerTurns: [
+              {
+                id: `pturn:${runId}`,
+                runId,
+                runAttemptId: attemptId,
+                ordinal: 1,
+                status: "cancelled",
+                cancelReason: "server_restart",
+              },
+            ],
+            attempts: [{ id: attemptId, runId, status: "cancelled" }],
+            runtimeRequests: [],
+            turnItems: [],
+          };
+        };
+
+        const executorLayer = EffectWorker.layerExecutor.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(RuntimeRecoveryStore, diskStore),
+              Layer.succeed(RunFinalizationService.RunFinalizationService, {} as never),
+              Layer.succeed(CheckpointRollbackService.CheckpointRollbackServiceV2, {} as never),
+              Layer.succeed(ProviderSessionManager.ProviderSessionManagerV2, {} as never),
+              Layer.succeed(ProviderTurnControlService.ProviderTurnControlServiceV2, {} as never),
+              Layer.succeed(ProviderTurnStartService.ProviderTurnStartServiceV2, {} as never),
+              Layer.succeed(RuntimeRequestService.RuntimeRequestServiceV2, {} as never),
+              Layer.succeed(
+                ThreadTitleRegenerationService.ThreadTitleRegenerationService,
+                {} as never,
+              ),
+              Layer.succeed(ProjectionStore.ProjectionStoreV2, {} as never),
+              Layer.succeed(ProjectionMaintenance.ProjectionMaintenanceV2, {} as never),
+              Layer.succeed(ServerSettings.ServerSettingsService, {
+                getSettings: Effect.succeed({
+                  continueThreadsAfterServerUpdate: true,
+                  projectSettingsOverrides: {},
+                  projectSettingsFolded: true,
+                } as never),
+              } as never),
+              Layer.succeed(ThreadManagementService.ThreadManagementService, {
+                getThreadRecords: (threadId: ThreadId) =>
+                  Effect.succeed(
+                    makeRunRecord(
+                      threadId,
+                      threadId === blockedThreadId ? blockedRunId : cleanRunId,
+                    ) as never,
+                  ),
+                dispatch: (cmd: { readonly type: string; readonly threadId?: ThreadId }) =>
+                  Effect.sync(() => {
+                    if (cmd.type === "message.dispatch" && cmd.threadId !== undefined) {
+                      dispatched.push(cmd.threadId);
+                    }
+                  }).pipe(Effect.as(undefined as never)),
+                recoverDelegatedTask: () => Effect.void,
+              } as never),
+            ),
+          ),
+        );
+
+        // Execute WITHOUT providing RuntimeRecoveryStore to the caller fiber; EffectWorker MUST
+        // use its captured disk-backed store rather than falling back to the empty default store.
+        yield* Effect.gen(function* () {
+          const executor = yield* EffectWorker.OrchestrationEffectExecutorV2;
+          yield* executor.execute({
+            id: "eff:blocked" as never,
+            threadId: blockedThreadId,
+            request: {
+              type: "provider-runtime.continue",
+              sourceRunId: blockedRunId,
+            },
+          } as never);
+          yield* executor.execute({
+            id: "eff:clean" as never,
+            threadId: cleanThreadId,
+            request: {
+              type: "provider-runtime.continue",
+              sourceRunId: cleanRunId,
+            },
+          } as never);
+        }).pipe(Effect.provide(executorLayer));
+
+        // Blocked run MUST NOT dispatch because diskStore has an in_progress external write.
+        assert.deepEqual(dispatched, [cleanThreadId]);
+
+        // Clean run's restart continuation MUST be persisted into the SAME disk-backed store file.
+        const reloaded = yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
+        const cleanBudget = yield* reloaded.getBudget(
+          makeTaskRecoveryKey(cleanThreadId, cleanRunId),
+        );
+        assert.equal(cleanBudget.autoContinuations, 1);
+        assert.equal(cleanBudget.totalRecoveryRequests, 1);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

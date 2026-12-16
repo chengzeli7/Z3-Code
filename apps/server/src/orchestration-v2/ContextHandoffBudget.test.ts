@@ -2,6 +2,7 @@ import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAda
 import { assert, describe, it } from "@effect/vitest";
 import {
   ContextHandoffId,
+  MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderThreadId,
@@ -188,6 +189,32 @@ describe("handoff budget", () => {
     assert.notInclude(sensitiveCommand!.text, "out_tok_secret");
     assert.include(sensitiveCommand!.text, "https://open.feishu.cn/[REDACTED_PATH]");
     assert.include(sensitiveCommand!.text, "[REDACTED]");
+
+    const sensitiveUser = historicalMessage({
+      ...base,
+      type: "user_message",
+      messageId: MessageId.make("msg-secret-user"),
+      text: "Send alert to https://open.feishu.cn/open-apis/bot/v2/hook/user_hook_secret --token user_tok_999",
+      attachments: [],
+      inputIntent: "turn_start",
+      createdBy: "user",
+      creationSource: "web",
+    });
+    assert.isNotNull(sensitiveUser);
+    assert.notInclude(sensitiveUser!.text, "user_hook_secret");
+    assert.notInclude(sensitiveUser!.text, "user_tok_999");
+    assert.include(sensitiveUser!.text, "https://open.feishu.cn/[REDACTED_PATH]");
+
+    const sensitiveAssistant = historicalMessage({
+      ...base,
+      type: "assistant_message",
+      messageId: MessageId.make("msg-secret-assistant"),
+      text: "Called endpoint with Authorization: Bearer assistant_bearer_secret",
+      streaming: false,
+    });
+    assert.isNotNull(sensitiveAssistant);
+    assert.notInclude(sensitiveAssistant!.text, "assistant_bearer_secret");
+    assert.include(sensitiveAssistant!.text, "[REDACTED]");
   });
 
   it("omits oversized multilingual items whole, preserves original constraints and recent work", () => {

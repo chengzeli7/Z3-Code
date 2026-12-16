@@ -756,6 +756,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly relatedThreadIds?: ReadonlyArray<ThreadId>;
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly readLatestProviderTurnOrdinal?: ProviderAdapter.ProviderAdapterV2TurnInput["readLatestProviderTurnOrdinal"];
+  readonly reserveProviderTurnOrdinal?: ProviderAdapter.ProviderAdapterV2TurnInput["reserveProviderTurnOrdinal"];
   readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
@@ -2887,15 +2888,19 @@ export const layer: Layer.Layer<
                         if (outcome.attempt !== undefined) {
                           yield* Ref.set(latestAttempt, outcome.attempt);
                         }
-                        yield* Effect.logWarning(
-                          "orchestration V2 failed to recover stale native session in a fresh session",
-                          { runId: input.run.id, cause: outcome.error },
-                        );
                         const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
                         const recoveryFailure = makeProviderFailure({
                           cause: outcome.error,
                           class: "provider_error",
                         });
+                        yield* Effect.logWarning(
+                          "orchestration V2 failed to recover stale native session in a fresh session",
+                          {
+                            runId: input.run.id,
+                            code: recoveryFailure.code,
+                            reason: sanitizeTextForRecovery(recoveryFailure.message, 240),
+                          },
+                        );
                         const recoveryTerminal: ProviderTerminalEvent = {
                           ...makeFailedTerminalEvent(recoveryFailure, latestItemOrdinal + 1),
                           providerThreadId:
@@ -2926,15 +2931,19 @@ export const layer: Layer.Layer<
                     if (Cause.hasInterruptsOnly(recoveryExit.cause)) {
                       return yield* Effect.interrupt;
                     }
-                    yield* Effect.logWarning(
-                      "orchestration V2 failed to recover stale native session in a fresh session",
-                      { runId: input.run.id, cause: recoveryExit.cause },
-                    );
                     const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
                     const recoveryFailure = makeProviderFailure({
                       cause: Cause.squash(recoveryExit.cause),
                       class: "provider_error",
                     });
+                    yield* Effect.logWarning(
+                      "orchestration V2 failed to recover stale native session in a fresh session",
+                      {
+                        runId: input.run.id,
+                        code: recoveryFailure.code,
+                        reason: sanitizeTextForRecovery(recoveryFailure.message, 240),
+                      },
+                    );
                     const recoveryTerminal: ProviderTerminalEvent = {
                       ...makeFailedTerminalEvent(recoveryFailure, latestItemOrdinal + 1),
                       providerTurnId: recoverable.providerTurnId,
@@ -3181,6 +3190,38 @@ export const layer: Layer.Layer<
                         failure: null,
                         threadDisposition: failedTerminal.threadDisposition,
                       });
+                      return;
+                    }
+                    // Re-check both in-memory and persisted external write ledgers AFTER backoff
+                    // sleep, immediately before dispatching recovery, in case an unsettled write
+                    // landed during the backoff window.
+                    const persistedAfterSleep = yield* recoveryStore.getBudget(taskRecoveryKey);
+                    const persistedInProgressAfterSleep = persistedAfterSleep.externalWrites.filter(
+                      (entry) => entry.state === "in_progress",
+                    );
+                    if (
+                      externalWriteLedger.hasInProgressWrites() ||
+                      persistedInProgressAfterSleep.length > 0
+                    ) {
+                      const inProgressEntries =
+                        externalWriteLedger.inProgressEntries().length > 0
+                          ? externalWriteLedger.inProgressEntries()
+                          : persistedInProgressAfterSleep;
+                      const inProgressList = inProgressEntries
+                        .map((entry) => `[${entry.kind}] ${entry.summary}`)
+                        .join("; ");
+                      const guardedFailure = makeProviderFailure({
+                        class: failedTerminal.failure.class,
+                        code: failedTerminal.failure.code,
+                        retryable: false,
+                        message: `${failedTerminal.failure.message} Auto-recovery paused for manual confirmation because non-idempotent external write(s) were in progress with unknown outcome: ${inProgressList || "unknown operation"}. Verify whether they already succeeded before retrying.`,
+                      });
+                      yield* emitRecoveryRetryStatus("failed");
+                      yield* finalizeRootRun(
+                        { ...failedTerminal, failure: guardedFailure },
+                        undefined,
+                        { failureItemPersisted: false },
+                      );
                       return;
                     }
                     const endedTurn = yield* Ref.get(latestRootProviderTurn);
@@ -3636,6 +3677,9 @@ export const layer: Layer.Layer<
           ...(input.readLatestProviderTurnOrdinal === undefined
             ? {}
             : { readLatestProviderTurnOrdinal: input.readLatestProviderTurnOrdinal }),
+          ...(input.reserveProviderTurnOrdinal === undefined
+            ? {}
+            : { reserveProviderTurnOrdinal: input.reserveProviderTurnOrdinal }),
           authorizeAdapterRetry: Effect.fn("RunExecutionService.authorizeAdapterRetry")(
             function* (retryRequest: {
               readonly reason: string;

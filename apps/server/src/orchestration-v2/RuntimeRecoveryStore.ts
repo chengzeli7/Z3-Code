@@ -89,7 +89,11 @@ export type RecoveryPlanDecision =
 
 export interface ExternalRecoveryReservationInput {
   readonly taskKey: string;
-  readonly kind: "stale_session" | "adapter_retry" | "restart_continuation";
+  readonly kind:
+    | "stale_session"
+    | "adapter_retry"
+    | "restart_continuation"
+    | "usage_limit_recovery";
   readonly progressFingerprint: string;
   readonly externalWrites: ReadonlyArray<ExternalWriteLedgerEntry>;
   readonly countsAsAutoContinuation: boolean;

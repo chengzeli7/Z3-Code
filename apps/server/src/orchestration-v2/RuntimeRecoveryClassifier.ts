@@ -66,10 +66,13 @@ const QUOTA_EXHAUSTED_MESSAGE =
   /\b(?:quota exhausted|reached your .* quota for this period|individual quota reached|usage limit reached)\b/i;
 
 const CONTEXT_OVERFLOW_CODE =
-  /^(?:CONTEXT_LENGTH_EXCEEDED|CONTEXT_WINDOW_EXCEEDED|MAX_TOKENS_EXCEEDED|PROMPT_TOO_LONG|REQUEST_TOO_LARGE|PAYLOAD_TOO_LARGE|413|API_ERROR_413)$/i;
+  /^(?:CONTEXT_LENGTH_EXCEEDED|CONTEXT_WINDOW_EXCEEDED|MAX_TOKENS_EXCEEDED|PROMPT_TOO_LONG|REQUEST_TOO_LARGE|PAYLOAD_TOO_LARGE|413|API_ERROR_413|HTTP_413|REQUEST_ENTITY_TOO_LARGE)$/i;
 const CONTEXT_OVERFLOW_MESSAGE =
-  /\b(?:prompt is too long|exceeds the model'?s context window|maximum context length|context_length_exceeded|context window exceeded|too many tokens|input token count exceeds|token limit exceeded|request is too large|http 413|payload too large|request entity too large|content too large)\b/i;
-const HTTP_413_PATTERN = /\b(?:http\s+413|413\b|payload too large|request entity too large)\b/i;
+  /\b(?:prompt is too long|exceeds the model'?s context window|maximum context length|context_length_exceeded|context window exceeded|too many tokens|input token count exceeds|token limit exceeded|request is too large|http\s+413|payload too large|request entity too large|content too large)\b/i;
+const HTTP_413_CODE =
+  /^(?:413|API_ERROR_413|HTTP_413|PAYLOAD_TOO_LARGE|REQUEST_TOO_LARGE|REQUEST_ENTITY_TOO_LARGE|413\b.*)$/i;
+const HTTP_413_MESSAGE =
+  /(?:(?:^|\b(?:http|status|code|error)\s*[:=]?\s*)413\b|\b413\s+(?:payload too large|request entity too large|content too large)\b|\b(?:payload too large|request entity too large)\b)/i;
 
 const POISONED_SESSION_CODE = /^(?:INVALID_THINKING_SIGNATURE|INVALID_ENCRYPTED_CONTENT)$/i;
 const POISONED_SESSION_MESSAGE =
@@ -174,7 +177,7 @@ export function classifyProviderFailure(
 
   // 2. Context overflow (check before generic 400 because Antigravity/Vertex can wrap token overflows in 400 INVALID_ARGUMENT).
   if (CONTEXT_OVERFLOW_CODE.test(code) || CONTEXT_OVERFLOW_MESSAGE.test(message)) {
-    const isHttp413 = HTTP_413_PATTERN.test(code) || HTTP_413_PATTERN.test(message);
+    const isHttp413 = HTTP_413_CODE.test(code) || HTTP_413_MESSAGE.test(message);
     return {
       category: "context_overflow",
       reason: "context_window_exceeded",
@@ -256,31 +259,10 @@ export function classifyProviderFailure(
     };
   }
 
-  // 5. Transient transport / network / 5xx / mid-turn reusable edge 404.
-  if (
-    failure.class === "transport_error" ||
-    TRANSIENT_HTTP_OR_GRPC_CODE.test(code) ||
-    TRANSIENT_MESSAGE.test(message) ||
-    (hadProgress && threadDisposition === "reusable" && TRANSIENT_NOT_FOUND_CODE.test(code))
-  ) {
-    return {
-      category: "transient_transport_or_rate_limit",
-      reason:
-        failure.class === "transport_error"
-          ? "transport_stream_interrupted"
-          : "transient_upstream_error",
-      requiresCleanSession: false,
-      retryAfterMs:
-        retryAfterMs === null
-          ? null
-          : Math.min(Math.max(retryAfterMs, MIN_INLINE_RETRY_AFTER_MS), MAX_INLINE_RETRY_AFTER_MS),
-      skipInPlaceCompaction: false,
-      dropAttachmentsOnCleanResume: false,
-    };
-  }
-
-  // 6. Suspected state jitter: opaque/generic 400 or generic provider error AFTER the turn already made progress.
-  // First-packet static 400s (hadProgress === false) and explicit field validation errors are rejected immediately.
+  // 5. Explicit 400 / INVALID_ARGUMENT / BAD_REQUEST classification runs BEFORE transient message
+  // fallback so deterministic 400 validation errors mentioning words like "timeout" or "rate limit"
+  // are never misclassified as transient transport failures. (Context overflow & poisoned thinking
+  // signatures were already handled in steps 2 and 3 above.)
   if (EXPLICIT_VALIDATION_400_MESSAGE.test(message)) {
     return {
       category: "hard_reject",
@@ -318,14 +300,35 @@ export function classifyProviderFailure(
     };
   }
 
-  // Explicit 400 / INVALID_ARGUMENT / BAD_REQUEST that did NOT match the opaque-400 allowlist
-  // must be hard-rejected BEFORE the generic `retryable` fallback below.
   if (GENERIC_400_CODE.test(code) || EXPLICIT_HTTP_400_MESSAGE.test(message)) {
     return {
       category: "hard_reject",
       reason: "non_opaque_400_rejected",
       requiresCleanSession: false,
       retryAfterMs: null,
+      skipInPlaceCompaction: false,
+      dropAttachmentsOnCleanResume: false,
+    };
+  }
+
+  // 6. Transient transport / network / 5xx / mid-turn reusable edge 404.
+  if (
+    failure.class === "transport_error" ||
+    TRANSIENT_HTTP_OR_GRPC_CODE.test(code) ||
+    TRANSIENT_MESSAGE.test(message) ||
+    (hadProgress && threadDisposition === "reusable" && TRANSIENT_NOT_FOUND_CODE.test(code))
+  ) {
+    return {
+      category: "transient_transport_or_rate_limit",
+      reason:
+        failure.class === "transport_error"
+          ? "transport_stream_interrupted"
+          : "transient_upstream_error",
+      requiresCleanSession: false,
+      retryAfterMs:
+        retryAfterMs === null
+          ? null
+          : Math.min(Math.max(retryAfterMs, MIN_INLINE_RETRY_AFTER_MS), MAX_INLINE_RETRY_AFTER_MS),
       skipInPlaceCompaction: false,
       dropAttachmentsOnCleanResume: false,
     };
@@ -363,12 +366,11 @@ export function extractFailureFromCause(
   fallbackMessage = "Provider turn failed.",
 ): OrchestrationV2ProviderFailure {
   const visited = new WeakSet<object>();
+  const collectedCodes: Array<string> = [];
   const state: {
-    code: string | null;
     message: string | null;
     retryable: boolean | null;
   } = {
-    code: null,
     message: null,
     retryable: null,
   };
@@ -392,7 +394,7 @@ export function extractFailureFromCause(
     visited.add(node);
 
     const record = node as Record<string, unknown>;
-    // Inspect nested `cause` / `error` / `response` first so inner HTTP status/code wins over generic wrapper text.
+    // Inspect nested `cause` / `error` / `response` / `data` first so inner HTTP status/code is captured.
     if ("cause" in record && record.cause !== undefined) {
       inspectNode(record.cause, depth + 1);
     }
@@ -406,18 +408,23 @@ export function extractFailureFromCause(
     ) {
       inspectNode(record.response, depth + 1);
     }
+    if ("data" in record && record.data !== undefined && typeof record.data === "object") {
+      inspectNode(record.data, depth + 1);
+    }
 
-    if (state.code === null) {
-      for (const key of ["status", "statusCode", "httpStatus", "code", "errorCode"] as const) {
-        const val = record[key];
-        if (typeof val === "number" && Number.isFinite(val)) {
-          state.code = String(val);
-          break;
-        }
-        if (typeof val === "string" && val.trim().length > 0) {
-          state.code = val.trim();
-          break;
-        }
+    for (const key of [
+      "status",
+      "statusCode",
+      "httpStatus",
+      "httpStatusCode",
+      "code",
+      "errorCode",
+    ] as const) {
+      const val = record[key];
+      if (typeof val === "number" && Number.isFinite(val)) {
+        collectedCodes.push(String(val));
+      } else if (typeof val === "string" && val.trim().length > 0) {
+        collectedCodes.push(val.trim());
       }
     }
     if (state.retryable === null && typeof record.retryable === "boolean") {
@@ -436,7 +443,22 @@ export function extractFailureFromCause(
 
   inspectNode(rawCause, 0);
 
-  const normalizedCode = state.code?.trim() ?? "";
+  // Prioritize explicit hard-reject auth/billing codes (401/402/403) over generic inner error codes,
+  // then explicit HTTP status codes (4xx/5xx), then the first extracted code.
+  const selectedCode =
+    collectedCodes.find(
+      (candidate) =>
+        AUTH_OR_PERMISSION_CODE.test(candidate) || BILLING_OR_BALANCE_CODE.test(candidate),
+    ) ??
+    collectedCodes.find(
+      (candidate) =>
+        HTTP_413_CODE.test(candidate) ||
+        /^(?:400|404|408|429|5\d\d|API_ERROR_\d{3}|HTTP_\d{3})$/i.test(candidate),
+    ) ??
+    collectedCodes[0] ??
+    null;
+
+  const normalizedCode = selectedCode?.trim() ?? "";
   if (AUTH_OR_PERMISSION_CODE.test(normalizedCode)) {
     extractedClass = "permission_error";
   } else if (normalizedCode === "429" || /RATE_LIMIT/i.test(normalizedCode)) {
@@ -452,7 +474,7 @@ export function extractFailureFromCause(
   return makeProviderFailure({
     cause: rawCause,
     class: extractedClass,
-    code: state.code,
+    code: selectedCode,
     message: redactSensitiveText(state.message ?? fallbackMessage),
     retryable: state.retryable,
   });

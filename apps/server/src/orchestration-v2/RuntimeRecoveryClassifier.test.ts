@@ -261,6 +261,54 @@ describe("RuntimeRecoveryClassifier", () => {
     assert.equal(http413.category, "context_overflow");
     assert.isTrue(http413.skipInPlaceCompaction);
     assert.isTrue(http413.dropAttachmentsOnCleanResume);
+
+    const apiError413 = classifyProviderFailure({
+      driver: CLAUDE,
+      failure: failure({
+        code: "API_ERROR_413",
+        message: "Request too large.",
+        retryable: false,
+      }),
+      threadDisposition: "reusable",
+      hadProgress: true,
+      isScheduledRun: false,
+      nowMs: NOW_MS,
+    });
+    assert.equal(apiError413.category, "context_overflow");
+    assert.isTrue(apiError413.skipInPlaceCompaction);
+    assert.isTrue(apiError413.dropAttachmentsOnCleanResume);
+
+    // Body text mentioning "413 tokens" MUST NOT be mistaken for HTTP 413 payload too large.
+    const tokenCount413 = classifyProviderFailure({
+      driver: CLAUDE,
+      failure: failure({
+        code: "CONTEXT_LENGTH_EXCEEDED",
+        message: "Prompt exceeds maximum context length by 413 tokens.",
+        retryable: true,
+      }),
+      threadDisposition: "reusable",
+      hadProgress: true,
+      isScheduledRun: false,
+      nowMs: NOW_MS,
+    });
+    assert.equal(tokenCount413.category, "context_overflow");
+    assert.isFalse(tokenCount413.skipInPlaceCompaction);
+    assert.isFalse(tokenCount413.dropAttachmentsOnCleanResume);
+
+    // Deterministic 400 mentioning "timeout" must be rejected BEFORE transient fallback.
+    const validation400WithTimeoutWord = classifyProviderFailure({
+      driver: CODEX,
+      failure: failure({
+        code: "400",
+        message: "Invalid timeout parameter: request timeout must be positive.",
+        retryable: true,
+      }),
+      threadDisposition: "reusable",
+      hadProgress: true,
+      isScheduledRun: false,
+      nowMs: NOW_MS,
+    });
+    assert.equal(validation400WithTimeoutWord.category, "hard_reject");
   });
 
   it("extracts nested HTTP status/code from wrapped start errors while redacting secrets", () => {
@@ -296,6 +344,28 @@ describe("RuntimeRecoveryClassifier", () => {
       classifyProviderFailure({
         driver: ANTIGRAVITY,
         failure: wrapped401,
+        threadDisposition: "reusable",
+        hadProgress: true,
+        isScheduledRun: false,
+        nowMs: NOW_MS,
+      }).category,
+      "hard_reject",
+    );
+
+    // Explicit 403 nested under `data.httpStatusCode` must win over generic outer/inner `INTERNAL` code.
+    const wrappedData403 = extractFailureFromCause({
+      _tag: "ProviderAdapterTurnStartError",
+      code: "INTERNAL",
+      cause: {
+        code: "INTERNAL",
+        data: { httpStatusCode: 403, message: "Forbidden by policy" },
+      },
+    });
+    assert.equal(wrappedData403.code, "403");
+    assert.equal(
+      classifyProviderFailure({
+        driver: ANTIGRAVITY,
+        failure: wrappedData403,
         threadDisposition: "reusable",
         hadProgress: true,
         isScheduledRun: false,

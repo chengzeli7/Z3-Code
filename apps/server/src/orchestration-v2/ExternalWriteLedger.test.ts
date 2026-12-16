@@ -114,6 +114,18 @@ describe("ExternalWriteLedger", () => {
       classifyShellCommandExternalWrite('eval "git push origin release"')?.kind,
       "git_remote_write",
     );
+    assert.equal(classifyShellCommandExternalWrite('echo "$(git push)"')?.kind, "git_remote_write");
+    assert.equal(
+      classifyShellCommandExternalWrite('echo "ok $(if true; then git -C /repo push; fi)"')?.kind,
+      "git_remote_write",
+    );
+    assert.equal(
+      classifyShellCommandExternalWrite(
+        'echo "`curl -X POST https://open.feishu.cn/open-apis/bot/v2/hook/sec123`"',
+      )?.kind,
+      "feishu_write",
+    );
+    assert.isNull(classifyShellCommandExternalWrite("echo '$(git push)'"));
     assert.isNull(classifyShellCommandExternalWrite("git status 2>&1"));
     assert.isNull(classifyShellCommandExternalWrite("git -C /repo push --dry-run origin main"));
     assert.isNull(classifyShellCommandExternalWrite("git -C /repo push -n origin main"));

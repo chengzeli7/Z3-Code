@@ -586,27 +586,46 @@ export const layer: Layer.Layer<
       };
     };
 
-    const ordinalHighWaterByProviderThread = new Map<OrchestrationV2ProviderThread["id"], number>();
-    const ordinalLocksByProviderThread = new Map<
+    const MAX_TRACKED_ORDINAL_THREADS = 512;
+    interface ProviderThreadOrdinalState {
+      highWater: number;
+      readonly lock: Semaphore.Semaphore;
+      inFlight: number;
+      lastUsedSeq: number;
+    }
+    const ordinalStateByProviderThread = new Map<
       OrchestrationV2ProviderThread["id"],
-      Semaphore.Semaphore
+      ProviderThreadOrdinalState
     >();
-    const getOrdinalLock = (providerThreadId: OrchestrationV2ProviderThread["id"]) => {
-      let lock = ordinalLocksByProviderThread.get(providerThreadId);
-      if (lock === undefined) {
-        lock = Semaphore.makeUnsafe(1);
-        ordinalLocksByProviderThread.set(providerThreadId, lock);
+    let ordinalUseSeq = 0;
+    const pruneIdleOrdinalStates = () => {
+      if (ordinalStateByProviderThread.size <= MAX_TRACKED_ORDINAL_THREADS) return;
+      const idleEntries = [...ordinalStateByProviderThread.entries()]
+        .filter(([, state]) => state.inFlight === 0)
+        .toSorted(([, left], [, right]) => left.lastUsedSeq - right.lastUsedSeq);
+      let excess = ordinalStateByProviderThread.size - MAX_TRACKED_ORDINAL_THREADS;
+      for (const [id] of idleEntries) {
+        if (excess <= 0) break;
+        ordinalStateByProviderThread.delete(id);
+        excess -= 1;
       }
-      return lock;
     };
-    const recordProviderTurnOrdinalHighWater = (
+    const getOrdinalState = (
       providerThreadId: OrchestrationV2ProviderThread["id"],
-      ordinal: number,
-    ) => {
-      const prev = ordinalHighWaterByProviderThread.get(providerThreadId) ?? 0;
-      if (ordinal > prev) {
-        ordinalHighWaterByProviderThread.set(providerThreadId, ordinal);
+    ): ProviderThreadOrdinalState => {
+      let state = ordinalStateByProviderThread.get(providerThreadId);
+      if (state === undefined) {
+        state = {
+          highWater: 0,
+          lock: Semaphore.makeUnsafe(1),
+          inFlight: 0,
+          lastUsedSeq: ++ordinalUseSeq,
+        };
+        ordinalStateByProviderThread.set(providerThreadId, state);
+      } else {
+        state.lastUsedSeq = ++ordinalUseSeq;
       }
+      return state;
     };
     const reserveProviderTurnOrdinal = Effect.fn(
       "ProviderTurnStartService.reserveProviderTurnOrdinal",
@@ -619,23 +638,33 @@ export const layer: Layer.Layer<
         readonly providerThreadId: OrchestrationV2ProviderThread["id"];
       }) => Effect.Effect<number>;
     }) {
-      return yield* getOrdinalLock(input.providerThreadId).withPermits(1)(
-        Effect.gen(function* () {
-          const storedLatest = yield* input.readLatest({
-            threadId: input.threadId,
-            providerThreadId: input.providerThreadId,
-          });
-          const inFlightHighWater =
-            ordinalHighWaterByProviderThread.get(input.providerThreadId) ?? 0;
-          const reserved = Math.max(
-            input.requestedOrdinal,
-            storedLatest + 1,
-            inFlightHighWater + 1,
-          );
-          ordinalHighWaterByProviderThread.set(input.providerThreadId, reserved);
-          return reserved;
-        }),
-      );
+      const state = getOrdinalState(input.providerThreadId);
+      state.inFlight += 1;
+      return yield* state.lock
+        .withPermits(1)(
+          Effect.gen(function* () {
+            const storedLatest = yield* input.readLatest({
+              threadId: input.threadId,
+              providerThreadId: input.providerThreadId,
+            });
+            const reserved = Math.max(
+              input.requestedOrdinal,
+              storedLatest + 1,
+              state.highWater + 1,
+            );
+            state.highWater = reserved;
+            state.lastUsedSeq = ++ordinalUseSeq;
+            return reserved;
+          }),
+        )
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              state.inFlight = Math.max(0, state.inFlight - 1);
+              pruneIdleOrdinalStates();
+            }),
+          ),
+        );
     });
 
     const makeDeliverySession = (
@@ -2128,15 +2157,29 @@ export const layer: Layer.Layer<
             }
             return true;
           };
-          const sanitizeCurrentRunItemForHandoff = (
+          const sanitizeItemForRecoveryHandoff = (
             item: OrchestrationV2TurnItem,
+            isCurrentRun: boolean,
           ): OrchestrationV2TurnItem => {
-            if (item.type !== "command_execution") return item;
-            return {
-              ...item,
-              input: summarizeShellCommandSafely(item.input),
-              ...(item.output === undefined ? {} : { output: redactSensitiveText(item.output) }),
-            };
+            if (item.type === "command_execution") {
+              return {
+                ...item,
+                input: isCurrentRun
+                  ? summarizeShellCommandSafely(item.input)
+                  : redactSensitiveText(item.input),
+                ...(item.output === undefined ? {} : { output: redactSensitiveText(item.output) }),
+              };
+            }
+            if (item.type === "user_message" || item.type === "assistant_message") {
+              return { ...item, text: redactSensitiveText(item.text) };
+            }
+            if (item.type === "proposed_plan") {
+              return { ...item, markdown: redactSensitiveText(item.markdown) };
+            }
+            if (item.type === "run_interrupt_result") {
+              return { ...item, message: redactSensitiveText(item.message) };
+            }
+            return item;
           };
           const handoff = yield* contextHandoffService.prepareProviderHandoff({
             threadId: projection.thread.id,
@@ -2163,9 +2206,7 @@ export const layer: Layer.Layer<
                     isCleanCurrentRunItem(item),
                 )
                 .map((item) =>
-                  includeCurrentRun && item.runId === run.id
-                    ? sanitizeCurrentRunItemForHandoff(item)
-                    : item,
+                  sanitizeItemForRecoveryHandoff(item, includeCurrentRun && item.runId === run.id),
                 ),
             ],
             createdAt,
@@ -3875,12 +3916,12 @@ export const layer: Layer.Layer<
             startWithHandoffs(input, compact).pipe(Effect.asVoid),
           )
         : session;
-      const initialProviderTurnOrdinal = nextProviderTurnOrdinal(
-        projection,
-        providerThread.id,
-        attempt.id,
-      );
-      recordProviderTurnOrdinalHighWater(providerThread.id, initialProviderTurnOrdinal);
+      const initialProviderTurnOrdinal = yield* reserveProviderTurnOrdinal({
+        threadId: projection.thread.id,
+        providerThreadId: providerThread.id,
+        requestedOrdinal: nextProviderTurnOrdinal(projection, providerThread.id, attempt.id),
+        readLatest: runControls.readLatestProviderTurnOrdinal,
+      });
       return runExecution.startRootRun({
         commandId: CommandId.make(`command:effect:provider-turn.start:${run.id}`),
         appThread: projection.thread,
@@ -3918,6 +3959,11 @@ export const layer: Layer.Layer<
             sameNativeThread &&
             !acceptedAttempts.some((source) => source.nativeThreadId !== undefined)),
         readLatestProviderTurnOrdinal: runControls.readLatestProviderTurnOrdinal,
+        reserveProviderTurnOrdinal: (turn) =>
+          reserveProviderTurnOrdinal({
+            ...turn,
+            readLatest: runControls.readLatestProviderTurnOrdinal,
+          }),
         shouldStartProviderTurn: runControls.shouldStartProviderTurn,
         shouldFinalizeRun: runControls.shouldFinalizeRun,
         hasUnpairedRunInterruptRequest: runControls.hasUnpairedRunInterruptRequest,
