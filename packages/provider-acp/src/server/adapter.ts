@@ -13308,11 +13308,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       : yield* settle.checkPromptOutcome(result);
                   const hiddenFailure = outcome === "completed" ? undefined : outcome;
                   const resumeWith = hiddenFailure?.resumeWith;
+                  const hasOpenToolsAtOutcomeFailure = [...context.tools.values()].some(
+                    (tool) =>
+                      tool.status === "pending" ||
+                      tool.status === "inProgress" ||
+                      tool.status === "requiresAction",
+                  );
                   if (
                     hiddenFailure !== undefined &&
                     resumeWith !== undefined &&
                     steersWithPrompt &&
-                    !context.outcomeResumed
+                    !context.outcomeResumed &&
+                    context.input.message.scheduledTaskId === undefined &&
+                    !hasOpenToolsAtOutcomeFailure
                   ) {
                     context.outcomeResumed = true;
                     yield* reportProviderRetry({

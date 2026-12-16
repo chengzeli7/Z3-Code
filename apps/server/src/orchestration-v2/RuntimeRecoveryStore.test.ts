@@ -1,0 +1,307 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, describe, it } from "@effect/vitest";
+import { ProviderDriverKind, RunAttemptId, RunId, ThreadId } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+
+import {
+  MAX_TASK_AUTO_CONTINUATIONS,
+  MAX_TASK_RECOVERY_REQUESTS,
+  makeDiskBackedRuntimeRecoveryStore,
+  makeTaskRecoveryKey,
+} from "./RuntimeRecoveryStore.ts";
+
+describe("RuntimeRecoveryStore", () => {
+  it.effect(
+    "persists recovery budgets and external writes across store restarts without resetting",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const storageDir = path.join(dir, "runtime-recovery");
+        const taskKey = makeTaskRecoveryKey(
+          ThreadId.make("thread-persist"),
+          RunId.make("run-root"),
+        );
+
+        const store1 = yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
+        const d1 = yield* store1.planAndCommitRecovery({
+          taskKey,
+          classification: {
+            category: "transient_transport_or_rate_limit",
+            reason: "transient_upstream_error",
+            requiresCleanSession: false,
+            retryAfterMs: null,
+            skipInPlaceCompaction: false,
+          },
+          progressFingerprint: "tools=1|text=100",
+          hadProgress: true,
+          externalWrites: [
+            {
+              itemId: "item-1",
+              kind: "feishu_write",
+              summary: "shell: lark-cli im +messages send",
+              state: "completed",
+              updatedAt: "2026-12-16T10:00:00.000Z",
+            },
+          ],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(d1.decision, "recover");
+        assert.equal(d1.nextState.totalRecoveryRequests, 1);
+
+        // Simulate server restart by constructing a brand-new disk-backed store pointing at the same dir.
+        const store2 = yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
+        const reloaded = yield* store2.getBudget(taskKey);
+        assert.equal(reloaded.totalRecoveryRequests, 1);
+        assert.equal(reloaded.transientRetries, 1);
+        assert.equal(reloaded.externalWrites.length, 1);
+        assert.equal(reloaded.externalWrites[0]?.state, "completed");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces zero-progress circuit breaker after 2 consecutive zero-progress attempts",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const store = yield* makeDiskBackedRuntimeRecoveryStore(path.join(dir, "rr"));
+        const taskKey = makeTaskRecoveryKey(ThreadId.make("thread-zp"), RunId.make("run-zp"));
+
+        const classification = {
+          category: "transient_transport_or_rate_limit" as const,
+          reason: "transient_upstream_error",
+          requiresCleanSession: false,
+          retryAfterMs: null,
+          skipInPlaceCompaction: false,
+        };
+        // Attempt 1: establishes baseline fingerprint
+        const r1 = yield* store.planAndCommitRecovery({
+          taskKey,
+          classification,
+          progressFingerprint: "tools=1|text=50",
+          hadProgress: true,
+          externalWrites: [],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(r1.decision, "recover");
+
+        // Attempt 2: same fingerprint -> consecutiveZeroProgress = 1 (still allowed once)
+        const r2 = yield* store.planAndCommitRecovery({
+          taskKey,
+          classification,
+          progressFingerprint: "tools=1|text=50",
+          hadProgress: true,
+          externalWrites: [],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(r2.decision, "recover");
+        assert.equal(r2.nextState.consecutiveZeroProgress, 1);
+
+        // Attempt 3: still same fingerprint -> consecutiveZeroProgress = 2 -> hard breaker trips!
+        const r3 = yield* store.planAndCommitRecovery({
+          taskKey,
+          classification,
+          progressFingerprint: "tools=1|text=50",
+          hadProgress: true,
+          externalWrites: [],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(r3.decision, "stop");
+        if (r3.decision === "stop") {
+          assert.equal(r3.reason, "zero_progress_circuit_open");
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "enforces state-jitter escalation (1 light + 1 controlled), auto-continuation <= 2, and total budget <= 5",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const store = yield* makeDiskBackedRuntimeRecoveryStore(path.join(dir, "rr"));
+        const taskKey = makeTaskRecoveryKey(ThreadId.make("thread-caps"), RunId.make("run-caps"));
+
+        const jitter = {
+          category: "suspected_state_jitter" as const,
+          reason: "mid_turn_opaque_400",
+          requiresCleanSession: false,
+          retryAfterMs: null,
+          skipInPlaceCompaction: true,
+        };
+        // 1st state jitter -> light retry in place
+        const j1 = yield* store.planAndCommitRecovery({
+          taskKey,
+          classification: jitter,
+          progressFingerprint: "step=1",
+          hadProgress: true,
+          externalWrites: [],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(j1.decision, "recover");
+        if (j1.decision === "recover") assert.equal(j1.strategy, "retry_in_place");
+
+        // 2nd state jitter (with new progress) -> controlled clean-session resume (autoContinuation 1/2)
+        const j2 = yield* store.planAndCommitRecovery({
+          taskKey,
+          classification: jitter,
+          progressFingerprint: "step=2",
+          hadProgress: true,
+          externalWrites: [],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(j2.decision, "recover");
+        if (j2.decision === "recover") {
+          assert.equal(j2.strategy, "clean_session_resume");
+          assert.equal(j2.nextState.autoContinuations, 1);
+        }
+
+        // 3rd state jitter -> blocked by state jitter cap
+        const j3 = yield* store.planAndCommitRecovery({
+          taskKey,
+          classification: jitter,
+          progressFingerprint: "step=3",
+          hadProgress: true,
+          externalWrites: [],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(j3.decision, "stop");
+
+        // Context overflow -> allowed once (autoContinuation 2/2, total 3/5)
+        const c1 = yield* store.planAndCommitRecovery({
+          taskKey,
+          classification: {
+            category: "context_overflow",
+            reason: "context_window_exceeded",
+            requiresCleanSession: false,
+            retryAfterMs: null,
+            skipInPlaceCompaction: false,
+          },
+          progressFingerprint: "step=4",
+          hadProgress: true,
+          externalWrites: [],
+          supportsNativeCompaction: true,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(c1.decision, "recover");
+        if (c1.decision === "recover") {
+          assert.equal(c1.strategy, "compact_and_resume");
+          assert.equal(c1.nextState.autoContinuations, MAX_TASK_AUTO_CONTINUATIONS);
+        }
+
+        // 2 more transient retries reach totalRecoveryRequests = 5 (MAX_TASK_RECOVERY_REQUESTS)
+        for (const step of ["step=5", "step=6"]) {
+          const t = yield* store.planAndCommitRecovery({
+            taskKey,
+            classification: {
+              category: "transient_transport_or_rate_limit",
+              reason: "transient_upstream_error",
+              requiresCleanSession: false,
+              retryAfterMs: null,
+              skipInPlaceCompaction: false,
+            },
+            progressFingerprint: step,
+            hadProgress: true,
+            externalWrites: [],
+            supportsNativeCompaction: false,
+            threadDisposition: "reusable",
+            random: 0.5,
+          });
+          assert.equal(t.decision, "recover");
+        }
+
+        // 6th recovery request -> blocked by total task budget cap (5)
+        const exhausted = yield* store.planAndCommitRecovery({
+          taskKey,
+          classification: {
+            category: "transient_transport_or_rate_limit",
+            reason: "transient_upstream_error",
+            requiresCleanSession: false,
+            retryAfterMs: null,
+            skipInPlaceCompaction: false,
+          },
+          progressFingerprint: "step=7",
+          hadProgress: true,
+          externalWrites: [],
+          supportsNativeCompaction: false,
+          threadDisposition: "reusable",
+          random: 0.5,
+        });
+        assert.equal(exhausted.decision, "stop");
+        if (exhausted.decision === "stop") {
+          assert.equal(exhausted.reason, "task_recovery_budget_exhausted");
+          assert.equal(exhausted.nextState.totalRecoveryRequests, MAX_TASK_RECOVERY_REQUESTS);
+        }
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("writes strictly redacted diagnostic evidence files without leaking secrets", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const store = yield* makeDiskBackedRuntimeRecoveryStore(path.join(dir, "rr"));
+      const evidencePath = yield* store.recordFailureEvidence({
+        recordedAt: "2026-12-16T10:00:00.000Z",
+        taskKey: "thread-e:run-e",
+        threadId: ThreadId.make("thread-e"),
+        runId: RunId.make("run-e"),
+        attemptId: RunAttemptId.make("attempt-e"),
+        driver: ProviderDriverKind.make("antigravity"),
+        model: "gemini-4-neon",
+        category: "suspected_state_jitter",
+        reason: "mid_turn_opaque_400",
+        failure: {
+          class: "provider_error",
+          code: "INVALID_ARGUMENT",
+          message:
+            'Bearer top_secret_bearer_xyz Cookie: session=secret_cookie_123 api_key="sk-secretkey1234567890"',
+          retryable: true,
+        },
+        progressFingerprint: "tools=1",
+        tailContextSummary: [
+          "https://open.feishu.cn/open-apis/im/v1/messages?access_token=secret_query_val",
+        ],
+        externalWrites: [],
+        budget: {
+          totalRecoveryRequests: 1,
+          autoContinuations: 0,
+          transientRetries: 0,
+          stateJitterLightRetries: 1,
+          stateJitterControlledResumes: 0,
+          contextOverflowRecoveries: 0,
+          consecutiveZeroProgress: 0,
+          circuitTrippedReason: null,
+        },
+      });
+      assert.isNotNull(evidencePath);
+      const raw = yield* fs.readFileString(evidencePath!);
+      assert.notInclude(raw, "top_secret_bearer_xyz");
+      assert.notInclude(raw, "secret_cookie_123");
+      assert.notInclude(raw, "sk-secretkey1234567890");
+      assert.notInclude(raw, "secret_query_val");
+      assert.include(raw, "[REDACTED]");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});

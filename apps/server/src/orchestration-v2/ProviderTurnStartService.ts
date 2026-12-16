@@ -2988,7 +2988,14 @@ export const layer: Layer.Layer<
         retryHandoff,
       };
       const startWithHandoffs = Effect.fn("ProviderTurnStartService.startWithHandoffs")(
-        function* (turnInput: Parameters<typeof session.startTurn>[0], compact = false) {
+        function* (
+          turnInput: Parameters<typeof session.startTurn>[0],
+          compact = false,
+          options?: {
+            readonly overrideRequestText?: string | undefined;
+            readonly suppressOriginalAttachments?: boolean | undefined;
+          },
+        ) {
           const { providerThread: targetThread, retryHandoff } = deliveryTarget;
           const retryHandoffIds = new Set(retryHandoff.handoffs.map((handoff) => handoff.id));
           const delivery = yield* deliverContextHandoffs({
@@ -3041,8 +3048,9 @@ export const layer: Layer.Layer<
           const startInput = noteContinuation ? promptedInput : turnInput;
           const { resume: _resume, ...contextInput } = startInput;
           const { message: resumeMessage, resume: _resumeIntent, ...resumeInput } = startInput;
+          const suppressAttachments = options?.suppressOriginalAttachments === true;
           const missedAttachments =
-            compact || slashCommand
+            compact || slashCommand || suppressAttachments
               ? []
               : retryHandoff.attachments.filter(
                   (missed) =>
@@ -3050,12 +3058,18 @@ export const layer: Layer.Layer<
                 );
           // Like pending history, pending images need a prompt; native resume carries none.
           const prompted = context !== "" || missedAttachments.length > 0;
+          const baseRequestText = options?.overrideRequestText ?? userText;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
-            turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
-          const text = slashCommand ? userText : withInlineContext(context, requestText);
+            turnInput.resume && prompted && baseRequestText === ""
+              ? RESUME_PROMPT
+              : baseRequestText;
+          const text =
+            slashCommand && options?.overrideRequestText === undefined
+              ? userText
+              : withInlineContext(context, requestText);
           const operation =
-            turnInput.resume && !prompted
+            turnInput.resume && !prompted && options?.overrideRequestText === undefined
               ? (session.resumeTurn?.({ ...resumeInput, messageId: resumeMessage.messageId }) ??
                 Effect.fail(
                   new ProviderAdapter.ProviderResumeUnsupportedError({
@@ -3068,13 +3082,21 @@ export const layer: Layer.Layer<
                   message: {
                     ...turnInput.message,
                     text,
-                    ...(missedAttachments.length === 0
-                      ? {}
-                      : { attachments: [...missedAttachments, ...turnInput.message.attachments] }),
+                    ...(suppressAttachments
+                      ? {
+                          attachments: [],
+                          createdBy: "agent" as const,
+                          creationSource: "server" as const,
+                        }
+                      : missedAttachments.length === 0
+                        ? {}
+                        : {
+                            attachments: [...missedAttachments, ...turnInput.message.attachments],
+                          }),
                   },
-                  ...(text === userText
+                  ...(text === baseRequestText
                     ? {}
-                    : { inlineContextLength: text.length - userText.length }),
+                    : { inlineContextLength: text.length - baseRequestText.length }),
                 });
           yield* operation.pipe(
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.
@@ -3165,6 +3187,8 @@ export const layer: Layer.Layer<
       };
       // The start or initial prompt found the native session gone before any side effects.
       // Recover as a failed resume does, at most once within this run.
+      let activeRecoveryProviderThread = runningProviderThread;
+      let activeRecoveryAttempt = runningAttempt;
       const recoverLostNativeSession = Effect.fn(
         "ProviderTurnStartService.recoverLostNativeSession",
       )(
@@ -3347,6 +3371,315 @@ export const layer: Layer.Layer<
           if (startExit.value === "ownership_lost") {
             return { status: "ownership_lost" as const };
           }
+          activeRecoveryProviderThread = recoveredThread;
+          activeRecoveryAttempt = recoveredAttempt;
+          return {
+            status: "recovered" as const,
+            providerThread: recoveredThread,
+            attempt: recoveredAttempt,
+          };
+        },
+        Effect.mapError((cause) =>
+          cause._tag === "ProviderAdapterTurnStartError"
+            ? cause
+            : new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver: session.driver,
+                threadId: projection.thread.id,
+                providerThreadId: providerThread.id,
+                runId: run.id,
+                cause,
+              }),
+        ),
+      );
+      const runsByIdForRecovery = new Map(
+        projection.runs.map((candidate) => [candidate.id, candidate]),
+      );
+      let recoveryRootRunId = run.id;
+      const seenRecoveryRoots = new Set<RunId>([run.id]);
+      let ancestorRunId = run.restartContinuationOfRunId;
+      while (ancestorRunId !== undefined && !seenRecoveryRoots.has(ancestorRunId)) {
+        seenRecoveryRoots.add(ancestorRunId);
+        recoveryRootRunId = ancestorRunId;
+        ancestorRunId = runsByIdForRecovery.get(ancestorRunId)?.restartContinuationOfRunId;
+      }
+      const recoverFailedTurn = Effect.fn("ProviderTurnStartService.recoverFailedTurn")(
+        function* (
+          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          request: RunExecutionService.FailedTurnRecoveryRequest,
+        ) {
+          if (
+            yield* projectionStore
+              .hasRunInterruptRequest(projection.thread.id, run.id)
+              .pipe(Effect.orElseSucceed(() => false))
+          ) {
+            return { status: "cancelled" } as RunExecutionService.FailedTurnRecoveryOutcome;
+          }
+          if (!(yield* isCurrentAttemptInStatus("running"))) {
+            return { status: "ownership_lost" } as RunExecutionService.FailedTurnRecoveryOutcome;
+          }
+          const toStartError = (rawCause: unknown) =>
+            typeof rawCause === "object" &&
+            rawCause !== null &&
+            "_tag" in rawCause &&
+            rawCause._tag === "ProviderAdapterTurnStartError"
+              ? (rawCause as ProviderAdapter.ProviderAdapterTurnStartError)
+              : new ProviderAdapter.ProviderAdapterTurnStartError({
+                  driver: session.driver,
+                  threadId: projection.thread.id,
+                  providerThreadId: activeRecoveryProviderThread.id,
+                  runId: run.id,
+                  cause: rawCause,
+                });
+
+          // Strategy 1: Native compaction on the current session (context overflow).
+          if (request.strategy === "compact_and_resume" && session.compactThread !== undefined) {
+            yield* Effect.logWarning(
+              "Compacting provider session for automatic overflow recovery",
+              {
+                driver: session.driver,
+                providerThreadId: activeRecoveryProviderThread.id,
+                runId,
+                category: request.category,
+              },
+            );
+            const compactExit = yield* Effect.exit(
+              session.compactThread({
+                ...turnInput,
+                providerThread: activeRecoveryProviderThread,
+                providerTurnOrdinal: request.providerTurnOrdinal,
+                message: {
+                  ...turnInput.message,
+                  text: "/compact",
+                  attachments: [],
+                  createdBy: "agent",
+                  creationSource: "server",
+                },
+              }),
+            );
+            if (Exit.isSuccess(compactExit)) {
+              const compactedAttempt: OrchestrationV2RunAttempt = {
+                ...activeRecoveryAttempt,
+                providerThreadId: activeRecoveryProviderThread.id,
+                providerTurnId: null,
+              };
+              activeRecoveryAttempt = compactedAttempt;
+              return {
+                status: "recovered" as const,
+                providerThread: activeRecoveryProviderThread,
+                attempt: compactedAttempt,
+                awaitingCompaction: true as const,
+              };
+            }
+            if (Cause.hasInterruptsOnly(compactExit.cause)) {
+              return yield* Effect.failCause(compactExit.cause);
+            }
+            yield* Effect.logWarning(
+              "Native compaction start failed during overflow recovery; falling back to clean session handoff",
+              {
+                driver: session.driver,
+                providerThreadId: activeRecoveryProviderThread.id,
+                runId,
+                cause: compactExit.cause,
+              },
+            );
+          }
+
+          // Strategy 2: In-place retry or hidden internal continuation on the current session.
+          if (request.strategy === "retry_in_place") {
+            yield* Effect.logWarning("Retrying failed provider turn in place", {
+              driver: session.driver,
+              providerThreadId: activeRecoveryProviderThread.id,
+              runId,
+              category: request.category,
+              attemptNumber: request.attemptNumber,
+              hiddenContinuation: request.internalContinuationPrompt !== undefined,
+            });
+            const nextMessage =
+              request.internalContinuationPrompt === undefined
+                ? turnInput.message
+                : {
+                    ...turnInput.message,
+                    text: request.internalContinuationPrompt,
+                    attachments: [],
+                    createdBy: "agent" as const,
+                    creationSource: "server" as const,
+                  };
+            const retryExit = yield* Effect.exit(
+              session.startTurn({
+                ...turnInput,
+                providerThread: activeRecoveryProviderThread,
+                providerTurnOrdinal: request.providerTurnOrdinal,
+                message: nextMessage,
+              }),
+            );
+            if (Exit.isFailure(retryExit)) {
+              if (Cause.hasInterruptsOnly(retryExit.cause)) {
+                return yield* Effect.failCause(retryExit.cause);
+              }
+              return {
+                status: "failed" as const,
+                error: toStartError(Cause.squash(retryExit.cause)),
+                providerThread: activeRecoveryProviderThread,
+                attempt: activeRecoveryAttempt,
+              };
+            }
+            const retriedAttempt: OrchestrationV2RunAttempt = {
+              ...activeRecoveryAttempt,
+              providerThreadId: activeRecoveryProviderThread.id,
+              providerTurnId: null,
+            };
+            activeRecoveryAttempt = retriedAttempt;
+            return {
+              status: "recovered" as const,
+              providerThread: activeRecoveryProviderThread,
+              attempt: retriedAttempt,
+            };
+          }
+
+          // Strategy 3: Rotate to a clean fresh native session with sanitized ContextHandoff.
+          if (yield* hasPendingWork(activeRecoveryProviderThread)) {
+            return { status: "not_recoverable" as const };
+          }
+          yield* Effect.logWarning("Recovering failed turn in a clean native session", {
+            driver: session.driver,
+            providerThreadId: activeRecoveryProviderThread.id,
+            runId,
+            category: request.category,
+            attemptNumber: request.attemptNumber,
+          });
+          yield* providerSessions.forgetLoadedProviderThread({
+            providerSessionId: session.providerSessionId,
+            threadId: projection.thread.id,
+            providerThread: activeRecoveryProviderThread,
+            modelSelection: run.modelSelection,
+            runtimePolicy: resolvedRuntimePolicy,
+          });
+          const replacement = yield* session.ensureThread({
+            threadId: projection.thread.id,
+            title: projection.thread.title,
+            modelSelection: run.modelSelection,
+            runtimePolicy: resolvedRuntimePolicy,
+            providerSessionId,
+            existingProviderThread: { ...providerThread, nativeThreadRef: null },
+            forceNewNativeThread: true,
+          });
+          if (
+            replacement.nativeThreadRef?.nativeId == null ||
+            replacement.nativeThreadRef.nativeId ===
+              activeRecoveryProviderThread.nativeThreadRef?.nativeId
+          ) {
+            return { status: "not_recoverable" as const };
+          }
+          const freshContext = handoffContextForThread(replacement);
+          const { nativeMetadata: _lostMetadata, ...running } = activeRecoveryProviderThread;
+          const recoveredThread: OrchestrationV2ProviderThread = {
+            ...running,
+            ...(replacement.nativeMetadata === undefined
+              ? {}
+              : { nativeMetadata: replacement.nativeMetadata }),
+            nativeThreadRef: replacement.nativeThreadRef,
+            nativeConversationHeadRef: replacement.nativeConversationHeadRef,
+            contextUsage: freshContext.handoffUsage,
+            status: "active",
+            updatedAt: yield* DateTime.now,
+          };
+          const recoveredAttempt: OrchestrationV2RunAttempt = {
+            ...activeRecoveryAttempt,
+            providerThreadId: recoveredThread.id,
+            nativeThreadId: replacement.nativeThreadRef.nativeId,
+            providerTurnId: null,
+          };
+          const { handoff, turnItem, events: recoveryEventList } = yield* recoveryRecords();
+          const recoveryWrite = yield* eventSink.writeIfRunCurrent({
+            threadId: projection.thread.id,
+            runId: run.id,
+            activeAttemptId: attempt.id,
+            expectedStatus: "running",
+            unlessInterruptRequested: runInterruptGate,
+            events: [
+              ...recoveryEventList,
+              ...(yield* Effect.forEach(
+                [
+                  ...(turnItem === undefined
+                    ? []
+                    : [{ type: "turn-item.updated" as const, payload: turnItem }]),
+                  { type: "provider-thread.updated" as const, payload: recoveredThread },
+                  {
+                    type: "run-attempt.updated" as const,
+                    payload: recoveredAttempt,
+                  },
+                ],
+                (event) =>
+                  Effect.map(
+                    idAllocator.allocate.event({ threadId: projection.thread.id }),
+                    (id): OrchestrationV2DomainEvent => ({
+                      id,
+                      threadId: projection.thread.id,
+                      runId: run.id,
+                      nodeId: rootNode.id,
+                      driver: session.driver,
+                      providerInstanceId: run.providerInstanceId,
+                      occurredAt: recoveredThread.updatedAt,
+                      ...event,
+                    }),
+                  ),
+              )),
+            ],
+          });
+          if (!recoveryWrite.committed) {
+            const stopped = yield* projectionStore
+              .hasRunInterruptRequest(projection.thread.id, run.id)
+              .pipe(Effect.orElseSucceed(() => false));
+            return stopped
+              ? { status: "cancelled" as const }
+              : { status: "ownership_lost" as const };
+          }
+          activeRecoveryProviderThread = recoveredThread;
+          activeRecoveryAttempt = recoveredAttempt;
+          effectiveHandoffs = withRecoveryHandoff(handoff);
+          const startExit = yield* Effect.exit(
+            Effect.gen(function* () {
+              deliveryTarget = {
+                providerThread: recoveredThread,
+                budget: freshContext.budget,
+                deliveredItemIds: freshContext.deliveredItemIds,
+                retryHandoff: yield* prepareRetryHandoff(freshContext),
+              };
+              return yield* startWithHandoffs(
+                {
+                  ...turnInput,
+                  providerTurnOrdinal: request.providerTurnOrdinal,
+                  providerThread: recoveredThread,
+                },
+                false,
+                {
+                  overrideRequestText: request.internalContinuationPrompt,
+                  suppressOriginalAttachments: request.internalContinuationPrompt !== undefined,
+                },
+              );
+            }),
+          );
+          if (Exit.isFailure(startExit)) {
+            if (Cause.hasInterruptsOnly(startExit.cause)) {
+              return yield* Effect.failCause(startExit.cause);
+            }
+            return {
+              status: "failed" as const,
+              error: toStartError(Cause.squash(startExit.cause)),
+              providerThread: recoveredThread,
+              attempt: recoveredAttempt,
+            };
+          }
+          if (startExit.value === "cancelled") {
+            return {
+              status: "cancelled" as const,
+              providerThread: recoveredThread,
+              attempt: recoveredAttempt,
+            };
+          }
+          if (startExit.value === "ownership_lost") {
+            return { status: "ownership_lost" as const };
+          }
           return {
             status: "recovered" as const,
             providerThread: recoveredThread,
@@ -3390,6 +3723,8 @@ export const layer: Layer.Layer<
           baseline,
         ),
         recoverLostNativeSession,
+        recoveryRootRunId,
+        recoverFailedTurn,
         loadInheritedBackgroundTurnItems: runControls.loadInheritedBackgroundTurnItems,
         relatedThreadIds: routableSubagents.flatMap((subagent) =>
           subagent.childThreadId === null ? [] : [subagent.childThreadId],

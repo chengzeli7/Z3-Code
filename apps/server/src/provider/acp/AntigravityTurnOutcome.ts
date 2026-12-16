@@ -97,6 +97,12 @@ const MODEL_NOT_FOUND_MESSAGE =
 // Positive signal that a 404 came from an expired server-side session/entity handle rather than an unrelated resource error.
 const STALE_SESSION_NOT_FOUND_MESSAGE =
   /\b(?:Requested entity was not found|session\s+not\s+found|conversation\s+not\s+found|cascade\s+not\s+found)\b/i;
+// Vertex/Google API can surface context window overflows inside a 400 INVALID_ARGUMENT payload.
+const CONTEXT_OVERFLOW_400_MESSAGE =
+  /\b(?:input token count exceeds|exceeds the maximum number of tokens|maximum context length|context length exceeded|context window exceeded|prompt is too long|too many tokens|token limit exceeded)\b/i;
+// Opaque 400 INVALID_ARGUMENT after the turn already made progress indicates state jitter rather than a static schema error.
+const GENERIC_INVALID_ARGUMENT_MESSAGE =
+  /^(?:request contains an invalid argument\.?|invalid argument\.?|bad request\.?)$/i;
 const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 interface LastStep {
@@ -351,6 +357,7 @@ function turnFailure(
     );
   }
   const [, httpStatus, message, status] = apiError;
+  const trimmedMessage = message!.trim();
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 after the model answered in this turn is a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
@@ -366,12 +373,29 @@ function turnFailure(
     !MODEL_NOT_FOUND_MESSAGE.test(text) &&
     isStaleSessionNotFoundCode(status) &&
     STALE_SESSION_NOT_FOUND_MESSAGE.test(message ?? "");
+  const contextOverflow400 =
+    (httpStatus === "400" || status === "INVALID_ARGUMENT") &&
+    CONTEXT_OVERFLOW_400_MESSAGE.test(trimmedMessage);
+  const midTurnStateJitter400 =
+    !contextOverflow400 &&
+    (httpStatus === "400" || status === "INVALID_ARGUMENT") &&
+    (step?.reachedModel === true || step?.hadTurnExecutionSteps === true) &&
+    GENERIC_INVALID_ARGUMENT_MESSAGE.test(trimmedMessage);
   const failure = makeProviderFailure({
     class: rateLimited ? "usage_limit" : "provider_error",
-    message: message!.trim(),
-    code: staleSessionNotFound ? "NOT_FOUND" : (status ?? null),
+    message: trimmedMessage,
+    code: staleSessionNotFound
+      ? "NOT_FOUND"
+      : contextOverflow400
+        ? "CONTEXT_LENGTH_EXCEEDED"
+        : (status ?? null),
     retryable:
-      rateLimited || transientNotFound || staleSessionNotFound || Number(httpStatus) >= 500,
+      rateLimited ||
+      transientNotFound ||
+      staleSessionNotFound ||
+      contextOverflow400 ||
+      midTurnStateJitter400 ||
+      Number(httpStatus) >= 500,
     resetAt: resetAtFrom(text, now) ?? null,
   });
   if (transientNotFound) {
