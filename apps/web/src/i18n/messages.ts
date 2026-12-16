@@ -13,12 +13,24 @@ interface MessagesHotData {
   activeLocale?: string;
 }
 
-export function readRestoredActiveLocale(data: unknown): string {
+const ACTIVE_LOCALE_HMR_SYMBOL = Symbol.for("t3code:i18n:activeLocale");
+
+export function readRestoredActiveLocale(data: unknown, fallbackLocale?: unknown): string {
   const candidate = (data as MessagesHotData | undefined)?.activeLocale;
-  return typeof candidate === "string" && candidate.length > 0 ? candidate : DEFAULT_LOCALE;
+  if (typeof candidate === "string" && candidate.length > 0) {
+    return candidate;
+  }
+  return typeof fallbackLocale === "string" && fallbackLocale.length > 0
+    ? fallbackLocale
+    : DEFAULT_LOCALE;
 }
 
-let activeLocale = readRestoredActiveLocale(import.meta.hot?.data);
+let activeLocale = readRestoredActiveLocale(
+  import.meta.hot?.data,
+  import.meta.hot
+    ? (globalThis as Record<PropertyKey, unknown>)[ACTIVE_LOCALE_HMR_SYMBOL]
+    : undefined,
+);
 
 import.meta.hot?.dispose((data: MessagesHotData) => {
   data.activeLocale = activeLocale;
@@ -27,6 +39,9 @@ import.meta.hot?.dispose((data: MessagesHotData) => {
 /** The runtime calls this once the locale's catalog is loaded, before React renders it. */
 export function setActiveLocale(locale: string): void {
   activeLocale = locale;
+  if (import.meta.hot) {
+    (globalThis as Record<PropertyKey, unknown>)[ACTIVE_LOCALE_HMR_SYMBOL] = locale;
+  }
 }
 
 /** The UI language for Intl formatting outside React; components use GT's `useLocale()`. */

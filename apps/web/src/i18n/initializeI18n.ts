@@ -6,6 +6,22 @@ interface InitializeI18nHotData {
   initialized?: boolean;
 }
 
+interface InitializeI18nHmrState {
+  initialized: boolean;
+}
+
+const INITIALIZE_I18N_HMR_SYMBOL = Symbol.for("t3code:i18n:initializeState");
+
+function getInitializeI18nHmrState(): InitializeI18nHmrState {
+  const host = globalThis as Record<PropertyKey, unknown>;
+  let state = host[INITIALIZE_I18N_HMR_SYMBOL] as InitializeI18nHmrState | undefined;
+  if (!state) {
+    state = { initialized: false };
+    host[INITIALIZE_I18N_HMR_SYMBOL] = state;
+  }
+  return state;
+}
+
 // English is the source text, so it never loads a chunk.
 async function loadTranslations(locale: string): Promise<unknown> {
   if (locale === DEFAULT_LOCALE) return {};
@@ -23,6 +39,9 @@ export function initializeI18n(): void {
     loadTranslations,
   });
   initialized = true;
+  if (import.meta.hot) {
+    getInitializeI18nHmrState().initialized = true;
+  }
 }
 
 /** Initializes GT once per page lifetime so HMR in dependents preserves the loaded catalog cache. */
@@ -34,7 +53,9 @@ export function ensureI18nInitialized(): void {
 
 if (import.meta.hot) {
   const hotData = import.meta.hot.data as InitializeI18nHotData;
-  if (hotData.initialized) {
+  // Vite only invokes `dispose` on the accepting boundary module, not transitive imports.
+  // Check the global HMR state as well so translation chunk HMR always re-binds `loadTranslations`.
+  if (hotData.initialized || getInitializeI18nHmrState().initialized) {
     initializeI18n();
   }
   import.meta.hot.dispose((data: InitializeI18nHotData) => {

@@ -47,6 +47,44 @@ export interface I18nRuntimeController {
   readonly dispose: () => I18nRuntimeHotState;
 }
 
+export interface I18nRuntimeHmrRegistry {
+  activeRuntime?: I18nRuntimeController | undefined;
+}
+
+const I18N_RUNTIME_HMR_SYMBOL = Symbol.for("t3code:i18n:runtimeRegistry");
+
+function getI18nRuntimeHmrRegistry(): I18nRuntimeHmrRegistry {
+  const host = globalThis as Record<PropertyKey, unknown>;
+  let registry = host[I18N_RUNTIME_HMR_SYMBOL] as I18nRuntimeHmrRegistry | undefined;
+  if (!registry) {
+    registry = {};
+    host[I18N_RUNTIME_HMR_SYMBOL] = registry;
+  }
+  return registry;
+}
+
+/**
+ * Restores live runtime state across Vite HMR.
+ * Vite only invokes `import.meta.hot.dispose` on the accepting boundary module, not transitive
+ * dependencies like `runtime.ts` when an ancestor component accepts the update; falling back to
+ * the previous live runtime instance preserves the active locale and avoids leaking listeners.
+ */
+export function resolveI18nRuntimeHotState(
+  hotData: unknown,
+  registry?: I18nRuntimeHmrRegistry,
+): I18nRuntimeHotState | undefined {
+  const fromHotData = (hotData as I18nRuntimeHotData | undefined)?.i18nRuntime;
+  const previousRuntime = registry?.activeRuntime;
+  if (registry) {
+    registry.activeRuntime = undefined;
+  }
+  if (fromHotData) {
+    previousRuntime?.dispose();
+    return fromHotData;
+  }
+  return previousRuntime?.dispose();
+}
+
 export function createI18nRuntime(
   deps: I18nRuntimeDeps,
   hotState?: I18nRuntimeHotState,
@@ -107,8 +145,13 @@ export function createI18nRuntime(
 
   function startI18n(): void {
     disposed = false;
+    const wasStarted = started;
     started = true;
-    deps.initializeI18n();
+    if (wasStarted) {
+      deps.ensureI18nInitialized();
+    } else {
+      deps.initializeI18n();
+    }
     attachListeners();
     applyLanguageSetting();
   }
@@ -162,6 +205,8 @@ export function createI18nRuntime(
   };
 }
 
+const hmrRegistry = import.meta.hot ? getI18nRuntimeHmrRegistry() : undefined;
+
 const defaultRuntime = createI18nRuntime(
   {
     initializeI18n,
@@ -180,11 +225,18 @@ const defaultRuntime = createI18nRuntime(
       };
     },
   },
-  (import.meta.hot?.data as I18nRuntimeHotData | undefined)?.i18nRuntime,
+  import.meta.hot ? resolveI18nRuntimeHotState(import.meta.hot.data, hmrRegistry) : undefined,
 );
+
+if (hmrRegistry) {
+  hmrRegistry.activeRuntime = defaultRuntime;
+}
 
 import.meta.hot?.dispose((data: I18nRuntimeHotData) => {
   data.i18nRuntime = defaultRuntime.dispose();
+  if (hmrRegistry?.activeRuntime === defaultRuntime) {
+    hmrRegistry.activeRuntime = undefined;
+  }
 });
 
 export function startI18n(): void {
