@@ -21,6 +21,7 @@ import { isPreviewAvailableFor } from "../../browser/previewRuntime";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { connectPairing } from "../../connection/onboarding";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
+import { useGuaguaRailStore } from "../../backgroundRelayStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useScratchProject } from "../../hooks/useScratchProject";
@@ -36,6 +37,7 @@ import { previewEnvironment } from "../../state/preview";
 import { allReachableShellsLiveAtom } from "../../state/shell";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
+import { readBringToChatLink } from "../chat/bringToChatLink";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 
 /** A link handed over by the OS is a plain click: nothing about it asks for the browser. */
@@ -223,8 +225,14 @@ export function DesktopWebLinkCoordinator() {
     }
     const appPath = promptLinkAppPath(url);
     if (appPath !== null) {
+      // External items (Atoll todos and completion capsules) stage a quote card on the target
+      // thread's composer through the same store as "Bring to chat"; nothing is sent.
+      const bring = readBringToChatLink(appPath);
+      if (bring.threadKey !== null && bring.card !== null) {
+        useGuaguaRailStore.getState().setQuotedCard(bring.threadKey, bring.card);
+      }
       // router.navigate would reserialize the prompt query before history keeps it.
-      router.history.push(appPath);
+      router.history.push(bring.appPath);
       return;
     }
     const routeParams = router.state.matches.at(-1)?.params ?? {};
