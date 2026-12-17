@@ -1320,7 +1320,7 @@ function FeishuPreviewCard(props: {
         label={feishuSourceLabel(gt, preview?.kind ?? null)}
         timestamp={preview?.messageAt ?? item.updatedAt}
         timestampFormat={props.timestampFormat}
-        badge={preview?.kind === "at_me" ? gt`@me` : null}
+        badge={null}
         badgeTone="info"
       />
       <p className="line-clamp-1 break-words text-xs font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
