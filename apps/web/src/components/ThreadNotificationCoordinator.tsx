@@ -9,11 +9,16 @@ import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  OrchestrationV2ThreadShell,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import type { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -24,7 +29,7 @@ import {
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
-import { serverEnvironment } from "../state/server";
+import { indexBoundScheduledTaskIds, serverEnvironment } from "../state/server";
 import { environmentShell } from "../state/shell";
 import { resolveGuaguaThreadDisplayTitle } from "../guaguaAvatarStore";
 import { environmentThreadShells } from "../state/threads";
@@ -76,6 +81,7 @@ type ToastId = ReturnType<typeof toastManager.add>;
 interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
+  boundScheduledTaskIdsByThreadId: ReadonlyMap<ThreadId, ReadonlyArray<ScheduledTaskId>>;
   reconnecting: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
@@ -113,10 +119,20 @@ export function startThreadNotifications(
     );
     const managerIdentity =
       registry.get(serverEnvironment.configValueAtom(environmentId))?.guaguaManagerIdentity ?? null;
+    const watchedEntry = watched.get(environmentId);
+    const boundScheduledTaskIds = watchedEntry
+      ? watchedEntry.boundScheduledTaskIdsByThreadId.get(rawThread.id)
+      : indexBoundScheduledTaskIds(
+          AsyncResult.getOrElse(
+            registry.get(serverEnvironment.scheduledTasksLive({ environmentId, input: {} })),
+            () => null,
+          )?.tasks,
+        ).get(rawThread.id);
     return resolveThreadMuteOptions({
       thread: rawThread,
       project: threadProject,
       managerIdentity,
+      boundScheduledTaskIds,
     });
   };
 
@@ -236,11 +252,7 @@ export function startThreadNotifications(
       resolve: m,
     });
     const threadRef = { environmentId, threadId: thread.id };
-    const muteOptions = resolveThreadMuteOptions({
-      thread: state.raw,
-      project: threadProject,
-      managerIdentity,
-    });
+    const muteOptions = resolveMuteOptions(environmentId, state.raw);
     if (
       isThreadMuted(threadRef, muteOptions) ||
       !inProjectScope(environmentId, thread) ||
@@ -448,6 +460,7 @@ export function startThreadNotifications(
   const watchEnvironment = (environmentId: EnvironmentId): WatchedEnvironment => {
     const entry: WatchedEnvironment = {
       previous: new Map(),
+      boundScheduledTaskIdsByThreadId: new Map(),
       reconnecting: false,
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
@@ -455,6 +468,16 @@ export function startThreadNotifications(
         if (state) present(environmentId, state, kind);
       }),
     };
+    const unsubscribeScheduledTasks = registry.subscribe(
+      serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+      (result) => {
+        entry.boundScheduledTaskIdsByThreadId = indexBoundScheduledTaskIds(
+          AsyncResult.getOrElse(result, () => null)?.tasks,
+        );
+        closeHiddenPending();
+      },
+      { immediate: true },
+    );
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
     const unsubscribeShell = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
@@ -488,6 +511,7 @@ export function startThreadNotifications(
       closeHiddenPending,
     );
     entry.unsubscribe = () => {
+      unsubscribeScheduledTasks();
       unsubscribeShell();
       unsubscribeRequests();
       unsubscribeDelegated();

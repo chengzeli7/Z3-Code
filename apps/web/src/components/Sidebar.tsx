@@ -167,7 +167,7 @@ import {
   readEnvironmentThreadGroupsEnabled,
 } from "../state/entities";
 import { environmentPresentations } from "../state/presentation";
-import { primaryServerKeybindingsAtom } from "../state/server";
+import { boundScheduledTaskIdsByThreadIdAtom, primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
@@ -3314,10 +3314,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           thread,
           managerIdentity,
         });
+        const boundScheduledTaskIds = appAtomRegistry
+          .get(boundScheduledTaskIdsByThreadIdAtom(thread.environmentId))
+          .get(thread.id);
         const muteOptions = resolveThreadMuteOptions({
           thread,
           project: threadProject,
           managerIdentity,
+          boundScheduledTaskIds,
         });
         const isRegeneratingTitle = thread.titleRegeneration != null;
         const isSettled = settledThreadKeysRef.current.has(threadKey);

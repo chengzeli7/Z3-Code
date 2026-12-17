@@ -30,7 +30,7 @@ import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environ
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
-import { serverEnvironment } from "~/state/server";
+import { boundScheduledTaskIdsByThreadIdAtom, serverEnvironment } from "~/state/server";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
@@ -943,6 +943,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ? resolveThreadCurrentPullRequestLink(thread.pullRequests)
     : null;
 
+  const boundScheduledTaskIds = useAtomValue(
+    boundScheduledTaskIdsByThreadIdAtom(thread.environmentId),
+    (byThreadId) => byThreadId.get(thread.id),
+  );
   const muteOptions = resolveThreadMuteOptions({
     thread: {
       ...thread,
@@ -950,6 +954,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     },
     project: props.project,
     managerIdentity,
+    boundScheduledTaskIds,
   });
   const isMuted = useIsThreadMuted(threadRef, muteOptions);
   const isUnread = !isMuted && hasUnseenCompletion({ ...thread, lastVisitedAt });
@@ -1468,7 +1473,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     void setThreadMuted(threadRef, false, muteOptions);
   };
   const scheduledTaskUnmuteLabel =
-    thread.source.originScheduledTaskId === undefined
+    muteOptions.originScheduledTaskId === undefined
       ? null
       : gt`Unmute scheduled task notifications`;
   const muteIndicator = isMuted ? (

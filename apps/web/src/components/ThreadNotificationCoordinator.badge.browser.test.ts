@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
-import { Atom, AtomRegistry } from "effect/reactivity";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
@@ -98,6 +98,8 @@ vi.mock(import("../state/server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: ((id: string) => serverConfigAtom(id)) as never,
+      scheduledTasksLive: (({ environmentId }: { readonly environmentId: string }) =>
+        scheduledTasksAtom(environmentId)) as never,
     },
   };
 });
@@ -140,6 +142,19 @@ import { ensureLocalApi } from "../localApi";
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const serverConfigAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
+const scheduledTasksAtom = Atom.family((_id: string) =>
+  Atom.make<
+    AsyncResult.AsyncResult<
+      {
+        readonly tasks: ReadonlyArray<{
+          readonly id: ScheduledTaskId;
+          readonly threadId: ThreadId | null;
+        }>;
+      },
+      never
+    >
+  >(AsyncResult.success({ tasks: [] })),
+);
 const environmentIdsAtom = Atom.make<ReadonlyArray<string>>([]);
 const noRequestsAtom = Atom.make(new Map());
 const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
@@ -193,6 +208,14 @@ const thread = {
   createdBy: "user" as "user" | "agent" | "system",
   creationSource: "web" as "web" | "mobile" | "mcp" | "provider" | "server",
   originScheduledTaskId: undefined as ScheduledTaskId | undefined,
+  workflowRun: undefined as
+    | {
+        readonly environmentId: string;
+        readonly runId: string;
+        readonly workflow: string;
+        readonly step: string;
+      }
+    | undefined,
   pinnedAt: null as string | null,
   archivedAt: null as string | null,
   hasPendingApprovals: false,
@@ -213,6 +236,7 @@ function toV2ThreadShell(input: typeof thread) {
     projectId: input.projectId,
     title: input.title,
     originScheduledTaskId: input.originScheduledTaskId,
+    ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
     providerInstanceId: "codex",
     modelSelection: { instanceId: "codex", model: "gpt-5.4" },
     runtimeMode: "full-access",
@@ -793,6 +817,185 @@ it("defaults agent-dispatched and scheduled-task threads to muted while alerting
   expect(state.badge).toHaveBeenLastCalledWith(3);
 
   await setThreadMuted(workerRef, true, { defaultMuted: true });
+  expect(TestNotification.sent[2]?.close).toHaveBeenCalledTimes(1);
+  expect(state.badge).toHaveBeenLastCalledWith(2);
+});
+
+it("silences system/server workflow threads, mcp:* threads, and historically bound scheduled task threads while Marsk console still plays sound", async () => {
+  await using app = setup();
+  state.mode = "notifications-and-sound";
+  const envId = EnvironmentId.make("one");
+  const marskId = "mcp:launch:5d855b03da48cb453fcfb6c274284b036267c1a9dd57415f372cdfe4caea4675";
+  const workflowDraftId = "workflow:4579aa6ecd21d232dc8348b0d432db72";
+  const serverSystemId = "import:codex:01a1c360-a01a-7320-8cdf-c9fbecce9b9f";
+  const mcpChildId = "mcp:7a5df53b-5e78-4484-8a1b-e17300143d42";
+  const historicalManualScheduledId = "thread:project:daily-brief-legacy";
+  const boundTaskId = ScheduledTaskId.make("scheduled-task:daily-brief-legacy");
+  const userChatId = "thread:project:regular-user-chat";
+
+  registry.set(serverConfigAtom("one"), {
+    guaguaManagerIdentity: { projectId: "z3-dot", threadId: marskId },
+  });
+  registry.set(
+    scheduledTasksAtom("one"),
+    AsyncResult.success({
+      tasks: [{ id: boundTaskId, threadId: ThreadId.make(historicalManualScheduledId) }],
+    }),
+  );
+
+  const marskThread = {
+    id: marskId,
+    projectId: "z3-dot",
+    title: "Marsk",
+    pinnedAt: "2026-09-13T07:00:00.000Z",
+    createdBy: "agent" as const,
+    creationSource: "mcp" as const,
+  };
+  const workflowThread = {
+    id: workflowDraftId,
+    projectId: "project",
+    title: "呱呱起草飞书回复 · 私聊 · 关思恬",
+    createdBy: "system" as const,
+    creationSource: "server" as const,
+    workflowRun: {
+      environmentId: "one",
+      runId: "run-feishu-1",
+      workflow: "guagua-feishu-topic",
+      step: "draft-0",
+    },
+  };
+  const serverSystemThread = {
+    id: serverSystemId,
+    projectId: "project",
+    title: "PR Review 机器人每日任务巡检与修复",
+    createdBy: "system" as const,
+    creationSource: "server" as const,
+  };
+  const mcpChildThread = {
+    id: mcpChildId,
+    projectId: "project",
+    title: "后台子线程",
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+  };
+  const historicalScheduledThread = {
+    id: historicalManualScheduledId,
+    projectId: "project",
+    title: "AI 每日简报",
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+  };
+  const userChatThread = {
+    id: userChatId,
+    projectId: "project",
+    title: "普通手动聊天",
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+  };
+  const completed = (turnId: string, completedAt = "2026-09-13T07:01:00.000Z") => ({
+    turnId,
+    state: "completed",
+    completedAt,
+  });
+
+  state.shells.set(
+    "one",
+    shell(
+      marskThread,
+      workflowThread,
+      serverSystemThread,
+      mcpChildThread,
+      historicalScheduledThread,
+      userChatThread,
+    ),
+  );
+  app.start();
+
+  // All background/workflow/mcp/historically-bound-scheduled threads complete -> 0 notifications, 0 sounds.
+  state.shells.set(
+    "one",
+    shell(
+      marskThread,
+      { ...workflowThread, latestTurn: completed("wf-1") },
+      { ...serverSystemThread, latestTurn: completed("sys-1") },
+      { ...mcpChildThread, latestTurn: completed("mcp-1") },
+      { ...historicalScheduledThread, latestTurn: completed("sched-1") },
+      userChatThread,
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(0);
+  expect(state.toast).not.toHaveBeenCalled();
+  expect(state.sound).not.toHaveBeenCalled();
+  expect(state.badge).not.toHaveBeenCalledWith(1);
+
+  // Marsk main console completes -> plays sound and sends notification normally!
+  state.shells.set(
+    "one",
+    shell(
+      { ...marskThread, latestTurn: completed("marsk-1") },
+      { ...workflowThread, latestTurn: completed("wf-1") },
+      { ...serverSystemThread, latestTurn: completed("sys-1") },
+      { ...mcpChildThread, latestTurn: completed("mcp-1") },
+      { ...historicalScheduledThread, latestTurn: completed("sched-1") },
+      userChatThread,
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(1);
+  expect(state.sound).toHaveBeenCalledTimes(1);
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+
+  // Regular user-created chat completes -> plays sound and sends notification normally!
+  state.shells.set(
+    "one",
+    shell(
+      { ...marskThread, latestTurn: completed("marsk-1") },
+      { ...workflowThread, latestTurn: completed("wf-1") },
+      { ...serverSystemThread, latestTurn: completed("sys-1") },
+      { ...mcpChildThread, latestTurn: completed("mcp-1") },
+      { ...historicalScheduledThread, latestTurn: completed("sched-1") },
+      { ...userChatThread, latestTurn: completed("user-1") },
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(2);
+  expect(state.sound).toHaveBeenCalledTimes(2);
+  expect(state.badge).toHaveBeenLastCalledWith(2);
+
+  // Explicitly unmuting the bound scheduled task enables sound/notification on the historical thread,
+  // and re-muting closes its active notification immediately.
+  await setScheduledTaskMuted(envId, boundTaskId, false);
+  state.shells.set(
+    "one",
+    shell(
+      { ...marskThread, latestTurn: completed("marsk-1") },
+      { ...workflowThread, latestTurn: completed("wf-1") },
+      { ...serverSystemThread, latestTurn: completed("sys-1") },
+      { ...mcpChildThread, latestTurn: completed("mcp-1") },
+      {
+        ...historicalScheduledThread,
+        latestTurn: { turnId: "sched-2", state: "running", completedAt: null },
+      },
+      { ...userChatThread, latestTurn: completed("user-1") },
+    ),
+  );
+  state.shells.set(
+    "one",
+    shell(
+      { ...marskThread, latestTurn: completed("marsk-1") },
+      { ...workflowThread, latestTurn: completed("wf-1") },
+      { ...serverSystemThread, latestTurn: completed("sys-1") },
+      { ...mcpChildThread, latestTurn: completed("mcp-1") },
+      {
+        ...historicalScheduledThread,
+        latestTurn: completed("sched-2", "2026-09-13T07:02:00.000Z"),
+      },
+      { ...userChatThread, latestTurn: completed("user-1") },
+    ),
+  );
+  expect(TestNotification.sent).toHaveLength(3);
+  expect(state.sound).toHaveBeenCalledTimes(3);
+  expect(state.badge).toHaveBeenLastCalledWith(3);
+
+  await setScheduledTaskMuted(envId, boundTaskId, true);
   expect(TestNotification.sent[2]?.close).toHaveBeenCalledTimes(1);
   expect(state.badge).toHaveBeenLastCalledWith(2);
 });

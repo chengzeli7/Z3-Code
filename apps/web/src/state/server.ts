@@ -2,12 +2,15 @@ import {
   DEFAULT_SERVER_SETTINGS,
   type EnvironmentId,
   type EnvironmentTheme,
+  type ScheduledTask,
+  type ScheduledTaskId,
   type ServerConfig,
   type ServerConfigStreamEvent,
   type ServerLifecycleLegacyThreadMigrationPayload,
   type ServerLifecycleWelcomePayload,
   type ServerProvider,
   type ServerSettings,
+  type ThreadId,
 } from "@t3tools/contracts";
 import {
   AVAILABLE_CONNECTION_STATE,
@@ -263,3 +266,42 @@ export const providerLastCheckedAtAtom = Atom.family((environmentId: Environment
     providerManualRefreshStampAtom(environmentId),
   ).pipe(Atom.withLabel(`web-provider-last-checked-at:${environmentId}`)),
 );
+
+const EMPTY_BOUND_SCHEDULED_TASK_IDS: ReadonlyMap<
+  ThreadId,
+  ReadonlyArray<ScheduledTaskId>
+> = new Map();
+
+export function indexBoundScheduledTaskIds(
+  tasks: ReadonlyArray<Pick<ScheduledTask, "id" | "threadId">> | null | undefined,
+): ReadonlyMap<ThreadId, ReadonlyArray<ScheduledTaskId>> {
+  if (!tasks || tasks.length === 0) return EMPTY_BOUND_SCHEDULED_TASK_IDS;
+  const byThreadId = new Map<ThreadId, Array<ScheduledTaskId>>();
+  for (const task of tasks) {
+    if (task.threadId === null) continue;
+    const existing = byThreadId.get(task.threadId);
+    if (existing) {
+      if (!existing.includes(task.id)) existing.push(task.id);
+    } else {
+      byThreadId.set(task.threadId, [task.id]);
+    }
+  }
+  return byThreadId.size === 0 ? EMPTY_BOUND_SCHEDULED_TASK_IDS : byThreadId;
+}
+
+export const boundScheduledTaskIdsByThreadIdAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): ReadonlyMap<ThreadId, ReadonlyArray<ScheduledTaskId>> => {
+    const result = get(serverEnvironment.scheduledTasksLive({ environmentId, input: {} }));
+    return indexBoundScheduledTaskIds(AsyncResult.getOrElse(result, () => null)?.tasks);
+  }).pipe(Atom.withLabel(`web-bound-scheduled-task-ids:${environmentId}`)),
+);
+
+export const environmentBoundScheduledTaskIdsAtom = Atom.make(
+  (get): ReadonlyMap<EnvironmentId, ReadonlyMap<ThreadId, ReadonlyArray<ScheduledTaskId>>> => {
+    const map = new Map<EnvironmentId, ReadonlyMap<ThreadId, ReadonlyArray<ScheduledTaskId>>>();
+    for (const environmentId of get(environmentCatalog.catalogValueAtom).entries.keys()) {
+      map.set(environmentId, get(boundScheduledTaskIdsByThreadIdAtom(environmentId)));
+    }
+    return map;
+  },
+).pipe(Atom.withLabel("web-environment-bound-scheduled-task-ids"));

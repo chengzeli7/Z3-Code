@@ -212,6 +212,72 @@ describe("threadMuteStore", () => {
         managerIdentity,
       }),
     ).toBe(true);
+    // System/server threads without workflowRun (e.g. background server jobs or imported threads)
+    // and workflow:* / mcp:* prefixed non-manager threads all default to muted.
+    expect(
+      shouldDefaultMuteThread({
+        thread: {
+          id: ThreadId.make("import:codex:01a1c360-a01a-7320-8cdf-c9fbecce9b9f"),
+          projectId: PROJECT_APP,
+          createdBy: "system",
+          creationSource: "server",
+        },
+        project: appProject,
+        managerIdentity,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDefaultMuteThread({
+        thread: {
+          id: ThreadId.make("workflow:4579aa6ecd21d232dc8348b0d432db72"),
+          projectId: PROJECT_APP,
+          title: "呱呱起草飞书回复 · 私聊 · 关思恬",
+          createdBy: "user",
+          creationSource: "web",
+        },
+        project: appProject,
+        managerIdentity,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDefaultMuteThread({
+        thread: {
+          id: ThreadId.make("workflow:pinned-draft"),
+          projectId: PROJECT_Z3_DOT,
+          title: "呱呱起草飞书回复",
+          pinnedAt: "2026-12-16T08:00:00.000Z",
+          createdBy: "system",
+          creationSource: "server",
+        },
+        project: z3DotProject,
+        managerIdentity: null,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDefaultMuteThread({
+        thread: {
+          id: ThreadId.make("thread-workflow-step"),
+          projectId: PROJECT_APP,
+          createdBy: "user",
+          creationSource: "web",
+          lineage: { workflowStep: true },
+        },
+        project: appProject,
+        managerIdentity,
+      }),
+    ).toBe(true);
+    expect(
+      shouldDefaultMuteThread({
+        thread: {
+          id: ThreadId.make("mcp:7a5df53b-5e78-4484-8a1b-e17300143d42"),
+          projectId: PROJECT_APP,
+          createdBy: "user",
+          creationSource: "web",
+        },
+        project: appProject,
+        managerIdentity,
+      }),
+    ).toBe(true);
     expect(
       shouldDefaultMuteThread({
         thread: {
@@ -225,6 +291,36 @@ describe("threadMuteStore", () => {
         managerIdentity,
       }),
     ).toBe(true);
+    // Historically manual user/web thread bound to a scheduled task (without originScheduledTaskId)
+    // defaults to muted, while Marsk main console remains exempt.
+    expect(
+      shouldDefaultMuteThread({
+        thread: {
+          id: ThreadId.make("thread:project:daily-brief"),
+          projectId: PROJECT_APP,
+          createdBy: "user",
+          creationSource: "web",
+        },
+        project: appProject,
+        managerIdentity,
+        boundScheduledTaskIds: [ScheduledTaskId.make("scheduled-task:daily-brief")],
+      }),
+    ).toBe(true);
+    expect(
+      shouldDefaultMuteThread({
+        thread: {
+          id: marskThreadId,
+          projectId: PROJECT_Z3_DOT,
+          title: "Marsk",
+          pinnedAt: "2026-12-16T08:00:00.000Z",
+          createdBy: "agent",
+          creationSource: "mcp",
+        },
+        project: z3DotProject,
+        managerIdentity,
+        boundScheduledTaskIds: [ScheduledTaskId.make("scheduled-task:marsk-check")],
+      }),
+    ).toBe(false);
   });
 
   it("supports persisting explicit unmute overrides and re-muting for agent-dispatched threads", async () => {
@@ -302,5 +398,42 @@ describe("threadMuteStore", () => {
     expect(isThreadMuted(next, taskId)).toBe(false);
     await setScheduledTaskMuted(ENV_A, taskId, true);
     expect(isThreadMuted(next, taskId)).toBe(true);
+  });
+
+  it("default-mutes historically manual threads bound to one or more scheduled tasks and syncs unmute/re-mute", async () => {
+    __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    const taskA = ScheduledTaskId.make("scheduled-task:codex-midnight");
+    const taskB = ScheduledTaskId.make("scheduled-task:codex-11am");
+    const manualRef = scopeThreadRef(ENV_A, ThreadId.make("thread:project:manual-brief"));
+    const options = resolveThreadMuteOptions({
+      thread: {
+        id: manualRef.threadId,
+        projectId: PROJECT_APP,
+        createdBy: "user",
+        creationSource: "web",
+      },
+      boundScheduledTaskIds: [taskA, taskB],
+    });
+
+    expect(options.defaultMuted).toBe(true);
+    expect(options.originScheduledTaskId).toBe(taskA);
+    expect(options.boundScheduledTaskIds).toEqual([taskA, taskB]);
+    expect(isThreadMuted(manualRef, options)).toBe(true);
+
+    // Unmuting only one of the two bound tasks keeps the thread muted until all bound tasks unmute.
+    await setScheduledTaskMuted(ENV_A, taskA, false);
+    expect(isThreadMuted(manualRef, options)).toBe(true);
+
+    // Unmuting the thread unmutes all bound scheduled tasks and clears any legacy thread mute key.
+    await setThreadMuted(manualRef, false, options);
+    expect(isThreadMuted(manualRef, options)).toBe(false);
+    expect(scheduledTaskIsMuted(getClientSettings(), ENV_A, taskA)).toBe(false);
+    expect(scheduledTaskIsMuted(getClientSettings(), ENV_A, taskB)).toBe(false);
+
+    // Re-muting restores clean default mute across all bound tasks.
+    await setThreadMuted(manualRef, true, options);
+    expect(isThreadMuted(manualRef, options)).toBe(true);
+    expect(getClientSettings().mutedThreadKeys).toEqual([]);
+    expect(getClientSettings().mutedScheduledTaskKeys).toEqual([]);
   });
 });

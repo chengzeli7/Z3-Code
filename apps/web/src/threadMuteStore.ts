@@ -20,6 +20,13 @@ const UNMUTED_OVERRIDE_PREFIX = "!unmuted:";
 
 export type ThreadMuteThreadLike = GuaguaThreadLike & {
   readonly originScheduledTaskId?: ScheduledTaskId | undefined;
+  readonly lineage?:
+    | {
+        readonly relationshipToParent?: string | null | undefined;
+        readonly workflowStep?: boolean | null | undefined;
+      }
+    | null
+    | undefined;
   readonly source?:
     | (GuaguaThreadOriginFields & {
         readonly originScheduledTaskId?: ScheduledTaskId | undefined;
@@ -33,6 +40,7 @@ export interface ThreadMuteContext {
   readonly project?: GuaguaProjectLike | null | undefined;
   readonly managerIdentity?: GuaguaManagerIdentity | null | undefined;
   readonly originScheduledTaskId?: ScheduledTaskId | undefined;
+  readonly boundScheduledTaskIds?: ReadonlyArray<ScheduledTaskId> | null | undefined;
   readonly defaultMuted?: boolean | undefined;
 }
 
@@ -40,6 +48,7 @@ export type ThreadMuteOptions = ScheduledTaskId | ThreadMuteContext | undefined;
 
 export interface ResolvedThreadMuteOptions {
   readonly originScheduledTaskId: ScheduledTaskId | undefined;
+  readonly boundScheduledTaskIds?: ReadonlyArray<ScheduledTaskId> | undefined;
   readonly defaultMuted: boolean;
 }
 
@@ -47,6 +56,37 @@ function trimmedNonEmpty(value: string | null | undefined): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function collectScheduledTaskIds(
+  originScheduledTaskId: ScheduledTaskId | undefined,
+  boundScheduledTaskIds: ReadonlyArray<ScheduledTaskId> | null | undefined,
+): ReadonlyArray<ScheduledTaskId> {
+  const result: Array<ScheduledTaskId> = [];
+  if (typeof originScheduledTaskId === "string" && originScheduledTaskId.trim().length > 0) {
+    result.push(originScheduledTaskId);
+  }
+  if (boundScheduledTaskIds != null) {
+    for (const taskId of boundScheduledTaskIds) {
+      if (typeof taskId === "string" && taskId.trim().length > 0 && !result.includes(taskId)) {
+        result.push(taskId);
+      }
+    }
+  }
+  return result;
+}
+
+function isWorkflowThread(thread: ThreadMuteThreadLike): boolean {
+  const workflowRun = thread.workflowRun ?? thread.source?.workflowRun ?? null;
+  if (workflowRun != null) return true;
+  if (thread.lineage?.workflowStep === true) return true;
+  const threadId = trimmedNonEmpty(thread.id);
+  return threadId !== null && threadId.startsWith("workflow:");
+}
+
+function isMcpPrefixedThread(thread: ThreadMuteThreadLike): boolean {
+  const threadId = trimmedNonEmpty(thread.id);
+  return threadId !== null && threadId.startsWith("mcp:");
 }
 
 function scheduledTaskMuteKey(environmentId: EnvironmentId, taskId: ScheduledTaskId): string {
@@ -63,7 +103,7 @@ function isExemptManagerThread(input: {
   readonly managerIdentity?: GuaguaManagerIdentity | null | undefined;
 }): boolean {
   const { thread, project, managerIdentity } = input;
-  if (thread == null || isDelegatedThread(thread)) return false;
+  if (thread == null || isDelegatedThread(thread) || isWorkflowThread(thread)) return false;
 
   const stableThreadId = trimmedNonEmpty(managerIdentity?.threadId);
   const stableProjectId = trimmedNonEmpty(managerIdentity?.projectId);
@@ -88,34 +128,39 @@ function isExemptManagerThread(input: {
   return isGuaguaManagerThread({ project: project ?? null, thread, managerIdentity });
 }
 
-/** Default-mutes agent/MCP/scheduled/workflow threads while exempting user chats and the Marsk console. */
+/** Default-mutes background/agent/system/MCP/scheduled/workflow threads while exempting user chats and the Marsk console. */
 export function shouldDefaultMuteThread(input: {
   readonly thread: ThreadMuteThreadLike | null | undefined;
   readonly project?: GuaguaProjectLike | null | undefined;
   readonly managerIdentity?: GuaguaManagerIdentity | null | undefined;
+  readonly boundScheduledTaskIds?: ReadonlyArray<ScheduledTaskId> | null | undefined;
 }): boolean {
   const { thread } = input;
   if (thread == null) return false;
   if (isExemptManagerThread(input)) return false;
 
-  const originScheduledTaskId =
-    thread.originScheduledTaskId ?? thread.source?.originScheduledTaskId ?? null;
-  if (typeof originScheduledTaskId === "string" && originScheduledTaskId.trim().length > 0) {
+  const scheduledTaskIds = collectScheduledTaskIds(
+    thread.originScheduledTaskId ?? thread.source?.originScheduledTaskId,
+    input.boundScheduledTaskIds,
+  );
+  if (scheduledTaskIds.length > 0) {
     return true;
   }
   if (isDelegatedThread(thread)) {
     return true;
   }
-  const workflowRun = thread.workflowRun ?? thread.source?.workflowRun ?? null;
-  if (workflowRun != null) {
+  if (isWorkflowThread(thread)) {
+    return true;
+  }
+  if (isMcpPrefixedThread(thread)) {
     return true;
   }
   const createdBy = thread.createdBy ?? thread.source?.createdBy ?? null;
-  if (createdBy === "agent") {
+  if (createdBy === "agent" || createdBy === "system") {
     return true;
   }
   const creationSource = thread.creationSource ?? thread.source?.creationSource ?? null;
-  if (creationSource === "mcp" || creationSource === "provider") {
+  if (creationSource === "mcp" || creationSource === "provider" || creationSource === "server") {
     return true;
   }
   return false;
@@ -125,26 +170,39 @@ export function resolveThreadMuteOptions(input: {
   readonly thread: ThreadMuteThreadLike | null | undefined;
   readonly project?: GuaguaProjectLike | null | undefined;
   readonly managerIdentity?: GuaguaManagerIdentity | null | undefined;
+  readonly boundScheduledTaskIds?: ReadonlyArray<ScheduledTaskId> | null | undefined;
 }): ResolvedThreadMuteOptions {
-  const originScheduledTaskId =
-    input.thread?.originScheduledTaskId ?? input.thread?.source?.originScheduledTaskId;
+  const scheduledTaskIds = collectScheduledTaskIds(
+    input.thread?.originScheduledTaskId ?? input.thread?.source?.originScheduledTaskId,
+    input.boundScheduledTaskIds,
+  );
   return {
-    originScheduledTaskId,
+    originScheduledTaskId: scheduledTaskIds[0],
+    ...(scheduledTaskIds.length > 0 ? { boundScheduledTaskIds: scheduledTaskIds } : {}),
     defaultMuted: shouldDefaultMuteThread(input),
   };
 }
 
-function normalizeMuteOptions(options?: ThreadMuteOptions): ResolvedThreadMuteOptions {
+interface NormalizedThreadMuteOptions {
+  readonly scheduledTaskIds: ReadonlyArray<ScheduledTaskId>;
+  readonly defaultMuted: boolean;
+}
+
+function normalizeMuteOptions(options?: ThreadMuteOptions): NormalizedThreadMuteOptions {
   if (options === undefined) {
-    return { originScheduledTaskId: undefined, defaultMuted: false };
+    return { scheduledTaskIds: [], defaultMuted: false };
   }
   if (typeof options === "string") {
-    return { originScheduledTaskId: options, defaultMuted: true };
+    return { scheduledTaskIds: [options], defaultMuted: true };
   }
   const originScheduledTaskId =
     options.originScheduledTaskId ??
     options.thread?.originScheduledTaskId ??
     options.thread?.source?.originScheduledTaskId;
+  const scheduledTaskIds = collectScheduledTaskIds(
+    originScheduledTaskId,
+    options.boundScheduledTaskIds,
+  );
   const defaultMuted =
     options.defaultMuted ??
     (options.thread != null
@@ -152,9 +210,10 @@ function normalizeMuteOptions(options?: ThreadMuteOptions): ResolvedThreadMuteOp
           thread: options.thread,
           project: options.project,
           managerIdentity: options.managerIdentity,
+          boundScheduledTaskIds: scheduledTaskIds,
         })
-      : originScheduledTaskId !== undefined);
-  return { originScheduledTaskId, defaultMuted };
+      : scheduledTaskIds.length > 0);
+  return { scheduledTaskIds, defaultMuted };
 }
 
 function changeKey(
@@ -213,12 +272,14 @@ export function threadIsMuted(
   ref: ScopedThreadRef,
   options?: ThreadMuteOptions,
 ): boolean {
-  const { originScheduledTaskId, defaultMuted } = normalizeMuteOptions(options);
+  const { scheduledTaskIds, defaultMuted } = normalizeMuteOptions(options);
   const key = scopedThreadKey(ref);
-  if (originScheduledTaskId !== undefined && defaultMuted) {
+  if (scheduledTaskIds.length > 0 && defaultMuted) {
     if (settings.mutedThreadKeys.includes(key)) return true;
     if (settings.mutedThreadKeys.includes(unmutedOverrideKey(key))) return false;
-    return scheduledTaskIsMuted(settings, ref.environmentId, originScheduledTaskId);
+    return scheduledTaskIds.some((taskId) =>
+      scheduledTaskIsMuted(settings, ref.environmentId, taskId),
+    );
   }
   return readMutePreference(settings.mutedThreadKeys, key, defaultMuted);
 }
@@ -239,21 +300,24 @@ export function setThreadMuted(
   muted: boolean,
   options?: ThreadMuteOptions,
 ): Promise<void> {
-  const { originScheduledTaskId, defaultMuted } = normalizeMuteOptions(options);
+  const { scheduledTaskIds, defaultMuted } = normalizeMuteOptions(options);
   const threadKey = scopedThreadKey(ref);
   return updateMutes((current) => {
-    const useScheduledTaskKey = originScheduledTaskId !== undefined && defaultMuted;
-    const mutedThreadKeys = useScheduledTaskKey
+    const useScheduledTaskKeys = scheduledTaskIds.length > 0 && defaultMuted;
+    const mutedThreadKeys = useScheduledTaskKeys
       ? clearKeyPreferences(current.mutedThreadKeys, threadKey)
       : applyMutePreference(current.mutedThreadKeys, threadKey, muted, defaultMuted);
-    const mutedScheduledTaskKeys = useScheduledTaskKey
-      ? applyMutePreference(
-          current.mutedScheduledTaskKeys,
-          scheduledTaskMuteKey(ref.environmentId, originScheduledTaskId),
+    let mutedScheduledTaskKeys = current.mutedScheduledTaskKeys;
+    if (useScheduledTaskKeys) {
+      for (const taskId of scheduledTaskIds) {
+        mutedScheduledTaskKeys = applyMutePreference(
+          mutedScheduledTaskKeys,
+          scheduledTaskMuteKey(ref.environmentId, taskId),
           muted,
           true,
-        )
-      : current.mutedScheduledTaskKeys;
+        );
+      }
+    }
     return mutedThreadKeys === current.mutedThreadKeys &&
       mutedScheduledTaskKeys === current.mutedScheduledTaskKeys
       ? current

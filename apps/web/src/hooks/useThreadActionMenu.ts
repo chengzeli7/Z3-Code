@@ -57,7 +57,7 @@ import {
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import { appAtomRegistry } from "../rpc/atomRegistry";
-import { serverEnvironment } from "../state/server";
+import { boundScheduledTaskIdsByThreadIdAtom, serverEnvironment } from "../state/server";
 import { readLocalApi } from "../localApi";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -159,10 +159,14 @@ export function useThreadActionMenu(input: {
       thread,
       managerIdentity,
     });
+    const boundScheduledTaskIds = appAtomRegistry
+      .get(boundScheduledTaskIdsByThreadIdAtom(thread.environmentId))
+      .get(thread.id);
     const muteOptions = resolveThreadMuteOptions({
       thread,
       project: threadProject,
       managerIdentity,
+      boundScheduledTaskIds,
     });
     const supports = {
       settlement: configLoaded,

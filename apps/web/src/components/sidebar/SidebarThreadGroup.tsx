@@ -16,7 +16,10 @@ import { useLayoutEffect, useState } from "react";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { readProject } from "../../state/entities";
-import { environmentServerConfigsAtom } from "../../state/server";
+import {
+  boundScheduledTaskIdsByThreadIdAtom,
+  environmentServerConfigsAtom,
+} from "../../state/server";
 import { resolveThreadMuteOptions, threadIsMuted } from "../../threadMuteStore";
 import {
   pickSnoozePreset,
@@ -25,7 +28,7 @@ import {
   type SnoozePreset,
 } from "../Sidebar.snooze";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
-import type { ScopedProjectRef, ThreadGroup } from "@t3tools/contracts";
+import type { ScheduledTaskId, ScopedProjectRef, ThreadGroup } from "@t3tools/contracts";
 import { T, part, plural, useGT, useMessages } from "gt-react";
 import {
   AlarmClockOffIcon,
@@ -231,6 +234,26 @@ export function SidebarThreadGroup(props: {
   const sharedWake = props.outline.sharedWakeAt
     ? snoozeWakeLabel(props.outline.sharedWakeAt, { now: props.snoozeNow }, m)
     : null;
+  const memberBoundScheduledTasksJson = useAtomValue(
+    boundScheduledTaskIdsByThreadIdAtom(environmentId),
+    (byThreadId) => {
+      if (!collapsed || members.length === 0) return "";
+      let hasAny = false;
+      const perIndex: Array<ReadonlyArray<ScheduledTaskId> | null> = [];
+      for (const member of members) {
+        const bound = byThreadId.get(member.id);
+        if (bound && bound.length > 0) {
+          hasAny = true;
+          perIndex.push(bound);
+        } else {
+          perIndex.push(null);
+        }
+      }
+      return hasAny ? JSON.stringify(perIndex) : "";
+    },
+  );
+  const memberBoundScheduledTasks: ReadonlyArray<ReadonlyArray<ScheduledTaskId> | null> | null =
+    memberBoundScheduledTasksJson.length === 0 ? null : JSON.parse(memberBoundScheduledTasksJson);
   const memberDefaultMutedMask = useAtomValue(environmentServerConfigsAtom, (configs) => {
     if (!collapsed || members.length === 0) return "";
     let mask = "";
@@ -238,7 +261,14 @@ export function SidebarThreadGroup(props: {
       const member = members[index]!;
       const project = readProject(scopeProjectRef(member.environmentId, member.projectId));
       const managerIdentity = configs.get(member.environmentId)?.guaguaManagerIdentity ?? null;
-      if (resolveThreadMuteOptions({ thread: member, project, managerIdentity }).defaultMuted) {
+      if (
+        resolveThreadMuteOptions({
+          thread: member,
+          project,
+          managerIdentity,
+          boundScheduledTaskIds: memberBoundScheduledTasks?.[index] ?? undefined,
+        }).defaultMuted
+      ) {
         mask += `${index},`;
       }
     }
@@ -261,6 +291,7 @@ export function SidebarThreadGroup(props: {
       if (
         threadIsMuted(settings, scopeThreadRef(member.environmentId, member.id), {
           originScheduledTaskId: member.source.originScheduledTaskId,
+          boundScheduledTaskIds: memberBoundScheduledTasks?.[index] ?? undefined,
           defaultMuted: memberDefaultMutedIndices?.has(index) ?? false,
         })
       ) {
