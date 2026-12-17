@@ -7,6 +7,8 @@ import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
+import { openCommandPalette } from "~/commandPaletteBus";
+import { useCommandPaletteStore } from "~/commandPaletteStore";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
@@ -39,14 +41,16 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 
 function withResetDismissals(): Disposable {
   resetLongThreadHandoffDismissalsForTests();
+  useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
   return {
     [Symbol.dispose]: () => {
       resetLongThreadHandoffDismissalsForTests();
+      useCommandPaletteStore.setState(useCommandPaletteStore.getInitialState(), true);
     },
   };
 }
 
-it("offers handoff at 40 turns, dispatches summary prompt, and can be dismissed", async () => {
+it("hides the automatic offer banner at 40 turns while preserving manual Command Palette trigger", async () => {
   using _dismissals = withResetDismissals();
   const thread = threadWithHistory("thread-40", 40);
   using _environment = installFakeEnvironment([thread], {
@@ -63,11 +67,14 @@ it("offers handoff at 40 turns, dispatches summary prompt, and can be dismissed"
   await router.load();
   await using _app = await render(<AppRoot router={router} />, { router: false });
 
-  await expect.element(page.getByText("This thread has reached 40 turns")).toBeVisible();
-  const summarizeButton = page.getByRole("button", { name: "Summarize for new thread" });
-  await expect.element(summarizeButton).toBeVisible();
+  await expect.element(page.getByText("thread-40: question 39")).toBeVisible();
+  await expect.element(page.getByText("This thread has reached 40 turns")).not.toBeInTheDocument();
 
-  await summarizeButton.click();
+  openCommandPalette();
+  const handoffCommand = page.getByText("Summarize & continue in new thread");
+  await expect.element(handoffCommand).toBeVisible();
+  await handoffCommand.click();
+
   await vi.waitFor(() =>
     expect(
       dispatchedCommands().some(
@@ -76,9 +83,44 @@ it("offers handoff at 40 turns, dispatches summary prompt, and can be dismissed"
       ),
     ).toBe(true),
   );
+});
 
-  await page.getByRole("button", { name: "Keep going here" }).click();
-  await expect.element(page.getByText("This thread has reached 40 turns")).not.toBeInTheDocument();
+it("shows the summarizing banner while a manual handoff summary run is in progress", async () => {
+  using _dismissals = withResetDismissals();
+  const base = threadWithHistory("thread-handoff-summarizing", 41);
+  const lastRunIndex = base.runs.length - 1;
+  const lastUserIndex = base.items.findLastIndex((item) => item.type === "user_message");
+  const lastAssistantIndex = base.items.findLastIndex((item) => item.type === "assistant_message");
+  const runs = base.runs.map((runItem, index) =>
+    index === lastRunIndex
+      ? { ...runItem, status: "running" as const, completedAt: null }
+      : runItem,
+  );
+  const items = base.items.flatMap((item, index) => {
+    if (index === lastUserIndex && item.type === "user_message") {
+      return [{ ...item, text: THREAD_HANDOFF_REQUEST_PROMPT }];
+    }
+    if (index === lastAssistantIndex) {
+      return [];
+    }
+    return [item];
+  });
+  const thread = { ...base, runs, items };
+  using _environment = installFakeEnvironment([thread], {
+    acceptCommands: true,
+    providers: [CODEX_PROVIDER],
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+
+  await expect.element(page.getByText("Summarizing thread for handoff…")).toBeVisible();
 });
 
 it("opens a fresh pre-filled draft thread once the handoff summary reply is ready", async () => {
