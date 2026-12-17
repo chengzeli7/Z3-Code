@@ -1796,4 +1796,90 @@ describe("BackgroundRelayRail", () => {
       choice: "已知晓，进入收件箱处理",
     });
   });
+
+  it("in Feishu focus mode shows only Feishu reply cards and a drafting preview without other tabs", async () => {
+    using _reset = resetGuaguaStore();
+    const base = makeViewModel();
+    const model: GuaguaRelayViewModel = {
+      ...base,
+      working: [
+        {
+          kind: "workflow-run",
+          key: "run-draft-effect",
+          code: "R1",
+          runId: "run-draft-effect",
+          workflow: "guagua-feishu-topic",
+          workflowKind: "feishu",
+          title: "飞书 topic",
+          subtitle: null,
+          detail: "drafting",
+          stepKind: "running",
+          statusTone: "info",
+          shadowMode: false,
+          status: "running",
+          updatedAt: "2026-12-08T01:50:00.000Z",
+          subjectUrl: null,
+          feishuPreview: {
+            stage: "drafting",
+            kind: "at_me",
+            senderName: "林舟",
+            chatName: "Android 原生",
+            quote: "1985 已经全绿，麻烦看下合入权限？",
+            messageAt: "2026-12-08T01:49:58.000Z",
+          },
+        },
+        {
+          kind: "workflow-run",
+          key: "run-pr-watch",
+          code: "R2",
+          runId: "run-pr-watch",
+          workflow: "guagua-pr-watch",
+          workflowKind: "pr_watch",
+          title: "PR watch",
+          subtitle: null,
+          detail: "watching",
+          stepKind: "watching",
+          statusTone: "info",
+          shadowMode: false,
+          status: "running",
+          updatedAt: "2026-12-08T01:50:00.000Z",
+          subjectUrl: null,
+        },
+      ],
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        focus="feishu"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const root = screen.container;
+    // Only the Feishu card and the drafting preview render; no tab bar, no PR card, no handoff.
+    expect(root.querySelector('[data-guagua-tab="needs"]')).toBeNull();
+    expect(root.querySelector('[data-guagua-kind="feishu"]')).not.toBeNull();
+    expect(root.querySelector('[data-guagua-feishu-preview="drafting"]')).not.toBeNull();
+    expect(root.querySelector('[data-guagua-working="R1"]')?.textContent).toContain("林舟");
+    expect(root.querySelector('[data-guagua-working="R1"]')?.textContent).toContain(
+      "1985 已经全绿",
+    );
+    expect(root.querySelector('[data-guagua-working="R2"]')).toBeNull();
+    expect(root.querySelector('[data-guagua-kind="feishu"]')?.textContent).not.toContain(
+      "PR #1988",
+    );
+    // Header badge counts Feishu cards only, and the remaining three items are pointed to Workflows.
+    const countPill = root.querySelector<HTMLElement>("[data-background-relay-count-pill]");
+    expect(countPill?.textContent).toBe("1");
+    expect(root.querySelector("[data-feishu-focus-other]")?.textContent).toContain("3");
+  });
 });

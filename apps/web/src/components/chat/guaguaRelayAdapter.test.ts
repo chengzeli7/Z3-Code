@@ -10,6 +10,9 @@ import {
   adaptGuaguaRelayModel,
   compactGuaguaQuoteText,
   countGuaguaActionableNeeds,
+  focusGuaguaRelayModelOnFeishu,
+  readFeishuPreviewTags,
+  readFeishuRadarStatus,
   resolveGuaguaExecutionOutcome,
   summarizeGuaguaRelaySnapshot,
   validateFeishuEditDraft,
@@ -886,5 +889,157 @@ describe("guaguaRelayAdapter", () => {
       { key: "quota", label: "Quota", value: "$5.94", subtext: "3.0% / $200", tone: "ok" },
     ]);
     expect(compactModel.briefs[0]?.briefAlerts).toEqual([]);
+  });
+});
+
+describe("Feishu focus mode", () => {
+  const previewTags = [
+    "bot:guagua",
+    "source:feishu",
+    "feishu:at_me",
+    "feishu:stage:drafting",
+    "feishu:topic:oc_1:om_1",
+    "feishu:kind:at_me",
+    "feishu:from:林舟",
+    "feishu:chat:Android 原生",
+    "feishu:quote:1985 已经全绿，麻烦看下合入权限？ https://example.com/" + "x".repeat(80),
+    `feishu:at:${Date.parse("2026-12-08T01:59:30.000Z")}`,
+  ];
+
+  it("reads preview tags a topic run sets before drafting", () => {
+    const preview = readFeishuPreviewTags(previewTags);
+    expect(preview).toMatchObject({
+      stage: "drafting",
+      kind: "at_me",
+      senderName: "林舟",
+      chatName: "Android 原生",
+      messageAt: "2026-12-08T01:59:30.000Z",
+    });
+    expect(preview?.quote?.startsWith("1985 已经全绿")).toBe(true);
+    expect(readFeishuPreviewTags(["bot:guagua", "source:feishu", "feishu:dm"])).toBeNull();
+    expect(readFeishuPreviewTags(undefined)).toBeNull();
+    expect(
+      readFeishuPreviewTags(["feishu:stage:drafting", "feishu:kind:p2p_dm", "feishu:from:Ann"]),
+    ).toMatchObject({ kind: "p2p_dm", chatName: null, quote: null, messageAt: null });
+  });
+
+  it("keeps only Feishu reply cards and drafting topic runs, counting the rest", () => {
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({ runId: "run-f", workflow: "guagua-feishu-topic" }),
+        makeRun({ runId: "run-p", workflow: "guagua-pr-watch" }),
+        makeRun({
+          runId: "run-draft",
+          workflow: "guagua-feishu-topic",
+          status: "running",
+          tags: previewTags,
+        }),
+        makeRun({ runId: "run-pr-watch", workflow: "guagua-pr-watch", status: "running" }),
+        makeRun({ runId: "run-poller", workflow: "guagua-feishu", status: "running" }),
+      ],
+      questions: [
+        makeQuestion({ runId: "run-f", name: "decide-0", kind: "danger" }),
+        makeQuestion({ runId: "run-p", name: "merge-confirm-0" }),
+      ],
+    };
+    const full = adaptGuaguaRelayModel({ snapshot, environmentId: ENV_ID, nowMs: NOW_MS });
+    const { model, otherNeedsCount } = focusGuaguaRelayModelOnFeishu(full);
+
+    expect(model.needs.map((item) => item.kind)).toEqual(["feishu"]);
+    expect(
+      model.working.map((item) => (item.kind === "workflow-run" ? item.runId : item.key)),
+    ).toEqual(["run-draft"]);
+    const drafting = model.working[0];
+    expect(drafting?.kind === "workflow-run" ? drafting.feishuPreview?.senderName : null).toBe(
+      "林舟",
+    );
+    expect(model.briefs).toEqual([]);
+    expect(model.alerts).toEqual([]);
+    expect(model.counts.needs).toBe(1);
+    expect(model.counts.working).toBe(1);
+    expect(otherNeedsCount).toBe(1);
+
+    const summary = summarizeGuaguaRelaySnapshot(snapshot);
+    expect(summary.pendingDecisionCount).toBe(2);
+    expect(summary.pendingFeishuCount).toBe(1);
+  });
+
+  it("reports the radar poller state from its latest run", () => {
+    const now = Date.parse("2026-12-08T02:00:00.000Z");
+    const poller = (overrides: Partial<WorkflowRun>) =>
+      makeRun({ runId: "poll", workflow: "guagua-feishu", ...overrides });
+    const snap = (...runs: WorkflowRun[]): WorkflowRunsSnapshot => ({
+      workflows: [],
+      runs,
+      questions: [],
+    });
+
+    expect(readFeishuRadarStatus(null, now).state).toBe("unknown");
+    expect(
+      readFeishuRadarStatus(
+        snap(poller({ status: "running", startedAt: "2026-12-08T01:59:40.000Z" })),
+        now,
+      ).state,
+    ).toBe("live");
+    expect(
+      readFeishuRadarStatus(
+        snap(
+          poller({
+            status: "skipped",
+            detail: "radar cycles=13 ok=13 realtimeHits=0",
+            startedAt: "2026-12-08T01:58:40.000Z",
+            updatedAt: "2026-12-08T01:59:30.000Z",
+            endedAt: "2026-12-08T01:59:30.000Z",
+          }),
+        ),
+        now,
+      ).state,
+    ).toBe("live");
+    expect(
+      readFeishuRadarStatus(
+        snap(
+          poller({
+            runId: "old",
+            status: "running",
+            startedAt: "2026-12-08T01:00:00.000Z",
+          }),
+          poller({
+            runId: "new",
+            status: "skipped",
+            detail: "off-hours sleep (BJ 21:05)",
+            startedAt: "2026-12-08T01:59:50.000Z",
+            endedAt: "2026-12-08T01:59:50.000Z",
+          }),
+        ),
+        now,
+      ).state,
+    ).toBe("sleeping");
+    expect(
+      readFeishuRadarStatus(
+        snap(
+          poller({
+            status: "skipped",
+            detail: "paused by feishu_watch.json",
+            startedAt: "2026-12-08T01:59:50.000Z",
+            endedAt: "2026-12-08T01:59:50.000Z",
+          }),
+        ),
+        now,
+      ).state,
+    ).toBe("paused");
+    expect(
+      readFeishuRadarStatus(
+        snap(
+          poller({
+            status: "skipped",
+            detail: "radar cycles=13",
+            startedAt: "2026-12-08T01:40:00.000Z",
+            endedAt: "2026-12-08T01:40:50.000Z",
+          }),
+        ),
+        now,
+      ).state,
+    ).toBe("unknown");
   });
 });

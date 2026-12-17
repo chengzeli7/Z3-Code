@@ -145,6 +145,8 @@ interface GuaguaWorkingRunItem {
   readonly status: WorkflowRun["status"];
   readonly updatedAt: string;
   readonly subjectUrl: string | null;
+  /** Preview-stage Feishu topic tags (topic v7+): who wrote, where, and what, before any draft. */
+  readonly feishuPreview?: GuaguaFeishuPreview | null;
 }
 
 interface GuaguaWorkingThreadItem {
@@ -435,6 +437,8 @@ function recordCutoff(map: Map<ThreadId, number>, threadId: string, cutoffMs: nu
 
 export interface GuaguaRelaySnapshotSummary {
   readonly pendingDecisionCount: number;
+  /** Open Feishu reply cards only: the count the Feishu-focused rail and sidebar badge show. */
+  readonly pendingFeishuCount?: number;
   readonly coveredHandoffCutoffByThreadId: ReadonlyMap<ThreadId, number>;
 }
 
@@ -447,7 +451,7 @@ export function summarizeGuaguaRelaySnapshot(
 ): GuaguaRelaySnapshotSummary {
   const coveredHandoffCutoffByThreadId = new Map<ThreadId, number>();
   if (!snapshot) {
-    return { pendingDecisionCount: 0, coveredHandoffCutoffByThreadId };
+    return { pendingDecisionCount: 0, pendingFeishuCount: 0, coveredHandoffCutoffByThreadId };
   }
   const runsById = new Map<string, WorkflowRun>();
   for (const run of snapshot.runs) {
@@ -480,11 +484,13 @@ export function summarizeGuaguaRelaySnapshot(
 
   const { questions } = filterActiveSnapshotQuestions(snapshot, runsById);
   let pendingDecisionCount = 0;
+  let pendingFeishuCount = 0;
   for (const question of questions) {
     const kind = classifyGuaguaQuestionKind(question, runsById.get(question.runId));
     if (isNeedsDecisionKind(kind)) pendingDecisionCount += 1;
+    if (kind === "feishu") pendingFeishuCount += 1;
   }
-  return { pendingDecisionCount, coveredHandoffCutoffByThreadId };
+  return { pendingDecisionCount, pendingFeishuCount, coveredHandoffCutoffByThreadId };
 }
 
 const VIDEO_TAG_RE = /<video\b([^>]*)>(?:<\/video>)?/gi;
@@ -1629,6 +1635,7 @@ export function adaptGuaguaRelayModel(input: {
     if (openRunIds.has(run.runId)) continue;
     if (!isRunActiveForWorkingTab(run)) continue;
     const workflowKind = classifyWorkflowKind(run.workflow);
+    const feishuPreview = workflowKind === "feishu" ? readFeishuPreviewTags(run.tags) : null;
     const stepKind = classifyWorkingStepKind(run.detail, run.status);
     const display =
       workflowKind === "pr_watch"
@@ -1655,6 +1662,7 @@ export function adaptGuaguaRelayModel(input: {
       status: run.status,
       updatedAt: run.updatedAt,
       subjectUrl: run.subject?.url ?? null,
+      ...(feishuPreview !== null ? { feishuPreview } : {}),
     });
   }
 
@@ -1721,5 +1729,126 @@ export function adaptGuaguaRelayModel(input: {
       unlistedOpenQuestions: unlistedCount,
       total: needs.length + working.length + briefCount,
     },
+  };
+}
+
+// Feishu focus mode: the right rail shows only Feishu @me / DM reply work.
+
+export interface GuaguaFeishuPreview {
+  readonly stage: "drafting" | "asking" | null;
+  readonly kind: "at_me" | "p2p_dm" | "group_watch" | null;
+  readonly senderName: string | null;
+  readonly chatName: string | null;
+  readonly quote: string | null;
+  /** When the colleague's latest message landed, as ISO time. */
+  readonly messageAt: string | null;
+}
+
+const FEISHU_PREVIEW_TAG_PREFIX = "feishu:";
+
+/**
+ * Reads the `feishu:<field>:<value>` tags a topic run sets before drafting (see
+ * `~/.z3-code/workflows/_bot/feishu-preview.ts`). Returns null when the run carries none.
+ */
+export function readFeishuPreviewTags(
+  tags: ReadonlyArray<string> | null | undefined,
+): GuaguaFeishuPreview | null {
+  if (!tags || tags.length === 0) return null;
+  const fields = new Map<string, string>();
+  for (const tag of tags) {
+    if (!tag.startsWith(FEISHU_PREVIEW_TAG_PREFIX)) continue;
+    const rest = tag.slice(FEISHU_PREVIEW_TAG_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep <= 0) continue;
+    const field = rest.slice(0, sep);
+    const value = rest.slice(sep + 1).trim();
+    if (value && !fields.has(field)) fields.set(field, value);
+  }
+  const stageRaw = fields.get("stage");
+  const kindRaw = fields.get("kind");
+  const senderName = fields.get("from") ?? null;
+  const quote = fields.get("quote") ?? null;
+  if (!stageRaw && !senderName && !quote) return null;
+  const atMs = Number(fields.get("at"));
+  return {
+    stage: stageRaw === "drafting" || stageRaw === "asking" ? stageRaw : null,
+    kind: kindRaw === "at_me" || kindRaw === "p2p_dm" || kindRaw === "group_watch" ? kindRaw : null,
+    senderName,
+    chatName: fields.get("chat") ?? null,
+    quote: quote ? compactGuaguaQuoteText(quote) : null,
+    messageAt: Number.isFinite(atMs) && atMs > 0 ? new Date(atMs).toISOString() : null,
+  };
+}
+
+export type GuaguaFeishuRadarState = "live" | "sleeping" | "paused" | "unknown";
+
+export interface GuaguaFeishuRadarStatus {
+  readonly state: GuaguaFeishuRadarState;
+  readonly checkedAt: string | null;
+}
+
+const FEISHU_POLLER_WORKFLOW = "guagua-feishu";
+// The poller starts every 60 s and runs ~50 s of radar cycles; allow one missed start.
+const FEISHU_RADAR_FRESH_MS = 150_000;
+
+/** Live state of the `guagua-feishu` radar poller, read from its most recent run. */
+export function readFeishuRadarStatus(
+  snapshot: WorkflowRunsSnapshot | null | undefined,
+  nowMs: number = Date.now(),
+): GuaguaFeishuRadarStatus {
+  let latest: WorkflowRun | null = null;
+  for (const run of snapshot?.runs ?? []) {
+    if (run.workflow !== FEISHU_POLLER_WORKFLOW) continue;
+    if (latest === null || compareCodePoint(run.startedAt, latest.startedAt) > 0) latest = run;
+  }
+  if (latest === null) return { state: "unknown", checkedAt: null };
+  const checkedAt = latest.endedAt ?? latest.updatedAt;
+  const ageMs = nowMs - parseIsoMs(checkedAt);
+  if (ageMs > FEISHU_RADAR_FRESH_MS && latest.status !== "running") {
+    return { state: "unknown", checkedAt };
+  }
+  const detail = latest.detail ?? "";
+  if (/^paused\b/i.test(detail)) return { state: "paused", checkedAt };
+  if (/^off-(?:hours|day)\b/i.test(detail) || /quiet night/i.test(detail)) {
+    return { state: "sleeping", checkedAt };
+  }
+  if (latest.status === "running" || /^radar\b/i.test(detail)) {
+    return { state: "live", checkedAt };
+  }
+  return { state: "unknown", checkedAt };
+}
+
+/**
+ * Narrows the full relay model to Feishu reply work only: open Feishu decision cards and topic
+ * runs still reading or drafting. Everything else is counted in `otherNeedsCount` so nothing goes
+ * missing silently; it stays reachable from the Workflows page.
+ */
+export function focusGuaguaRelayModelOnFeishu(model: GuaguaRelayViewModel): {
+  readonly model: GuaguaRelayViewModel;
+  readonly otherNeedsCount: number;
+} {
+  const needs = model.needs.filter((item) => item.kind === "feishu");
+  const working = model.working.filter(
+    (item) => item.kind === "workflow-run" && item.workflowKind === "feishu",
+  );
+  const otherNeedsCount = model.needs.length - needs.length;
+  return {
+    model: {
+      needs,
+      working,
+      briefs: [],
+      alerts: [],
+      counts: {
+        needs: needs.length,
+        workflowNeeds: needs.length,
+        orphanNeeds: 0,
+        working: working.length,
+        brief: 0,
+        alerts: 0,
+        unlistedOpenQuestions: model.counts.unlistedOpenQuestions,
+        total: needs.length + working.length,
+      },
+    },
+    otherNeedsCount,
   };
 }

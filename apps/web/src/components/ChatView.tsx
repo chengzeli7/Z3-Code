@@ -5087,6 +5087,7 @@ export default function ChatView(props: ChatViewProps) {
                         snapshot={guaguaWorkflowsLive.data}
                         snapshotSummary={guaguaSnapshotSummary}
                         timestampFormat={timestampFormat}
+                        focus="feishu"
                         mode="inline"
                         collapsed={backgroundRelayCollapsed}
                         canAnswer={canAnswerGuaguaWorkflow && isServerThread}

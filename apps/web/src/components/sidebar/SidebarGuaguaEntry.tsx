@@ -49,7 +49,8 @@ const SidebarGuaguaLiveUnreadBadge = memo(function SidebarGuaguaLiveUnreadBadge(
   const workflowsLive = useEnvironmentQuery(
     serverEnvironment.workflowsLive({ environmentId: thread.environmentId, input: {} }),
   );
-  const pendingDecisions = summarizeGuaguaRelaySnapshot(workflowsLive.data).pendingDecisionCount;
+  // The sidebar badge tracks Feishu reply work only, matching the right rail.
+  const pendingDecisions = summarizeGuaguaRelaySnapshot(workflowsLive.data).pendingFeishuCount ?? 0;
   const totalUnread = (hasUnreadReply ? 1 : 0) + pendingDecisions;
 
   return <UnreadPill count={totalUnread} />;
