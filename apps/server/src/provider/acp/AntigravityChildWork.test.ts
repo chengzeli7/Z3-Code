@@ -2008,4 +2008,426 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
         expect(yield* readLive()).toBeUndefined();
       }),
   );
+
+  it.effect(
+    "readAntigravityLiveBackgroundTasks clears one-shot timers on wake or TimerCondition, keeps periodic cron alive, and reconciles empty manage_task list",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-live-timer-" });
+        const writeFile = (segments: ReadonlyArray<string>, body: string) => {
+          const target = path.join(profile, "antigravity-acp", "brain", ...segments);
+          return fs
+            .makeDirectory(path.dirname(target), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(target, body)));
+        };
+        const writeTranscript = (steps: ReadonlyArray<Record<string, unknown>>) =>
+          writeFile(
+            [ROOT, ".system_generated", "logs", "transcript.jsonl"],
+            `${steps.map((step) => JSON.stringify(step)).join("\n")}\n`,
+          );
+        const writeInbox = (name: string, payload: Record<string, unknown>) =>
+          writeFile(
+            [ROOT, ".system_generated", "messages", `${name}.json`],
+            JSON.stringify(payload),
+          );
+        const removeInbox = (name: string) =>
+          fs.remove(
+            path.join(
+              profile,
+              "antigravity-acp",
+              "brain",
+              ROOT,
+              ".system_generated",
+              "messages",
+              `${name}.json`,
+            ),
+          );
+
+        const agentStartedAt = Date.parse("2026-12-17T06:00:00Z");
+        const readLive = () =>
+          readAntigravityLiveBackgroundTasks({
+            profileDirectory: profile,
+            sessionId: ROOT,
+            agentStartedAt,
+          });
+
+        const timerTaskId = `${ROOT}/task-682`;
+        const cronTaskId = `${ROOT}/task-683`;
+        const limitedCronTaskId = `${ROOT}/task-684`;
+        const otherTaskId = `${ROOT}/task-685`;
+
+        const timerAndCronSteps: Array<Record<string, unknown>> = [
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-17T06:11:18Z",
+            status: "DONE",
+            tool_calls: [
+              {
+                name: "schedule",
+                args: { DurationSeconds: "420", Prompt: '"Check Android build status"' },
+              },
+              {
+                name: "schedule",
+                args: { CronExpression: '"*/5 * * * *"', Prompt: '"Poll deployment health"' },
+              },
+              {
+                name: "schedule",
+                args: {
+                  cron_expression: '"*/2 * * * *"',
+                  max_iterations: "2",
+                  Prompt: '"Check twice"',
+                },
+              },
+            ],
+          },
+          {
+            step_index: 2,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-17T06:11:35Z",
+            content: `Created At: 2026-12-17T14:11:35+08:00\nTool is running as a background task with task id: ${timerTaskId}\nTask Description: Timer: 7m, Prompt: Check Android build status`,
+          },
+          {
+            step_index: 3,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-17T06:11:36Z",
+            content: `Created At: 2026-12-17T14:11:36+08:00\nTool is running as a background task with task id: ${cronTaskId}\nTask Description: Cron: */5 * * * *, Prompt: Poll deployment health`,
+          },
+          {
+            step_index: 4,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-17T06:11:37Z",
+            content: `Created At: 2026-12-17T14:11:37+08:00\nTool is running as a background task with task id: ${limitedCronTaskId}\nTask Description: Cron: */2 * * * *, Prompt: Check twice`,
+          },
+        ];
+
+        // 1. Quoted [Message] inside another sender's SYSTEM_MESSAGE must not clear the timer.
+        yield* writeTranscript([
+          ...timerAndCronSteps,
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `The following is a <SYSTEM_MESSAGE>\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:12:00Z sender=${otherTaskId} priority=MESSAGE_PRIORITY_HIGH content=Task id "${otherTaskId}" finished with result:\n[Message] timestamp=2026-12-17T06:12:00Z sender=${timerTaskId} priority=MESSAGE_PRIORITY_HIGH content=Check Android build status`,
+          },
+        ]);
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([
+          timerTaskId,
+          cronTaskId,
+          limitedCronTaskId,
+        ]);
+
+        // 2. One-shot timer wake SYSTEM_MESSAGE clears the timer immediately, while periodic cron
+        //    stays live across triggers and MaxIterations cron clears on its final iteration.
+        yield* writeTranscript([
+          ...timerAndCronSteps,
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:18:38Z sender=${timerTaskId} priority=MESSAGE_PRIORITY_HIGH content=Check Android build status`,
+          },
+          {
+            step_index: 6,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:15:00Z sender=${cronTaskId} priority=MESSAGE_PRIORITY_HIGH content=Poll deployment health`,
+          },
+          {
+            step_index: 7,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:13:37Z sender=${limitedCronTaskId} priority=MESSAGE_PRIORITY_HIGH content=Check twice`,
+          },
+        ]);
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([
+          cronTaskId,
+          limitedCronTaskId,
+        ]);
+
+        // Second trigger reaches MaxIterations=2 for limitedCronTaskId; unbounded cron stays live.
+        yield* writeTranscript([
+          ...timerAndCronSteps,
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:18:38Z sender=${timerTaskId} priority=MESSAGE_PRIORITY_HIGH content=Check Android build status`,
+          },
+          {
+            step_index: 6,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:15:00Z sender=${cronTaskId} priority=MESSAGE_PRIORITY_HIGH content=Poll deployment health`,
+          },
+          {
+            step_index: 7,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:13:37Z sender=${limitedCronTaskId} priority=MESSAGE_PRIORITY_HIGH content=Check twice`,
+          },
+          {
+            step_index: 8,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:15:37Z sender=${limitedCronTaskId} priority=MESSAGE_PRIORITY_HIGH content=Check twice`,
+          },
+        ]);
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([cronTaskId]);
+
+        // 3. Inbox wake message clears a one-shot timer before transcript catches up, without
+        //    clearing a periodic cron on its wake message.
+        yield* writeTranscript(timerAndCronSteps.slice(0, 3));
+        yield* writeInbox("msg-timer-wake", {
+          id: "msg-timer-wake",
+          sender: timerTaskId,
+          priority: "MESSAGE_PRIORITY_HIGH",
+          timestamp: "2026-12-17T06:18:38.603Z",
+          content: "Check Android build status",
+        });
+        yield* writeInbox("msg-cron-tick", {
+          id: "msg-cron-tick",
+          sender: cronTaskId,
+          priority: "MESSAGE_PRIORITY_HIGH",
+          timestamp: "2026-12-17T06:15:00.000Z",
+          content: "Poll deployment health",
+        });
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([cronTaskId]);
+        yield* removeInbox("msg-timer-wake");
+        yield* removeInbox("msg-cron-tick");
+
+        // 4. Unrelated tool text does not clear live tasks, whereas manage_task(list) returning
+        //    "No background tasks are currently running." clears residual zombie tasks.
+        yield* writeTranscript([
+          ...timerAndCronSteps.slice(0, 3),
+          {
+            step_index: 5,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-17T06:20:00Z",
+            status: "DONE",
+            tool_calls: [{ name: "view_file", args: {} }],
+          },
+          {
+            step_index: 6,
+            type: "GENERIC",
+            status: "DONE",
+            content: "No background tasks are currently running.",
+          },
+        ]);
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([timerTaskId, cronTaskId]);
+
+        yield* writeTranscript([
+          ...timerAndCronSteps.slice(0, 3),
+          {
+            step_index: 5,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-17T06:27:11Z",
+            status: "DONE",
+            tool_calls: [{ name: "manage_task", args: { Action: '"list"' } }],
+          },
+          {
+            step_index: 6,
+            type: "GENERIC",
+            status: "DONE",
+            content:
+              "Created At: 2026-12-17T14:27:11+08:00\nCompleted At: 2026-12-17T14:27:17+08:00\nNo background tasks are currently running.",
+          },
+        ]);
+        expect(yield* readLive()).toEqual([]);
+
+        // 5. TimerCondition: sender-specific and "any" cancel timers early on matching messages.
+        const cmdTaskId = `${ROOT}/task-30`;
+        const condSenderTimerId = `${ROOT}/task-32`;
+        const condAnyTimerId = `${ROOT}/task-33`;
+        const timerConditionSteps: Array<Record<string, unknown>> = [
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            created_at: "2026-12-17T06:29:39Z",
+            status: "DONE",
+            tool_calls: [
+              { name: "run_command", args: { CommandLine: '"node smoke.mjs"' } },
+              {
+                name: "schedule",
+                args: {
+                  DurationSeconds: "25",
+                  Prompt: '"check smoke test"',
+                  TimerCondition: JSON.stringify(cmdTaskId),
+                },
+              },
+              {
+                name: "schedule",
+                args: {
+                  duration_seconds: "30",
+                  Prompt: '"check any message"',
+                  timer_condition: '"any"',
+                },
+              },
+            ],
+          },
+          {
+            step_index: 2,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-17T06:29:39Z",
+            content: `Created At: 2026-12-17T14:29:39+08:00\nTool is running as a background task with task id: ${cmdTaskId}\nTask Description: node smoke.mjs`,
+          },
+          {
+            step_index: 3,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-17T06:29:52Z",
+            content: `Created At: 2026-12-17T14:29:52+08:00\nTool is running as a background task with task id: ${condSenderTimerId}\nTask Description: Timer: 25s, Prompt: check smoke test`,
+          },
+          {
+            step_index: 4,
+            type: "GENERIC",
+            status: "RUNNING",
+            created_at: "2026-12-17T06:29:52Z",
+            content: `Created At: 2026-12-17T14:29:52+08:00\nTool is running as a background task with task id: ${condAnyTimerId}\nTask Description: Timer: 30s, Prompt: check any message`,
+          },
+        ];
+
+        // A low-priority system notice or a same-second pre-existing inbox message does not cancel them.
+        yield* writeTranscript([
+          ...timerConditionSteps,
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:29:53Z sender=system priority=MESSAGE_PRIORITY_LOW content=[Notice] Audit log only.`,
+          },
+        ]);
+        yield* writeInbox("msg-same-second", {
+          id: "msg-same-second",
+          sender: cmdTaskId,
+          priority: "MESSAGE_PRIORITY_HIGH",
+          timestamp: "2026-12-17T06:29:52.100Z",
+          content: "Early progress",
+        });
+        expect((yield* readLive())?.map((task) => task.taskId)).toEqual([
+          cmdTaskId,
+          condSenderTimerId,
+          condAnyTimerId,
+        ]);
+        yield* removeInbox("msg-same-second");
+
+        // When cmdTaskId finishes via SYSTEM_MESSAGE, cmdTaskId and both conditional timers clear.
+        yield* writeTranscript([
+          ...timerConditionSteps,
+          {
+            step_index: 5,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:29:56Z sender=${cmdTaskId} priority=MESSAGE_PRIORITY_HIGH content=Task id "${cmdTaskId}" finished with result:\nCommand exited with code 0.`,
+          },
+        ]);
+        expect(yield* readLive()).toEqual([]);
+
+        // Inbox message in a strictly later second also clears conditional timers before transcript catches up.
+        yield* writeTranscript(timerConditionSteps);
+        yield* writeInbox("msg-cmd-done", {
+          id: "msg-cmd-done",
+          sender: cmdTaskId,
+          priority: "MESSAGE_PRIORITY_HIGH",
+          timestamp: "2026-12-17T06:29:56.217Z",
+          content: `Task id "${cmdTaskId}" finished with result:\nCommand exited with code 0.`,
+        });
+        expect(yield* readLive()).toEqual([]);
+      }),
+  );
+
+  it.effect(
+    "readAntigravityPromptBackgroundActivity clears worker one-shot timers without planner calls while keeping cron tasks alive",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-worker-timer-" });
+        const workerOne = "11111111-1111-1111-1111-111111111111";
+        const agentStartedAt = Date.parse("2026-12-17T06:00:00Z");
+        const writeFile = (segments: ReadonlyArray<string>, body: string) => {
+          const target = path.join(profile, "antigravity-acp", "brain", ...segments);
+          return fs
+            .makeDirectory(path.dirname(target), { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(target, body)));
+        };
+        const writeTranscript = (steps: ReadonlyArray<Record<string, unknown>>) =>
+          writeFile(
+            [workerOne, ".system_generated", "logs", "transcript.jsonl"],
+            `${steps.map((step) => JSON.stringify(step)).join("\n")}\n`,
+          );
+        yield* writeFile(
+          [ROOT, ".system_generated", "swarm", "members.json"],
+          JSON.stringify({
+            members: {
+              coordinator: { conversation_id: ROOT, role: "coordinator", wake_mode: "mentions" },
+              worker: {
+                conversation_id: workerOne,
+                role: "worker",
+                desired_state: "RUNNING",
+                phase: "RUNNING",
+                wake_mode: "mentions",
+              },
+            },
+          }),
+        );
+
+        const activity = () =>
+          readAntigravityPromptBackgroundActivity({
+            profileDirectory: profile,
+            rootSessionId: ROOT,
+            agentStartedAt,
+          });
+
+        const timerId = `${workerOne}/task-10`;
+        const cronId = `${workerOne}/task-11`;
+
+        // Even without a preceding PLANNER_RESPONSE, "Task Description: Timer: ..." clears on wake.
+        const timerOnlyStep = {
+          step_index: 1,
+          type: "GENERIC",
+          status: "RUNNING",
+          created_at: "2026-12-17T06:05:00Z",
+          content: `Tool is running as a background task with task id: ${timerId}\nTask Description: Timer: 30s, Prompt: ping`,
+        };
+        yield* writeTranscript([timerOnlyStep]);
+        expect(yield* activity()).toEqual({ holdsDeadline: true, progressTokens: [] });
+
+        yield* writeTranscript([
+          timerOnlyStep,
+          {
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:05:30Z sender=${timerId} priority=MESSAGE_PRIORITY_HIGH content=ping`,
+          },
+        ]);
+        expect(yield* activity()).toBeUndefined();
+
+        // Without a preceding PLANNER_RESPONSE, "Task Description: Cron: ..." stays live after firing.
+        const cronOnlyStep = {
+          step_index: 1,
+          type: "GENERIC",
+          status: "RUNNING",
+          created_at: "2026-12-17T06:05:00Z",
+          content: `Tool is running as a background task with task id: ${cronId}\nTask Description: Cron: */5 * * * *, Prompt: poll`,
+        };
+        yield* writeTranscript([
+          cronOnlyStep,
+          {
+            step_index: 2,
+            type: "SYSTEM_MESSAGE",
+            status: "DONE",
+            content: `<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-17T06:10:00Z sender=${cronId} priority=MESSAGE_PRIORITY_HIGH content=poll`,
+          },
+        ]);
+        expect(yield* activity()).toEqual({ holdsDeadline: true, progressTokens: [] });
+      }),
+  );
 });
