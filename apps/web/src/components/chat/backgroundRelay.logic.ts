@@ -1,4 +1,9 @@
-import { isGuaguaManagerThread, type GuaguaProjectLike } from "@t3tools/shared/guaguaManagerThread";
+import {
+  isGuaguaManagerThread,
+  type GuaguaManagerIdentity,
+  type GuaguaProjectLike,
+  type GuaguaThreadLike,
+} from "@t3tools/shared/guaguaManagerThread";
 
 /**
  * Enables the right-hand Guagua activity rail strictly on the pinned front-desk Guagua / manager
@@ -10,17 +15,13 @@ export function isBackgroundRelayEnabledForThread(input: {
   readonly isServerThread: boolean;
   readonly isSubagentConversation: boolean;
   readonly project: GuaguaProjectLike | null | undefined;
-  readonly thread:
-    | {
-        readonly title?: string | null | undefined;
-        readonly pinnedAt?: string | null | undefined;
-      }
-    | null
-    | undefined;
+  readonly thread: GuaguaThreadLike | null | undefined;
+  readonly managerIdentity?: GuaguaManagerIdentity | null | undefined;
 }): boolean {
   if (input.embedded || !input.isServerThread || input.isSubagentConversation) return false;
   return isGuaguaManagerThread({
     project: input.project,
     thread: input.thread,
+    managerIdentity: input.managerIdentity,
   });
 }

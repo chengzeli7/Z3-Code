@@ -55,6 +55,9 @@ import {
   useProjects,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { serverEnvironment } from "../state/server";
 import { readLocalApi } from "../localApi";
 import { settleAndAdvance, snoozeAndAdvance } from "../settleAndAdvance";
 import { configuredHostedAppUrl } from "../hostedPairing";
@@ -144,12 +147,24 @@ export function useThreadActionMenu(input: {
     if (!thread) return null;
     const now = new Date();
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
+    const threadProject = projects.find(
+      (candidate) =>
+        candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+    );
+    const managerIdentity =
+      appAtomRegistry.get(serverEnvironment.configValueAtom(thread.environmentId))
+        ?.guaguaManagerIdentity ?? null;
+    const isGuaguaManager = isGuaguaManagerThread({
+      project: threadProject,
+      thread,
+      managerIdentity,
+    });
     const supports = {
       settlement: configLoaded,
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
       snooze: configLoaded,
       pinning: configLoaded,
-      titleRegeneration: configLoaded,
+      titleRegeneration: configLoaded && !isGuaguaManager,
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId);
@@ -318,7 +333,7 @@ export function useThreadActionMenu(input: {
           onStartRename?.();
           return;
         case "regenerate-title": {
-          if (isRegeneratingTitle) return;
+          if (isRegeneratingTitle || isGuaguaManager) return;
           const toast = titleRegenerationToast([
             await regenerateThreadTitle({
               environmentId: threadRef.environmentId,

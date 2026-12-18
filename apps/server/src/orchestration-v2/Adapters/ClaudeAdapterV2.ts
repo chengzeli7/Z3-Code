@@ -253,7 +253,10 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildAssistantDisplayNameInstruction,
+  buildRuntimeInstructions,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
   normalizeMcpText,
@@ -2835,6 +2838,7 @@ export function makeClaudeQueryOptions(input: {
   readonly environment?: NodeJS.ProcessEnv;
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   readonly agentFeedback?: AgentFeedbackMode;
+  readonly assistantDisplayName?: ProviderAdapter.AssistantDisplayNameContext;
   /** The thread's T3 MCP session holds the `preview` capability. */
   readonly browserToolsAvailable?: boolean;
   /** The thread's T3 MCP session holds the `device` capability. */
@@ -3001,6 +3005,7 @@ export function makeClaudeQueryOptions(input: {
         buildRuntimeInstructions({
           harness: "Claude Code",
           agentFeedback,
+          assistantDisplayName: input.assistantDisplayName,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
@@ -3874,6 +3879,40 @@ const unseenClaudeAppContext = (
 ): ClaudeAppContext => {
   const digests = claudeAppContextDigests(appContext);
   return appContext.filter((entry) => seen?.get(entry.key) !== digests.get(entry.key));
+};
+
+const assistantDisplayNameKey = (
+  context: ProviderAdapter.AssistantDisplayNameContext | undefined,
+): string | null => (context === undefined ? null : `${context.role}:${context.name}`);
+
+const withClaudeAssistantDisplayName = (
+  message: SDKUserMessage,
+  assistantDisplayName: ProviderAdapter.AssistantDisplayNameContext,
+  reservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>,
+): SDKUserMessage => {
+  const content = message.message.content;
+  if (typeof content === "string" && content.startsWith("/")) {
+    return message;
+  }
+  const instruction = buildAssistantDisplayNameInstruction(assistantDisplayName);
+  if (instruction.length === 0) return message;
+  const runtimeBlock = {
+    type: "text" as const,
+    text: `<runtime_info>${instruction}</runtime_info>`,
+  };
+  const bytes = Buffer.byteLength(encodeClaudeJson([runtimeBlock]));
+  reservation.budget.pending.bytes += bytes;
+  reservation.bytes += bytes;
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content: [
+        runtimeBlock,
+        ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
+      ],
+    },
+  };
 };
 
 // MCP app notes are app-written, so they go as quoted user input like Codex's untrusted context.
@@ -6255,6 +6294,7 @@ interface ClaudeLiveQueryContext {
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
   transcriptPath: string | undefined;
+  deliveredAssistantDisplayName: string | null;
 }
 
 interface ActiveClaudeToolCall {
@@ -15408,6 +15448,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           );
           const queryOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
+            ...(turnInput.assistantDisplayName === undefined
+              ? {}
+              : { assistantDisplayName: turnInput.assistantDisplayName }),
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
             nativeThreadId,
@@ -15528,6 +15571,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             queryPolicyKeyWithoutWorkspace,
             selection: compiledSelection,
             pendingSelection: undefined,
+            deliveredAssistantDisplayName: assistantDisplayNameKey(turnInput.assistantDisplayName),
             program,
             startedWithApiModelId: compiledSelection.apiModelId,
             closed,
@@ -15887,6 +15931,21 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ],
               { concurrency: "unbounded" },
             );
+            const nextAssistantDisplayNameKey = assistantDisplayNameKey(
+              turnInput.assistantDisplayName,
+            );
+            const effectiveUserMessage =
+              userMessage !== null &&
+              !turnInput.resume &&
+              turnInput.assistantDisplayName !== undefined &&
+              nextAssistantDisplayNameKey !== querySession.deliveredAssistantDisplayName
+                ? withClaudeAssistantDisplayName(
+                    userMessage,
+                    turnInput.assistantDisplayName,
+                    pdfReservation,
+                  )
+                : userMessage;
+            const assistantDisplayNameSent = effectiveUserMessage !== userMessage;
             yield* applySessionTitle(
               querySession.query,
               querySession.nativeThreadId,
@@ -16067,20 +16126,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               if (appContextSent) {
                 context.appContextOffered = claudeAppContextDigests(appContext);
               }
+              if (assistantDisplayNameSent) {
+                querySession.deliveredAssistantDisplayName = nextAssistantDisplayNameKey;
+              }
             };
             const offerUserMessage =
-              userMessage === null
+              effectiveUserMessage === null
                 ? Effect.void
                 : Effect.suspend(() => startUserTurnForWakeReports(context.nativeThreadId)).pipe(
                     Effect.andThen(
                       Effect.uninterruptibleMask((restore) =>
-                        restore(querySession.query.offer(userMessage, commitOffer)).pipe(
+                        restore(querySession.query.offer(effectiveUserMessage, commitOffer)).pipe(
                           Effect.tap(() => Effect.sync(commitOffer)),
                         ),
                       ),
                     ),
                   );
-            if (userMessage !== null && !turnInput.resume) {
+            if (effectiveUserMessage !== null && !turnInput.resume) {
               yield* attachTurn;
               yield* offerUserMessage;
               return;

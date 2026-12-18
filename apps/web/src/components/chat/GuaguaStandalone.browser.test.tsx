@@ -26,6 +26,8 @@ function resetAvatarStore(): Disposable {
     useGuaguaAvatarStore.setState({
       preset: DEFAULT_GUAGUA_AVATAR_PRESET,
       customImage: null,
+      customName: null,
+      customNameSyncedWithServer: false,
     });
   };
   clear();
@@ -33,11 +35,11 @@ function resetAvatarStore(): Disposable {
 }
 
 describe("Guagua standalone console UI", () => {
-  it("renders a minimalist standalone sidebar entry with avatar, title, and Cmd+0 hint only", async () => {
+  it("renders a minimalist standalone sidebar entry that reflects custom display name", async () => {
     using _reset = resetAvatarStore();
     const onSelect = vi.fn();
     await using screen = await render(
-      <SidebarGuaguaEntry title="呱呱" isActive shortcutLabel="⌘0" onSelect={onSelect} />,
+      <SidebarGuaguaEntry isActive shortcutLabel="⌘0" onSelect={onSelect} />,
     );
 
     const entry = screen.container.querySelector<HTMLButtonElement>(
@@ -46,13 +48,20 @@ describe("Guagua standalone console UI", () => {
     expect(entry).not.toBeNull();
     expect(entry?.getAttribute("aria-current")).toBe("page");
     expect(entry?.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
-    expect(entry?.textContent).toContain("呱呱");
+    expect(entry?.textContent).toContain("Guagua");
+    expect(entry?.getAttribute("aria-label")).toBe("Guagua (⌘0)");
     expect(entry?.querySelector('[data-guagua-shortcut-hint="true"]')).toBeNull();
     expect(entry?.querySelector('[data-guagua-unread-badge="true"]')).toBeNull();
 
+    useGuaguaAvatarStore.getState().setCustomName("老黄");
+    await expect.element(screen.getByRole("button", { name: "老黄 (⌘0)" })).toBeInTheDocument();
+    expect(entry?.textContent).toContain("老黄");
+
+    useGuaguaAvatarStore.getState().setCustomName(null);
+    await expect.element(screen.getByRole("button", { name: "Guagua (⌘0)" })).toBeInTheDocument();
+
     await screen.rerender(
       <SidebarGuaguaEntry
-        title="呱呱"
         isActive={false}
         shortcutLabel="⌘0"
         unreadCount={3}
@@ -69,7 +78,8 @@ describe("Guagua standalone console UI", () => {
     expect(onSelect).toHaveBeenCalledTimes(1);
   });
 
-  it("renders a silent top-right inbox button with zero badges or dots", async () => {
+  it("renders a silent top-right inbox button whose label follows custom display name", async () => {
+    using _reset = resetAvatarStore();
     const onToggle = vi.fn();
     await using screen = await render(
       <PanelLayoutControls
@@ -95,13 +105,20 @@ describe("Guagua standalone console UI", () => {
       '[data-guagua-details-toggle="true"]',
     );
     expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute("aria-label")).toBe("Guagua ops log & profile");
     // Only the SVG icon—no unread pill, dot, or number.
     expect(toggle?.textContent?.trim()).toBe("");
+
+    useGuaguaAvatarStore.getState().setCustomName("Jarvis");
+    await expect
+      .element(screen.getByRole("button", { name: "Jarvis ops log & profile" }))
+      .toBeInTheDocument();
+
     toggle?.click();
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
-  it("renders the two-tab silent Guagua details popover with ops log and avatar presets", async () => {
+  it("renders the two-tab Guagua details popover with 9 presets and custom name editor", async () => {
     using _reset = resetAvatarStore();
     const onOpenThread = vi.fn();
     const onClose = vi.fn();
@@ -145,7 +162,7 @@ describe("Guagua standalone console UI", () => {
     expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("ops-air"), EnvironmentId.make("air"));
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Switch to Avatar tab and pick the Samoyed preset.
+    // Switch to Profile tab and inspect all 9 presets in order + custom name input.
     const avatarTab = screen.container.querySelector<HTMLButtonElement>(
       '[data-guagua-details-tab="avatar"]',
     );
@@ -157,17 +174,171 @@ describe("Guagua standalone console UI", () => {
         '[data-guagua-details-panel="avatar"] [data-guagua-model-badge="true"]',
       ),
     ).not.toBeNull();
-    expect(screen.container.querySelectorAll("[data-guagua-avatar-preset]").length).toBe(6);
+    expect(screen.container.querySelectorAll("[data-guagua-avatar-preset]").length).toBe(9);
     expect(
-      screen.container.querySelector('[data-guagua-avatar-upload-tile="true"]'),
-    ).not.toBeNull();
+      Array.from(screen.container.querySelectorAll<HTMLElement>("[data-guagua-avatar-preset]")).map(
+        (el) => el.dataset.guaguaAvatarPreset,
+      ),
+    ).toEqual([
+      "dachshund",
+      "arctic-fox",
+      "samoyed",
+      "ragdoll",
+      "musk",
+      "altman",
+      "jensen",
+      "trump",
+      "tibo",
+    ]);
+    const uploadTile = screen.container.querySelector<HTMLButtonElement>(
+      '[data-guagua-avatar-upload-tile="true"]',
+    );
+    expect(uploadTile).not.toBeNull();
+    expect(uploadTile?.textContent).toContain("Upload");
+    // Plan B: removed Reset button, duplicate top upload button, and preset subtitle text.
+    expect(screen.container.querySelector('[data-guagua-name-reset="true"]')).toBeNull();
+    expect(screen.container.querySelector('[data-guagua-avatar-upload-button="true"]')).toBeNull();
+    const avatarPanelText =
+      screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "";
+    expect(avatarPanelText).not.toContain("Black & Tan Dachshund");
+    expect(avatarPanelText).not.toContain("Upload image");
 
     await screen.getByRole("button", { name: "White Samoyed" }).click();
     expect(useGuaguaAvatarStore.getState().preset).toBe("samoyed");
     expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
+
+    await screen.getByRole("button", { name: "Jensen Huang" }).click();
+    expect(useGuaguaAvatarStore.getState().preset).toBe("jensen");
+    expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
+
+    await screen.getByRole("button", { name: "OpenAI tibo" }).click();
+    expect(useGuaguaAvatarStore.getState().preset).toBe("tibo");
+    expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
+    expect(
+      screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "",
+    ).not.toContain("OpenAI tibo");
+
+    // Upload tile triggers the hidden file input and highlights when a custom image is active.
+    const fileInput = screen.container.querySelector<HTMLInputElement>(
+      '[data-guagua-avatar-file-input="true"]',
+    )!;
+    const clickSpy = vi.spyOn(fileInput, "click").mockImplementation(() => {});
+    uploadTile?.click();
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    clickSpy.mockRestore();
+
+    useGuaguaAvatarStore
+      .getState()
+      .setCustomImage(
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+XioAAAAASUVORK5CYII=",
+      );
+    await expect
+      .element(screen.getByRole("button", { name: "Upload custom image" }))
+      .toHaveAttribute("aria-pressed", "true");
+    useGuaguaAvatarStore.getState().setPreset("tibo");
+
+    // Name input: IME composing Enter must not commit, normal Enter commits, clearing restores default.
+    const nameInput = screen.container.querySelector<HTMLInputElement>(
+      '[data-guagua-name-input="true"]',
+    )!;
+    expect(nameInput).not.toBeNull();
+    expect(nameInput.placeholder).toBe("Guagua");
+    expect(screen.container.querySelector('[data-guagua-name-reset="true"]')).toBeNull();
+
+    await screen.getByLabelText("Display name").fill("马斯克助理");
+    nameInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+    );
+    expect(useGuaguaAvatarStore.getState().customName).toBeNull();
+
+    nameInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: false, bubbles: true }),
+    );
+    expect(useGuaguaAvatarStore.getState().customName).toBe("马斯克助理");
+    await expect
+      .element(screen.getByRole("dialog", { name: "马斯克助理 details" }))
+      .toBeInTheDocument();
+    // Plan B: no Reset button even after setting a custom name.
+    expect(screen.container.querySelector('[data-guagua-name-reset="true"]')).toBeNull();
+
+    // Clearing the input and pressing Enter restores the default name.
+    await screen.getByLabelText("Display name").fill("");
+    nameInput.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", isComposing: false, bubbles: true }),
+    );
+    expect(useGuaguaAvatarStore.getState().customName).toBeNull();
+    await expect
+      .element(screen.getByRole("dialog", { name: "Guagua details" }))
+      .toBeInTheDocument();
+
+    // Blur auto-saves typed name, and Escape during edit reverts draft without closing popover.
+    await screen.getByLabelText("Display name").fill("老黄管家");
+    nameInput.blur();
+    await expect
+      .element(screen.getByRole("dialog", { name: "老黄管家 details" }))
+      .toBeInTheDocument();
+    expect(useGuaguaAvatarStore.getState().customName).toBe("老黄管家");
+
+    await screen.getByLabelText("Display name").fill("临时草稿");
+    nameInput.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Escape",
+        isComposing: false,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(useGuaguaAvatarStore.getState().customName).toBe("老黄管家");
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Outside pointerdown during active IME composition must not persist unconfirmed pinyin.
+    nameInput.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    await screen.getByLabelText("Display name").fill("masike");
+    document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    expect(useGuaguaAvatarStore.getState().customName).toBe("老黄管家");
+    expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("hides the Z3 Dot project prefix and renders Guagua avatar in ChatHeader", async () => {
+  it("falls back to localized Chinese default name (呱呱) and Chinese celebrity labels in zh locale", async () => {
+    using _reset = resetAvatarStore();
+    await using screen = await render(
+      <>
+        <SidebarGuaguaEntry isActive shortcutLabel="⌘0" onSelect={() => {}} />
+        <GuaguaDetailsPopover
+          primaryEnvironmentId={ENV_ID}
+          primaryThreadId={GUAGUA_THREAD_ID}
+          timestampFormat="24-hour"
+          initialTab="avatar"
+          opsThreadsOverride={[]}
+          onOpenThread={() => {}}
+          onClose={() => {}}
+        />
+      </>,
+      { locale: "zh" },
+    );
+
+    expect(
+      screen.container.querySelector('[data-guagua-sidebar-entry="true"]')?.textContent,
+    ).toContain("呱呱");
+    expect(
+      screen.container.querySelector<HTMLInputElement>('[data-guagua-name-input="true"]')
+        ?.placeholder,
+    ).toBe("呱呱");
+    await expect.element(screen.getByRole("button", { name: "马斯克" })).toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Sam 奥特曼" })).toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "黄仁勋" })).toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "川普" })).toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "OpenAI tibo" })).toBeInTheDocument();
+    expect(
+      screen.container.querySelector('[data-guagua-avatar-upload-tile="true"]')?.textContent,
+    ).toContain("上传");
+    expect(
+      screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "",
+    ).not.toContain("铁包金腊肠");
+  });
+
+  it("hides the Z3 Dot project prefix and renders Guagua avatar and custom name in ChatHeader", async () => {
+    using _reset = resetAvatarStore();
     const z3DotProject = {
       environmentId: ENV_ID,
       id: ProjectId.make("proj-z3-dot"),
@@ -195,8 +366,14 @@ describe("Guagua standalone console UI", () => {
     );
 
     expect(screen.container.textContent).not.toContain("Z3 Dot");
-    expect(screen.container.textContent).toContain("呱呱");
+    expect(screen.container.textContent).toContain("Guagua");
     expect(screen.container.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
+
+    useGuaguaAvatarStore.getState().setCustomName("大老板");
+    await expect
+      .element(screen.getByRole("button", { name: "Thread actions for 大老板" }))
+      .toBeInTheDocument();
+    expect(screen.container.textContent).toContain("大老板");
   });
 
   it("renders Guagua avatar with dynamic bottom-right mini model badge on assistant turns", async () => {

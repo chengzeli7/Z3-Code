@@ -1,11 +1,19 @@
-import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import {
+  scopeProjectRef,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { isListedThreadLineage } from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import type { AtomRegistry } from "effect/reactivity";
 
 import { useComposerDraftStore } from "../composerDraftStore";
+import { resolveGuaguaThreadDisplayTitle } from "../guaguaAvatarStore";
 import { createLiveRegion } from "../hooks/useLiveRegion";
+import { m } from "../i18n/messages";
+import { environmentProjects } from "../state/projects";
+import { serverEnvironment } from "../state/server";
 import { liveShellEnvironmentIdsAtom } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "../threadRoutes";
@@ -47,9 +55,20 @@ export function startBackgroundThreadAnnouncements(
       // Subagents and side chats have no row of their own; their requests surface on the parent.
       if (thread.archivedAt !== null || !isListedThreadLineage(thread.lineage)) continue;
       if (!liveEnvironmentIds.has(thread.environmentId)) continue;
+      const project = registry.get(
+        environmentProjects.projectAtom(scopeProjectRef(thread.environmentId, thread.projectId)),
+      );
+      const managerIdentity =
+        registry.get(serverEnvironment.configValueAtom(thread.environmentId))
+          ?.guaguaManagerIdentity ?? null;
       snapshots.push({
         key: scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
-        title: thread.title,
+        title: resolveGuaguaThreadDisplayTitle({
+          project,
+          thread,
+          managerIdentity,
+          resolve: m,
+        }),
         ...resolveBackgroundThreadRequest(thread),
         runId: thread.latestRun?.runId ?? null,
         runStatus: resolveBackgroundThreadRunStatus(thread),

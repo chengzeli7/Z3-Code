@@ -6,7 +6,8 @@ import { ActivityIcon, HourglassIcon, InboxIcon } from "lucide-react";
 import { useState } from "react";
 
 import { useQuietThreadShells } from "../../state/entities";
-import { usePrimaryEnvironmentId } from "../../state/environments";
+import { resolveGuaguaThreadDisplayTitle, useGuaguaAvatarStore } from "~/guaguaAvatarStore";
+import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import { resolveSidebarRowStatus } from "../Sidebar.logic";
@@ -49,8 +50,24 @@ export function SidebarAttentionPage() {
   const resolve = useMessages();
   const [view, setView] = useState<keyof typeof views>("attention");
   const threads = useQuietThreadShells();
+  const { environments } = useEnvironments();
+  const guaguaCustomName = useGuaguaAvatarStore((state) => state.customName);
+  const managerIdentityByEnvironmentId = new Map(
+    environments.flatMap((environment) =>
+      environment.serverConfig?.guaguaManagerIdentity
+        ? [[environment.environmentId, environment.serverConfig.guaguaManagerIdentity] as const]
+        : [],
+    ),
+  );
   const projectGroups = useSidebarProjectGroups();
   const selection = useSidebarEnvironmentSelection(usePrimaryEnvironmentId());
+  const projectByKey = new Map(
+    projectGroups.flatMap((group) =>
+      group.memberProjects.map(
+        (project) => [`${project.environmentId}:${project.id}`, project] as const,
+      ),
+    ),
+  );
   const projectGroupNames = new Map(
     projectGroups.flatMap((group) =>
       group.memberProjects.map(
@@ -112,6 +129,14 @@ export function SidebarAttentionPage() {
               <ul className="space-y-2">
                 {entries.map(({ thread }) => {
                   const ref = scopeThreadRef(thread.environmentId, thread.id);
+                  const displayTitle = resolveGuaguaThreadDisplayTitle({
+                    project: projectByKey.get(`${thread.environmentId}:${thread.projectId}`),
+                    thread,
+                    managerIdentity:
+                      managerIdentityByEnvironmentId.get(thread.environmentId) ?? null,
+                    customName: guaguaCustomName,
+                    resolve,
+                  });
                   return (
                     <li key={scopedThreadKey(ref)}>
                       <Link
@@ -124,7 +149,7 @@ export function SidebarAttentionPage() {
                         }}
                         className="flex min-h-10 min-w-0 items-center justify-between gap-4 rounded-lg border border-border/70 px-3 py-2 text-sm hover:bg-accent focus-visible:outline-ring"
                       >
-                        <span className="min-w-0 truncate">{thread.title}</span>
+                        <span className="min-w-0 truncate">{displayTitle}</span>
                         <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground">
                           {projectGroupNames.get(`${thread.environmentId}:${thread.projectId}`)}
                         </span>

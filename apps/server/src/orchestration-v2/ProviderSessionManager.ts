@@ -1,5 +1,6 @@
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import { isGuaguaControlProject } from "@t3tools/shared/guaguaManagerThread";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -78,6 +79,11 @@ import {
 import * as ProcessRunner from "../processRunner.ts";
 import { readLoginShellVariables } from "../os-jank.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import {
+  resolveControlProjectManagerIdentity,
+  resolveTurnAssistantDisplayName,
+} from "./guaguaAssistantDisplayName.ts";
+import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
@@ -975,6 +981,105 @@ export const layerWithOptions = (
             Effect.map((settings) => settings.agentFeedback.mode),
             Effect.orElseSucceed(() => "off" as const),
           );
+      const guaguaRole = yield* makeGuaguaManagerRoleResolver;
+      const lastInjectedGuaguaCustomNameByThread = new Map<ThreadId, string>();
+      const initialSenderThreadIdByThread = new Map<ThreadId, ThreadId | null>();
+      const resolveInitialSenderThreadId = Effect.fn(
+        "ProviderSessionManagerV2.resolveInitialSenderThreadId",
+      )(function* (input: ProviderAdapter.ProviderAdapterV2TurnInput) {
+        if (input.message.senderThreadId !== undefined) {
+          if (!initialSenderThreadIdByThread.has(input.threadId)) {
+            initialSenderThreadIdByThread.set(input.threadId, input.message.senderThreadId);
+          }
+          return input.message.senderThreadId;
+        }
+        if (
+          input.appThread.lineage.parentThreadId !== null ||
+          input.appThread.delegatedFrom != null ||
+          input.appThread.createdBy !== "agent" ||
+          input.appThread.creationSource !== "mcp"
+        ) {
+          return undefined;
+        }
+        const cached = initialSenderThreadIdByThread.get(input.threadId);
+        if (cached !== undefined) {
+          return cached ?? undefined;
+        }
+        const initialSender = yield* projectionStore
+          .getThreadRecords(input.threadId, ["messages"], {
+            messageRoles: ["user"],
+            earliestMessageLimit: 1,
+          })
+          .pipe(
+            Effect.map((records) => records.messages[0]?.senderThreadId ?? null),
+            Effect.orElseSucceed(() => null),
+          );
+        initialSenderThreadIdByThread.set(input.threadId, initialSender);
+        return initialSender ?? undefined;
+      });
+      const resolveTurnAssistantName = Effect.fn(
+        "ProviderSessionManagerV2.resolveTurnAssistantName",
+      )(function* (input: ProviderAdapter.ProviderAdapterV2TurnInput) {
+        const customName = Option.isNone(serverSettings)
+          ? null
+          : yield* serverSettings.value.getSettings.pipe(
+              Effect.map((settings) => settings.guaguaCustomName),
+              Effect.orElseSucceed(() => null),
+            );
+        const previouslyInjectedName =
+          lastInjectedGuaguaCustomNameByThread.get(input.threadId) ?? null;
+        if (customName === null && previouslyInjectedName === null) {
+          return undefined;
+        }
+        const effectiveSenderThreadId = yield* resolveInitialSenderThreadId(input);
+        const threadProject = Option.isSome(projectService)
+          ? Option.getOrNull(
+              yield* projectService.value
+                .getById(input.appThread.projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            )
+          : null;
+        const hasPotentialManagerOrigin =
+          input.appThread.lineage.parentThreadId != null ||
+          input.appThread.delegatedFrom != null ||
+          effectiveSenderThreadId !== undefined;
+        const managerIdentity = isGuaguaControlProject(threadProject)
+          ? yield* guaguaRole
+              .resolveManagerIdentity({ project: threadProject, thread: input.appThread })
+              .pipe(Effect.orElseSucceed(() => null))
+          : hasPotentialManagerOrigin && Option.isSome(projectService)
+            ? yield* projectService.value.listShells().pipe(
+                Effect.flatMap((projects) =>
+                  resolveControlProjectManagerIdentity({ projects, guaguaRole }),
+                ),
+                Effect.orElseSucceed(() => null),
+              )
+            : null;
+        const managerThreadTitle =
+          customName === null &&
+          managerIdentity?.threadId != null &&
+          managerIdentity.threadId !== input.threadId
+            ? yield* projectionStore.getThread(ThreadId.make(managerIdentity.threadId)).pipe(
+                Effect.map((thread) => thread.title),
+                Effect.orElseSucceed(() => null),
+              )
+            : null;
+        const resolution = resolveTurnAssistantDisplayName({
+          customName,
+          previouslyInjectedName,
+          appThread: input.appThread,
+          threadProject,
+          managerIdentity,
+          managerThreadTitle,
+          senderThreadId: effectiveSenderThreadId,
+        });
+        if (resolution.nextInjectedName === null) {
+          lastInjectedGuaguaCustomNameByThread.delete(input.threadId);
+        } else {
+          lastInjectedGuaguaCustomNameByThread.set(input.threadId, resolution.nextInjectedName);
+        }
+        return resolution.context;
+      });
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
           if (Option.isNone(serverSettings))
@@ -3434,8 +3539,14 @@ export const layerWithOptions = (
             ),
           startTurn: (input) =>
             busyTurn(input, () =>
-              agentFeedbackMode.pipe(
-                Effect.flatMap((agentFeedback) => runtime.startTurn({ ...input, agentFeedback })),
+              Effect.all([agentFeedbackMode, resolveTurnAssistantName(input)]).pipe(
+                Effect.flatMap(([agentFeedback, assistantDisplayName]) =>
+                  runtime.startTurn({
+                    ...input,
+                    agentFeedback,
+                    ...(assistantDisplayName === undefined ? {} : { assistantDisplayName }),
+                  }),
+                ),
                 turnMetrics("send", input.modelSelection.model),
               ),
             ),

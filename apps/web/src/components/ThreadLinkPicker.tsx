@@ -2,11 +2,12 @@ import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/envir
 import { filterSearchableThreads } from "@t3tools/client-runtime/state/thread-search";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { CheckIcon, MessageSquareIcon } from "lucide-react";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
+import { resolveGuaguaThreadDisplayTitle, useGuaguaAvatarStore } from "~/guaguaAvatarStore";
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
-import { useConnectedEnvironmentIds, useEnvironment } from "~/state/environments";
+import { useConnectedEnvironmentIds, useEnvironment, useEnvironments } from "~/state/environments";
 import { useThreadSearch } from "~/state/queries";
 
 import { threadLinkCandidates, threadLinkMatcher } from "./ThreadLinkPicker.logic";
@@ -28,27 +29,51 @@ export function ThreadLinkPicker({
   onSelect: (threadId: ThreadId) => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const threads = useVisibleThreadShells();
   const projects = useProjects();
+  const { environments } = useEnvironments();
+  const guaguaCustomName = useGuaguaAvatarStore((state) => state.customName);
   const otherEnvironmentIds = useConnectedEnvironmentIds().filter((id) => id !== environmentId);
   const environmentLabel = useEnvironment(environmentId)?.label ?? gt`this environment`;
   const [query, setQuery] = useState("");
   // Mounts older settled threads matching the query, which shells may leave out.
   const localSearch = useThreadSearch([environmentId], query, { titlesOnly: true });
   const otherSearch = useThreadSearch(otherEnvironmentIds, query, { titlesOnly: true });
-  const projectNames = new Map(
+  const projectByKey = new Map(
     projects.map((project) => [
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)),
-      project.title,
+      project,
     ]),
   );
-  const projectNameFor = (thread: ThreadShell) =>
-    projectNames.get(scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId)));
+  const managerIdentityByEnvironmentId = new Map(
+    environments.flatMap((environment) =>
+      environment.serverConfig?.guaguaManagerIdentity
+        ? [[environment.environmentId, environment.serverConfig.guaguaManagerIdentity] as const]
+        : [],
+    ),
+  );
+  const projectFor = (thread: ThreadShell) =>
+    projectByKey.get(scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId)));
+  const projectNameFor = (thread: ThreadShell) => projectFor(thread)?.title;
+  const displayTitleFor = (thread: ThreadShell) =>
+    resolveGuaguaThreadDisplayTitle({
+      project: projectFor(thread),
+      thread,
+      managerIdentity: managerIdentityByEnvironmentId.get(thread.environmentId) ?? null,
+      customName: guaguaCustomName,
+      resolve: messages,
+    });
   const matches = threadLinkMatcher(query);
   const { candidates, matchesElsewhere } = threadLinkCandidates(
     filterSearchableThreads(threads),
     environmentId,
-    (thread) => matches(`${thread.title} ${projectNameFor(thread) ?? ""}`),
+    (thread) => {
+      const displayTitle = displayTitleFor(thread);
+      const searchableTitle =
+        displayTitle === thread.title ? displayTitle : `${displayTitle} ${thread.title}`;
+      return matches(`${searchableTitle} ${projectNameFor(thread) ?? ""}`);
+    },
   );
   // An older match elsewhere only reaches the shells once its environment's search answers.
   const searchStatus = localSearch.isPending
@@ -85,6 +110,7 @@ export function ThreadLinkPicker({
           candidates.map((thread) => {
             const linked = isLinked(thread);
             const projectName = projectNameFor(thread);
+            const displayTitle = displayTitleFor(thread);
             return (
               <CommandItem
                 key={thread.id}
@@ -94,7 +120,7 @@ export function ThreadLinkPicker({
               >
                 <PickerRowContent
                   icon={<MessageSquareIcon aria-hidden className="size-4 shrink-0" />}
-                  title={<span className="truncate">{thread.title || gt`Untitled thread`}</span>}
+                  title={<span className="truncate">{displayTitle || gt`Untitled thread`}</span>}
                   description={
                     projectName ? (
                       <span className="truncate text-xs text-muted-foreground">{projectName}</span>

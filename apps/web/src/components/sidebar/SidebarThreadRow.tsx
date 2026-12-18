@@ -29,6 +29,8 @@ import {
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
+import { serverEnvironment } from "~/state/server";
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
@@ -108,6 +110,7 @@ import {
   animateSidebarLayoutChanges,
   resolveSidebarMessageTime,
   resolveSidebarRowAccessibility,
+  resolveSidebarWaitingStatusMode,
   type SidebarDropVerb,
   type SidebarSection,
   resolveThreadLastVisitedAt,
@@ -344,13 +347,19 @@ function SidebarThreadTooltip({
     .filter((instanceId) => instanceId !== modelInstanceId)
     .map((instanceId) => providerEntryByInstanceId.get(instanceId)?.displayName ?? instanceId);
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
-  const isGuaguaManager = isGuaguaManagerThread({ project, thread });
+  const managerIdentity = useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) => config?.guaguaManagerIdentity ?? null,
+  );
+  const isGuaguaManager = isGuaguaManagerThread({ project, thread, managerIdentity });
+  const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
+  const displayTitle = guaguaDisplayName ?? thread.title;
   const gt = useGT();
   const m = useMessages();
   return (
     <>
       <ThreadHoverCard
-        title={thread.title}
+        title={displayTitle}
         footer={
           !isGuaguaManager && supportsMultiplePullRequests && thread.pullRequests.length > 0 ? (
             <div className="border-t border-border/60 pt-2 pl-0.5 text-xs text-muted-foreground">
@@ -886,13 +895,20 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     discardComposerDraft(threadRef);
   };
 
+  const managerIdentity = useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) => config?.guaguaManagerIdentity ?? null,
+  );
   const isGuaguaManager = isGuaguaManagerThread({
     project: props.project,
     thread: {
-      title: thread.title,
-      pinnedAt: props.isPinned ? "pinned" : null,
+      ...thread,
+      pinnedAt: props.isPinned ? (thread.pinnedAt ?? "pinned") : thread.pinnedAt,
     },
+    managerIdentity,
   });
+  const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
+  const displayTitle = guaguaDisplayName ?? thread.title;
   const gitCwd = thread.worktreePath ?? props.project?.workspaceRoot ?? null;
   const linkedPullRequestStatus = useLinkedThreadPullRequestWithSupport(
     thread.environmentId,
@@ -943,6 +959,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     isActive: props.isActive,
     isSelected,
   });
+  const waitingMode = status === "waiting" ? resolveSidebarWaitingStatusMode(thread) : null;
   const runStatus =
     status === "preparing" || status === "working"
       ? {
@@ -954,54 +971,67 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 : gt({ context: "thread status" })`Working`,
           icon: "working" as const,
           className: "text-info-foreground",
+          pulse: false,
         }
       : status === "waiting"
         ? {
-            label: gt({ context: "thread status" })`Waiting`,
+            label:
+              waitingMode === "background-task"
+                ? gt({ context: "thread status: waiting on background task" })`Background task`
+                : gt({ context: "thread status" })`Waiting`,
             icon: "waiting" as const,
-            className: "text-muted-foreground",
+            className:
+              waitingMode === "thread-wait" ? "text-muted-foreground" : "text-info-foreground",
+            pulse: waitingMode !== "thread-wait",
           }
         : status === "approval"
           ? {
               label: gt({ context: "thread status: needs approval" })`Approval`,
               icon: "approval" as const,
               className: "text-warning-foreground",
+              pulse: false,
             }
           : status === "input"
             ? {
                 label: gt({ context: "thread status: needs user input" })`Input`,
                 icon: "input" as const,
                 className: "text-indigo-600 dark:text-indigo-300",
+                pulse: false,
               }
             : status === "request"
               ? {
                   label: gt({ context: "thread status: guest request" })`Request`,
                   icon: "request" as const,
                   className: "text-guest-foreground",
+                  pulse: false,
                 }
               : status === "limited"
                 ? {
                     label: gt({ context: "thread status: usage limited" })`Limited`,
                     icon: "failed" as const,
                     className: "text-warning-foreground",
+                    pulse: false,
                   }
                 : status === "failed"
                   ? {
                       label: gt({ context: "thread status" })`Failed`,
                       icon: "failed" as const,
                       className: "text-error-foreground",
+                      pulse: false,
                     }
                   : isWoke
                     ? {
                         label: gt({ context: "thread status: woke from snooze" })`Woke`,
                         icon: "woke" as const,
                         className: "text-warning-foreground",
+                        pulse: false,
                       }
                     : isUnread
                       ? {
                           label: gt({ context: "thread status" })`Done`,
                           icon: "done" as const,
                           className: "text-success-foreground",
+                          pulse: false,
                         }
                       : null;
   const topStatus =
@@ -1015,6 +1045,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 : gt`Offline`,
           icon: "connection" as const,
           className: "text-muted-foreground",
+          pulse: false,
         }
       : runStatus;
   const isWokeStatus = topStatus?.icon === "woke";
@@ -1243,7 +1274,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     ) : null;
 
   const accessibility = resolveSidebarRowAccessibility({
-    title: thread.title,
+    title: displayTitle,
     statusLabel: pendingSync ? gt`Pending` : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
     isActive: props.isActive,
@@ -1305,11 +1336,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       : "text-secondary-label/70",
               ),
       )}
-      dir={textDirection(thread.title)}
+      dir={textDirection(displayTitle)}
     >
-      {thread.title}
+      {displayTitle}
       {isRegeneratingTitle ? (
-        <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
+        <ActivityShimmerOverlay className="truncate">{displayTitle}</ActivityShimmerOverlay>
       ) : null}
     </span>
   );
@@ -1550,8 +1581,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         }
       />
     ) : (
-      <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
-        <TopStatusIcon icon={topStatus.icon} className="size-4" />
+      <span
+        ref={topStatus.pulse ? observeVisibleAnimation : undefined}
+        className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}
+      >
+        <TopStatusIcon
+          icon={topStatus.icon}
+          className={cn("size-4", topStatus.pulse && "motion-safe:visible-animate-status-pulse")}
+        />
         {/* Not a live region: a collapsed sidebar is inert, so
             BackgroundThreadAnnouncer and the open thread's
             timeline speak status changes instead. */}
@@ -1956,12 +1993,19 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     // Folder rows have no status line, so the status takes the time slot.
                     // Outline rows keep the room for the title and show the icon alone.
                     <span
+                      ref={topStatus.pulse ? observeVisibleAnimation : undefined}
                       className={cn(
                         "inline-flex items-center gap-1 text-xs font-medium",
                         topStatus.className,
                       )}
                     >
-                      <TopStatusIcon icon={topStatus.icon} className="size-3" />
+                      <TopStatusIcon
+                        icon={topStatus.icon}
+                        className={cn(
+                          "size-3",
+                          topStatus.pulse && "motion-safe:visible-animate-status-pulse",
+                        )}
+                      />
                       {outline ? null : topStatus.label}
                     </span>
                   ) : outline ? null : (
@@ -2303,8 +2347,19 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
   const messages = useMessages();
   const thread =
     useThreadShell(scopeThreadRef(props.thread.environmentId, props.thread.id)) ?? props.thread;
+  const managerIdentity = useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) => config?.guaguaManagerIdentity ?? null,
+  );
+  const isGuaguaManager = isGuaguaManagerThread({
+    project: props.project,
+    thread,
+    managerIdentity,
+  });
+  const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
+  const displayTitle = guaguaDisplayName ?? thread.title;
   const accessibility = resolveSidebarRowAccessibility({
-    title: thread.title,
+    title: displayTitle,
     statusLabel: null,
     projectDisplayName: props.projectDisplayName,
     isActive: props.isRouteActive,
@@ -2466,9 +2521,9 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                     : "text-foreground",
               )}
             >
-              {thread.title}
+              {displayTitle}
               {isRegeneratingTitle ? (
-                <ActivityShimmerOverlay className="truncate">{thread.title}</ActivityShimmerOverlay>
+                <ActivityShimmerOverlay className="truncate">{displayTitle}</ActivityShimmerOverlay>
               ) : null}
             </span>
             <span id={`${props.resultId}-pr`} className="contents">

@@ -178,6 +178,8 @@ export const ACP_PROTOCOL = "acp.ndjson-jsonrpc" as const;
 const ACP_DEFERRED_FINALIZE_DEBOUNCE: Duration.Input = "3000 millis";
 // A model can stay silent this long before the first token of a reply the agent started itself.
 const ACP_OPEN_REPLY_QUIET_LIMIT: Duration.Input = "2 minutes";
+const ACP_LIVE_BACKGROUND_TASK_POLL_INTERVAL: Duration.Input = "5 seconds";
+const ACP_LIVE_BACKGROUND_TASK_DEFAULT_MAX_HOLD: Duration.Input = "30 minutes";
 // An agent shutting down can answer its prompt `cancelled` just before its process exits.
 const ACP_UNREQUESTED_CANCEL_EXIT_GRACE: Duration.Input = "3 seconds";
 const ACP_BUSY_PROMPT_RETRY_INTERVAL: Duration.Input = "1 second";
@@ -474,6 +476,11 @@ export interface AcpApprovalPresentation {
   readonly requestKind?: ProviderRequestKind;
   readonly prompt?: string;
 }
+
+export type AcpLiveBackgroundTask = OrchestrationV2PendingBackgroundTask & {
+  /** Native transcript start timestamp in epoch ms, used to bound deferred expiry matching. */
+  readonly startedAtMillis?: number | undefined;
+};
 
 export interface AcpAdapterV2Flavor {
   readonly buildAttachmentPrompt?: (input: {
@@ -869,6 +876,16 @@ export interface AcpAdapterV2Flavor {
     sessionId: string,
     agentStartedAt: number,
   ) => Effect.Effect<AcpPromptBackgroundActivity | undefined>;
+  /**
+   * Reads provider-managed live background tasks (such as non-daemon commands backgrounded by the
+   * agent process and recorded in its native log) that are still running for `sessionId` since
+   * `agentStartedAt`. Returns `[]` when confirmed empty, or `undefined` when logs/inbox could not
+   * be read reliably.
+   */
+  readonly readLiveBackgroundTasks?: (
+    sessionId: string,
+    agentStartedAt: number,
+  ) => Effect.Effect<ReadonlyArray<AcpLiveBackgroundTask> | undefined>;
   /** Grok can retain task_already_running until process exit. */
   readonly restartRuntimeAfterInterrupt?: boolean;
   /** Prompt failures after which the agent process keeps failing until replaced. */
@@ -1024,6 +1041,7 @@ export interface AcpAdapterV2Options {
   };
   readonly testHooks?: {
     readonly onDeferredFinalizeScheduled?: (debounce: Duration.Input) => Effect.Effect<void>;
+    readonly onLiveBackgroundTaskPollSettled?: () => Effect.Effect<void>;
     readonly onPromptInactivityCheck?: (
       outcome: "done" | "rearm" | "retired",
     ) => Effect.Effect<void>;
@@ -3466,10 +3484,49 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         );
         // Detached outliving commands that were still awaited when the turn settled post-reply.
         const detachedAwaitedToolIds = yield* Ref.make<ReadonlySet<string>>(new Set());
+        // Native provider-log background tasks (e.g. agy backgrounded run_command) currently held
+        // on the settled provider thread so idle-release keeps the agent alive and a watcher clears them.
+        const liveNativeBackgroundTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
+        // All non-expired native background tasks currently running in the agent process,
+        // including unawaited (`waiting=false`) ones so runtime recycling never kills them.
+        const runningNativeBackgroundTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
+        // Native background task ids expired in the current runtime so later turns/refreshes never
+        // resurrect them from stale transcript records.
+        const expiredNativeBackgroundTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
+        // Native background task ids explicitly released via `t3_background_wait(waiting=false)`.
+        const unawaitedNativeBackgroundTaskIds = yield* Ref.make<ReadonlySet<string>>(new Set());
+        const seenUnawaitedNativeTaskIds = new Set<string>();
+        // Per-task first observation timestamp so sibling task churn never resets another task's expiry.
+        const nativeBackgroundTaskFirstSeenAt = new Map<string, number>();
+        // Strict 1-to-1 binding from detached ACP command toolCallId → native task id so a later
+        // same-description command can never be bound to an already-paired detached command.
+        const detachedToNativeTaskIds = new Map<string, string>();
+        // Commands that expired while the native log read was indeterminate (`undefined`); drained
+        // 1-to-1 on the next clean native snapshot, bounded by `lastActivityMillis` so a newer
+        // same-description command can never be matched.
+        const pendingUnmappedExpiredCommands: Array<{
+          readonly toolCallId: string;
+          readonly description: string;
+          readonly lastActivityMillis: number;
+        }> = [];
+        const clearNativeBackgroundTaskTracking = Effect.fnUntraced(function* () {
+          yield* Ref.set(liveNativeBackgroundTaskIds, new Set());
+          yield* Ref.set(runningNativeBackgroundTaskIds, new Set());
+          yield* Ref.set(expiredNativeBackgroundTaskIds, new Set());
+          yield* Ref.set(unawaitedNativeBackgroundTaskIds, new Set());
+          seenUnawaitedNativeTaskIds.clear();
+          nativeBackgroundTaskFirstSeenAt.clear();
+          detachedToNativeTaskIds.clear();
+          pendingUnmappedExpiredCommands.length = 0;
+        });
         const postSettleCommandHoldTimeoutMillis =
           flavor.postSettleCommandHold === undefined
             ? undefined
             : Duration.toMillis(flavor.postSettleCommandHold.timeout);
+        const liveBackgroundTaskMaxHoldMillis =
+          postSettleCommandHoldTimeoutMillis ??
+          Duration.toMillis(ACP_LIVE_BACKGROUND_TASK_DEFAULT_MAX_HOLD);
+        const liveBackgroundTaskWakeGraceMillis = Duration.toMillis(ACP_OPEN_REPLY_QUIET_LIMIT);
         const isDetachableOpenPromptCommand = (tool: AcpToolCallState) =>
           toolStatus(tool.status) === "running" &&
           flavor.postSettleCommandHold?.isCommand(tool) === true;
@@ -3501,6 +3558,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* Fiber.interrupt(fiber).pipe(Effect.forkDetach, Effect.asVoid);
           }
         });
+        let liveBackgroundTaskWatchGeneration = 0;
+        let liveBackgroundTaskWatchFiber: Fiber.Fiber<void, never> | undefined;
+        let scheduleLiveBackgroundTaskWatch: (
+          nativeThreadId: string,
+          runtimeGeneration: number,
+        ) => Effect.Effect<void> = () => Effect.void;
+        const cancelLiveBackgroundTaskWatch = Effect.fnUntraced(function* () {
+          liveBackgroundTaskWatchGeneration += 1;
+          const fiber = liveBackgroundTaskWatchFiber;
+          liveBackgroundTaskWatchFiber = undefined;
+          if (fiber !== undefined) {
+            yield* Fiber.interrupt(fiber).pipe(Effect.forkDetach, Effect.asVoid);
+          }
+        });
         const hasRunningDetachedOutlivingCommands = Effect.fnUntraced(function* (
           sessionId: string | null,
         ) {
@@ -3516,12 +3587,22 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const pendingDetachedAwaitedTasks = Effect.fnUntraced(function* (
           nativeThreadId: string,
           activeContext?: ActiveAcpTurn,
-        ): Effect.fn.Return<ReadonlyArray<OrchestrationV2PendingBackgroundTask>> {
+        ): Effect.fn.Return<
+          ReadonlyArray<
+            OrchestrationV2PendingBackgroundTask & { readonly lastActivityMillis: number }
+          >
+        > {
           const awaitedIds = yield* Ref.get(detachedAwaitedToolIds);
           if (awaitedIds.size === 0) return [];
-          const tasks: Array<OrchestrationV2PendingBackgroundTask> = [];
+          const tasks: Array<
+            OrchestrationV2PendingBackgroundTask & { readonly lastActivityMillis: number }
+          > = [];
           const seen = new Set<string>();
-          const appendIfRunning = (toolCallId: string, tool: AcpToolCallState | undefined) => {
+          const appendIfRunning = (
+            owner: ActiveAcpTurn,
+            toolCallId: string,
+            tool: AcpToolCallState | undefined,
+          ) => {
             if (seen.has(toolCallId) || tool === undefined) return;
             const status = toolStatus(tool.status);
             if (status !== "pending" && status !== "running") return;
@@ -3532,36 +3613,410 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               kind: "command",
               ...(description === undefined ? {} : { description }),
               awaited: true,
+              lastActivityMillis: toolLastActivityMillis(owner, toolCallId),
             });
           };
           if (activeContext !== undefined && activeContext.nativeThreadId === nativeThreadId) {
             for (const toolCallId of awaitedIds) {
-              appendIfRunning(toolCallId, activeContext.tools.get(toolCallId));
+              appendIfRunning(activeContext, toolCallId, activeContext.tools.get(toolCallId));
             }
           }
           const detached = yield* Ref.get(detachedUnawaitedTools);
           for (const toolCallId of awaitedIds) {
             const owner = detached.get(toolCallId);
             if (owner === undefined || owner.nativeThreadId !== nativeThreadId) continue;
-            appendIfRunning(toolCallId, owner.tools.get(toolCallId));
+            appendIfRunning(owner, toolCallId, owner.tools.get(toolCallId));
           }
+          return tasks;
+        });
+        const readLiveBackgroundTasks = Effect.fn("AcpAdapterV2.readLiveBackgroundTasks")(
+          function* (
+            sessionId: string,
+          ): Effect.fn.Return<ReadonlyArray<AcpLiveBackgroundTask> | undefined> {
+            if (flavor.readLiveBackgroundTasks === undefined) {
+              return [];
+            }
+            if (
+              (yield* Ref.get(stoppedRunQuarantine)) ||
+              (yield* Ref.get(runtimeRestartRequired))
+            ) {
+              return [];
+            }
+            return yield* flavor.readLiveBackgroundTasks(sessionId, runtimeStartedAt).pipe(
+              Effect.timeout(PROMPT_BACKGROUND_ACTIVITY_READ_TIMEOUT),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("failed to read ACP live background tasks", {
+                  driver,
+                  reason: Cause.isTimeoutError(Cause.squash(cause)) ? "timeout" : "defect",
+                }).pipe(Effect.as(undefined as ReadonlyArray<AcpLiveBackgroundTask> | undefined)),
+              ),
+            );
+          },
+        );
+        const normalizeBackgroundCommandDescription = (value: string | undefined): string =>
+          (value ?? "").trim().replace(/\s+/gu, " ").toLowerCase();
+        const stripTruncatedDescriptionPrefix = (value: string): string | undefined => {
+          if (value.endsWith("…")) {
+            const prefix = value.slice(0, -1).trimEnd();
+            return prefix.length >= 40 ? prefix : undefined;
+          }
+          if (value.endsWith("...")) {
+            const prefix = value.slice(0, -3).trimEnd();
+            return prefix.length >= 40 ? prefix : undefined;
+          }
+          return undefined;
+        };
+        const commandDescriptionsMatch = (left: string, right: string): boolean => {
+          if (left.length === 0 || right.length === 0) return false;
+          if (left === right) return true;
+          const leftPrefix = stripTruncatedDescriptionPrefix(left);
+          if (leftPrefix !== undefined && right.startsWith(leftPrefix)) return true;
+          const rightPrefix = stripTruncatedDescriptionPrefix(right);
+          return rightPrefix !== undefined && left.startsWith(rightPrefix);
+        };
+        const mergePendingBackgroundTasks = (input: {
+          readonly detachedTasks: ReadonlyArray<
+            OrchestrationV2PendingBackgroundTask & { readonly lastActivityMillis: number }
+          >;
+          readonly nativeTasks: ReadonlyArray<AcpLiveBackgroundTask>;
+          readonly expiredNativeIds: ReadonlySet<string>;
+          readonly unawaitedNativeIds: ReadonlySet<string>;
+          readonly existingDetachedMappings: ReadonlyMap<string, string>;
+          readonly allowDescriptionPairing: boolean;
+        }): {
+          readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
+          readonly nativeIds: ReadonlySet<string>;
+          readonly deduplicatedPairs: ReadonlyArray<{
+            readonly detachedTaskId: string;
+            readonly nativeTaskId: string;
+          }>;
+        } => {
+          const {
+            detachedTasks,
+            nativeTasks,
+            expiredNativeIds,
+            unawaitedNativeIds,
+            existingDetachedMappings,
+            allowDescriptionPairing,
+          } = input;
+          const merged: Array<OrchestrationV2PendingBackgroundTask> = detachedTasks.map((task) => ({
+            taskId: task.taskId,
+            kind: task.kind,
+            ...(task.description === undefined ? {} : { description: task.description }),
+            awaited: task.awaited,
+          }));
+          const seenIds = new Set(detachedTasks.map((task) => task.taskId));
+          // Already-bound detached commands keep their fixed 1-to-1 native twin and never fall
+          // back to description matching against later same-description commands.
+          const boundNativeIds = new Set<string>();
+          const unmatchedDetachedCommands: Array<{
+            readonly taskId: string;
+            readonly description: string;
+            readonly lastActivityMillis: number;
+          }> = [];
+          for (const task of detachedTasks) {
+            if (task.kind !== "command") continue;
+            const boundNativeId = existingDetachedMappings.get(task.taskId);
+            if (boundNativeId !== undefined) {
+              boundNativeIds.add(boundNativeId);
+              continue;
+            }
+            unmatchedDetachedCommands.push({
+              taskId: task.taskId,
+              description: normalizeBackgroundCommandDescription(task.description),
+              lastActivityMillis: task.lastActivityMillis,
+            });
+          }
+          const nativeIds = new Set<string>();
+          const deduplicatedPairs: Array<{
+            readonly detachedTaskId: string;
+            readonly nativeTaskId: string;
+          }> = [];
+          const remainingNative: Array<AcpLiveBackgroundTask> = [];
+          for (const task of nativeTasks) {
+            if (
+              task.taskId.length === 0 ||
+              expiredNativeIds.has(task.taskId) ||
+              unawaitedNativeIds.has(task.taskId) ||
+              boundNativeIds.has(task.taskId)
+            ) {
+              continue;
+            }
+            if (seenIds.has(task.taskId)) {
+              const idMatchIndex = unmatchedDetachedCommands.findIndex(
+                (candidate) => candidate.taskId === task.taskId,
+              );
+              if (idMatchIndex !== -1) {
+                unmatchedDetachedCommands.splice(idMatchIndex, 1);
+                deduplicatedPairs.push({
+                  detachedTaskId: task.taskId,
+                  nativeTaskId: task.taskId,
+                });
+              }
+              continue;
+            }
+            remainingNative.push(task);
+          }
+          for (const task of remainingNative) {
+            if (seenIds.has(task.taskId)) continue;
+            if (
+              allowDescriptionPairing &&
+              task.kind === "command" &&
+              unmatchedDetachedCommands.length > 0
+            ) {
+              const desc = normalizeBackgroundCommandDescription(task.description);
+              // Bound initial description pairing to commands started near the ACP command's
+              // activity window (10s WaitMsBeforeAsync + 5s clock/flush skew) so an unmapped
+              // older detached command cannot steal a newer turn's same-description command.
+              const matchIndex = unmatchedDetachedCommands.findIndex(
+                (candidate) =>
+                  (task.startedAtMillis === undefined ||
+                    task.startedAtMillis <= candidate.lastActivityMillis + 15_000) &&
+                  commandDescriptionsMatch(candidate.description, desc),
+              );
+              if (matchIndex !== -1) {
+                const [matched] = unmatchedDetachedCommands.splice(matchIndex, 1);
+                if (matched !== undefined) {
+                  deduplicatedPairs.push({
+                    detachedTaskId: matched.taskId,
+                    nativeTaskId: task.taskId,
+                  });
+                }
+                continue;
+              }
+            }
+            seenIds.add(task.taskId);
+            nativeIds.add(task.taskId);
+            merged.push({
+              taskId: task.taskId,
+              kind: task.kind,
+              ...(task.description === undefined ? {} : { description: task.description }),
+              awaited: task.awaited,
+            });
+          }
+          return { tasks: merged, nativeIds, deduplicatedPairs };
+        };
+        const pendingBackgroundTasksEqual = (
+          left: ReadonlyArray<OrchestrationV2PendingBackgroundTask> | undefined,
+          right: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+        ): boolean => {
+          const leftList = left ?? [];
+          if (leftList.length !== right.length) return false;
+          return leftList.every((task, index) => {
+            const candidate = right[index];
+            return (
+              candidate !== undefined &&
+              task.taskId === candidate.taskId &&
+              task.kind === candidate.kind &&
+              task.awaited === candidate.awaited &&
+              task.description === candidate.description
+            );
+          });
+        };
+        const recordDetachedToNativePairs = (
+          pairs: ReadonlyArray<{
+            readonly detachedTaskId: string;
+            readonly nativeTaskId: string;
+          }>,
+        ) => {
+          for (const { detachedTaskId, nativeTaskId } of pairs) {
+            if (!detachedToNativeTaskIds.has(detachedTaskId)) {
+              detachedToNativeTaskIds.set(detachedTaskId, nativeTaskId);
+            }
+          }
+        };
+        const markNativeTasksExpiredForCommands = Effect.fnUntraced(function* (input: {
+          readonly expiredUnmappedCommands: ReadonlyArray<{
+            readonly toolCallId: string;
+            readonly description: string;
+            readonly lastActivityMillis: number;
+          }>;
+          readonly expiredNativeIds: ReadonlyArray<string>;
+          readonly nativeTasks: ReadonlyArray<AcpLiveBackgroundTask> | undefined;
+        }) {
+          const toExpire = new Set<string>(input.expiredNativeIds);
+          if (input.nativeTasks === undefined && input.expiredUnmappedCommands.length > 0) {
+            for (const cmd of input.expiredUnmappedCommands) {
+              pendingUnmappedExpiredCommands.push(cmd);
+            }
+          } else if (input.nativeTasks !== undefined && input.expiredUnmappedCommands.length > 0) {
+            const alreadyExpired = yield* Ref.get(expiredNativeBackgroundTaskIds);
+            const activeDetached = yield* Ref.get(detachedAwaitedToolIds);
+            const claimedByLiveDetached = new Set<string>();
+            for (const [detachedId, mappedNativeId] of detachedToNativeTaskIds) {
+              if (activeDetached.has(detachedId)) {
+                claimedByLiveDetached.add(mappedNativeId);
+              }
+            }
+            const consumedNativeIds = new Set<string>([
+              ...alreadyExpired,
+              ...toExpire,
+              ...claimedByLiveDetached,
+            ]);
+            const remainingUnmapped: Array<{
+              readonly toolCallId: string;
+              readonly description: string;
+              readonly lastActivityMillis: number;
+            }> = [];
+            for (const cmd of input.expiredUnmappedCommands) {
+              const exactMatch = input.nativeTasks.find(
+                (task) => !consumedNativeIds.has(task.taskId) && task.taskId === cmd.toolCallId,
+              );
+              if (exactMatch !== undefined) {
+                toExpire.add(exactMatch.taskId);
+                consumedNativeIds.add(exactMatch.taskId);
+              } else {
+                remainingUnmapped.push(cmd);
+              }
+            }
+            for (const cmd of remainingUnmapped) {
+              if (cmd.description.length === 0) continue;
+              const match = input.nativeTasks.find(
+                (task) =>
+                  task.kind === "command" &&
+                  !consumedNativeIds.has(task.taskId) &&
+                  (task.startedAtMillis === undefined ||
+                    task.startedAtMillis <= cmd.lastActivityMillis + 1000) &&
+                  commandDescriptionsMatch(
+                    cmd.description,
+                    normalizeBackgroundCommandDescription(task.description),
+                  ),
+              );
+              if (match !== undefined) {
+                toExpire.add(match.taskId);
+                consumedNativeIds.add(match.taskId);
+              }
+            }
+          }
+          if (toExpire.size === 0) return;
+          for (const taskId of toExpire) {
+            nativeBackgroundTaskFirstSeenAt.delete(taskId);
+          }
+          yield* Ref.update(expiredNativeBackgroundTaskIds, (current) => {
+            const next = new Set(current);
+            for (const taskId of toExpire) next.add(taskId);
+            return next;
+          });
+          yield* Ref.update(runningNativeBackgroundTaskIds, (current) => {
+            if (current.size === 0) return current;
+            const next = new Set(current);
+            for (const taskId of toExpire) next.delete(taskId);
+            return next;
+          });
+        });
+        const reconcileUnawaitedNativeTasks = Effect.fnUntraced(function* (
+          nativeTasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>,
+        ) {
+          const unawaited = yield* Ref.get(unawaitedNativeBackgroundTaskIds);
+          if (unawaited.size === 0) return unawaited;
+          const liveIds = new Set(nativeTasks.map((task) => task.taskId));
+          const finishedUnawaited: Array<string> = [];
+          for (const taskId of unawaited) {
+            if (liveIds.has(taskId)) {
+              seenUnawaitedNativeTaskIds.add(taskId);
+            } else if (seenUnawaitedNativeTaskIds.has(taskId)) {
+              finishedUnawaited.push(taskId);
+              seenUnawaitedNativeTaskIds.delete(taskId);
+            }
+          }
+          if (finishedUnawaited.length === 0) return unawaited;
+          return yield* Ref.updateAndGet(unawaitedNativeBackgroundTaskIds, (current) => {
+            const next = new Set(current);
+            for (const taskId of finishedUnawaited) next.delete(taskId);
+            return next;
+          });
+        });
+        const collectPendingBackgroundTasks = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          activeContext?: ActiveAcpTurn,
+          prefetchedNativeTasks?: Option.Option<ReadonlyArray<AcpLiveBackgroundTask> | undefined>,
+        ): Effect.fn.Return<ReadonlyArray<OrchestrationV2PendingBackgroundTask>> {
+          const detachedTasks = yield* pendingDetachedAwaitedTasks(nativeThreadId, activeContext);
+          const rawNativeTasks =
+            prefetchedNativeTasks !== undefined && Option.isSome(prefetchedNativeTasks)
+              ? prefetchedNativeTasks.value
+              : yield* readLiveBackgroundTasks(nativeThreadId);
+          if (rawNativeTasks !== undefined && pendingUnmappedExpiredCommands.length > 0) {
+            const deferred = pendingUnmappedExpiredCommands.splice(0);
+            yield* markNativeTasksExpiredForCommands({
+              expiredUnmappedCommands: deferred,
+              expiredNativeIds: [],
+              nativeTasks: rawNativeTasks,
+            });
+          }
+          const expiredNativeIds = yield* Ref.get(expiredNativeBackgroundTaskIds);
+          const unawaitedNativeIds =
+            rawNativeTasks === undefined
+              ? yield* Ref.get(unawaitedNativeBackgroundTaskIds)
+              : yield* reconcileUnawaitedNativeTasks(rawNativeTasks);
+          if (rawNativeTasks !== undefined) {
+            const runningIds = new Set<string>();
+            for (const task of rawNativeTasks) {
+              if (task.taskId.length > 0 && !expiredNativeIds.has(task.taskId)) {
+                runningIds.add(task.taskId);
+              }
+            }
+            yield* Ref.set(runningNativeBackgroundTaskIds, runningIds);
+          }
+          // On a transient read failure (`undefined`), retain currently tracked native tasks from
+          // the provider thread snapshot without forming new description pairings until a clean read.
+          let resolvedNativeTasks: ReadonlyArray<AcpLiveBackgroundTask>;
+          if (rawNativeTasks !== undefined) {
+            resolvedNativeTasks = rawNativeTasks;
+          } else {
+            const heldIds = yield* Ref.get(liveNativeBackgroundTaskIds);
+            if (heldIds.size === 0) {
+              resolvedNativeTasks = [];
+            } else {
+              const previous = (yield* Ref.get(providerThreadByNativeSessionId)).get(
+                nativeThreadId,
+              );
+              resolvedNativeTasks = (previous?.pendingBackgroundTasks ?? []).filter((task) =>
+                heldIds.has(task.taskId),
+              );
+            }
+          }
+          const { tasks, nativeIds, deduplicatedPairs } = mergePendingBackgroundTasks({
+            detachedTasks,
+            nativeTasks: resolvedNativeTasks,
+            expiredNativeIds,
+            unawaitedNativeIds,
+            existingDetachedMappings: detachedToNativeTaskIds,
+            allowDescriptionPairing: rawNativeTasks !== undefined,
+          });
+          if (rawNativeTasks !== undefined) {
+            recordDetachedToNativePairs(deduplicatedPairs);
+          }
+          const nowMillis = yield* Clock.currentTimeMillis;
+          for (const taskId of nativeIds) {
+            if (!nativeBackgroundTaskFirstSeenAt.has(taskId)) {
+              nativeBackgroundTaskFirstSeenAt.set(taskId, nowMillis);
+            }
+          }
+          if (rawNativeTasks !== undefined) {
+            for (const taskId of nativeBackgroundTaskFirstSeenAt.keys()) {
+              if (!nativeIds.has(taskId)) {
+                nativeBackgroundTaskFirstSeenAt.delete(taskId);
+              }
+            }
+          }
+          yield* Ref.set(liveNativeBackgroundTaskIds, nativeIds);
           return tasks;
         });
         const refreshDetachedPendingBackgroundTasks = Effect.fnUntraced(function* (
           nativeThreadId: string,
           activeContext?: ActiveAcpTurn,
+          prefetchedNativeTasks?: Option.Option<ReadonlyArray<AcpLiveBackgroundTask> | undefined>,
         ) {
           const previous = (yield* Ref.get(providerThreadByNativeSessionId)).get(nativeThreadId);
           if (previous === undefined) return;
-          const pendingBackgroundTasks = yield* pendingDetachedAwaitedTasks(
+          const pendingBackgroundTasks = yield* collectPendingBackgroundTasks(
             nativeThreadId,
             activeContext,
+            prefetchedNativeTasks,
           );
-          const previousIds = (previous.pendingBackgroundTasks ?? []).map((task) => task.taskId);
-          const nextIds = pendingBackgroundTasks.map((task) => task.taskId);
           if (
-            previousIds.length === nextIds.length &&
-            previousIds.every((id, index) => id === nextIds[index])
+            pendingBackgroundTasksEqual(previous.pendingBackgroundTasks, pendingBackgroundTasks)
           ) {
             return;
           }
@@ -3585,10 +4040,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           activeContext?: ActiveAcpTurn,
         ) {
           const awaitedIds = yield* Ref.get(detachedAwaitedToolIds);
-          if (awaitedIds.size === 0) return { expired: 0, pruned: 0 };
+          if (awaitedIds.size === 0) {
+            return {
+              expired: 0,
+              pruned: 0,
+              expiredUnmappedCommands: [] as ReadonlyArray<{
+                readonly toolCallId: string;
+                readonly description: string;
+                readonly lastActivityMillis: number;
+              }>,
+              expiredNativeIds: [] as ReadonlyArray<string>,
+            };
+          }
           const detached = yield* Ref.get(detachedUnawaitedTools);
           const toRemoveAwaited = new Set<string>();
           const toRemoveDetached = new Set<string>();
+          const expiredUnmappedCommands: Array<{
+            readonly toolCallId: string;
+            readonly description: string;
+            readonly lastActivityMillis: number;
+          }> = [];
+          const expiredNativeIds = new Set<string>();
           let expired = 0;
           for (const toolCallId of awaitedIds) {
             const owner =
@@ -3615,6 +4087,19 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* emitTool(owner, { ...tool, status: "failed" }, "failed");
               toRemoveAwaited.add(toolCallId);
               toRemoveDetached.add(toolCallId);
+              const mappedNative = detachedToNativeTaskIds.get(toolCallId);
+              if (mappedNative !== undefined) {
+                expiredNativeIds.add(mappedNative);
+                detachedToNativeTaskIds.delete(toolCallId);
+              } else {
+                expiredUnmappedCommands.push({
+                  toolCallId,
+                  description: normalizeBackgroundCommandDescription(
+                    tool.command?.trim() || tool.title?.trim(),
+                  ),
+                  lastActivityMillis: toolLastActivityMillis(owner, toolCallId),
+                });
+              }
               expired += 1;
             }
           }
@@ -3632,7 +4117,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               return next;
             });
           }
-          return { expired, pruned: toRemoveAwaited.size };
+          return {
+            expired,
+            pruned: toRemoveAwaited.size,
+            expiredUnmappedCommands,
+            expiredNativeIds: [...expiredNativeIds],
+          };
         });
         const endedDetachedBackgroundCommandLimit = 16;
         const detachedBackgroundCommandTurn = (taskId: string) =>
@@ -3901,8 +4391,30 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* emitTool(owner, tool, terminalStatus);
           }
         });
+        const clearProviderThreadsPendingBackgroundTasks = Effect.fnUntraced(function* () {
+          const clearedAt = yield* DateTime.now;
+          const threadsWithPending = [...(yield* Ref.get(providerThreadByNativeSessionId))].filter(
+            ([, thread]) => (thread.pendingBackgroundTasks?.length ?? 0) > 0,
+          );
+          for (const [nativeSessionId, thread] of threadsWithPending) {
+            const cleared: OrchestrationV2ProviderThread = {
+              ...thread,
+              pendingBackgroundTasks: [],
+              updatedAt: clearedAt,
+            };
+            yield* Ref.update(providerThreadByNativeSessionId, (current) =>
+              new Map(current).set(nativeSessionId, cleared),
+            );
+            yield* emitProviderEvent({
+              type: "provider_thread.updated",
+              driver,
+              providerThread: cleared,
+            });
+          }
+        });
         const clearTerminatedBackgroundWork = Effect.fnUntraced(function* () {
           yield* cancelDetachedCommandHoldExpiry();
+          yield* cancelLiveBackgroundTaskWatch();
           pendingWirePrompts.clear();
           yield* endReleasedTools("failed");
           agentRequests.clear();
@@ -3917,6 +4429,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* Ref.set(detachedBackgroundCommands, new Map());
               yield* Ref.set(detachedUnawaitedTools, new Map());
               yield* Ref.set(detachedAwaitedToolIds, new Set());
+              yield* clearNativeBackgroundTaskTracking();
               yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
               const carryover = yield* Ref.getAndSet(carryoverSubagents, null);
               if (carryover !== null) {
@@ -3930,25 +4443,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             }),
           );
           yield* terminalizeCarryoverSubagents(previousCarryover, "failed");
-          const terminatedAt = yield* DateTime.now;
-          const threadsWithPending = [...(yield* Ref.get(providerThreadByNativeSessionId))].filter(
-            ([, thread]) => (thread.pendingBackgroundTasks?.length ?? 0) > 0,
-          );
-          for (const [nativeSessionId, thread] of threadsWithPending) {
-            const cleared: OrchestrationV2ProviderThread = {
-              ...thread,
-              pendingBackgroundTasks: [],
-              updatedAt: terminatedAt,
-            };
-            yield* Ref.update(providerThreadByNativeSessionId, (current) =>
-              new Map(current).set(nativeSessionId, cleared),
-            );
-            yield* emitProviderEvent({
-              type: "provider_thread.updated",
-              driver,
-              providerThread: cleared,
-            });
-          }
+          yield* clearProviderThreadsPendingBackgroundTasks();
         });
         const handleRuntimeTerminationAtGeneration = (runtimeGeneration: number) =>
           runRuntimeCallbackAtGeneration(
@@ -7649,6 +8144,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* refreshDetachedPendingBackgroundTasks(owner.nativeThreadId);
               }
             }
+            if (
+              active === null &&
+              (pendingWirePrompts.size > 0 || (settledAwaited && postSettleContinuationEnabled)) &&
+              liveBackgroundTaskWatchFiber === undefined &&
+              !(yield* hasRunningDetachedOutlivingCommands(owner.nativeThreadId))
+            ) {
+              yield* scheduleLiveBackgroundTaskWatch(
+                owner.nativeThreadId,
+                yield* Ref.get(runtimeCallbackGeneration),
+              );
+            }
           }
           return { projected: true, settledAwaited };
         });
@@ -10343,6 +10849,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             yield* Ref.set(compactionMarkers, new Map());
             yield* Ref.set(completedCompactionIds, new Set());
             yield* Ref.set(snapshot, emptySnapshotState());
+            yield* cancelDetachedCommandHoldExpiry();
+            yield* cancelLiveBackgroundTaskWatch();
             yield* endReleasedTools("failed");
             yield* continuationPermit.withPermit(
               Effect.gen(function* () {
@@ -10354,6 +10862,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 yield* Ref.set(runningBackgroundTaskIds, new Set());
                 yield* Ref.set(detachedBackgroundCommands, new Map());
                 yield* Ref.set(detachedUnawaitedTools, new Map());
+                yield* Ref.set(detachedAwaitedToolIds, new Set());
+                yield* clearNativeBackgroundTaskTracking();
                 yield* Ref.set(endedBackgroundTaskIds, new Set());
                 yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
                 yield* Ref.set(handledBackgroundTaskIdsInActiveTurn, new Set());
@@ -11014,6 +11524,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         });
         const quarantineStoppedRun = Effect.fnUntraced(function* () {
           yield* cancelDetachedCommandHoldExpiry();
+          yield* cancelLiveBackgroundTaskWatch();
           yield* continuationPermit.withPermit(
             Effect.gen(function* () {
               yield* Ref.update(continuationGeneration, (value) => value + 1);
@@ -11025,6 +11536,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* Ref.set(detachedBackgroundCommands, new Map());
               yield* Ref.set(detachedUnawaitedTools, new Map());
               yield* Ref.set(detachedAwaitedToolIds, new Set());
+              yield* clearNativeBackgroundTaskTracking();
               yield* Ref.set(midTurnUnreportedCompletedTaskIds, new Set());
               const previousCarryover = yield* Ref.getAndSet(carryoverSubagents, null);
               if (previousCarryover !== null) {
@@ -11079,6 +11591,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             readonly childTurnsContinue?: boolean;
             readonly threadDisposition?: "reusable" | "broken";
             readonly promptDropped?: true;
+            readonly prefetchedNativeTasks?: Option.Option<
+              ReadonlyArray<AcpLiveBackgroundTask> | undefined
+            >;
           },
         ): Effect.fn.Return<void> {
           if (context.finalized) return;
@@ -11216,8 +11731,21 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             context.input.providerThread.goal != null || previousProviderThread?.goal != null;
           const pendingBackgroundTasks =
             settledStatus === "completed" && !directStopQuarantine
-              ? yield* pendingDetachedAwaitedTasks(context.nativeThreadId, context)
-              : [];
+              ? yield* collectPendingBackgroundTasks(
+                  context.nativeThreadId,
+                  context,
+                  options?.prefetchedNativeTasks,
+                )
+              : yield* cancelLiveBackgroundTaskWatch().pipe(
+                  Effect.andThen(Ref.set(liveNativeBackgroundTaskIds, new Set())),
+                  Effect.andThen(
+                    directStopQuarantine || threadDisposition === "broken"
+                      ? Ref.set(runningNativeBackgroundTaskIds, new Set())
+                      : Effect.void,
+                  ),
+                  Effect.tap(() => Effect.sync(() => nativeBackgroundTaskFirstSeenAt.clear())),
+                  Effect.as([] as ReadonlyArray<OrchestrationV2PendingBackgroundTask>),
+                );
           const hadPendingBackgroundTasks =
             (context.input.providerThread.pendingBackgroundTasks?.length ?? 0) > 0 ||
             (previousProviderThread?.pendingBackgroundTasks?.length ?? 0) > 0;
@@ -11304,6 +11832,29 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* reportRuntimeGone;
           if (settledStatus === "completed" && !directStopQuarantine) {
             yield* detachBackgroundCommands(context);
+            const hasLiveNativeTasks = (yield* Ref.get(liveNativeBackgroundTaskIds)).size > 0;
+            const hasRunningNativeTasks = (yield* Ref.get(runningNativeBackgroundTaskIds)).size > 0;
+            const needsWedgedPromptRecycleWatch =
+              pendingWirePrompts.size > 0 &&
+              (yield* Ref.get(detachedAwaitedToolIds)).size === 0 &&
+              !(yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId));
+            if (hasLiveNativeTasks || hasRunningNativeTasks || needsWedgedPromptRecycleWatch) {
+              yield* scheduleLiveBackgroundTaskWatch(
+                context.nativeThreadId,
+                yield* Ref.get(runtimeCallbackGeneration),
+              );
+            }
+          } else if (
+            !directStopQuarantine &&
+            threadDisposition !== "broken" &&
+            (yield* Ref.get(runningNativeBackgroundTaskIds)).size > 0
+          ) {
+            // A failed turn on a still-reusable runtime must keep watching running native tasks
+            // so idle protection releases once those tasks actually finish.
+            yield* scheduleLiveBackgroundTaskWatch(
+              context.nativeThreadId,
+              yield* Ref.get(runtimeCallbackGeneration),
+            );
           }
           steerInjections.clear();
           if (
@@ -11365,6 +11916,68 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           ? isDetachableOpenPromptCommand
           : undefined;
 
+        const tryRecycleIdleWedgedRuntime = Effect.fnUntraced(function* (
+          nativeThreadId: string,
+          runtimeGeneration: number,
+          backgroundActivity: AcpPromptBackgroundActivity | undefined,
+          caller?: "live_watch" | "detached_expiry",
+        ) {
+          const active = yield* Ref.get(activeTurn);
+          const turnSettled = active === null || active.finalized;
+          const quarantinedOrRestarting =
+            (yield* Ref.get(stoppedRunQuarantine)) || (yield* Ref.get(runtimeRestartRequired));
+          const hasDetachedRunning = yield* hasRunningDetachedOutlivingCommands(nativeThreadId);
+          const hasLiveNative = (yield* Ref.get(liveNativeBackgroundTaskIds)).size > 0;
+          const hasRunningNative = (yield* Ref.get(runningNativeBackgroundTaskIds)).size > 0;
+          const canRecycle =
+            !quarantinedOrRestarting &&
+            turnSettled &&
+            backgroundActivity === undefined &&
+            pendingWirePrompts.size > 0 &&
+            !hasDetachedRunning &&
+            !hasLiveNative &&
+            !hasRunningNative &&
+            (yield* Ref.get(runningBackgroundTaskIds)).size === 0 &&
+            (yield* Ref.get(wakeBuffer)).length === 0 &&
+            (yield* Ref.get(midTurnUnreportedCompletedTaskIds)).size === 0 &&
+            !(yield* Ref.get(continuationRequested)) &&
+            (yield* Ref.get(carryoverSubagents)) === null &&
+            agentRequests.size === 0;
+          if (!canRecycle) {
+            return {
+              recycled: false as const,
+              shouldRetry:
+                !quarantinedOrRestarting &&
+                turnSettled &&
+                pendingWirePrompts.size > 0 &&
+                !hasDetachedRunning &&
+                !hasLiveNative,
+            };
+          }
+          const scopeToClose = runtimeScope;
+          if (caller === "detached_expiry") {
+            detachedCommandHoldExpiryGeneration += 1;
+            detachedCommandHoldExpiryFiber = undefined;
+          } else {
+            yield* cancelDetachedCommandHoldExpiry();
+          }
+          if (caller === "live_watch") {
+            liveBackgroundTaskWatchGeneration += 1;
+            liveBackgroundTaskWatchFiber = undefined;
+          } else {
+            yield* cancelLiveBackgroundTaskWatch();
+          }
+          yield* clearNativeBackgroundTaskTracking();
+          openAgentRequests.clear();
+          pendingWirePrompts.clear();
+          yield* quarantineNativeTransportAtGeneration(runtimeGeneration);
+          yield* advanceRuntimeCallbackGeneration;
+          yield* requireRuntimeRestart;
+          yield* cancelPendingRuntimeRequests();
+          yield* clearProviderThreadsPendingBackgroundTasks();
+          return { recycled: true as const, scopeToClose };
+        });
+
         const retireFinishedSilentPrompt = Effect.fn("AcpAdapterV2.retireFinishedSilentPrompt")(
           function* (
             context: ActiveAcpTurn,
@@ -11373,6 +11986,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             dispatched: Deferred.Deferred<void, never>,
             activitySeq: number,
             backgroundActivity: AcpPromptBackgroundActivity | undefined,
+            prefetchedNativeTasks: ReadonlyArray<AcpLiveBackgroundTask> | undefined,
           ) {
             const retired = yield* runRuntimeCallbackAtGeneration(
               runtimeGeneration,
@@ -11386,19 +12000,29 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   promptActivitySeq === activitySeq &&
                   context.promptDispatched === dispatched &&
                   context.pendingPromptSteers.length === 0;
-                if (!stillCurrent()) return "skipped" as const;
-                if ((yield* Ref.get(activeTurn)) !== context) return "skipped" as const;
-                if (!(yield* Deferred.isDone(context.promptDispatched))) return "skipped" as const;
-                if (yield* Deferred.isDone(context.promptWireSettled)) return "skipped" as const;
+                if (!stillCurrent()) return { status: "skipped" as const };
+                if (
+                  (yield* Ref.get(stoppedRunQuarantine)) ||
+                  (yield* Ref.get(runtimeRestartRequired))
+                ) {
+                  return { status: "skipped" as const };
+                }
+                if ((yield* Ref.get(activeTurn)) !== context) return { status: "skipped" as const };
+                if (!(yield* Deferred.isDone(context.promptDispatched))) {
+                  return { status: "skipped" as const };
+                }
+                if (yield* Deferred.isDone(context.promptWireSettled)) {
+                  return { status: "skipped" as const };
+                }
                 const checkPromptOutcome = context.inactivityOutcomeCheck;
-                if (checkPromptOutcome === undefined) return "skipped" as const;
+                if (checkPromptOutcome === undefined) return { status: "skipped" as const };
                 yield* reconcileOutlivingSubagents(context);
-                if (!stillCurrent()) return "skipped" as const;
+                if (!stillCurrent()) return { status: "skipped" as const };
                 if (hasDeferredBackgroundWork(context, ignoreDetachableCommand)) {
-                  return "skipped" as const;
+                  return { status: "skipped" as const };
                 }
                 if (yield* promptInactivityPaused(context, ignoreDetachableCommand)) {
-                  return "skipped" as const;
+                  return { status: "skipped" as const };
                 }
                 const recorded = yield* checkPromptOutcome(
                   { stopReason: "end_turn" },
@@ -11412,7 +12036,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     }).pipe(Effect.as(undefined)),
                   ),
                 );
-                if (!stillCurrent() || recorded !== "completed") return "skipped" as const;
+                if (!stillCurrent() || recorded !== "completed") {
+                  return { status: "skipped" as const };
+                }
                 // Bounded: Stop waits on this permit. A slow probe keeps the turn open.
                 const pendingReply =
                   flavor.hasPendingReply === undefined
@@ -11421,16 +12047,32 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                         Effect.timeout(PROMPT_OUTCOME_CHECK_TIMEOUT),
                         Effect.orElseSucceed(() => true),
                       );
-                if (pendingReply) return "skipped" as const;
+                if (pendingReply) return { status: "skipped" as const };
                 // A native response or agent request can land during the reads above.
-                if (!stillCurrent() || (yield* Deferred.isDone(context.promptWireSettled))) {
-                  return "skipped" as const;
+                if (
+                  !stillCurrent() ||
+                  (yield* Deferred.isDone(context.promptWireSettled)) ||
+                  (yield* Ref.get(stoppedRunQuarantine)) ||
+                  (yield* Ref.get(runtimeRestartRequired))
+                ) {
+                  return { status: "skipped" as const };
                 }
                 if (yield* promptInactivityPaused(context, ignoreDetachableCommand)) {
-                  return "skipped" as const;
+                  return { status: "skipped" as const };
                 }
                 const nowMillis = yield* Clock.currentTimeMillis;
-                yield* expireStaleDetachedCommands(context.nativeThreadId, nowMillis, context);
+                const priorExpired = yield* expireStaleDetachedCommands(
+                  context.nativeThreadId,
+                  nowMillis,
+                  context,
+                );
+                if (priorExpired.expired > 0) {
+                  yield* markNativeTasksExpiredForCommands({
+                    expiredUnmappedCommands: priorExpired.expiredUnmappedCommands,
+                    expiredNativeIds: priorExpired.expiredNativeIds,
+                    nativeTasks: prefetchedNativeTasks,
+                  });
+                }
                 const openDetachableCommands = canDetachOpenPromptCommands
                   ? [...context.tools.values()].filter(isDetachableOpenPromptCommand)
                   : [];
@@ -11443,10 +12085,41 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     detachableCommands.push(tool);
                   }
                 }
+                if (staleOpenCommands.length > 0) {
+                  yield* markNativeTasksExpiredForCommands({
+                    expiredUnmappedCommands: staleOpenCommands.map((tool) => ({
+                      toolCallId: tool.toolCallId,
+                      description: normalizeBackgroundCommandDescription(
+                        tool.command?.trim() || tool.title?.trim(),
+                      ),
+                      lastActivityMillis: toolLastActivityMillis(context, tool.toolCallId),
+                    })),
+                    expiredNativeIds: [],
+                    nativeTasks: prefetchedNativeTasks,
+                  });
+                }
                 const hasPriorDetachedCommands =
                   canDetachOpenPromptCommands &&
                   (yield* hasRunningDetachedOutlivingCommands(context.nativeThreadId));
-                if (detachableCommands.length > 0 || hasPriorDetachedCommands) {
+                const expiredNativeIds = yield* Ref.get(expiredNativeBackgroundTaskIds);
+                const heldNativeIds = yield* Ref.get(liveNativeBackgroundTaskIds);
+                const trackedRunningNativeIds = yield* Ref.get(runningNativeBackgroundTaskIds);
+                const hasTrackedRunningNative =
+                  [...heldNativeIds].some((id) => !expiredNativeIds.has(id)) ||
+                  [...trackedRunningNativeIds].some((id) => !expiredNativeIds.has(id));
+                // Include explicitly unawaited (`waiting=false`) native commands here so retiring
+                // a silent prompt detaches rather than killing commands meant to keep running.
+                const hasAnyRunningNative =
+                  prefetchedNativeTasks === undefined
+                    ? hasTrackedRunningNative
+                    : prefetchedNativeTasks.some(
+                        (task) => task.taskId.length > 0 && !expiredNativeIds.has(task.taskId),
+                      );
+                if (
+                  detachableCommands.length > 0 ||
+                  hasPriorDetachedCommands ||
+                  hasAnyRunningNative
+                ) {
                   for (const tool of staleOpenCommands) {
                     yield* emitTool(context, { ...tool, status: "failed" }, "failed");
                   }
@@ -11470,32 +12143,42 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   // Keep agy and its running commands alive; releasing foregroundIdle lets
                   // queued turns send a new prompt without cancelling background work.
                   yield* Deferred.succeed(context.foregroundIdle, undefined);
-                  yield* finalizeTurn(context, "completed");
+                  yield* finalizeTurn(context, "completed", undefined, {
+                    prefetchedNativeTasks: Option.some(prefetchedNativeTasks),
+                  });
                   if ((yield* Ref.get(detachedAwaitedToolIds)).size > 0) {
                     yield* scheduleDetachedCommandHoldExpiry(
                       context.nativeThreadId,
                       runtimeGeneration,
                     );
                   }
-                  return "detached" as const;
+                  return { status: "detached" as const };
                 }
+                // Indeterminate native log read must not recycle and kill potential background work.
+                if (prefetchedNativeTasks === undefined) return { status: "skipped" as const };
                 // Recycling would kill native swarm work; the inactivity watchdog keeps tracking it.
-                if (backgroundActivity !== undefined) return "skipped" as const;
+                if (backgroundActivity !== undefined) return { status: "skipped" as const };
                 for (const tool of staleOpenCommands) {
                   yield* emitTool(context, { ...tool, status: "failed" }, "failed");
                 }
+                const scopeToClose = runtimeScope;
                 context.unsettledReplyVerifyFiber = undefined;
+                yield* cancelLiveBackgroundTaskWatch();
+                yield* clearNativeBackgroundTaskTracking();
                 openAgentRequests.clear();
                 pendingWirePrompts.clear();
                 yield* quarantineNativeTransportAtGeneration(runtimeGeneration);
                 yield* advanceRuntimeCallbackGeneration;
                 yield* requireRuntimeRestart;
                 yield* cancelPendingRuntimeRequests();
-                yield* finalizeTurn(context, "completed");
-                return "recycled" as const;
+                yield* finalizeTurn(context, "completed", undefined, {
+                  prefetchedNativeTasks: Option.some([]),
+                });
+                return { status: "recycled" as const, scopeToClose };
               }),
             );
-            if (Option.contains(retired, "detached")) {
+            if (Option.isNone(retired) || retired.value.status === "skipped") return;
+            if (retired.value.status === "detached") {
               yield* Effect.logInfo("orchestration-v2.acp-prompt-detached-background-commands", {
                 driver,
                 providerSessionId: input.providerSessionId,
@@ -11503,14 +12186,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               });
               return;
             }
-            if (!Option.contains(retired, "recycled")) return;
             yield* Effect.logWarning("orchestration-v2.acp-prompt-settled-after-usage", {
               driver,
               providerSessionId: input.providerSessionId,
               providerTurnId: context.providerTurnId,
             });
-            if (runtimeScope !== undefined) {
-              yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
+            if (retired.value.scopeToClose !== undefined) {
+              yield* Scope.close(retired.value.scopeToClose, Exit.void).pipe(Effect.ignore);
             }
           },
         );
@@ -11543,6 +12225,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // Read before the permit so Stop and the next turn never wait on it. This check
             // leaves `lastBackgroundProgressTokens` to the inactivity watchdog.
             const backgroundActivity = yield* readPromptBackgroundActivity(context.nativeThreadId);
+            const prefetchedNativeTasks = yield* readLiveBackgroundTasks(context.nativeThreadId);
             yield* runtimeTransitionPermit.withPermit(
               retireFinishedSilentPrompt(
                 context,
@@ -11551,6 +12234,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 dispatched,
                 activitySeq,
                 backgroundActivity,
+                prefetchedNativeTasks,
               ),
             );
           }).pipe(
@@ -11570,6 +12254,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const hold = flavor.postSettleCommandHold;
             if (hold === undefined) return;
             if (!context.promptSettled || context.finalized) return;
+            const runtimeGeneration = yield* Ref.get(runtimeCallbackGeneration);
             const timeoutMillis = Duration.toMillis(hold.timeout);
             const isRunningCommand = (tool: AcpToolCallState) =>
               toolStatus(tool.status) === "running" && hold.isCommand(tool);
@@ -11588,7 +12273,53 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   context.tools.values().some(isRunningCommand) &&
                   !hasDeferredBackgroundWork(context, isRunningCommand)
                 ) {
-                  yield* finalizeTurn(context, context.promptSettledStatus ?? "completed");
+                  const prefetchedNativeTasks = yield* readLiveBackgroundTasks(
+                    context.nativeThreadId,
+                  );
+                  const stepOutcome = yield* runRuntimeCallbackAtGeneration(
+                    runtimeGeneration,
+                    Effect.gen(function* () {
+                      if (context.finalized) return { status: "done" as const };
+                      const nowInPermit = yield* Clock.currentTimeMillis;
+                      const latestQuietSince = Math.max(quietSince, context.lastProgressAt);
+                      if (latestQuietSince + timeoutMillis > nowInPermit) {
+                        return { status: "rearm" as const, quietSince: latestQuietSince };
+                      }
+                      const expiredRunning = [...context.tools.values()].filter(
+                        (tool) =>
+                          isRunningCommand(tool) &&
+                          isStalePostSettleCommand(context, tool.toolCallId, nowInPermit),
+                      );
+                      if (
+                        expiredRunning.length === 0 ||
+                        hasDeferredBackgroundWork(context, isRunningCommand)
+                      ) {
+                        return { status: "rearm" as const, quietSince: nowInPermit };
+                      }
+                      yield* markNativeTasksExpiredForCommands({
+                        expiredUnmappedCommands: expiredRunning.map((tool) => ({
+                          toolCallId: tool.toolCallId,
+                          description: normalizeBackgroundCommandDescription(
+                            tool.command?.trim() || tool.title?.trim(),
+                          ),
+                          lastActivityMillis: toolLastActivityMillis(context, tool.toolCallId),
+                        })),
+                        expiredNativeIds: [],
+                        nativeTasks: prefetchedNativeTasks,
+                      });
+                      yield* finalizeTurn(
+                        context,
+                        context.promptSettledStatus ?? "completed",
+                        undefined,
+                        { prefetchedNativeTasks: Option.some(prefetchedNativeTasks) },
+                      );
+                      return { status: "done" as const };
+                    }),
+                  );
+                  if (Option.isSome(stepOutcome) && stepOutcome.value.status === "rearm") {
+                    quietSince = stepOutcome.value.quietSince;
+                    continue;
+                  }
                   return;
                 }
                 // Something else still holds the turn; count silence again once it clears.
@@ -11610,6 +12341,269 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   reason: Cause.isTimeoutError(Cause.squash(cause)) ? "timeout" : "defect",
                 }).pipe(Effect.as(undefined)),
               ),
+            );
+          },
+        );
+
+        scheduleLiveBackgroundTaskWatch = Effect.fn("AcpAdapterV2.scheduleLiveBackgroundTaskWatch")(
+          function* (nativeThreadId: string, runtimeGeneration: number) {
+            if (flavor.readLiveBackgroundTasks === undefined && pendingWirePrompts.size === 0) {
+              return;
+            }
+            yield* cancelLiveBackgroundTaskWatch();
+            const watchGeneration = liveBackgroundTaskWatchGeneration;
+            let wakeHoldStartedAt: number | null = null;
+            let unreadableSinceMillis: number | null = null;
+            liveBackgroundTaskWatchFiber = yield* Effect.gen(function* () {
+              while (liveBackgroundTaskWatchGeneration === watchGeneration) {
+                yield* Effect.sleep(ACP_LIVE_BACKGROUND_TASK_POLL_INTERVAL);
+                if (liveBackgroundTaskWatchGeneration !== watchGeneration) return;
+                const nativeTasks = yield* readLiveBackgroundTasks(nativeThreadId);
+                const expiredSnapshot = yield* Ref.get(expiredNativeBackgroundTaskIds);
+                const unawaitedSnapshot = yield* Ref.get(unawaitedNativeBackgroundTaskIds);
+                const nowBeforeWakeRead = yield* Clock.currentTimeMillis;
+                const mayClearToEmpty =
+                  nativeTasks !== undefined &&
+                  nativeTasks.every((task) => {
+                    if (
+                      task.taskId.length === 0 ||
+                      expiredSnapshot.has(task.taskId) ||
+                      unawaitedSnapshot.has(task.taskId)
+                    ) {
+                      return true;
+                    }
+                    const firstSeen = nativeBackgroundTaskFirstSeenAt.get(task.taskId);
+                    return (
+                      firstSeen !== undefined &&
+                      nowBeforeWakeRead - firstSeen >= liveBackgroundTaskMaxHoldMillis
+                    );
+                  });
+                // Read pending wake outside permits so Stop never waits on disk I/O.
+                const pendingReply =
+                  mayClearToEmpty &&
+                  postSettleContinuationEnabled &&
+                  flavor.hasPendingReply !== undefined
+                    ? yield* flavor.hasPendingReply(nativeThreadId).pipe(
+                        Effect.timeout(PROMPT_BACKGROUND_ACTIVITY_READ_TIMEOUT),
+                        Effect.orElseSucceed(() => false),
+                      )
+                    : false;
+                const nowMillis = yield* Clock.currentTimeMillis;
+                const outcome = yield* runRuntimeCallbackAtGeneration(
+                  runtimeGeneration,
+                  Effect.gen(function* () {
+                    if (liveBackgroundTaskWatchGeneration !== watchGeneration) {
+                      return "stop" as const;
+                    }
+                    if (
+                      (yield* Ref.get(stoppedRunQuarantine)) ||
+                      (yield* Ref.get(runtimeRestartRequired))
+                    ) {
+                      yield* clearNativeBackgroundTaskTracking();
+                      yield* clearProviderThreadsPendingBackgroundTasks();
+                      return "stop" as const;
+                    }
+                    const active = yield* Ref.get(activeTurn);
+                    if (active !== null && !active.finalized) {
+                      return "stop" as const;
+                    }
+                    const heldNativeIds = yield* Ref.get(liveNativeBackgroundTaskIds);
+                    if (nativeTasks === undefined) {
+                      // Transient read failure: retain held tasks, expiring only individual tasks
+                      // that have reached their per-task hold limit. Never recycle a runtime on
+                      // transient unreadable logs until continuously unreadable for the hold cap.
+                      const expiredOnUnreadable: Array<string> = [];
+                      for (const taskId of heldNativeIds) {
+                        const firstSeen = nativeBackgroundTaskFirstSeenAt.get(taskId) ?? nowMillis;
+                        nativeBackgroundTaskFirstSeenAt.set(taskId, firstSeen);
+                        if (nowMillis - firstSeen >= liveBackgroundTaskMaxHoldMillis) {
+                          expiredOnUnreadable.push(taskId);
+                        }
+                      }
+                      if (expiredOnUnreadable.length > 0) {
+                        for (const taskId of expiredOnUnreadable) {
+                          nativeBackgroundTaskFirstSeenAt.delete(taskId);
+                        }
+                        yield* Ref.update(expiredNativeBackgroundTaskIds, (current) => {
+                          const next = new Set(current);
+                          for (const taskId of expiredOnUnreadable) next.add(taskId);
+                          return next;
+                        });
+                        yield* Ref.update(runningNativeBackgroundTaskIds, (current) => {
+                          if (current.size === 0) return current;
+                          const next = new Set(current);
+                          for (const taskId of expiredOnUnreadable) next.delete(taskId);
+                          return next;
+                        });
+                        yield* refreshDetachedPendingBackgroundTasks(
+                          nativeThreadId,
+                          undefined,
+                          Option.some(undefined),
+                        );
+                      }
+                      if ((yield* Ref.get(liveNativeBackgroundTaskIds)).size > 0) {
+                        unreadableSinceMillis = null;
+                        return "continue" as const;
+                      }
+                      const hasRunningUnawaited =
+                        (yield* Ref.get(runningNativeBackgroundTaskIds)).size > 0;
+                      const needsRecycleCheck =
+                        pendingWirePrompts.size > 0 &&
+                        !(yield* hasRunningDetachedOutlivingCommands(nativeThreadId));
+                      if (!hasRunningUnawaited && !needsRecycleCheck) {
+                        return "stop" as const;
+                      }
+                      unreadableSinceMillis ??= nowMillis;
+                      if (nowMillis - unreadableSinceMillis < liveBackgroundTaskMaxHoldMillis) {
+                        return "continue" as const;
+                      }
+                      // Continuously unreadable past the hold limit: clear running-native guard so
+                      // a permanently corrupt log cannot trap a session forever.
+                      yield* Ref.set(runningNativeBackgroundTaskIds, new Set());
+                      return needsRecycleCheck ? ("recycle_check" as const) : ("stop" as const);
+                    }
+                    unreadableSinceMillis = null;
+
+                    const expiredIds = yield* Ref.get(expiredNativeBackgroundTaskIds);
+                    const unawaitedIds = yield* reconcileUnawaitedNativeTasks(nativeTasks);
+                    const expiredThisTick: Array<string> = [];
+                    const activeNativeIds = new Set<string>();
+                    for (const task of nativeTasks) {
+                      if (
+                        task.taskId.length === 0 ||
+                        expiredIds.has(task.taskId) ||
+                        unawaitedIds.has(task.taskId)
+                      ) {
+                        continue;
+                      }
+                      const firstSeen =
+                        nativeBackgroundTaskFirstSeenAt.get(task.taskId) ?? nowMillis;
+                      nativeBackgroundTaskFirstSeenAt.set(task.taskId, firstSeen);
+                      if (nowMillis - firstSeen >= liveBackgroundTaskMaxHoldMillis) {
+                        expiredThisTick.push(task.taskId);
+                        nativeBackgroundTaskFirstSeenAt.delete(task.taskId);
+                      } else {
+                        activeNativeIds.add(task.taskId);
+                      }
+                    }
+                    const expiredIdsAfterTick =
+                      expiredThisTick.length === 0
+                        ? expiredIds
+                        : yield* Ref.updateAndGet(expiredNativeBackgroundTaskIds, (current) => {
+                            const next = new Set(current);
+                            for (const taskId of expiredThisTick) next.add(taskId);
+                            return next;
+                          });
+                    // When any held background task genuinely finished (native or pure detached
+                    // ACP command) and agy has a wake/continuation in flight, hold the indicator
+                    // briefly so the continuation turn settles it instead of clearing early and
+                    // delivering a pre-wake reply to a parent thread.
+                    const finishedThisTick = [...heldNativeIds].some(
+                      (id) =>
+                        !expiredIdsAfterTick.has(id) &&
+                        !unawaitedIds.has(id) &&
+                        !activeNativeIds.has(id),
+                    );
+                    const previousPendingCount =
+                      (yield* Ref.get(providerThreadByNativeSessionId)).get(nativeThreadId)
+                        ?.pendingBackgroundTasks?.length ?? 0;
+                    const hadPendingToClear =
+                      finishedThisTick ||
+                      (previousPendingCount > 0 && expiredThisTick.length === 0);
+                    const wakeInFlight =
+                      postSettleContinuationEnabled &&
+                      ((yield* Ref.get(continuationRequested)) ||
+                        (yield* Ref.get(wakeBuffer)).length > 0 ||
+                        pendingReply);
+                    if (
+                      activeNativeIds.size === 0 &&
+                      (yield* Ref.get(detachedAwaitedToolIds)).size === 0 &&
+                      hadPendingToClear &&
+                      wakeInFlight
+                    ) {
+                      wakeHoldStartedAt ??= nowMillis;
+                      if (nowMillis - wakeHoldStartedAt < liveBackgroundTaskWakeGraceMillis) {
+                        return "continue" as const;
+                      }
+                    } else if (activeNativeIds.size > 0) {
+                      wakeHoldStartedAt = null;
+                    }
+                    // Pass the full raw `nativeTasks` snapshot so `reconcileUnawaitedNativeTasks`
+                    // still sees unawaited tasks that are running alongside awaited siblings.
+                    yield* refreshDetachedPendingBackgroundTasks(
+                      nativeThreadId,
+                      undefined,
+                      Option.some(nativeTasks),
+                    );
+                    if ((yield* Ref.get(liveNativeBackgroundTaskIds)).size === 0) {
+                      // An explicitly unawaited (`waiting=false`) native command is still running:
+                      // keep watching until it exits so idle-release and wedged-prompt recycling
+                      // stay accurate without killing the running command.
+                      if ((yield* Ref.get(runningNativeBackgroundTaskIds)).size > 0) {
+                        return "continue" as const;
+                      }
+                      if (
+                        pendingWirePrompts.size === 0 ||
+                        (yield* hasRunningDetachedOutlivingCommands(nativeThreadId))
+                      ) {
+                        return "stop" as const;
+                      }
+                      return "recycle_check" as const;
+                    }
+                    return "continue" as const;
+                  }),
+                );
+                if (Option.isNone(outcome) || outcome.value === "stop") {
+                  yield* options.testHooks?.onLiveBackgroundTaskPollSettled?.() ?? Effect.void;
+                  return;
+                }
+                if (outcome.value === "recycle_check") {
+                  const backgroundActivity = yield* readPromptBackgroundActivity(nativeThreadId);
+                  const recycleResult = yield* runtimeTransitionPermit.withPermit(
+                    runRuntimeCallbackAtGeneration(
+                      runtimeGeneration,
+                      tryRecycleIdleWedgedRuntime(
+                        nativeThreadId,
+                        runtimeGeneration,
+                        backgroundActivity,
+                        "live_watch",
+                      ),
+                    ),
+                  );
+                  if (Option.isSome(recycleResult) && recycleResult.value.recycled) {
+                    yield* Effect.logWarning(
+                      "orchestration-v2.acp-live-background-task-recycled-wedged-runtime",
+                      {
+                        driver,
+                        providerSessionId: input.providerSessionId,
+                        nativeThreadId,
+                      },
+                    );
+                    if (recycleResult.value.scopeToClose !== undefined) {
+                      yield* Scope.close(recycleResult.value.scopeToClose, Exit.void).pipe(
+                        Effect.ignore,
+                      );
+                    }
+                    yield* options.testHooks?.onLiveBackgroundTaskPollSettled?.() ?? Effect.void;
+                    return;
+                  }
+                  yield* options.testHooks?.onLiveBackgroundTaskPollSettled?.() ?? Effect.void;
+                  if (Option.isNone(recycleResult) || !recycleResult.value.shouldRetry) {
+                    return;
+                  }
+                  continue;
+                }
+                yield* options.testHooks?.onLiveBackgroundTaskPollSettled?.() ?? Effect.void;
+              }
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (liveBackgroundTaskWatchGeneration === watchGeneration) {
+                    liveBackgroundTaskWatchFiber = undefined;
+                  }
+                }),
+              ),
+              Effect.forkIn(sessionScope),
             );
           },
         );
@@ -11669,52 +12663,80 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 continue;
               }
               const backgroundActivity = yield* readPromptBackgroundActivity(nativeThreadId);
+              const prefetchedNativeTasks = yield* readLiveBackgroundTasks(nativeThreadId);
               const outcome = yield* runtimeTransitionPermit.withPermit(
                 runRuntimeCallbackAtGeneration(
                   runtimeGeneration,
                   Effect.gen(function* () {
                     if (detachedCommandHoldExpiryGeneration !== expiryGeneration) {
-                      return "stopped" as const;
+                      return { status: "stopped" as const };
                     }
                     const active = yield* Ref.get(activeTurn);
-                    const { expired, pruned } = yield* expireStaleDetachedCommands(
-                      nativeThreadId,
-                      yield* Clock.currentTimeMillis,
-                      active ?? undefined,
-                    );
-                    if (pruned === 0) return "continue" as const;
+                    const { expired, pruned, expiredUnmappedCommands, expiredNativeIds } =
+                      yield* expireStaleDetachedCommands(
+                        nativeThreadId,
+                        yield* Clock.currentTimeMillis,
+                        active ?? undefined,
+                      );
+                    if (pruned === 0) return { status: "continue" as const };
+                    if (expired > 0) {
+                      yield* markNativeTasksExpiredForCommands({
+                        expiredUnmappedCommands,
+                        expiredNativeIds,
+                        nativeTasks: prefetchedNativeTasks,
+                      });
+                    }
                     const turnSettled = active === null || active.finalized;
-                    if (turnSettled) {
+                    // When a detached command ended normally (expired === 0) and continuations
+                    // are enabled, let the wake turn's finalize clear the roster to avoid early
+                    // delivery to a parent thread.
+                    if (turnSettled && (expired > 0 || !postSettleContinuationEnabled)) {
                       yield* refreshDetachedPendingBackgroundTasks(
                         nativeThreadId,
                         active ?? undefined,
+                        Option.some(prefetchedNativeTasks),
                       );
+                      if (
+                        (yield* Ref.get(liveNativeBackgroundTaskIds)).size > 0 &&
+                        liveBackgroundTaskWatchFiber === undefined
+                      ) {
+                        yield* scheduleLiveBackgroundTaskWatch(nativeThreadId, runtimeGeneration);
+                      }
                     }
-                    const canRecycle =
-                      expired > 0 &&
-                      turnSettled &&
-                      backgroundActivity === undefined &&
-                      pendingWirePrompts.size > 0 &&
-                      !(yield* hasRunningDetachedOutlivingCommands(nativeThreadId)) &&
-                      (yield* Ref.get(runningBackgroundTaskIds)).size === 0 &&
-                      (yield* Ref.get(wakeBuffer)).length === 0 &&
-                      (yield* Ref.get(midTurnUnreportedCompletedTaskIds)).size === 0 &&
-                      !(yield* Ref.get(continuationRequested)) &&
-                      (yield* Ref.get(carryoverSubagents)) === null &&
-                      agentRequests.size === 0;
-                    if (!canRecycle) return "continue" as const;
-                    openAgentRequests.clear();
-                    pendingWirePrompts.clear();
-                    yield* quarantineNativeTransportAtGeneration(runtimeGeneration);
-                    yield* advanceRuntimeCallbackGeneration;
-                    yield* requireRuntimeRestart;
-                    yield* cancelPendingRuntimeRequests();
-                    return "recycled" as const;
+                    if (expired === 0) return { status: "continue" as const };
+                    // If the native log read was indeterminate, defer recycling to the watcher
+                    // instead of risking killing an independent native background command.
+                    if (prefetchedNativeTasks === undefined) {
+                      if (
+                        turnSettled &&
+                        pendingWirePrompts.size > 0 &&
+                        liveBackgroundTaskWatchFiber === undefined
+                      ) {
+                        yield* scheduleLiveBackgroundTaskWatch(nativeThreadId, runtimeGeneration);
+                      }
+                      return { status: "continue" as const };
+                    }
+                    const recycleResult = yield* tryRecycleIdleWedgedRuntime(
+                      nativeThreadId,
+                      runtimeGeneration,
+                      backgroundActivity,
+                      "detached_expiry",
+                    );
+                    if (recycleResult.recycled) {
+                      return {
+                        status: "recycled" as const,
+                        scopeToClose: recycleResult.scopeToClose,
+                      };
+                    }
+                    if (recycleResult.shouldRetry && liveBackgroundTaskWatchFiber === undefined) {
+                      yield* scheduleLiveBackgroundTaskWatch(nativeThreadId, runtimeGeneration);
+                    }
+                    return { status: "continue" as const };
                   }),
                 ),
               );
-              if (Option.isNone(outcome) || outcome.value === "stopped") return;
-              if (outcome.value === "recycled") {
+              if (Option.isNone(outcome) || outcome.value.status === "stopped") return;
+              if (outcome.value.status === "recycled") {
                 yield* Effect.logWarning(
                   "orchestration-v2.acp-detached-background-command-expired",
                   {
@@ -11723,8 +12745,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     nativeThreadId,
                   },
                 );
-                if (runtimeScope !== undefined) {
-                  yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
+                if (outcome.value.scopeToClose !== undefined) {
+                  yield* Scope.close(outcome.value.scopeToClose, Exit.void).pipe(Effect.ignore);
                 }
                 return;
               }
@@ -11768,6 +12790,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           timeoutMillis: number,
           dispatched: Deferred.Deferred<void, never>,
           activity: AcpPromptBackgroundActivity | undefined,
+          liveNativeTasks: ReadonlyArray<AcpLiveBackgroundTask> | undefined,
         ) {
           const retired = yield* runRuntimeCallbackAtGeneration(
             generation,
@@ -11777,11 +12800,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 context.interrupted ||
                 context.promptDispatched !== dispatched
               )
-                return "done" as const;
-              if ((yield* Ref.get(activeTurn)) !== context) return "done" as const;
-              if (yield* Deferred.isDone(context.promptWireSettled)) return "done" as const;
+                return { status: "done" as const };
+              if ((yield* Ref.get(activeTurn)) !== context) return { status: "done" as const };
+              if (yield* Deferred.isDone(context.promptWireSettled)) {
+                return { status: "done" as const };
+              }
               const now = yield* Clock.currentTimeMillis;
-              if (context.lastProgressAt + timeoutMillis > now) return "rearm" as const;
+              if (context.lastProgressAt + timeoutMillis > now) {
+                return { status: "rearm" as const };
+              }
               const previousTokens = context.lastBackgroundProgressTokens;
               context.lastBackgroundProgressTokens = activity?.progressTokens;
               const backgroundAdvanced =
@@ -11790,11 +12817,49 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   activity.progressTokens.some(
                     (token) => previousTokens?.includes(token) !== true,
                   ));
-              if (backgroundAdvanced || (yield* promptInactivityPaused(context))) {
-                context.lastProgressAt = now;
-                return "rearm" as const;
+              const expiredNativeIds = yield* Ref.get(expiredNativeBackgroundTaskIds);
+              let hasFreshLiveNativeTask = false;
+              // Include unawaited (`waiting=false`) native commands here too: retiring the
+              // inactive prompt restarts the agent process and would kill commands meant to run.
+              if (liveNativeTasks !== undefined) {
+                const runningIds = new Set<string>();
+                for (const task of liveNativeTasks) {
+                  if (task.taskId.length === 0 || expiredNativeIds.has(task.taskId)) continue;
+                  runningIds.add(task.taskId);
+                  const firstSeen = nativeBackgroundTaskFirstSeenAt.get(task.taskId) ?? now;
+                  nativeBackgroundTaskFirstSeenAt.set(task.taskId, firstSeen);
+                  if (now - firstSeen < liveBackgroundTaskMaxHoldMillis) {
+                    hasFreshLiveNativeTask = true;
+                  }
+                }
+                yield* Ref.set(runningNativeBackgroundTaskIds, runningIds);
+              } else {
+                const knownNativeIds = new Set<string>([
+                  ...(yield* Ref.get(liveNativeBackgroundTaskIds)),
+                  ...(yield* Ref.get(runningNativeBackgroundTaskIds)),
+                ]);
+                for (const taskId of knownNativeIds) {
+                  if (expiredNativeIds.has(taskId)) continue;
+                  const firstSeen = nativeBackgroundTaskFirstSeenAt.get(taskId) ?? now;
+                  nativeBackgroundTaskFirstSeenAt.set(taskId, firstSeen);
+                  if (now - firstSeen < liveBackgroundTaskMaxHoldMillis) {
+                    hasFreshLiveNativeTask = true;
+                    break;
+                  }
+                }
               }
+              if (
+                backgroundAdvanced ||
+                hasFreshLiveNativeTask ||
+                (yield* promptInactivityPaused(context))
+              ) {
+                context.lastProgressAt = now;
+                return { status: "rearm" as const };
+              }
+              const scopeToClose = runtimeScope;
               context.inactivityWatchdog = undefined;
+              yield* cancelLiveBackgroundTaskWatch();
+              yield* clearNativeBackgroundTaskTracking();
               openAgentRequests.clear();
               yield* quarantineNativeTransportAtGeneration(generation);
               yield* advanceRuntimeCallbackGeneration;
@@ -11819,8 +12884,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               // does not make the turn completed.
               const stopsBackgroundWork = context.lastBackgroundProgressTokens !== undefined;
               if (recorded === "completed" && !stopsBackgroundWork) {
-                yield* finalizeTurn(context, "completed");
-                return "retired" as const;
+                yield* finalizeTurn(context, "completed", undefined, {
+                  prefetchedNativeTasks: Option.some([]),
+                });
+                return { status: "retired" as const, scopeToClose };
               }
               const failed = recorded === "completed" ? undefined : recorded;
               const minutes = Math.max(1, Math.round(timeoutMillis / 60_000));
@@ -11834,11 +12901,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   }),
                 failed === undefined ? undefined : { threadDisposition: failed.threadDisposition },
               );
-              return "retired" as const;
+              return { status: "retired" as const, scopeToClose };
             }),
           );
-          if (Option.isNone(retired) || retired.value !== "retired") {
-            return Option.getOrElse(retired, () => "done" as const);
+          if (Option.isNone(retired) || retired.value.status !== "retired") {
+            return Option.isSome(retired) ? retired.value.status : ("done" as const);
           }
           yield* Effect.logWarning("orchestration-v2.acp-prompt-inactive", {
             driver,
@@ -11846,8 +12913,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             providerTurnId: context.providerTurnId,
             timeoutMillis,
           });
-          if (runtimeScope !== undefined) {
-            yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
+          if (retired.value.scopeToClose !== undefined) {
+            yield* Scope.close(retired.value.scopeToClose, Exit.void).pipe(Effect.ignore);
           }
           return "retired" as const;
         });
@@ -11882,8 +12949,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // Read before the permits so callbacks, Stop and the next turn never wait on it;
             // retirement then revalidates the prompt against anything that arrived meanwhile.
             const activity = yield* readPromptBackgroundActivity(context.nativeThreadId);
+            const liveNativeTasks = yield* readLiveBackgroundTasks(context.nativeThreadId);
             const outcome = yield* runtimeTransitionPermit.withPermit(
-              retireInactivePrompt(context, generation, timeoutMillis, dispatched, activity),
+              retireInactivePrompt(
+                context,
+                generation,
+                timeoutMillis,
+                dispatched,
+                activity,
+                liveNativeTasks,
+              ),
             );
             yield* options.testHooks?.onPromptInactivityCheck?.(outcome) ?? Effect.void;
             if (outcome !== "rearm") return;
@@ -12006,6 +13081,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
+            assistantDisplayName: turnInput.assistantDisplayName,
             harness: flavor.runtimeHarness ?? driver,
             model: turnInput.modelSelection.model,
             runtimePolicy: turnInput.runtimePolicy,
@@ -12735,6 +13811,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                 discard: true,
               });
             }
+            yield* cancelLiveBackgroundTaskWatch();
             yield* Ref.set(activeTurn, context);
             yield* Ref.set(stoppedRunQuarantine, false);
             const runningTurn = providerTurnPayload(context, "running", null);
@@ -13366,6 +14443,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if ((yield* Ref.get(midTurnUnreportedCompletedTaskIds)).size > 0) return true;
           if (yield* Ref.get(continuationRequested)) return true;
           if ((yield* Ref.get(runningBackgroundTaskIds)).size > 0) return true;
+          if ((yield* Ref.get(liveNativeBackgroundTaskIds)).size > 0) return true;
+          if ((yield* Ref.get(runningNativeBackgroundTaskIds)).size > 0) return true;
           if (yield* hasRunningDetachedOutlivingCommands(rootSessionId)) return true;
           const active = yield* Ref.get(activeTurn);
           if (
@@ -13701,36 +14780,227 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   awaited,
                 }) {
                   const outlives = flavor.toolOutlivesPrompt;
-                  const context = yield* Ref.get(activeTurn);
+                  const nativeId = providerThread.nativeThreadRef?.nativeId;
                   if (
                     outlives === undefined ||
                     !defersFinalizeForBackgroundWork ||
-                    context === null ||
-                    context.finalized ||
-                    context.nativeThreadId !== providerThread.nativeThreadRef?.nativeId
+                    nativeId == null
                   ) {
                     return { matched: [] };
                   }
-                  const runningOutliving = [...context.tools.values()].filter(
-                    (tool) => toolStatus(tool.status) === "running" && outlives(tool),
-                  );
-                  if (awaited) {
-                    if (runningOutliving.length === 0) return { matched: [] };
-                    for (const tool of runningOutliving) {
-                      context.unawaitedToolCallIds.delete(tool.toolCallId);
+                  const normalizedTaskIds = [...new Set(taskIds.filter((id) => id.length > 0))];
+                  const context = yield* Ref.get(activeTurn);
+                  if (context !== null && !context.finalized) {
+                    if (context.nativeThreadId !== nativeId) return { matched: [] };
+                    const runningOutliving = [...context.tools.values()].filter(
+                      (tool) => toolStatus(tool.status) === "running" && outlives(tool),
+                    );
+                    if (awaited) {
+                      const previouslyUnawaited = yield* Ref.get(unawaitedNativeBackgroundTaskIds);
+                      const hasMatchingNative = normalizedTaskIds.some((id) =>
+                        previouslyUnawaited.has(id),
+                      );
+                      if (runningOutliving.length === 0 && !hasMatchingNative) {
+                        return { matched: [] };
+                      }
+                      for (const tool of runningOutliving) {
+                        context.unawaitedToolCallIds.delete(tool.toolCallId);
+                      }
+                      if (normalizedTaskIds.length > 0) {
+                        yield* Ref.update(unawaitedNativeBackgroundTaskIds, (current) => {
+                          const next = new Set(current);
+                          for (const taskId of normalizedTaskIds) {
+                            next.delete(taskId);
+                            seenUnawaitedNativeTaskIds.delete(taskId);
+                          }
+                          return next;
+                        });
+                      }
+                      return { matched: normalizedTaskIds };
                     }
-                    return { matched: [...new Set(taskIds)] };
+                    const held = runningOutliving.filter(
+                      (tool) => !context.unawaitedToolCallIds.has(tool.toolCallId),
+                    );
+                    const nativeLiveIds = yield* Ref.get(liveNativeBackgroundTaskIds);
+                    const hasMatchingNative = normalizedTaskIds.some((id) => nativeLiveIds.has(id));
+                    if (held.length === 0 && !hasMatchingNative) return { matched: [] };
+                    for (const tool of held) {
+                      context.unawaitedToolCallIds.add(tool.toolCallId);
+                    }
+                    const nativeToExclude = new Set<string>(normalizedTaskIds);
+                    for (const tool of held) {
+                      const mapped = detachedToNativeTaskIds.get(tool.toolCallId);
+                      if (mapped !== undefined) nativeToExclude.add(mapped);
+                    }
+                    if (nativeToExclude.size > 0) {
+                      yield* Ref.update(unawaitedNativeBackgroundTaskIds, (current) => {
+                        const next = new Set(current);
+                        for (const taskId of nativeToExclude) next.add(taskId);
+                        return next;
+                      });
+                    }
+                    yield* rearmDeferredFinalize(context);
+                    yield* scheduleUnsettledReplyVerification(context);
+                    return { matched: normalizedTaskIds };
                   }
-                  const held = runningOutliving.filter(
-                    (tool) => !context.unawaitedToolCallIds.has(tool.toolCallId),
+                  // Settled turn: allow explicitly releasing or re-awaiting detached / native tasks.
+                  // Prefetch native tasks before taking the callback permit, then re-verify
+                  // runtime generation and quarantine state so Stop/restart never writes stale tasks.
+                  const settledGeneration = yield* Ref.get(runtimeCallbackGeneration);
+                  if (normalizedTaskIds.length === 0) return { matched: [] };
+                  const prefetchedNativeTasks = yield* readLiveBackgroundTasks(nativeId);
+                  const applied = yield* runRuntimeCallbackAtGeneration(
+                    settledGeneration,
+                    Effect.gen(function* () {
+                      if (
+                        (yield* Ref.get(stoppedRunQuarantine)) ||
+                        (yield* Ref.get(runtimeRestartRequired))
+                      ) {
+                        return { matched: [] as Array<string> };
+                      }
+                      const latestActive = yield* Ref.get(activeTurn);
+                      if (latestActive !== null && !latestActive.finalized) {
+                        return { matched: [] as Array<string> };
+                      }
+                      const activeNative = yield* Ref.get(activeSessionId);
+                      if (activeNative !== nativeId) {
+                        return { matched: [] as Array<string> };
+                      }
+                      const matched: Array<string> = [];
+                      if (awaited) {
+                        const unawaited = yield* Ref.get(unawaitedNativeBackgroundTaskIds);
+                        const detached = yield* Ref.get(detachedUnawaitedTools);
+                        const detachedToReawait = new Set<string>();
+                        const nativeToReawait = new Set<string>();
+                        for (const taskId of normalizedTaskIds) {
+                          let hit = false;
+                          if (unawaited.has(taskId)) {
+                            nativeToReawait.add(taskId);
+                            hit = true;
+                          }
+                          const owner = detached.get(taskId);
+                          if (owner !== undefined && owner.nativeThreadId === nativeId) {
+                            const tool = owner.tools.get(taskId);
+                            const status = tool === undefined ? undefined : toolStatus(tool.status);
+                            if (status === "pending" || status === "running") {
+                              detachedToReawait.add(taskId);
+                              const mapped = detachedToNativeTaskIds.get(taskId);
+                              if (mapped !== undefined) nativeToReawait.add(mapped);
+                              hit = true;
+                            }
+                          }
+                          for (const [detachedId, mapped] of detachedToNativeTaskIds) {
+                            if (mapped !== taskId) continue;
+                            const mappedOwner = detached.get(detachedId);
+                            if (
+                              mappedOwner !== undefined &&
+                              mappedOwner.nativeThreadId === nativeId
+                            ) {
+                              const tool = mappedOwner.tools.get(detachedId);
+                              const status =
+                                tool === undefined ? undefined : toolStatus(tool.status);
+                              if (status === "pending" || status === "running") {
+                                detachedToReawait.add(detachedId);
+                                nativeToReawait.add(taskId);
+                                hit = true;
+                              }
+                            }
+                          }
+                          if (hit) matched.push(taskId);
+                        }
+                        if (matched.length === 0) return { matched };
+                        if (detachedToReawait.size > 0) {
+                          yield* Ref.update(detachedAwaitedToolIds, (current) => {
+                            const next = new Set(current);
+                            for (const toolCallId of detachedToReawait) next.add(toolCallId);
+                            return next;
+                          });
+                        }
+                        if (nativeToReawait.size > 0) {
+                          yield* Ref.update(unawaitedNativeBackgroundTaskIds, (current) => {
+                            const next = new Set(current);
+                            for (const taskId of nativeToReawait) {
+                              next.delete(taskId);
+                              seenUnawaitedNativeTaskIds.delete(taskId);
+                            }
+                            return next;
+                          });
+                        }
+                        yield* refreshDetachedPendingBackgroundTasks(
+                          nativeId,
+                          undefined,
+                          Option.some(prefetchedNativeTasks),
+                        );
+                        if (detachedToReawait.size > 0) {
+                          // Always reschedule so a re-awaited command with an earlier deadline
+                          // wakes on time instead of waiting for a later sibling's timer.
+                          yield* scheduleDetachedCommandHoldExpiry(nativeId, settledGeneration);
+                        }
+                        if (
+                          ((yield* Ref.get(liveNativeBackgroundTaskIds)).size > 0 ||
+                            (yield* Ref.get(runningNativeBackgroundTaskIds)).size > 0) &&
+                          liveBackgroundTaskWatchFiber === undefined
+                        ) {
+                          yield* scheduleLiveBackgroundTaskWatch(nativeId, settledGeneration);
+                        }
+                        return { matched };
+                      }
+                      const liveNativeIds = yield* Ref.get(liveNativeBackgroundTaskIds);
+                      const detachedAwaited = yield* Ref.get(detachedAwaitedToolIds);
+                      const detachedToRelease = new Set<string>();
+                      const nativeToExclude = new Set<string>();
+                      for (const taskId of normalizedTaskIds) {
+                        let hit = false;
+                        if (liveNativeIds.has(taskId)) {
+                          nativeToExclude.add(taskId);
+                          hit = true;
+                        }
+                        if (detachedAwaited.has(taskId)) {
+                          detachedToRelease.add(taskId);
+                          const mapped = detachedToNativeTaskIds.get(taskId);
+                          if (mapped !== undefined) nativeToExclude.add(mapped);
+                          hit = true;
+                        }
+                        for (const [detachedId, mapped] of detachedToNativeTaskIds) {
+                          if (mapped === taskId && detachedAwaited.has(detachedId)) {
+                            detachedToRelease.add(detachedId);
+                            nativeToExclude.add(taskId);
+                            hit = true;
+                          }
+                        }
+                        if (hit) matched.push(taskId);
+                      }
+                      if (matched.length === 0) return { matched };
+                      if (detachedToRelease.size > 0) {
+                        yield* Ref.update(detachedAwaitedToolIds, (current) => {
+                          const next = new Set(current);
+                          for (const toolCallId of detachedToRelease) next.delete(toolCallId);
+                          return next;
+                        });
+                      }
+                      if (nativeToExclude.size > 0) {
+                        yield* Ref.update(unawaitedNativeBackgroundTaskIds, (current) => {
+                          const next = new Set(current);
+                          for (const taskId of nativeToExclude) next.add(taskId);
+                          return next;
+                        });
+                      }
+                      yield* refreshDetachedPendingBackgroundTasks(
+                        nativeId,
+                        undefined,
+                        Option.some(prefetchedNativeTasks),
+                      );
+                      if (
+                        liveBackgroundTaskWatchFiber === undefined &&
+                        ((yield* Ref.get(runningNativeBackgroundTaskIds)).size > 0 ||
+                          pendingWirePrompts.size > 0)
+                      ) {
+                        yield* scheduleLiveBackgroundTaskWatch(nativeId, settledGeneration);
+                      }
+                      return { matched };
+                    }),
                   );
-                  if (held.length === 0) return { matched: [] };
-                  for (const tool of held) {
-                    context.unawaitedToolCallIds.add(tool.toolCallId);
-                  }
-                  yield* rearmDeferredFinalize(context);
-                  yield* scheduleUnsettledReplyVerification(context);
-                  return { matched: [...new Set(taskIds)] };
+                  return Option.isSome(applied) ? applied.value : { matched: [] };
                 }),
               }),
           interruptTurn: Effect.fn("AcpAdapterV2.interruptTurn")(
@@ -13884,6 +15154,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           );
                           const orphanCarryover = yield* Ref.getAndSet(carryoverSubagents, null);
                           yield* quarantineStoppedRun();
+                          yield* clearProviderThreadsPendingBackgroundTasks();
                           yield* cancelPendingRuntimeRequests();
                           yield* terminalizeCarryoverSubagents(orphanCarryover);
                           if (runtime.terminateProcessGroup === undefined) {
@@ -13933,6 +15204,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                           yield* endReleasedTools("interrupted");
                           const orphanCarryover = yield* Ref.getAndSet(carryoverSubagents, null);
                           yield* quarantineStoppedRun();
+                          yield* clearProviderThreadsPendingBackgroundTasks();
                           yield* cancelPendingRuntimeRequests();
                           yield* terminalizeCarryoverSubagents(orphanCarryover, "interrupted");
                         }

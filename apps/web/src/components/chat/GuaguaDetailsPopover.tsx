@@ -2,21 +2,25 @@ import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { isGuaguaOpsThread } from "@t3tools/shared/guaguaManagerThread";
 import { useGT, useMessages } from "gt-react";
-import { PlusIcon, UploadIcon, XIcon } from "lucide-react";
+import { PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
   GUAGUA_AVATAR_PRESETS,
-  guaguaAvatarPresetMeta,
   normalizeGuaguaAvatarDataUrl,
   useGuaguaAvatarStore,
+  useGuaguaDefaultDisplayName,
+  useGuaguaDisplayName,
   type GuaguaAvatarPreset,
 } from "~/guaguaAvatarStore";
+import { saveGuaguaCustomName } from "~/guaguaNameSync";
 import { cn } from "~/lib/utils";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useProjects, useQuietThreadShells } from "../../state/entities";
 import { useEnvironmentIdentities } from "../../state/environments";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 import { GuaguaAvatarWithModelBadge } from "./GuaguaAvatar";
 import {
@@ -180,21 +184,52 @@ export function GuaguaDetailsPopover(props: {
   const m = useMessages();
   const [activeTab, setActiveTab] = useState<GuaguaDetailsTab>(props.initialTab ?? "ops");
   const [uploading, setUploading] = useState(false);
+  const [nameDraft, setNameDraft] = useState<string | null>(null);
+  const pendingNameDraftRef = useRef<string | null>(null);
+  const isComposingRef = useRef(false);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const preset = useGuaguaAvatarStore((state) => state.preset);
   const customImage = useGuaguaAvatarStore((state) => state.customImage);
+  const customName = useGuaguaAvatarStore((state) => state.customName);
   const setPreset = useGuaguaAvatarStore((state) => state.setPreset);
   const setCustomImage = useGuaguaAvatarStore((state) => state.setCustomImage);
+  const guaguaDisplayName = useGuaguaDisplayName();
+  const defaultGuaguaName = useGuaguaDefaultDisplayName();
 
-  const onClose = props.onClose;
+  const displayedNameInput = nameDraft ?? customName ?? "";
+
+  const commitNameDraft = (rawValue: string) => {
+    pendingNameDraftRef.current = null;
+    setNameDraft(null);
+    void saveGuaguaCustomName({
+      rawName: rawValue,
+      defaultTitle: defaultGuaguaName,
+      environmentId: props.primaryEnvironmentId,
+      threadId: props.primaryThreadId,
+    });
+  };
+
+  const commitPendingNameDraft = () => {
+    if (isComposingRef.current) return;
+    if (pendingNameDraftRef.current !== null) {
+      commitNameDraft(pendingNameDraftRef.current);
+    }
+  };
+
+  const closeWithCommitStable = useStableCallback(() => {
+    commitPendingNameDraft();
+    props.onClose();
+  });
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers Escape and outside-pointer dismissal while the floating details popover is open
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        closeWithCommitStable();
       }
     };
     const onPointerDown = (event: PointerEvent) => {
@@ -202,7 +237,7 @@ export function GuaguaDetailsPopover(props: {
       if (!(target instanceof Element)) return;
       if (panelRef.current?.contains(target)) return;
       if (target.closest('[data-guagua-details-toggle="true"]')) return;
-      onClose();
+      closeWithCommitStable();
     };
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("pointerdown", onPointerDown, true);
@@ -210,10 +245,7 @@ export function GuaguaDetailsPopover(props: {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPointerDown, true);
     };
-  }, [onClose]);
-
-  const activePresetMeta = guaguaAvatarPresetMeta(preset);
-  const activeAvatarLabel = customImage !== null ? gt`Custom image` : m(activePresetMeta.label);
+  }, [closeWithCommitStable]);
 
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.currentTarget.files?.[0];
@@ -261,24 +293,31 @@ export function GuaguaDetailsPopover(props: {
     setPreset(nextPreset);
   };
 
+  const handleSelectTab = (nextTab: GuaguaDetailsTab) => {
+    if (nextTab !== activeTab) {
+      commitPendingNameDraft();
+    }
+    setActiveTab(nextTab);
+  };
+
   return (
     <section
       ref={panelRef}
       role="dialog"
-      aria-label={gt`Guagua details`}
+      aria-label={gt`${{ name: guaguaDisplayName }} details`}
       data-guagua-details-popover="true"
       className="pointer-events-auto fixed top-[calc(var(--workspace-topbar-height)+0.5rem)] right-3 z-40 flex w-[min(20.5rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover text-foreground shadow-lg"
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-2">
         <div
           role="tablist"
-          aria-label={gt`Guagua details sections`}
+          aria-label={gt`${{ name: guaguaDisplayName }} details sections`}
           className="grid flex-1 grid-cols-2 gap-1 rounded-lg bg-muted/55 p-0.5"
         >
           {(
             [
               { id: "ops", label: gt`Ops log` },
-              { id: "avatar", label: gt`Avatar` },
+              { id: "avatar", label: gt`Profile` },
             ] as const
           ).map((entry) => {
             const selected = activeTab === entry.id;
@@ -289,7 +328,7 @@ export function GuaguaDetailsPopover(props: {
                 role="tab"
                 aria-selected={selected}
                 data-guagua-details-tab={entry.id}
-                onClick={() => setActiveTab(entry.id)}
+                onClick={() => handleSelectTab(entry.id)}
                 className={cn(
                   "cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   selected
@@ -306,8 +345,8 @@ export function GuaguaDetailsPopover(props: {
           type="button"
           size="icon-micro"
           variant="ghost-muted"
-          aria-label={gt`Close Guagua details`}
-          onClick={onClose}
+          aria-label={gt`Close ${{ name: guaguaDisplayName }} details`}
+          onClick={closeWithCommitStable}
         >
           <XIcon />
         </Button>
@@ -322,30 +361,54 @@ export function GuaguaDetailsPopover(props: {
             ? { opsThreadsOverride: props.opsThreadsOverride }
             : {})}
           onOpenThread={props.onOpenThread}
-          onClose={onClose}
+          onClose={props.onClose}
         />
       ) : (
         <div role="tabpanel" data-guagua-details-panel="avatar" className="p-3">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <GuaguaAvatarWithModelBadge size="lg" brand={props.previewBrand ?? "gemini"} />
-              <div className="min-w-0">
-                <div className="truncate text-xs font-medium text-foreground">
-                  {activeAvatarLabel}
-                </div>
-              </div>
-            </div>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={uploading}
-              data-guagua-avatar-upload-button="true"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <UploadIcon className="size-3" aria-hidden="true" />
-              {gt`Upload image`}
-            </Button>
+          <div className="flex items-center gap-2.5">
+            <GuaguaAvatarWithModelBadge size="lg" brand={props.previewBrand ?? "gemini"} />
+            <input
+              type="text"
+              value={displayedNameInput}
+              placeholder={defaultGuaguaName}
+              aria-label={gt`Display name`}
+              data-guagua-name-input="true"
+              onCompositionStart={() => {
+                isComposingRef.current = true;
+              }}
+              onCompositionEnd={(event) => {
+                isComposingRef.current = false;
+                const nextValue = event.currentTarget.value;
+                pendingNameDraftRef.current = nextValue;
+                setNameDraft(nextValue);
+              }}
+              onChange={(event) => {
+                const nextValue = event.currentTarget.value;
+                pendingNameDraftRef.current = nextValue;
+                setNameDraft(nextValue);
+              }}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  commitNameDraft(event.currentTarget.value);
+                  event.currentTarget.blur();
+                } else if (event.key === "Escape" && nameDraft !== null) {
+                  event.preventDefault();
+                  event.nativeEvent.stopPropagation();
+                  pendingNameDraftRef.current = null;
+                  setNameDraft(null);
+                  event.currentTarget.blur();
+                }
+              }}
+              onBlur={(event) => {
+                isComposingRef.current = false;
+                if (pendingNameDraftRef.current !== null) {
+                  commitNameDraft(event.currentTarget.value);
+                }
+              }}
+              className="h-8 min-w-0 flex-1 rounded-lg border border-border/80 bg-background/70 px-2.5 text-xs font-medium text-foreground transition-colors outline-hidden placeholder:text-muted-foreground/75 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            />
           </div>
 
           <input
@@ -362,19 +425,25 @@ export function GuaguaDetailsPopover(props: {
               const selected = customImage === null && preset === entry.id;
               const label = m(entry.label);
               return (
-                <button
+                <SharedTooltipTrigger
                   key={entry.id}
-                  type="button"
-                  aria-label={label}
-                  aria-pressed={selected}
-                  data-guagua-avatar-preset={entry.id}
-                  onClick={() => handleSelectPreset(entry.id)}
-                  className={cn(
-                    "aspect-square cursor-pointer overflow-hidden rounded-xl border bg-card transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    selected
-                      ? "border-primary ring-2 ring-inset ring-primary/80"
-                      : "border-border/80 hover:border-foreground/30",
-                  )}
+                  label={label}
+                  side="bottom"
+                  render={
+                    <button
+                      type="button"
+                      aria-label={label}
+                      aria-pressed={selected}
+                      data-guagua-avatar-preset={entry.id}
+                      onClick={() => handleSelectPreset(entry.id)}
+                      className={cn(
+                        "aspect-square cursor-pointer overflow-hidden rounded-xl border bg-card transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        selected
+                          ? "border-primary ring-2 ring-inset ring-primary/80"
+                          : "border-border/80 hover:border-foreground/30",
+                      )}
+                    />
+                  }
                 >
                   <img
                     src={resolveStaticAvatarImageSrc(entry.src)}
@@ -384,7 +453,7 @@ export function GuaguaDetailsPopover(props: {
                     decoding="async"
                     className="block size-full object-cover"
                   />
-                </button>
+                </SharedTooltipTrigger>
               );
             })}
             <button
@@ -395,13 +464,16 @@ export function GuaguaDetailsPopover(props: {
               data-guagua-avatar-upload-tile="true"
               onClick={() => fileInputRef.current?.click()}
               className={cn(
-                "flex aspect-square cursor-pointer items-center justify-center rounded-xl border border-dashed bg-muted/40 text-muted-foreground transition-colors outline-hidden hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50",
+                "flex aspect-square cursor-pointer flex-col items-center justify-center gap-1 rounded-xl border border-dashed bg-muted/40 text-muted-foreground transition-colors outline-hidden hover:bg-muted/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:opacity-50",
                 customImage !== null
                   ? "border-primary text-primary ring-2 ring-inset ring-primary/80"
                   : "border-border/80",
               )}
             >
-              <PlusIcon className="size-4" aria-hidden="true" />
+              <PlusIcon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="text-3xs leading-none font-medium">
+                {gt({ context: "verb, upload custom avatar image" })`Upload`}
+              </span>
             </button>
           </div>
         </div>

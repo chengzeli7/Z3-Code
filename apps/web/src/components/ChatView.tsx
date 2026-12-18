@@ -353,7 +353,9 @@ import {
   useReopenedRemoteTasks,
   useThreadCheckpointSummaries,
 } from "../state/entities";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import { guaguaDraftQuestionPrefix, useGuaguaRailStore } from "../backgroundRelayStore";
+import { useGuaguaDisplayNameIf } from "../guaguaAvatarStore";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
 import { ChatComposer, type ChatComposerHandle } from "./chat/ChatComposer";
 import { ComposerTaskProgress } from "./chat/ComposerTaskProgress";
@@ -1160,9 +1162,25 @@ export default function ChatView(props: ChatViewProps) {
       ? scopeThreadRef(activeThread.environmentId, activeThread.lineage.parentThreadId)
       : null;
   const sideChatParent = useQuietThreadShell(sideChatParentRef);
+  const directParentThread = sideChatParent ?? parentSubagentThread ?? delegatedFromThread ?? null;
+  const directParentEnvironment = useEnvironment(directParentThread?.environmentId ?? null);
+  const directParentProject = useProject(
+    directParentThread
+      ? scopeProjectRef(directParentThread.environmentId, directParentThread.projectId)
+      : null,
+  );
+  const directParentIsGuagua = isGuaguaManagerThread({
+    project: directParentProject,
+    thread: directParentThread,
+    managerIdentity: directParentEnvironment?.serverConfig?.guaguaManagerIdentity ?? null,
+  });
+  const directParentGuaguaName = useGuaguaDisplayNameIf(directParentIsGuagua);
   const parentThreadLink = (() => {
     if (sideChatParentRef !== null) {
-      const title = sideChatParent?.title ?? gt`Parent thread`;
+      const title =
+        sideChatParent === directParentThread && directParentGuaguaName !== null
+          ? directParentGuaguaName
+          : (sideChatParent?.title ?? gt`Parent thread`);
       // Embedded, the parent is the view around it.
       if (embedded) return { title, sideChat: true };
       return {
@@ -1177,7 +1195,10 @@ export default function ChatView(props: ChatViewProps) {
       };
     }
     if (parentSubagentThreadRef !== null) {
-      const title = parentSubagentThread?.title ?? gt`Parent thread`;
+      const title =
+        parentSubagentThread === directParentThread && directParentGuaguaName !== null
+          ? directParentGuaguaName
+          : (parentSubagentThread?.title ?? gt`Parent thread`);
       // Embedded in its parent's panel, the parent is the view around it.
       if (
         parentPanel !== undefined &&
@@ -1218,7 +1239,10 @@ export default function ChatView(props: ChatViewProps) {
     if (delegatedFrom === null || delegatedFromRef === null) return null;
     const parentRef = delegatedFromRef;
     return {
-      title: delegatedFromThread?.title ?? delegatedFrom.title,
+      title:
+        delegatedFromThread === directParentThread && directParentGuaguaName !== null
+          ? directParentGuaguaName
+          : (delegatedFromThread?.title ?? delegatedFrom.title),
       environmentLabel: delegatedFromEnvironment?.label ?? activeThread?.linkOrigin?.label ?? "",
       // Only an environment this client is connected to can open the parent.
       ...(delegatedFromEnvironment === null
@@ -1239,7 +1263,10 @@ export default function ChatView(props: ChatViewProps) {
       ? null
       : {
           threadId: parentSubagentThreadRef.threadId,
-          title: parentSubagentThread?.title ?? gt`Parent thread`,
+          title:
+            parentSubagentThread === directParentThread && directParentGuaguaName !== null
+              ? directParentGuaguaName
+              : (parentSubagentThread?.title ?? gt`Parent thread`),
         };
   const { threadError, sessionDismissal: threadErrorSessionDismissal } = resolveThreadErrorBanner({
     isServerThread,
@@ -2423,10 +2450,19 @@ export default function ChatView(props: ChatViewProps) {
     isServerThread,
     isSubagentConversation,
     project: activeProject,
-    thread: {
-      title: activeThreadShell?.title ?? activeThread?.title ?? null,
-      pinnedAt: activeThreadShell?.pinnedAt ?? null,
-    },
+    thread:
+      activeThreadShell ??
+      (activeThread
+        ? {
+            id: activeThread.id,
+            projectId: activeThread.projectId,
+            title: activeThread.title,
+            pinnedAt: null,
+            lineage: activeThread.lineage,
+            delegatedFrom: activeThread.delegatedFrom,
+          }
+        : null),
+    managerIdentity: serverConfig?.guaguaManagerIdentity ?? null,
   });
   const supportsThreadPullRequests = serverConfig !== null && !hideBackgroundRelayTurns;
   const visiblePullRequests = hideBackgroundRelayTurns
@@ -4743,6 +4779,7 @@ export default function ChatView(props: ChatViewProps) {
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
                                 }
+                                isGuaguaManager={hideBackgroundRelayTurns}
                                 hasGuaguaCardQuote={quotedGuaguaCard !== null}
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}

@@ -362,6 +362,7 @@ import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
+import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
 
 function consumePasteAsTextShortcut(deadline: { current: number }): boolean {
   const armed = Date.now() <= deadline.current;
@@ -487,6 +488,7 @@ export interface ChatComposerProps {
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
+  isGuaguaManager?: boolean;
   hasGuaguaCardQuote?: boolean;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
@@ -777,6 +779,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     canMoveEditingQueuedMessageToStash,
     onMoveEditingQueuedMessageToStash,
   } = props;
+  const guaguaDisplayName = useGuaguaDisplayNameIf(props.isGuaguaManager === true);
   const {
     activePendingProgress: incomingPendingProgress,
     activePendingResolvedAnswers,
@@ -4768,7 +4771,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       // Switching threads lands focus here, so the label names the thread.
                       ariaLabel={
                         activeThread
-                          ? gt`Message ${{ title: activeThread.title }}`
+                          ? gt`Message ${{ title: guaguaDisplayName ?? activeThread.title }}`
                           : gt({ context: "noun, label of the message input" })`Message`
                       }
                       suggestionListId={composerSuggestionListId}

@@ -15,9 +15,11 @@ import {
 import {
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
+  hasAwaitedBackgroundCommandWork,
   pinOrderKeyBetween,
   resolveSidebarFolderDot,
   resolveSidebarSweepKeys,
+  resolveSidebarWaitingStatusMode,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
   sidebarMarkerId,
@@ -494,6 +496,60 @@ describe("unseen completion with background work", () => {
     ).toBe(expected.receded);
     expect(isSidebarThreadWorking(thread)).toBe(expected.receded);
     expect(resolveThreadStatusPill({ thread })).toMatchObject({ label: expected.pill });
+  });
+
+  it("keeps the status pill lit and pulsing when waiting on an awaited background command", () => {
+    const thread = presentThreadShell(localEnvironmentId, {
+      ...makeThreadFixture().source,
+      latestRunId: RunId.make("run-background-cmd"),
+      status: "completed",
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-06-20T01:00:00.000Z"),
+      lastVisitedAt: DateTime.makeUnsafe("2026-06-20T01:00:00.000Z"),
+      pendingBackgroundTasks: [
+        {
+          taskId: "mock-session/task-747",
+          kind: "command",
+          description: "android-gradle :app:testDebugUnitTest",
+          awaited: true,
+        },
+      ],
+    });
+
+    expect(resolveThreadListStatus(thread)).toBe("waiting");
+    expect(hasAwaitedBackgroundCommandWork(thread.pendingBackgroundTasks)).toBe(true);
+    expect(resolveSidebarWaitingStatusMode(thread)).toBe("background-task");
+    expect(resolveThreadStatusPill({ thread })).toEqual({
+      label: "Waiting",
+      colorClass: "text-sky-600 dark:text-sky-300/80",
+      dotClass: "bg-sky-500 dark:bg-sky-300/80",
+      pulse: true,
+    });
+  });
+
+  it("distinguishes background command/task waits from subagent-only and thread waits", () => {
+    expect(
+      resolveSidebarWaitingStatusMode({
+        pendingBackgroundTasks: [{ taskId: "dev-server", kind: "command" }],
+      }),
+    ).toBe("thread-wait");
+    expect(
+      resolveSidebarWaitingStatusMode({
+        pendingBackgroundTasks: [{ taskId: "sub-1", kind: "subagent" }],
+      }),
+    ).toBe("background-work");
+    expect(
+      resolveSidebarWaitingStatusMode({
+        pendingBackgroundTasks: [
+          { taskId: "sub-1", kind: "subagent" },
+          { taskId: "bg-cmd", kind: "command", awaited: true },
+        ],
+      }),
+    ).toBe("background-task");
+    expect(
+      resolveSidebarWaitingStatusMode({
+        pendingBackgroundTasks: [{ taskId: "timer-1", kind: "background_task", awaited: true }],
+      }),
+    ).toBe("background-task");
   });
 });
 

@@ -10,6 +10,7 @@ import { useGT } from "gt-react";
 import { memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
 import { cn } from "~/lib/utils";
+import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
@@ -71,6 +72,9 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   onToggleRightPanel,
 }: PanelLayoutControlsProps) {
   const gt = useGT();
+  const guaguaDisplayName = useGuaguaDisplayNameIf(
+    showBackgroundRelayControl && onToggleBackgroundRelay !== undefined,
+  );
   const ownerDocument = useOwnerWindow().document;
   const closeFromPanelByPointer = useRef(false);
   const threadPanelToggle = (
@@ -113,8 +117,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
           render={<span className="flex shrink-0" />}
           label={
             backgroundRelayShortcutLabel
-              ? gt`Guagua ops log & avatar (${{ shortcut: backgroundRelayShortcutLabel }})`
-              : gt`Guagua ops log & avatar`
+              ? gt`${{ name: guaguaDisplayName ?? "" }} ops log & profile (${{ shortcut: backgroundRelayShortcutLabel }})`
+              : gt`${{ name: guaguaDisplayName ?? "" }} ops log & profile`
           }
           side="bottom"
         >
@@ -122,7 +126,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
             className="shrink-0 [-webkit-app-region:no-drag]"
             pressed={backgroundRelayOpen}
             onPressedChange={onToggleBackgroundRelay}
-            aria-label={gt`Guagua ops log & avatar`}
+            aria-label={gt`${{ name: guaguaDisplayName ?? "" }} ops log & profile`}
             data-background-relay-rail-toggle="true"
             data-guagua-details-toggle="true"
             variant="ghost"

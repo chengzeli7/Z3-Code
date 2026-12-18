@@ -11,6 +11,7 @@ import { BotIcon, UserRoundIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
+import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
 import { ANTIGRAVITY_ICON_DATA_URL, ClaudeAI, OpenAI } from "../Icons";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { serverEnvironment } from "../../state/server";
@@ -279,7 +280,11 @@ function AssistantTurnAvatarWithProvider({
     subProvider,
     driverKind: effectiveDriver,
   });
-  const tooltipLabel = modelName ?? modelSlug ?? providerDisplayName ?? providerInstanceId;
+  const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
+  const modelTooltipLabel = modelName ?? modelSlug ?? providerDisplayName ?? providerInstanceId;
+  const tooltipLabel = guaguaDisplayName
+    ? `${guaguaDisplayName} · ${modelTooltipLabel}`
+    : modelTooltipLabel;
 
   return (
     <div

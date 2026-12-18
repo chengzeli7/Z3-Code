@@ -63,7 +63,13 @@ import { getRouter, type AppRouter } from "./router";
 import { useThreadPopoutStore } from "./threadPopoutStore";
 import { appAtomRegistry } from "./rpc/atomRegistry";
 import { environmentProjects } from "./state/projects";
-import { primaryRelayTracingAllowedAtom, primaryServerConfigAtom } from "./state/server";
+import {
+  primaryRelayTracingAllowedAtom,
+  primaryServerConfigAtom,
+  serverEnvironment,
+} from "./state/server";
+import { resolveGuaguaThreadDisplayTitle, useGuaguaAvatarStore } from "./guaguaAvatarStore";
+import { startGuaguaNameSync } from "./guaguaNameSync";
 import { environmentShell } from "./state/shell";
 import { installChatRouteCommands } from "./shortcuts/chatRouteCommands";
 import { startWorkspaceFocus } from "./lib/workspaceFocus";
@@ -176,6 +182,11 @@ function startDocumentTitle(router: AppRouter): void {
               scopeProjectRef(thread.environmentId, thread.projectId),
             ),
           );
+    const managerIdentity =
+      thread === null
+        ? null
+        : (appAtomRegistry.get(serverEnvironment.configValueAtom(thread.environmentId))
+            ?.guaguaManagerIdentity ?? null);
     const title = resolveWindowTitle({
       appDisplayName: resolveServerBackedAppDisplayName({
         baseName: APP_BASE_NAME,
@@ -188,7 +199,15 @@ function startDocumentTitle(router: AppRouter): void {
         project?.isScratch && !(project.hasCustomTitle && project.title.trim().length > 0)
           ? m(msg("No project"))
           : (project?.title ?? null),
-      threadTitle: thread?.title ?? null,
+      threadTitle:
+        thread === null
+          ? null
+          : resolveGuaguaThreadDisplayTitle({
+              project,
+              thread,
+              managerIdentity,
+              resolve: m,
+            }),
       ...(getClientSettings().screenReaderWindowTitle && {
         screenReader: {
           threadStatus: windowTitleThreadStatus(thread),
@@ -231,6 +250,7 @@ function startDocumentTitle(router: AppRouter): void {
   appAtomRegistry.subscribe(environmentProjects.projectsAtom, write);
   subscribeClientSettings(write);
   onCurrentMessagesChange(write);
+  useGuaguaAvatarStore.subscribe(write);
   router.subscribe("onResolved", updateOpenThread);
   useComposerDraftStore.subscribe(updateOpenThread);
 }
@@ -307,6 +327,7 @@ export function startAppServices(): AppRouter {
   startBrowserChromeThemeSync(router);
   startDefaultThemeAdoption();
   startModelPreferencesMigration();
+  startGuaguaNameSync();
   startAgentOpenedPreviews();
   if (isElectron) startElectronBrowserHost();
   startPreviewTitleRecording();

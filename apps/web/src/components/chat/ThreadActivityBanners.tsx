@@ -285,7 +285,12 @@ export function backgroundWorkNowItem(
   const startedAtMs = only?.startedAtMs ?? null;
   return {
     id: `background-work:${input.threadId}`,
-    icon: rows.every(isCommand) ? <TerminalIcon /> : <CircleDashedIcon />,
+    active: presentation.waiting,
+    icon: rows.every(isCommand) ? (
+      <TerminalIcon className={presentation.waiting ? "text-info-foreground" : undefined} />
+    ) : (
+      <CircleDashedIcon className={presentation.waiting ? "text-info-foreground" : undefined} />
+    ),
     title:
       only && typeof only.label !== "string" && only.task.label !== only.task.kind ? (
         <>

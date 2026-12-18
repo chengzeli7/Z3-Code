@@ -591,8 +591,14 @@ export interface ProviderAdapterV2EnsureThreadInput {
   readonly forceNewNativeThread?: boolean;
 }
 
+export interface AssistantDisplayNameContext {
+  readonly name: string;
+  readonly role: "manager" | "delegated";
+}
+
 export interface ProviderAdapterV2TurnInput {
   readonly agentFeedback?: AgentFeedbackMode;
+  readonly assistantDisplayName?: AssistantDisplayNameContext;
   readonly appThread: OrchestrationV2AppThread;
   readonly threadId: ThreadId;
   readonly runId: RunId;

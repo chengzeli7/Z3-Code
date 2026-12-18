@@ -27,6 +27,7 @@ import { defaultAnimateLayoutChanges, type AnimateLayoutChanges } from "@dnd-kit
 import {
   type ContextMenuItem,
   type EnvironmentId,
+  type OrchestrationV2PendingBackgroundTask,
   type ProjectId,
   type ResolvedKeybindingsConfig,
   type ScopedProjectRef,
@@ -1421,6 +1422,30 @@ export function resolveWorkingStartedAt(
   return resolveThreadWorkingStartedAt(thread);
 }
 
+export type SidebarWaitingStatusMode = "background-task" | "background-work" | "thread-wait";
+
+/** Whether pending background work includes an awaited command or background task. */
+export function hasAwaitedBackgroundCommandWork(
+  tasks: ReadonlyArray<Pick<OrchestrationV2PendingBackgroundTask, "kind" | "awaited">> | undefined,
+): boolean {
+  return (
+    tasks?.some(
+      (task) =>
+        (task.kind === "command" && task.awaited === true) || task.kind === "background_task",
+    ) ?? false
+  );
+}
+
+/** Distinguishes awaited background commands/tasks, other background waits (e.g. subagents), and thread waits. */
+export function resolveSidebarWaitingStatusMode(
+  thread: Pick<ThreadStatusInput, "pendingBackgroundTasks">,
+): SidebarWaitingStatusMode {
+  const tasks = thread.pendingBackgroundTasks ?? [];
+  if (hasAwaitedBackgroundCommandWork(tasks)) return "background-task";
+  if (backgroundWorkHoldsCompletion(tasks)) return "background-work";
+  return "thread-wait";
+}
+
 export function resolveThreadStatusPill(input: {
   thread: ThreadStatusInput;
 }): ThreadStatusPill | null {
@@ -1512,7 +1537,14 @@ export function resolveThreadStatusPill(input: {
     };
   }
 
-  if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) return waiting;
+  if (backgroundWorkHoldsCompletion(thread.pendingBackgroundTasks ?? [])) {
+    return {
+      label: msg("Waiting"),
+      colorClass: "text-sky-600 dark:text-sky-300/80",
+      dotClass: "bg-sky-500 dark:bg-sky-300/80",
+      pulse: true,
+    };
+  }
 
   const hasPlanReadyPrompt =
     !thread.hasPendingUserInput &&

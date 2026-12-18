@@ -274,6 +274,8 @@ import {
   useSidebarOutlines,
 } from "./sidebar/SidebarThreadGroup";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
 import { SidebarGuaguaEntry } from "./sidebar/SidebarGuaguaEntry";
 import {
   guaguaShortcutLabel,
@@ -1511,6 +1513,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const searchCandidates = isSearchingThreads
     ? filterSearchableThreads(listedThreads)
     : searchableThreads;
+  const searchGuaguaDisplayName = useGuaguaDisplayNameIf(
+    isSearchingThreads && primaryGuaguaThread !== null,
+  );
+  const searchCandidateByKey =
+    isSearchingThreads &&
+    primaryGuaguaThreadKey !== null &&
+    searchGuaguaDisplayName !== null &&
+    searchGuaguaDisplayName !== primaryGuaguaThread?.title
+      ? new Map(searchCandidates.map((thread) => [guaguaSidebarThreadKey(thread), thread] as const))
+      : null;
+  const searchIndexCandidates =
+    searchCandidateByKey === null
+      ? searchCandidates
+      : searchCandidates.map((thread) =>
+          guaguaSidebarThreadKey(thread) === primaryGuaguaThreadKey
+            ? { ...thread, title: `${searchGuaguaDisplayName} ${thread.title}` }
+            : thread,
+        );
   const searchProjectTitleOf = (thread: EnvironmentThreadShell) => {
     const project = projectByKey.get(`${thread.environmentId}:${thread.projectId}`);
     if (!project) return null;
@@ -1564,15 +1584,33 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     { locked: searchHighlightKey !== null || threadSearch.isSettled },
   );
   if (messageOrder !== shownMessageOrder) setShownMessageOrder(messageOrder);
-  const { titleMatches: threadTitleResults, contentMatches: threadContentResults } =
-    searchThreadList(searchCandidates, threadSearchQuery, new Set(messageOrder.keys), undefined, {
-      projectTitleOf: searchProjectTitleOf,
-      ...(searchEnvironmentLabelOf === undefined
-        ? {}
-        : { environmentLabelOf: searchEnvironmentLabelOf }),
-      // Keep the unvirtualized sidebar search list bounded when a query matches a large project name.
-      titleLimit: 50,
-    });
+  const { titleMatches: rawThreadTitleResults, contentMatches: rawThreadContentResults } =
+    searchThreadList(
+      searchIndexCandidates,
+      threadSearchQuery,
+      new Set(messageOrder.keys),
+      undefined,
+      {
+        projectTitleOf: searchProjectTitleOf,
+        ...(searchEnvironmentLabelOf === undefined
+          ? {}
+          : { environmentLabelOf: searchEnvironmentLabelOf }),
+        // Keep the unvirtualized sidebar search list bounded when a query matches a large project name.
+        titleLimit: 50,
+      },
+    );
+  const threadTitleResults =
+    searchCandidateByKey === null
+      ? rawThreadTitleResults
+      : rawThreadTitleResults.map(
+          (thread) => searchCandidateByKey.get(guaguaSidebarThreadKey(thread)) ?? thread,
+        );
+  const threadContentResults =
+    searchCandidateByKey === null
+      ? rawThreadContentResults
+      : rawThreadContentResults.map(
+          (thread) => searchCandidateByKey.get(guaguaSidebarThreadKey(thread)) ?? thread,
+        );
   const threadSearchResults = [...threadTitleResults, ...threadContentResults];
   // Only rows listed for their messages show one, and open find on it.
   const threadSearchMatchByKey = new Map(
@@ -2931,8 +2969,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           serverConfigs.has(thread.environmentId) &&
           canSnooze(thread, { now: selectionNow.toISOString() }),
       );
-      const titleRegenerationThreads = selectedThreads.filter((thread) =>
-        serverConfigs.has(thread.environmentId),
+      const titleRegenerationThreads = selectedThreads.filter(
+        (thread) =>
+          serverConfigs.has(thread.environmentId) &&
+          !isGuaguaManagerThread({
+            project: projectByKey.get(`${thread.environmentId}:${thread.projectId}`),
+            thread,
+            managerIdentity: managerIdentityByEnvironmentId.get(thread.environmentId) ?? null,
+          }),
       );
       const regeneratableTitleThreads = titleRegenerationThreads.filter(
         (thread) => thread.titleRegeneration == null,
@@ -3263,6 +3307,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
           null;
         const configLoaded = serverConfigs.has(thread.environmentId);
+        const isGuaguaManager = isGuaguaManagerThread({
+          project: projectByKey.get(`${thread.environmentId}:${thread.projectId}`),
+          thread,
+          managerIdentity: managerIdentityByEnvironmentId.get(thread.environmentId) ?? null,
+        });
         const isRegeneratingTitle = thread.titleRegeneration != null;
         const isSettled = settledThreadKeysRef.current.has(threadKey);
         const isSnoozed = snoozedThreadKeysRef.current.has(threadKey);
@@ -3314,7 +3363,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 settlement: configLoaded,
                 snooze: configLoaded,
                 pinning: configLoaded,
-                titleRegeneration: configLoaded,
+                titleRegeneration: configLoaded && !isGuaguaManager,
               },
               snoozePresets,
               confirmsDelete: confirmThreadDelete,
@@ -3401,7 +3450,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             openThreadHandoffDialog(threadRef);
             return;
           case "regenerate-title": {
-            if (isRegeneratingTitle) return;
+            if (isRegeneratingTitle || isGuaguaManager) return;
             const toast = titleRegenerationToast([
               await regenerateThreadTitle({
                 environmentId: threadRef.environmentId,
@@ -3705,7 +3754,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             />
             {primaryGuaguaThread !== null ? (
               <SidebarGuaguaEntry
-                title={primaryGuaguaThread.title}
                 isActive={routeRowThreadKey === primaryGuaguaThreadKey}
                 shortcutLabel={guaguaJumpShortcutLabel}
                 thread={primaryGuaguaThread}

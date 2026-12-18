@@ -15,6 +15,7 @@ import { type ChatMessage } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
 import { GitForkIcon, ReplyIcon } from "lucide-react";
 import { APP_BASE_NAME } from "~/branding";
+import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
@@ -37,6 +38,7 @@ import { AssistantTurnAvatar } from "./ChatAvatar";
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
+  const guaguaDisplayName = useGuaguaDisplayNameIf(ctx.isGuaguaManager === true);
   // The timeline holds a streaming message's row while only its text grows.
   const liveText = useAssistantMessageText(
     row.message.streaming ? ctx.threadRef : null,
@@ -62,7 +64,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           />
         ) : null}
         <div className="min-w-0 overflow-x-clip">
-          <MessageAuthorHeading>{APP_BASE_NAME}</MessageAuthorHeading>
+          <MessageAuthorHeading>{guaguaDisplayName ?? APP_BASE_NAME}</MessageAuthorHeading>
           <div
             data-thread-find-text="true"
             ref={readAloudHighlightRoot(readAloudId)}
