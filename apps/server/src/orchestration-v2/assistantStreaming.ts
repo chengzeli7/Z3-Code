@@ -177,11 +177,13 @@ const ASSISTANT_IDLE_FLUSH_MS = 800;
 
 type StreamedMessage = {
   readonly id: string;
+  readonly runId: string | null;
   readonly text: string;
   readonly streaming: boolean;
 };
 
 interface StreamTrack {
+  readonly runId: string | null;
   readonly text: string;
   readonly at: number;
   // Latest snapshot whose text has not all been delivered yet.
@@ -258,6 +260,7 @@ export function makeAssistantStreamingFilter(
       delivered: null,
       key,
       track: {
+        runId: message.runId,
         text: delivered,
         at: previous?.at ?? Number.NEGATIVE_INFINITY,
         held: message.text !== delivered ? event : null,
@@ -276,6 +279,7 @@ export function makeAssistantStreamingFilter(
       delivered: withText(event, ready),
       key,
       track: {
+        runId: message.runId,
         text: ready,
         at: now,
         held: ready !== message.text ? event : null,
@@ -313,6 +317,7 @@ export function makeAssistantStreamingFilter(
         }
         due.push(event);
         tracks.set(key, {
+          runId: current.runId,
           text: streamedMessage(event)?.text ?? current.text,
           at: now,
           held: null,
@@ -321,6 +326,19 @@ export function makeAssistantStreamingFilter(
         });
       }
       return due;
+    },
+    /** Drops held streaming snapshots for a run (e.g. during dirty-tail cleanup before recovery). */
+    discardRun(runId: string): void {
+      nextDueAt = null;
+      for (const [key, current] of tracks) {
+        if (current.runId === runId) {
+          tracks.delete(key);
+          continue;
+        }
+        if (current.held !== null && (nextDueAt === null || current.dueAt < nextDueAt)) {
+          nextDueAt = current.dueAt;
+        }
+      }
     },
   };
 }

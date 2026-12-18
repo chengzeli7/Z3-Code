@@ -4552,6 +4552,7 @@ export default function ChatView(props: ChatViewProps) {
                     ? { onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocallyStable }
                     : {})}
                   {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
+                  onInterrupt={onInterruptStable}
                   isPreparingWorktree={isPreparingWorktree}
                   footer={timelineFooter}
                   footerStatus={

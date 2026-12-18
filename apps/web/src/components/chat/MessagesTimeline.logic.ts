@@ -16,8 +16,14 @@ import {
 import {
   isLiveSubagentTurnItem,
   createSubagentWakeMatcher,
-  waitingOnSubagentsLabel,
 } from "@t3tools/client-runtime/state/subagentRuntime";
+import {
+  formatCollapsedReasoningSummary,
+  formatSubagentWaitLabel,
+  subagentWaitSummaryEqual,
+  summarizeSubagentWait,
+  type SubagentWaitSummary,
+} from "./thinkingStatus.logic";
 import * as Equal from "effect/Equal";
 import { shallow } from "zustand/vanilla/shallow";
 import { claudeResumeCompactionAge } from "@t3tools/shared/claudeCompaction";
@@ -611,8 +617,12 @@ type MessagesTimelineRowContent =
       kind: "thinking";
       id: string;
       createdAt: string | null;
+      /** Start of the current silent thinking or subagent-wait phase (not the whole turn). */
+      phaseStartedAt?: string | null;
       /** Replaces "Thinking" while the run has done nothing since launching children that still run. */
       label?: string;
+      /** Active subagent batch when the main status row is waiting on delegated or native subagents. */
+      subagentWait?: SubagentWaitSummary;
       groupId?: string;
       expanded?: boolean;
     }
@@ -1747,26 +1757,145 @@ export function liveAnswerPreview(entries: ReadonlyArray<TimelineEntry>): string
   return null;
 }
 
-/** Reads entries before tool visibility filters them, so hidden newer parent work still counts. */
-function runningSubagentsAtRunTail(entries: ReadonlyArray<TimelineEntry>, runId: RunId): number {
-  let running = 0;
-  for (let index = entries.length - 1; index >= 0; index -= 1) {
+function assistantMessageHasEffectiveText(message: Pick<ChatMessage, "text">): boolean {
+  return message.text.trim().length > 0;
+}
+
+function workEntryIsSubagentLaunchTool(entry: WorkLogEntry): boolean {
+  const item = entry.projectedItem?.item ?? entry.structuredPayload;
+  if (item?.type !== "dynamic_tool") return false;
+  if (resolveT3McpToolDefinition(item.toolName)?.summaryAction === "delegate") {
+    return true;
+  }
+  const normalized = (item.toolName ?? "").trim().toLowerCase();
+  return normalized === "invoke_subagent" || normalized === "swarm";
+}
+
+function earliestSubagentStartedAt(
+  subagents: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+): string | null {
+  let earliestMs = Infinity;
+  let earliestIso: string | null = null;
+  for (const entry of subagents) {
+    if (entry.item.type !== "subagent" || !isLiveSubagentTurnItem(entry.item)) continue;
+    const startedAt = entry.item.startedAt;
+    if (!startedAt) continue;
+    const ms = DateTime.toEpochMillis(startedAt);
+    if (Number.isFinite(ms) && ms < earliestMs) {
+      earliestMs = ms;
+      earliestIso = DateTime.formatIso(startedAt);
+    }
+  }
+  return earliestIso;
+}
+
+function latestThinkingPhaseStartedAt(
+  entries: ReadonlyArray<TimelineEntry>,
+  activeTurnStartedAt: string | null,
+  unsettledRunId: RunId | null,
+): string | null {
+  if (unsettledRunId === null && activeTurnStartedAt === null) {
+    return null;
+  }
+  const boundary = lastResponseBoundaryIndex(entries);
+  for (let index = entries.length - 1; index > boundary; index -= 1) {
     const entry = entries[index]!;
-    // The run's own finished reply is the parent parking on the children, not new work.
+    if (unsettledRunId !== null && timelineEntryRunId(entry) !== unsettledRunId) {
+      continue;
+    }
     if (
       entry.kind === "message" &&
       entry.message.role === "assistant" &&
-      !entry.message.streaming &&
-      entry.message.runId === runId
+      entry.message.streaming &&
+      !assistantMessageHasEffectiveText(entry.message)
     ) {
       continue;
     }
-    if (entry.kind !== "event") break;
-    const { item } = entry.projectedItem;
-    if (item.type !== "subagent" || item.runId !== runId) break;
-    if (isLiveSubagentTurnItem(item)) running += 1;
+    if (entry.kind === "work") {
+      const item = entry.entry.projectedItem?.item;
+      const timestamp = item?.completedAt ?? item?.updatedAt ?? item?.startedAt;
+      if (timestamp) {
+        return DateTime.formatIso(timestamp);
+      }
+      return entry.createdAt;
+    }
+    if (entry.kind === "event") {
+      const item = entry.projectedItem.item;
+      const timestamp = item.completedAt ?? item.updatedAt ?? item.startedAt;
+      return timestamp ? DateTime.formatIso(timestamp) : entry.createdAt;
+    }
+    if (entry.kind === "message") {
+      return entry.message.updatedAt || entry.createdAt;
+    }
+    return entry.createdAt;
   }
-  return running;
+  return activeTurnStartedAt;
+}
+
+/**
+ * Collects the active subagent batch for the current turn, reading entries before
+ * tool visibility filters them so hidden parent work still accounts for live children.
+ */
+function activeSubagentWaitForRun(
+  entries: ReadonlyArray<TimelineEntry>,
+  runId: RunId | null,
+  runlessWorkActive: boolean,
+): SubagentWaitSummary | null {
+  if (runId === null && !runlessWorkActive) return null;
+  const boundary = lastResponseBoundaryIndex(entries);
+  const collectedReverse: OrchestrationV2ProjectedTurnItem[] = [];
+  const seenSubagentIds = new Set<string>();
+  let seenLive = false;
+
+  for (let index = entries.length - 1; index > boundary; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.kind === "event" && entry.projectedItem.item.type === "subagent") {
+      const { item } = entry.projectedItem;
+      const matchesRun = runId !== null ? item.runId === runId : item.runId === null;
+      if (!matchesRun) {
+        if (seenLive) break;
+        continue;
+      }
+      if (!seenSubagentIds.has(item.subagentId)) {
+        seenSubagentIds.add(item.subagentId);
+        collectedReverse.push(entry.projectedItem);
+        if (isLiveSubagentTurnItem(item)) {
+          seenLive = true;
+        }
+      }
+      continue;
+    }
+    if (entry.kind === "message" && entry.message.role === "assistant") {
+      const sameRun = runId === null || entry.message.runId === runId;
+      // A finished reply from the same run is the parent parking on children; a blank
+      // streaming reply has not produced effective body text yet.
+      if (
+        sameRun &&
+        (!entry.message.streaming || !assistantMessageHasEffectiveText(entry.message))
+      ) {
+        continue;
+      }
+      if (seenLive) break;
+      return null;
+    }
+    if (entry.kind === "work") {
+      const work = entry.entry;
+      if (
+        work.itemType === "reasoning" ||
+        work.itemType === "notification" ||
+        workEntryIsSubagentLaunchTool(work)
+      ) {
+        continue;
+      }
+      if (seenLive) break;
+      continue;
+    }
+    if (seenLive) break;
+  }
+
+  if (!seenLive || collectedReverse.length === 0) return null;
+  collectedReverse.reverse();
+  return summarizeSubagentWait(collectedReverse);
 }
 
 function timelineEntryIsPendingSteer(
@@ -2210,11 +2339,35 @@ export function deriveMessagesTimelineRows(
     input.toolCallVisibility !== "zen" &&
     workEntryHiddenByToolCallVisibility(entry, input.toolCallVisibility);
 
+  const activeSubagentWait =
+    input.isWorking && (unsettledRunId !== null || runlessWorkActive)
+      ? activeSubagentWaitForRun(
+          withoutSubagentDelegationRows(input.timelineEntries),
+          unsettledRunId,
+          runlessWorkActive,
+        )
+      : null;
+
   const activeToolEntries: Array<Extract<TimelineEntry, { kind: "work" }>> = [];
   if (input.isWorking && (unsettledRunId !== null || runlessWorkActive)) {
     let tailAttemptId: string | null | undefined;
     for (let index = timelineEntries.length - 1; index >= activeTurnHeaderIndex; index -= 1) {
       const entry = timelineEntries[index]!;
+      // Keep a preceding live reasoning block open while a streaming assistant placeholder
+      // has not emitted its first effective character yet.
+      if (
+        activeToolEntries.length === 0 &&
+        entry.kind === "message" &&
+        entry.message.role === "assistant" &&
+        entry.message.streaming &&
+        !assistantMessageHasEffectiveText(entry.message)
+      ) {
+        const previousEntry = index > activeTurnHeaderIndex ? timelineEntries[index - 1] : null;
+        if (previousEntry?.kind === "work" && previousEntry.entry.itemType === "reasoning") {
+          continue;
+        }
+        break;
+      }
       if (
         entry.kind !== "work" ||
         isHiddenDeferredTurnAnchor(entry.entry) ||
@@ -2251,6 +2404,8 @@ export function deriveMessagesTimelineRows(
   const latestRunningToolEntry = visibleActiveToolEntries.findLast((entry) =>
     workEntryIsActiveTurnActivity(entry.entry),
   );
+  const hasRunningNonReasoningTool =
+    latestRunningToolEntry !== undefined && latestRunningToolEntry.entry.itemType !== "reasoning";
   const latestToolKeepsActivityLive =
     latestRunningToolEntry !== undefined ||
     (latestVisibleToolEntry !== undefined &&
@@ -2261,13 +2416,18 @@ export function deriveMessagesTimelineRows(
     latestVisibleToolEntry !== undefined &&
     latestVisibleToolEntry.entry.toolLifecycleStatus !== "declined" &&
     workEntryDisplayIndicatesToolFailure(latestVisibleToolEntry.entry);
+  const subagentWaitSupersedesWorkRow =
+    activeSubagentWait !== null && !hasRunningNonReasoningTool && !latestToolFailed;
 
   const latestThoughtEntry = visibleActiveToolEntries.findLast(
     (entry) => entry.entry.itemType === "reasoning" && (entry.entry.detail?.trim() ?? "") !== "",
   );
   const activeWorkPlacementEntryId = latestVisibleToolEntry?.id;
   const activeWorkRow =
-    activeWorkAnchor && latestVisibleToolEntry && !latestToolFailed
+    activeWorkAnchor &&
+    latestVisibleToolEntry &&
+    !latestToolFailed &&
+    !subagentWaitSupersedesWorkRow
       ? (() => {
           const groupId = workGroupId(activeWorkAnchor.id);
           return {
@@ -2615,7 +2775,13 @@ export function deriveMessagesTimelineRows(
       );
       if (visibleGroupedEntries.length > 0) {
         const activeInProgressToolEntries = visibleGroupedEntries.filter(workEntryIsInActiveRun);
-        if (activeInProgressToolEntries.length > 0) {
+        const allReasoningEntries = visibleGroupedEntries.every(
+          (entry) => entry.itemType === "reasoning",
+        );
+        if (
+          activeInProgressToolEntries.length > 0 &&
+          !(subagentWaitSupersedesWorkRow && allReasoningEntries)
+        ) {
           const groupId = workGroupId(timelineEntry.id);
           const expanded = input.expandedWorkGroupIds?.has(groupId) ?? false;
           const latestActiveToolEntry = activeInProgressToolEntries.at(-1)!;
@@ -2637,7 +2803,8 @@ export function deriveMessagesTimelineRows(
           }
         } else if (
           visibleGroupedEntries.length === 1 &&
-          workLogEntryIsToolLike(visibleGroupedEntries[0]!)
+          workLogEntryIsToolLike(visibleGroupedEntries[0]!) &&
+          !allReasoningEntries
         ) {
           const singleEntry = visibleGroupedEntries[0]!;
           const displayLabel =
@@ -2684,8 +2851,9 @@ export function deriveMessagesTimelineRows(
             groupId,
             hiddenCount: visibleGroupedEntries.length,
             expanded,
-            summary:
-              singleEntry !== null && !workLogEntryIsToolLike(singleEntry)
+            summary: allReasoningEntries
+              ? formatCollapsedReasoningSummary(visibleGroupedEntries, resolve)
+              : singleEntry !== null && !workLogEntryIsToolLike(singleEntry)
                 ? singleEntry.label
                 : summarizeToolGroup(visibleGroupedEntries, resolve, input.locale).summary,
             summaryKind,
@@ -2929,10 +3097,16 @@ export function deriveMessagesTimelineRows(
       const groupId = workGroupId(failedGroupAnchor.id);
       const expanded = input.expandedWorkGroupIds?.has(groupId) ?? false;
       const groupedEntries = visibleActiveToolEntries.map((entry) => entry.entry);
+      const phaseStartedAt = latestThinkingPhaseStartedAt(
+        timelineEntries,
+        input.activeTurnStartedAt ?? null,
+        unsettledRunId,
+      );
       nextRows.push({
         kind: "thinking",
         id: LIVE_ACTIVITY_ROW_ID,
         createdAt: input.activeTurnStartedAt ?? null,
+        ...(phaseStartedAt !== null ? { phaseStartedAt } : {}),
         groupId,
         expanded,
       });
@@ -2941,18 +3115,27 @@ export function deriveMessagesTimelineRows(
       }
       nextRows.push(...viewedImagesRows(groupId, failedGroupAnchor.createdAt, groupedEntries));
     } else {
-      const waitingOn =
-        unsettledRunId === null
-          ? 0
-          : runningSubagentsAtRunTail(
-              withoutSubagentDelegationRows(input.timelineEntries),
+      const phaseStartedAt =
+        activeSubagentWait !== null
+          ? (earliestSubagentStartedAt(activeSubagentWait.subagents) ??
+            input.activeTurnStartedAt ??
+            null)
+          : latestThinkingPhaseStartedAt(
+              timelineEntries,
+              input.activeTurnStartedAt ?? null,
               unsettledRunId,
             );
       nextRows.push({
         kind: "thinking",
         id: LIVE_ACTIVITY_ROW_ID,
         createdAt: input.activeTurnStartedAt ?? null,
-        ...(waitingOn > 0 ? { label: waitingOnSubagentsLabel(waitingOn, resolve) } : {}),
+        ...(phaseStartedAt !== null ? { phaseStartedAt } : {}),
+        ...(activeSubagentWait !== null
+          ? {
+              label: formatSubagentWaitLabel(activeSubagentWait, resolve),
+              subagentWait: activeSubagentWait,
+            }
+          : {}),
       });
     }
   }
@@ -3247,6 +3430,13 @@ function replaceStreamingMessageRows(
     )
       continue;
     if (!isStreamingMessageTextUpdate(previousEntry.message, entry.message)) return null;
+    if (
+      assistantMessageHasEffectiveText(previousEntry.message) !==
+        assistantMessageHasEffectiveText(entry.message) &&
+      previous.rows.some((row) => row.kind === "work-live")
+    ) {
+      return null;
+    }
     replacements.set(previousEntry.message, entry);
   }
   if (replacements.size === 0 && thoughts.size === 0 && plans.size === 0) return previous.rows;
@@ -3392,9 +3582,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bt = b as typeof a;
       return (
         a.createdAt === bt.createdAt &&
+        a.phaseStartedAt === bt.phaseStartedAt &&
         a.groupId === bt.groupId &&
         a.expanded === bt.expanded &&
-        a.label === bt.label
+        a.label === bt.label &&
+        subagentWaitSummaryEqual(a.subagentWait, bt.subagentWait)
       );
     }
     case "worktree-setup": {

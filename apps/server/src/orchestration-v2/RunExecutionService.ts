@@ -10,9 +10,11 @@ import {
   type OrchestrationV2AppThread,
   type OrchestrationV2CheckpointScope,
   type OrchestrationV2ContextHandoff,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2ProviderFailure,
+  type OrchestrationV2ProviderRetry,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
@@ -23,6 +25,7 @@ import {
   type ProviderThreadId,
   type ProviderTurnId,
   type RunAttemptId,
+  type RunId,
   type ThreadId,
   type TurnItemId,
 } from "@t3tools/contracts";
@@ -65,7 +68,25 @@ import {
   knownProviderFailureMessage,
   makeProviderFailure,
   makeProviderFailureTurnItem,
+  makeProviderRetryTurnItem,
 } from "@t3tools/provider-core/server/failure";
+import {
+  ExternalWriteLedger,
+  buildInternalContinuationPrompt,
+  sanitizeTextForRecovery,
+  summarizeShellCommandSafely,
+} from "./ExternalWriteLedger.ts";
+import {
+  type RuntimeRecoveryCategory,
+  type RuntimeRecoveryClassification,
+  type RuntimeRecoveryStrategy,
+  classifyProviderFailure,
+} from "./RuntimeRecoveryClassifier.ts";
+import {
+  type RecoveryPlanDecision,
+  RuntimeRecoveryStore,
+  makeTaskRecoveryKey,
+} from "./RuntimeRecoveryStore.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -183,13 +204,36 @@ const MAX_STALE_SESSION_RETRIES = 1;
 
 export type NativeSessionRecoveryReason =
   | ProviderAdapter.ProviderAdapterV2Error
-  | { readonly reason: "stale_native_session_terminal" };
+  | {
+      readonly reason: "stale_native_session_terminal";
+      readonly providerTurnOrdinal?: number;
+    };
+
+export interface FailedTurnRecoveryRequest {
+  readonly category: RuntimeRecoveryCategory;
+  readonly strategy: Exclude<RuntimeRecoveryStrategy, "none">;
+  readonly attemptNumber: number;
+  readonly maxAttempts: number;
+  readonly providerTurnOrdinal: number;
+  readonly failure: OrchestrationV2ProviderFailure;
+  readonly reason: string;
+  /** Hidden internal prompt sent directly to provider; omitted when safely replaying original prompt before side effects. */
+  readonly internalContinuationPrompt?: string | undefined;
+  /** Accurate clean-session fallback prompt used if native compaction start fails synchronously. */
+  readonly cleanSessionFallbackPrompt?: string | undefined;
+  /** True when the failure was an oversized payload (e.g. HTTP 413) so clean-session resume omits original attachments. */
+  readonly skipOriginalAttachments?: boolean | undefined;
+}
+
+export type FailedTurnRecoveryOutcome = NativeSessionRecoveryOutcome;
 
 export type NativeSessionRecoveryOutcome =
   | {
       readonly status: "recovered";
       readonly providerThread: OrchestrationV2ProviderThread;
       readonly attempt: OrchestrationV2RunAttempt;
+      /** Set when a two-phase overflow recovery launched native compaction and awaits its completion before resuming. */
+      readonly awaitingCompaction?: true;
     }
   | { readonly status: "not_recoverable" }
   | {
@@ -712,6 +756,7 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly relatedThreadIds?: ReadonlyArray<ThreadId>;
   readonly relatedProviderThreadIds?: ReadonlyArray<ProviderThreadId>;
   readonly readLatestProviderTurnOrdinal?: ProviderAdapter.ProviderAdapterV2TurnInput["readLatestProviderTurnOrdinal"];
+  readonly reserveProviderTurnOrdinal?: ProviderAdapter.ProviderAdapterV2TurnInput["reserveProviderTurnOrdinal"];
   readonly shouldStartProviderTurn?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly shouldFinalizeRun?: () => Effect.Effect<boolean, ProjectionStoreV2Error>;
   readonly hasUnpairedRunInterruptRequest?: () => Effect.Effect<boolean, never>;
@@ -737,7 +782,18 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly recoverLostNativeSession?: (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     error: NativeSessionRecoveryReason,
+    options?: { readonly reserveRecoveryBudget?: () => Effect.Effect<boolean> },
   ) => Effect.Effect<NativeSessionRecoveryOutcome, ProviderAdapter.ProviderAdapterV2Error>;
+  /** Root run id of the logical task chain (across restart continuations) for persistent recovery budgets. */
+  readonly recoveryRootRunId?: RunId;
+  /**
+   * Recovers a failed provider turn via in-place retry, clean-session handoff, or compaction
+   * using hidden internal continuation signals instead of fake user messages.
+   */
+  readonly recoverFailedTurn?: (
+    turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+    request: FailedTurnRecoveryRequest,
+  ) => Effect.Effect<FailedTurnRecoveryOutcome, ProviderAdapter.ProviderAdapterV2Error>;
   readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
@@ -794,6 +850,7 @@ export const layer: Layer.Layer<
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const recoveryStore = yield* RuntimeRecoveryStore;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1368,6 +1425,39 @@ export const layer: Layer.Layer<
         const rootRunFinalized = yield* Ref.make(false);
         const providerThreadOwnerLost = yield* Ref.make(false);
         const pendingStaleSessionRecovery = yield* Ref.make<ProviderTerminalEvent | null>(null);
+        type PendingAutoRecoveryState = {
+          readonly terminal: Extract<ProviderTerminalEvent, { readonly status: "failed" }>;
+          readonly classification: RuntimeRecoveryClassification;
+          readonly decision: Extract<RecoveryPlanDecision, { readonly decision: "recover" }>;
+          readonly hadProgress: boolean;
+        };
+        type PendingCompactionResumeState = {
+          readonly originalTerminal: Extract<ProviderTerminalEvent, { readonly status: "failed" }>;
+          readonly attemptNumber: number;
+          readonly maxAttempts: number;
+          readonly hadProgress: boolean;
+          readonly skipOriginalAttachments: boolean;
+        };
+        const pendingAutoRecovery = yield* Ref.make<PendingAutoRecoveryState | null>(null);
+        const pendingCompactionResume = yield* Ref.make<PendingCompactionResumeState | null>(null);
+        const taskRecoveryKey = makeTaskRecoveryKey(
+          input.run.threadId,
+          input.recoveryRootRunId ?? input.run.id,
+        );
+        const initialRecoveryBudget = yield* recoveryStore.getBudget(taskRecoveryKey);
+        const externalWriteLedger = new ExternalWriteLedger(initialRecoveryBudget.externalWrites);
+        const completedToolIds = new Set<TurnItemId>();
+        const completedStepSummaries = new Map<string, string>();
+        const openStreamingMessages = new Map<string, OrchestrationV2ConversationMessage>();
+        const openStreamingTurnItems = new Map<TurnItemId, OrchestrationV2TurnItem>();
+        let currentProviderTurnOrdinal = input.providerTurnOrdinal;
+        let activeRecoveryRetryItem: {
+          readonly id: TurnItemId;
+          readonly itemOrdinal: number;
+          readonly startedAt: DateTime.Utc;
+          readonly failure: OrchestrationV2ProviderFailure;
+          readonly retry: OrchestrationV2ProviderRetry;
+        } | null = null;
         let staleSessionRetryCount = 0;
         let rootTurnHadSideEffects = false;
         const rootTurnAssistantTexts = new Map<string, string>();
@@ -2050,19 +2140,210 @@ export const layer: Layer.Layer<
           }
           yield* scheduleIdleFlush;
         });
-        const isRecoverableStaleSessionTerminal = (
-          terminal: ProviderTerminalEvent,
-        ): terminal is Extract<ProviderTerminalEvent, { readonly status: "failed" }> =>
+        const hasSubstantiveAssistantOutput = (
+          failure?: Pick<OrchestrationV2ProviderFailure, "message" | "code">,
+        ): boolean =>
+          [...rootTurnAssistantTexts.values()].some((text) =>
+            failure === undefined
+              ? text.trim().length > 0
+              : !isPureProviderErrorNotice(text, failure),
+          );
+
+        const buildProgressFingerprint = (
+          failure?: Pick<OrchestrationV2ProviderFailure, "message" | "code">,
+        ): string => {
+          let substantiveAssistantChars = 0;
+          for (const text of rootTurnAssistantTexts.values()) {
+            if (failure === undefined || !isPureProviderErrorNotice(text, failure)) {
+              substantiveAssistantChars += text.trim().length;
+            }
+          }
+          return [
+            `tools=${completedToolIds.size}`,
+            `writes_done=${externalWriteLedger.completedCount()}`,
+            `writes_open=${externalWriteLedger.inProgressEntries().length}`,
+            `text=${substantiveAssistantChars}`,
+            `steps=${completedStepSummaries.size}`,
+            `side_effects=${rootTurnHadSideEffects ? 1 : 0}`,
+          ].join("|");
+        };
+
+        const buildTailContextSummary = (): ReadonlyArray<string> => {
+          const lines: Array<string> = [...completedStepSummaries.values()].slice(-8);
+          for (const text of [...rootTurnAssistantTexts.values()].slice(-2)) {
+            const trimmed = text.trim();
+            if (trimmed.length > 0) {
+              lines.push(`assistant_tail: ${sanitizeTextForRecovery(trimmed, 200)}`);
+            }
+          }
+          return lines;
+        };
+
+        const emitRecoveryRetryStatus = Effect.fnUntraced(function* (
+          status: "running" | "completed" | "failed" | "interrupted" | "cancelled",
+          override?: {
+            readonly failure: OrchestrationV2ProviderFailure;
+            readonly retry: OrchestrationV2ProviderRetry;
+          },
+        ) {
+          const now = yield* DateTime.now;
+          const providerThread = yield* Ref.get(latestProviderThread);
+          if (override !== undefined) {
+            const itemOrdinal =
+              activeRecoveryRetryItem?.itemOrdinal ?? (yield* Ref.get(latestTurnItemOrdinal)) + 1;
+            const id =
+              activeRecoveryRetryItem?.id ??
+              idAllocator.derive.runSignalTurnItem({
+                runId: input.run.id,
+                signal: "runtime-auto-recovery",
+              });
+            const startedAt = activeRecoveryRetryItem?.startedAt ?? now;
+            const sanitizedFailure = makeProviderFailure({
+              class: override.failure.class,
+              code: override.failure.code,
+              message: override.failure.message,
+              retryable: override.failure.retryable,
+              ...(override.failure.resetAt === undefined
+                ? {}
+                : { resetAt: override.failure.resetAt }),
+              ...(override.failure.verificationUrl === undefined
+                ? {}
+                : { verificationUrl: override.failure.verificationUrl }),
+            });
+            activeRecoveryRetryItem = {
+              id,
+              itemOrdinal,
+              startedAt,
+              failure: sanitizedFailure,
+              retry: override.retry,
+            };
+          }
+          if (activeRecoveryRetryItem === null) return;
+          const item = makeProviderRetryTurnItem({
+            id: activeRecoveryRetryItem.id,
+            driver: providerThread.driver,
+            threadId: input.run.threadId,
+            runId: input.run.id,
+            nodeId: input.rootNode.id,
+            providerThreadId: providerThread.id,
+            providerTurnId: (yield* Ref.get(latestRootProviderTurn))?.id ?? failedProviderTurnId,
+            itemOrdinal: activeRecoveryRetryItem.itemOrdinal,
+            failure: activeRecoveryRetryItem.failure,
+            retry: activeRecoveryRetryItem.retry,
+            status,
+            startedAt: activeRecoveryRetryItem.startedAt,
+            updatedAt: now,
+          });
+          yield* idAllocator.allocate.event({ threadId: input.run.threadId }).pipe(
+            Effect.flatMap((id) =>
+              eventSink.writeWithEffects({
+                effects: [],
+                events: [
+                  {
+                    id,
+                    type: "turn-item.updated" as const,
+                    threadId: input.run.threadId,
+                    runId: input.run.id,
+                    nodeId: input.rootNode.id,
+                    driver: providerThread.driver,
+                    providerInstanceId: input.run.providerInstanceId,
+                    occurredAt: now,
+                    payload: item,
+                  },
+                ],
+              }),
+            ),
+            Effect.ignore,
+          );
+          if (status !== "running") {
+            activeRecoveryRetryItem = null;
+          }
+        });
+
+        const allocateNextProviderTurnOrdinal = Effect.fnUntraced(function* () {
+          const providerThread = yield* Ref.get(latestProviderThread);
+          const storedLatest =
+            input.readLatestProviderTurnOrdinal === undefined
+              ? 0
+              : yield* input
+                  .readLatestProviderTurnOrdinal({
+                    threadId: input.run.threadId,
+                    providerThreadId: providerThread.id,
+                  })
+                  .pipe(Effect.orElseSucceed(() => 0));
+          currentProviderTurnOrdinal = Math.max(currentProviderTurnOrdinal, storedLatest) + 1;
+          return currentProviderTurnOrdinal;
+        });
+
+        const cleanupDirtyTailFrames = Effect.fnUntraced(
+          function* () {
+            // Always discard buffered streaming snapshots for this run and cancel/drain pending
+            // idle-flush wakes first so a delayed flush can never reopen closed dirty tail frames.
+            assistantStreaming.discardRun(input.run.id);
+            const wake = idleFlushWake;
+            idleFlushWake = undefined;
+            if (wake !== undefined) {
+              yield* Fiber.interrupt(wake.fiber);
+            }
+            yield* Queue.clear(idleFlushTicks);
+            yield* scheduleIdleFlush;
+            if (openStreamingMessages.size === 0 && openStreamingTurnItems.size === 0) return;
+            const now = yield* DateTime.now;
+            const providerThread = yield* Ref.get(latestProviderThread);
+            const cleanupEvents: Array<OrchestrationV2DomainEvent> = [];
+            for (const message of openStreamingMessages.values()) {
+              cleanupEvents.push({
+                id: yield* idAllocator.allocate.event({ threadId: input.run.threadId }),
+                type: "message.updated" as const,
+                threadId: message.threadId,
+                runId: input.run.id,
+                ...(message.nodeId === null ? {} : { nodeId: message.nodeId }),
+                driver: providerThread.driver,
+                providerInstanceId: input.run.providerInstanceId,
+                occurredAt: now,
+                payload: { ...message, streaming: false, updatedAt: now },
+              });
+            }
+            for (const item of openStreamingTurnItems.values()) {
+              cleanupEvents.push({
+                id: yield* idAllocator.allocate.event({ threadId: input.run.threadId }),
+                type: "turn-item.updated" as const,
+                threadId: item.threadId,
+                runId: input.run.id,
+                ...(item.nodeId === null ? {} : { nodeId: item.nodeId }),
+                driver: providerThread.driver,
+                providerInstanceId: input.run.providerInstanceId,
+                occurredAt: now,
+                payload: {
+                  ...item,
+                  ...("streaming" in item ? { streaming: false } : {}),
+                  status: isSettledTurnItemStatus(item.status)
+                    ? item.status
+                    : ("interrupted" as const),
+                  completedAt: item.completedAt ?? now,
+                  updatedAt: now,
+                },
+              });
+            }
+            openStreamingMessages.clear();
+            openStreamingTurnItems.clear();
+            if (cleanupEvents.length > 0) {
+              yield* eventSink.writeWithEffects({ effects: [], events: cleanupEvents });
+            }
+          },
+          (effect) => effect.pipe(Effect.ignore),
+        );
+
+        const isRecoverableStaleSessionTerminal = (terminal: ProviderTerminalEvent): boolean =>
           terminal.status === "failed" &&
           terminal.threadDisposition === "broken" &&
           terminal.promptDropped === true &&
           terminal.failure.retryable === true &&
           isStaleSessionNotFoundCode(terminal.failure.code) &&
           terminal.childTurnsContinue !== true &&
+          input.message.scheduledTaskId === undefined &&
           !rootTurnHadSideEffects &&
-          ![...rootTurnAssistantTexts.values()].some(
-            (text) => !isPureProviderErrorNotice(text, terminal.failure),
-          ) &&
+          !hasSubstantiveAssistantOutput(terminal.failure) &&
           staleSessionRetryCount < MAX_STALE_SESSION_RETRIES &&
           input.recoverLostNativeSession !== undefined &&
           currentTurnInput !== undefined;
@@ -2085,6 +2366,52 @@ export const layer: Layer.Layer<
           ) {
             rootTurnHadSideEffects = true;
           }
+          if (event.type === "turn_item.updated" && event.turnItem.runId === input.run.id) {
+            const turnItem = event.turnItem;
+            const observedWrite = externalWriteLedger.observeTurnItemChange(
+              turnItem,
+              DateTime.formatIso(turnItem.updatedAt),
+            );
+            if (observedWrite?.changed === true) {
+              // Persist external write state transitions immediately (especially `in_progress`)
+              // so a mid-execution server crash cannot lose the non-idempotent write ledger.
+              yield* recoveryStore.persistExternalWrites(
+                taskRecoveryKey,
+                externalWriteLedger.snapshot(),
+              );
+            }
+            if (
+              (turnItem.type === "assistant_message" || turnItem.type === "reasoning") &&
+              "streaming" in turnItem
+            ) {
+              if (turnItem.streaming) {
+                openStreamingTurnItems.set(turnItem.id, turnItem);
+              } else {
+                openStreamingTurnItems.delete(turnItem.id);
+              }
+            }
+            if (turnItem.status === "completed") {
+              if (sideEffectTurnItemTypes.has(turnItem.type)) {
+                completedToolIds.add(turnItem.id);
+              }
+              if (turnItem.type === "command_execution") {
+                completedStepSummaries.set(
+                  turnItem.id,
+                  `command completed: ${summarizeShellCommandSafely(turnItem.input)}`,
+                );
+              } else if (turnItem.type === "file_change") {
+                completedStepSummaries.set(
+                  turnItem.id,
+                  `file updated: ${sanitizeTextForRecovery(turnItem.fileName, 140)}`,
+                );
+              } else if (turnItem.type === "dynamic_tool") {
+                completedStepSummaries.set(
+                  turnItem.id,
+                  `tool completed: ${sanitizeTextForRecovery(turnItem.toolName ?? "dynamic_tool", 120)}`,
+                );
+              }
+            }
+          }
           if (
             event.type === "turn_item.updated" &&
             event.turnItem.runId === input.run.id &&
@@ -2101,23 +2428,163 @@ export const layer: Layer.Layer<
             event.message.role === "assistant"
           ) {
             rootTurnAssistantTexts.set(`msg:${event.message.id}`, event.message.text);
+            if (event.message.streaming) {
+              openStreamingMessages.set(event.message.id, event.message);
+            } else {
+              openStreamingMessages.delete(event.message.id);
+            }
           }
-          if (event.type === "turn.terminal" && isRecoverableStaleSessionTerminal(event)) {
-            yield* Ref.set(pendingStaleSessionRecovery, event);
+          if (
+            event.type === "turn.terminal" &&
+            (yield* Ref.get(pendingCompactionResume)) !== null
+          ) {
             yield* Ref.set(terminalEvent, event);
             yield* Ref.set(rootTerminalSeen, true);
             return;
           }
+          if (event.type === "turn.terminal" && isRecoverableStaleSessionTerminal(event)) {
+            const staleReservation = yield* recoveryStore.tryReserveExternalRecovery({
+              taskKey: taskRecoveryKey,
+              kind: "stale_session",
+              progressFingerprint: buildProgressFingerprint(event.failure ?? undefined),
+              externalWrites: externalWriteLedger.snapshot(),
+              countsAsAutoContinuation: true,
+            });
+            if (staleReservation.allowed) {
+              yield* Ref.set(pendingStaleSessionRecovery, event);
+              yield* Ref.set(terminalEvent, event);
+              yield* Ref.set(rootTerminalSeen, true);
+              return;
+            }
+          }
           if (
-            event.type === "provider_turn.updated" &&
-            event.providerTurn.runAttemptId === input.attempt.id &&
-            event.providerTurn.providerThreadId === input.providerThread.id
+            event.type === "turn.terminal" &&
+            event.status === "failed" &&
+            event.childTurnsContinue !== true &&
+            input.recoverFailedTurn !== undefined &&
+            currentTurnInput !== undefined
           ) {
-            yield* Ref.set(latestRootProviderTurn, event.providerTurn);
-            yield* Ref.update(latestAttempt, (current) => ({
-              ...current,
-              providerTurnId: event.providerTurn.id,
-            }));
+            const interruptPending =
+              input.hasUnpairedRunInterruptRequest === undefined
+                ? false
+                : yield* input
+                    .hasUnpairedRunInterruptRequest()
+                    .pipe(Effect.orElseSucceed(() => false));
+            if (!interruptPending) {
+              const now = yield* DateTime.now;
+              const hadProgress =
+                rootTurnHadSideEffects || hasSubstantiveAssistantOutput(event.failure);
+              const classification = classifyProviderFailure({
+                driver: event.driver,
+                failure: event.failure,
+                threadDisposition: event.threadDisposition,
+                promptDropped: event.promptDropped,
+                hadProgress,
+                isScheduledRun: input.message.scheduledTaskId !== undefined,
+                nowMs: DateTime.toEpochMillis(now),
+              });
+              const progressFingerprint = buildProgressFingerprint(event.failure);
+              const externalWrites = externalWriteLedger.snapshot();
+              const decision = yield* recoveryStore.planAndCommitRecovery({
+                taskKey: taskRecoveryKey,
+                classification,
+                progressFingerprint,
+                hadProgress,
+                externalWrites,
+                supportsNativeCompaction: input.session.compactThread !== undefined,
+                threadDisposition: event.threadDisposition,
+              });
+              if (decision.captureEvidence) {
+                yield* recoveryStore.recordFailureEvidence({
+                  recordedAt: DateTime.formatIso(now),
+                  taskKey: taskRecoveryKey,
+                  threadId: input.run.threadId,
+                  runId: input.run.id,
+                  attemptId: input.attempt.id,
+                  driver: event.driver,
+                  model: input.modelSelection.model,
+                  category: decision.category,
+                  reason: decision.decision === "stop" ? decision.reason : classification.reason,
+                  failure: {
+                    class: event.failure.class,
+                    code: event.failure.code,
+                    message: event.failure.message,
+                    retryable: event.failure.retryable,
+                  },
+                  progressFingerprint,
+                  tailContextSummary: buildTailContextSummary(),
+                  externalWrites,
+                  budget: {
+                    totalRecoveryRequests: decision.nextState.totalRecoveryRequests,
+                    autoContinuations: decision.nextState.autoContinuations,
+                    transientRetries: decision.nextState.transientRetries,
+                    stateJitterLightRetries: decision.nextState.stateJitterLightRetries,
+                    stateJitterControlledResumes: decision.nextState.stateJitterControlledResumes,
+                    contextOverflowRecoveries: decision.nextState.contextOverflowRecoveries,
+                    consecutiveZeroProgress: decision.nextState.consecutiveZeroProgress,
+                    circuitTrippedReason: decision.nextState.circuitTrippedReason,
+                  },
+                });
+              }
+              if (decision.decision === "recover") {
+                yield* Ref.set(pendingAutoRecovery, {
+                  terminal: event,
+                  classification,
+                  decision,
+                  hadProgress,
+                });
+                yield* Ref.set(terminalEvent, event);
+                yield* Ref.set(rootTerminalSeen, true);
+                return;
+              }
+              if (decision.manualConfirmationRequired) {
+                const inProgressList = externalWriteLedger
+                  .inProgressEntries()
+                  .map((entry) => `[${entry.kind}] ${entry.summary}`)
+                  .join("; ");
+                const guardedFailure = makeProviderFailure({
+                  class: event.failure.class,
+                  code: event.failure.code,
+                  retryable: false,
+                  message: `${event.failure.message} Auto-recovery paused for manual confirmation because non-idempotent external write(s) were in progress with unknown outcome: ${inProgressList || "unknown operation"}. Verify whether they already succeeded before retrying.`,
+                });
+                yield* emitRecoveryRetryStatus("failed");
+                const guardedEvent: ProviderTerminalEvent = {
+                  ...event,
+                  failure: guardedFailure,
+                };
+                yield* Ref.set(terminalEvent, guardedEvent);
+                yield* Ref.set(rootTerminalSeen, true);
+                yield* finalizeRootRun(guardedEvent, undefined, { failureItemPersisted: false });
+                return;
+              }
+              if (activeRecoveryRetryItem !== null) {
+                yield* emitRecoveryRetryStatus("failed");
+              }
+            }
+          }
+          if (event.type === "provider_turn.updated") {
+            const activeProviderThreadId = (yield* Ref.get(latestProviderThread)).id;
+            if (
+              event.providerTurn.providerThreadId === activeProviderThreadId ||
+              event.providerTurn.providerThreadId === input.providerThread.id
+            ) {
+              currentProviderTurnOrdinal = Math.max(
+                currentProviderTurnOrdinal,
+                event.providerTurn.ordinal,
+              );
+            }
+            if (
+              event.providerTurn.runAttemptId === input.attempt.id &&
+              (event.providerTurn.providerThreadId === input.providerThread.id ||
+                event.providerTurn.providerThreadId === activeProviderThreadId)
+            ) {
+              yield* Ref.set(latestRootProviderTurn, event.providerTurn);
+              yield* Ref.update(latestAttempt, (current) => ({
+                ...current,
+                providerTurnId: event.providerTurn.id,
+              }));
+            }
           }
           let storedEventCount = 0;
           const deliveredEvent = assistantStreaming.filter(
@@ -2205,6 +2672,18 @@ export const layer: Layer.Layer<
             );
           }
           if (event.type === "turn.terminal") {
+            if (event.status === "completed" && activeRecoveryRetryItem !== null) {
+              yield* emitRecoveryRetryStatus("completed");
+            } else if (
+              (event.status === "interrupted" || event.status === "cancelled") &&
+              activeRecoveryRetryItem !== null
+            ) {
+              yield* emitRecoveryRetryStatus(event.status);
+            }
+            yield* recoveryStore.persistExternalWrites(
+              taskRecoveryKey,
+              externalWriteLedger.snapshot(),
+            );
             yield* Ref.set(terminalEvent, event);
             yield* Ref.set(rootTerminalSeen, true);
             yield* finalizeRootRun(event);
@@ -2236,6 +2715,8 @@ export const layer: Layer.Layer<
               Effect.gen(function* () {
                 if (
                   (yield* Ref.get(pendingStaleSessionRecovery)) === null &&
+                  (yield* Ref.get(pendingAutoRecovery)) === null &&
+                  (yield* Ref.get(pendingCompactionResume)) === null &&
                   (yield* agentTurnsSettled)
                 ) {
                   yield* endPreviewActivity;
@@ -2276,6 +2757,8 @@ export const layer: Layer.Layer<
                     currentTurnInput !== undefined
                   ) {
                     staleSessionRetryCount += 1;
+                    yield* cleanupDirtyTailFrames();
+                    const nextOrdinal = yield* allocateNextProviderTurnOrdinal();
                     // Mark the stale-session provider turn as promptDropped right away so any
                     // concurrent restart sees it was never delivered, while keeping it active until
                     // recovery hands off or loses ownership.
@@ -2333,6 +2816,7 @@ export const layer: Layer.Layer<
                     const recoveryExit = yield* Effect.exit(
                       input.recoverLostNativeSession(currentTurnInput, {
                         reason: "stale_native_session_terminal",
+                        providerTurnOrdinal: nextOrdinal,
                       }),
                     );
                     if (Exit.isSuccess(recoveryExit)) {
@@ -2404,15 +2888,19 @@ export const layer: Layer.Layer<
                         if (outcome.attempt !== undefined) {
                           yield* Ref.set(latestAttempt, outcome.attempt);
                         }
-                        yield* Effect.logWarning(
-                          "orchestration V2 failed to recover stale native session in a fresh session",
-                          { runId: input.run.id, cause: outcome.error },
-                        );
                         const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
                         const recoveryFailure = makeProviderFailure({
                           cause: outcome.error,
                           class: "provider_error",
                         });
+                        yield* Effect.logWarning(
+                          "orchestration V2 failed to recover stale native session in a fresh session",
+                          {
+                            runId: input.run.id,
+                            code: recoveryFailure.code,
+                            reason: sanitizeTextForRecovery(recoveryFailure.message, 240),
+                          },
+                        );
                         const recoveryTerminal: ProviderTerminalEvent = {
                           ...makeFailedTerminalEvent(recoveryFailure, latestItemOrdinal + 1),
                           providerThreadId:
@@ -2443,15 +2931,19 @@ export const layer: Layer.Layer<
                     if (Cause.hasInterruptsOnly(recoveryExit.cause)) {
                       return yield* Effect.interrupt;
                     }
-                    yield* Effect.logWarning(
-                      "orchestration V2 failed to recover stale native session in a fresh session",
-                      { runId: input.run.id, cause: recoveryExit.cause },
-                    );
                     const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
                     const recoveryFailure = makeProviderFailure({
                       cause: Cause.squash(recoveryExit.cause),
                       class: "provider_error",
                     });
+                    yield* Effect.logWarning(
+                      "orchestration V2 failed to recover stale native session in a fresh session",
+                      {
+                        runId: input.run.id,
+                        code: recoveryFailure.code,
+                        reason: sanitizeTextForRecovery(recoveryFailure.message, 240),
+                      },
+                    );
                     const recoveryTerminal: ProviderTerminalEvent = {
                       ...makeFailedTerminalEvent(recoveryFailure, latestItemOrdinal + 1),
                       providerTurnId: recoverable.providerTurnId,
@@ -2463,6 +2955,460 @@ export const layer: Layer.Layer<
                     yield* finalizeRootRun(recoveryTerminal, undefined, {
                       failureItemPersisted: false,
                     });
+                    return;
+                  }
+                  const compactionResume = yield* Ref.getAndSet(pendingCompactionResume, null);
+                  if (
+                    compactionResume !== null &&
+                    input.recoverFailedTurn !== undefined &&
+                    currentTurnInput !== undefined
+                  ) {
+                    const compactionTerminal = yield* Ref.get(terminalEvent);
+                    const interrupted =
+                      compactionTerminal?.status === "interrupted" ||
+                      compactionTerminal?.status === "cancelled" ||
+                      (input.hasUnpairedRunInterruptRequest !== undefined &&
+                        (yield* input
+                          .hasUnpairedRunInterruptRequest()
+                          .pipe(Effect.orElseSucceed(() => false))));
+                    if (interrupted) {
+                      yield* emitRecoveryRetryStatus("interrupted");
+                      yield* finalizeRootRun(
+                        compactionTerminal ?? {
+                          type: "turn.terminal",
+                          driver: compactionResume.originalTerminal.driver,
+                          providerThreadId: compactionResume.originalTerminal.providerThreadId,
+                          providerTurnId: compactionResume.originalTerminal.providerTurnId,
+                          runOrdinal: compactionResume.originalTerminal.runOrdinal,
+                          status: "interrupted",
+                          failure: null,
+                          threadDisposition: "reusable",
+                        },
+                      );
+                      return;
+                    }
+                    if (
+                      compactionTerminal?.status === "failed" &&
+                      compactionTerminal.failure !== null
+                    ) {
+                      const compactionNow = yield* DateTime.now;
+                      const compactionClassification = classifyProviderFailure({
+                        driver: compactionTerminal.driver,
+                        failure: compactionTerminal.failure,
+                        threadDisposition: compactionTerminal.threadDisposition,
+                        promptDropped: compactionTerminal.promptDropped,
+                        hadProgress: compactionResume.hadProgress,
+                        isScheduledRun: input.message.scheduledTaskId !== undefined,
+                        nowMs: DateTime.toEpochMillis(compactionNow),
+                      });
+                      if (compactionClassification.category === "hard_reject") {
+                        yield* emitRecoveryRetryStatus("failed");
+                        yield* finalizeRootRun(compactionTerminal, undefined, {
+                          failureItemPersisted: false,
+                        });
+                        return;
+                      }
+                    }
+                    if (externalWriteLedger.hasInProgressWrites()) {
+                      const inProgressList = externalWriteLedger
+                        .inProgressEntries()
+                        .map((entry) => `[${entry.kind}] ${entry.summary}`)
+                        .join("; ");
+                      const baseTerminal =
+                        compactionTerminal?.status === "failed"
+                          ? compactionTerminal
+                          : compactionResume.originalTerminal;
+                      const guardedFailure = makeProviderFailure({
+                        class: baseTerminal.failure.class,
+                        code: baseTerminal.failure.code,
+                        retryable: false,
+                        message: `${baseTerminal.failure.message} Auto-recovery paused for manual confirmation because non-idempotent external write(s) were in progress with unknown outcome: ${inProgressList || "unknown operation"}. Verify whether they already succeeded before retrying.`,
+                      });
+                      yield* emitRecoveryRetryStatus("failed");
+                      yield* finalizeRootRun(
+                        { ...baseTerminal, failure: guardedFailure },
+                        undefined,
+                        { failureItemPersisted: false },
+                      );
+                      return;
+                    }
+                    yield* cleanupDirtyTailFrames();
+                    const compactionSucceeded = compactionTerminal?.status === "completed";
+                    const nextStrategy: Exclude<RuntimeRecoveryStrategy, "none"> =
+                      compactionSucceeded ? "retry_in_place" : "clean_session_resume";
+                    const resumeFailureMessage =
+                      compactionTerminal?.status === "failed"
+                        ? compactionTerminal.failure.message
+                        : compactionResume.originalTerminal.failure.message;
+                    const internalContinuationPrompt = buildInternalContinuationPrompt({
+                      mode: compactionSucceeded ? "compact_and_resume" : "clean_session_resume",
+                      originalUserPrompt: currentTurnInput.message.text,
+                      completedStepSummaries: [...completedStepSummaries.values()],
+                      externalWrites: externalWriteLedger.snapshot(),
+                      failureReason: resumeFailureMessage,
+                    });
+                    const nextSubscription =
+                      input.session.subscribeEvents === undefined
+                        ? { events: input.session.events, close: Effect.void }
+                        : yield* input.session.subscribeEvents.pipe(
+                            Effect.mapError(
+                              (cause) =>
+                                new RunExecutionIngestError({ runId: input.run.id, cause }),
+                            ),
+                          );
+                    const nextOrdinal = yield* allocateNextProviderTurnOrdinal();
+                    const resumeExit = yield* Effect.exit(
+                      input.recoverFailedTurn(currentTurnInput, {
+                        category: "context_overflow",
+                        strategy: nextStrategy,
+                        attemptNumber: compactionResume.attemptNumber,
+                        maxAttempts: compactionResume.maxAttempts,
+                        providerTurnOrdinal: nextOrdinal,
+                        failure: compactionResume.originalTerminal.failure,
+                        reason: resumeFailureMessage,
+                        internalContinuationPrompt,
+                        skipOriginalAttachments: compactionResume.skipOriginalAttachments,
+                      }),
+                    );
+                    if (Exit.isSuccess(resumeExit) && resumeExit.value.status === "recovered") {
+                      currentEventSubscription = nextSubscription;
+                      yield* Ref.set(latestProviderThread, resumeExit.value.providerThread);
+                      yield* Ref.set(latestAttempt, resumeExit.value.attempt);
+                      yield* Ref.set(terminalEvent, null);
+                      yield* Ref.set(rootTerminalSeen, false);
+                      yield* Ref.set(latestRootProviderTurn, null);
+                      rootTurnOwnershipChecked = false;
+                      yield* Ref.update(eventRouting, (routing) => ({
+                        ...routing,
+                        rootTurnEnded: false,
+                        rootProviderTurnId: null,
+                      }));
+                      return yield* consumeRunEvents();
+                    }
+                    yield* nextSubscription.close;
+                    if (Exit.isFailure(resumeExit) && Cause.hasInterruptsOnly(resumeExit.cause)) {
+                      return yield* Effect.interrupt;
+                    }
+                    if (
+                      Exit.isSuccess(resumeExit) &&
+                      resumeExit.value.status === "ownership_lost"
+                    ) {
+                      return;
+                    }
+                    if (Exit.isSuccess(resumeExit) && resumeExit.value.status === "cancelled") {
+                      yield* emitRecoveryRetryStatus("interrupted");
+                      yield* finalizeRootRun({
+                        type: "turn.terminal",
+                        driver: compactionResume.originalTerminal.driver,
+                        providerThreadId:
+                          resumeExit.value.providerThread?.id ??
+                          compactionResume.originalTerminal.providerThreadId,
+                        providerTurnId: compactionResume.originalTerminal.providerTurnId,
+                        runOrdinal: compactionResume.originalTerminal.runOrdinal,
+                        status: "interrupted",
+                        failure: null,
+                        threadDisposition: compactionResume.originalTerminal.threadDisposition,
+                      });
+                      return;
+                    }
+                    yield* emitRecoveryRetryStatus("failed");
+                    yield* finalizeRootRun(compactionResume.originalTerminal, undefined, {
+                      failureItemPersisted: false,
+                    });
+                    return;
+                  }
+                  const autoRecovery = yield* Ref.getAndSet(pendingAutoRecovery, null);
+                  if (
+                    autoRecovery !== null &&
+                    input.recoverFailedTurn !== undefined &&
+                    currentTurnInput !== undefined
+                  ) {
+                    const {
+                      terminal: failedTerminal,
+                      classification: failedClassification,
+                      decision,
+                      hadProgress,
+                    } = autoRecovery;
+                    const checkInterruptedOrUnowned = Effect.gen(function* () {
+                      const interruptRequested =
+                        input.hasUnpairedRunInterruptRequest !== undefined &&
+                        (yield* input
+                          .hasUnpairedRunInterruptRequest()
+                          .pipe(Effect.orElseSucceed(() => false)));
+                      if (interruptRequested) return "cancelled" as const;
+                      const owned =
+                        input.shouldStartProviderTurn === undefined
+                          ? true
+                          : yield* input
+                              .shouldStartProviderTurn()
+                              .pipe(Effect.orElseSucceed(() => false));
+                      return owned ? ("ok" as const) : ("ownership_lost" as const);
+                    });
+                    const beforeSleep = yield* checkInterruptedOrUnowned;
+                    if (beforeSleep === "ownership_lost") {
+                      return;
+                    }
+                    if (beforeSleep === "cancelled") {
+                      yield* emitRecoveryRetryStatus("interrupted");
+                      yield* finalizeRootRun({
+                        type: "turn.terminal",
+                        driver: failedTerminal.driver,
+                        providerThreadId: failedTerminal.providerThreadId,
+                        providerTurnId: failedTerminal.providerTurnId,
+                        runOrdinal: failedTerminal.runOrdinal,
+                        status: "interrupted",
+                        failure: null,
+                        threadDisposition: failedTerminal.threadDisposition,
+                      });
+                      return;
+                    }
+                    yield* cleanupDirtyTailFrames();
+                    yield* emitRecoveryRetryStatus("running", {
+                      failure: failedTerminal.failure,
+                      retry: {
+                        attempt: decision.attemptNumber,
+                        maxAttempts: decision.maxAttempts,
+                        retryDelayMs: decision.delayMs,
+                      },
+                    });
+                    if (decision.delayMs > 0) {
+                      yield* Effect.sleep(Duration.millis(decision.delayMs));
+                    }
+                    const afterSleep = yield* checkInterruptedOrUnowned;
+                    if (afterSleep === "ownership_lost") {
+                      return;
+                    }
+                    if (afterSleep === "cancelled") {
+                      yield* emitRecoveryRetryStatus("interrupted");
+                      yield* finalizeRootRun({
+                        type: "turn.terminal",
+                        driver: failedTerminal.driver,
+                        providerThreadId: failedTerminal.providerThreadId,
+                        providerTurnId: failedTerminal.providerTurnId,
+                        runOrdinal: failedTerminal.runOrdinal,
+                        status: "interrupted",
+                        failure: null,
+                        threadDisposition: failedTerminal.threadDisposition,
+                      });
+                      return;
+                    }
+                    // Re-check both in-memory and persisted external write ledgers AFTER backoff
+                    // sleep, immediately before dispatching recovery, in case an unsettled write
+                    // landed during the backoff window.
+                    const persistedAfterSleep = yield* recoveryStore.getBudget(taskRecoveryKey);
+                    const persistedInProgressAfterSleep = persistedAfterSleep.externalWrites.filter(
+                      (entry) => entry.state === "in_progress",
+                    );
+                    if (
+                      externalWriteLedger.hasInProgressWrites() ||
+                      persistedInProgressAfterSleep.length > 0
+                    ) {
+                      const inProgressEntries =
+                        externalWriteLedger.inProgressEntries().length > 0
+                          ? externalWriteLedger.inProgressEntries()
+                          : persistedInProgressAfterSleep;
+                      const inProgressList = inProgressEntries
+                        .map((entry) => `[${entry.kind}] ${entry.summary}`)
+                        .join("; ");
+                      const guardedFailure = makeProviderFailure({
+                        class: failedTerminal.failure.class,
+                        code: failedTerminal.failure.code,
+                        retryable: false,
+                        message: `${failedTerminal.failure.message} Auto-recovery paused for manual confirmation because non-idempotent external write(s) were in progress with unknown outcome: ${inProgressList || "unknown operation"}. Verify whether they already succeeded before retrying.`,
+                      });
+                      yield* emitRecoveryRetryStatus("failed");
+                      yield* finalizeRootRun(
+                        { ...failedTerminal, failure: guardedFailure },
+                        undefined,
+                        { failureItemPersisted: false },
+                      );
+                      return;
+                    }
+                    const endedTurn = yield* Ref.get(latestRootProviderTurn);
+                    if (endedTurn !== null && !isTerminalProviderTurnStatus(endedTurn.status)) {
+                      const settledAt = yield* DateTime.now;
+                      const providerThread = yield* Ref.get(latestProviderThread);
+                      const failedTurnSnapshot: OrchestrationV2ProviderTurn = {
+                        ...endedTurn,
+                        status: "failed",
+                        completedAt: settledAt,
+                      };
+                      yield* idAllocator.allocate.event({ threadId: input.run.threadId }).pipe(
+                        Effect.flatMap((id) =>
+                          eventSink.writeWithEffects({
+                            effects: [],
+                            events: [
+                              {
+                                id,
+                                type: "provider-turn.updated" as const,
+                                threadId: input.run.threadId,
+                                runId: input.run.id,
+                                nodeId: endedTurn.nodeId,
+                                driver: providerThread.driver,
+                                providerInstanceId: input.run.providerInstanceId,
+                                occurredAt: settledAt,
+                                payload: failedTurnSnapshot,
+                              },
+                            ],
+                          }),
+                        ),
+                        Effect.andThen(Ref.set(latestRootProviderTurn, failedTurnSnapshot)),
+                        Effect.ignore,
+                      );
+                    }
+                    const nextSubscription =
+                      input.session.subscribeEvents === undefined
+                        ? { events: input.session.events, close: Effect.void }
+                        : yield* input.session.subscribeEvents.pipe(
+                            Effect.mapError(
+                              (cause) =>
+                                new RunExecutionIngestError({ runId: input.run.id, cause }),
+                            ),
+                          );
+                    const needsHiddenContinuation =
+                      hadProgress ||
+                      decision.strategy !== "retry_in_place" ||
+                      decision.requiresVerifyFirst ||
+                      externalWriteLedger.snapshot().length > 0;
+                    const internalContinuationPrompt = needsHiddenContinuation
+                      ? buildInternalContinuationPrompt({
+                          mode: decision.strategy,
+                          originalUserPrompt: currentTurnInput.message.text,
+                          completedStepSummaries: [...completedStepSummaries.values()],
+                          externalWrites: externalWriteLedger.snapshot(),
+                          failureReason: failedTerminal.failure.message,
+                        })
+                      : undefined;
+                    const cleanSessionFallbackPrompt =
+                      decision.strategy === "compact_and_resume"
+                        ? buildInternalContinuationPrompt({
+                            mode: "clean_session_resume",
+                            originalUserPrompt: currentTurnInput.message.text,
+                            completedStepSummaries: [...completedStepSummaries.values()],
+                            externalWrites: externalWriteLedger.snapshot(),
+                            failureReason: failedTerminal.failure.message,
+                          })
+                        : undefined;
+                    const nextOrdinal = yield* allocateNextProviderTurnOrdinal();
+                    const recoveryExit = yield* Effect.exit(
+                      input.recoverFailedTurn(currentTurnInput, {
+                        category: decision.category,
+                        strategy: decision.strategy,
+                        attemptNumber: decision.attemptNumber,
+                        maxAttempts: decision.maxAttempts,
+                        providerTurnOrdinal: nextOrdinal,
+                        failure: failedTerminal.failure,
+                        reason: failedTerminal.failure.message,
+                        ...(internalContinuationPrompt === undefined
+                          ? {}
+                          : { internalContinuationPrompt }),
+                        ...(cleanSessionFallbackPrompt === undefined
+                          ? {}
+                          : { cleanSessionFallbackPrompt }),
+                        skipOriginalAttachments: failedClassification.dropAttachmentsOnCleanResume,
+                      }),
+                    );
+                    if (Exit.isSuccess(recoveryExit)) {
+                      const outcome = recoveryExit.value;
+                      if (outcome.status === "recovered") {
+                        if (outcome.awaitingCompaction === true) {
+                          yield* Ref.set(pendingCompactionResume, {
+                            originalTerminal: failedTerminal,
+                            attemptNumber: decision.attemptNumber,
+                            maxAttempts: decision.maxAttempts,
+                            hadProgress,
+                            skipOriginalAttachments:
+                              failedClassification.dropAttachmentsOnCleanResume,
+                          });
+                        }
+                        currentEventSubscription = nextSubscription;
+                        yield* Ref.set(latestProviderThread, outcome.providerThread);
+                        yield* Ref.set(latestAttempt, outcome.attempt);
+                        yield* Ref.set(terminalEvent, null);
+                        yield* Ref.set(rootTerminalSeen, false);
+                        yield* Ref.set(latestRootProviderTurn, null);
+                        rootTurnOwnershipChecked = false;
+                        yield* Ref.update(eventRouting, (routing) => ({
+                          ...routing,
+                          rootTurnEnded: false,
+                          rootProviderTurnId: null,
+                        }));
+                        return yield* consumeRunEvents();
+                      }
+                      yield* nextSubscription.close;
+                      if (outcome.status === "ownership_lost") {
+                        return;
+                      }
+                      if (outcome.status === "cancelled") {
+                        yield* emitRecoveryRetryStatus("interrupted");
+                        yield* finalizeRootRun({
+                          type: "turn.terminal",
+                          driver: failedTerminal.driver,
+                          providerThreadId:
+                            outcome.providerThread?.id ?? failedTerminal.providerThreadId,
+                          providerTurnId: failedTerminal.providerTurnId,
+                          runOrdinal: failedTerminal.runOrdinal,
+                          status: "interrupted",
+                          failure: null,
+                          threadDisposition: failedTerminal.threadDisposition,
+                        });
+                        return;
+                      }
+                      if (outcome.status === "failed") {
+                        if (outcome.providerThread !== undefined) {
+                          yield* Ref.set(latestProviderThread, outcome.providerThread);
+                        }
+                        if (outcome.attempt !== undefined) {
+                          yield* Ref.set(latestAttempt, outcome.attempt);
+                        }
+                        yield* emitRecoveryRetryStatus("failed");
+                        const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
+                        const recoveryFailure = makeProviderFailure({
+                          cause: outcome.error,
+                          class: "provider_error",
+                        });
+                        yield* finalizeRootRun(
+                          {
+                            ...makeFailedTerminalEvent(recoveryFailure, latestItemOrdinal + 1),
+                            providerThreadId:
+                              outcome.providerThread?.id ?? failedTerminal.providerThreadId,
+                            providerTurnId: failedTerminal.providerTurnId,
+                            threadDisposition: failedTerminal.threadDisposition,
+                          },
+                          undefined,
+                          { failureItemPersisted: false },
+                        );
+                        return;
+                      }
+                      // not_recoverable: fall through and finalize original failure.
+                      yield* emitRecoveryRetryStatus("failed");
+                      yield* ingestDelivered(failedTerminal, failedTerminal).pipe(
+                        Effect.mapError(
+                          (cause) => new RunExecutionIngestError({ runId: input.run.id, cause }),
+                        ),
+                      );
+                      yield* finalizeRootRun(failedTerminal);
+                      return;
+                    }
+                    yield* nextSubscription.close;
+                    if (Cause.hasInterruptsOnly(recoveryExit.cause)) {
+                      return yield* Effect.interrupt;
+                    }
+                    yield* emitRecoveryRetryStatus("failed");
+                    const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
+                    const recoveryFailure = makeProviderFailure({
+                      cause: Cause.squash(recoveryExit.cause),
+                      class: "provider_error",
+                    });
+                    yield* finalizeRootRun(
+                      {
+                        ...makeFailedTerminalEvent(recoveryFailure, latestItemOrdinal + 1),
+                        providerTurnId: failedTerminal.providerTurnId,
+                        threadDisposition: failedTerminal.threadDisposition,
+                      },
+                      undefined,
+                      { failureItemPersisted: false },
+                    );
                     return;
                   }
                   const terminal = yield* Ref.get(terminalEvent);
@@ -2731,6 +3677,31 @@ export const layer: Layer.Layer<
           ...(input.readLatestProviderTurnOrdinal === undefined
             ? {}
             : { readLatestProviderTurnOrdinal: input.readLatestProviderTurnOrdinal }),
+          ...(input.reserveProviderTurnOrdinal === undefined
+            ? {}
+            : { reserveProviderTurnOrdinal: input.reserveProviderTurnOrdinal }),
+          authorizeAdapterRetry: Effect.fn("RunExecutionService.authorizeAdapterRetry")(
+            function* (retryRequest: {
+              readonly reason: string;
+              readonly countsAsAutoContinuation?: boolean;
+              readonly mode?: "check" | "reserve";
+            }) {
+              if (input.message.scheduledTaskId !== undefined) return false;
+              if (externalWriteLedger.hasInProgressWrites()) return false;
+              const reservationInput = {
+                taskKey: taskRecoveryKey,
+                kind: "adapter_retry" as const,
+                progressFingerprint: buildProgressFingerprint(),
+                externalWrites: externalWriteLedger.snapshot(),
+                countsAsAutoContinuation: retryRequest.countsAsAutoContinuation === true,
+              };
+              const reservation =
+                retryRequest.mode === "check"
+                  ? yield* recoveryStore.checkExternalRecovery(reservationInput)
+                  : yield* recoveryStore.tryReserveExternalRecovery(reservationInput);
+              return reservation.allowed;
+            },
+          ),
         };
         currentTurnInput = turnInput;
         // Check after the context read: ingestion can settle the run while
@@ -2780,88 +3751,103 @@ export const layer: Layer.Layer<
                 ))
               : input.session.startTurn(turnInput).pipe(
                   Effect.catch((error) =>
-                    input.recoverLostNativeSession === undefined
+                    input.recoverLostNativeSession === undefined ||
+                    input.message.scheduledTaskId !== undefined ||
+                    externalWriteLedger.hasInProgressWrites()
                       ? Effect.fail(error)
-                      : input.recoverLostNativeSession(turnInput, error).pipe(
-                          Effect.flatMap((outcome) => {
-                            if (outcome.status === "recovered") {
-                              return Ref.set(latestProviderThread, outcome.providerThread).pipe(
-                                Effect.andThen(Ref.set(latestAttempt, outcome.attempt)),
-                              );
-                            }
-                            if (outcome.status === "cancelled") {
-                              startSkippedByRecovery = true;
-                              return Effect.gen(function* () {
-                                if (outcome.providerThread !== undefined) {
-                                  yield* Ref.set(latestProviderThread, outcome.providerThread);
-                                }
-                                if (outcome.attempt !== undefined) {
-                                  yield* Ref.set(latestAttempt, outcome.attempt);
-                                }
-                                yield* Fiber.interrupt(providerEventFiber);
-                                const providerThread = yield* Ref.get(latestProviderThread);
-                                const currentAttempt = yield* Ref.get(latestAttempt);
-                                const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
-                                const openSubagents = yield* Ref.get(openRunOwnedSubagents);
-                                const interruptedTerminal: ProviderTerminalEvent = {
-                                  ...makeFailedTerminalEvent(
-                                    makeProviderFailure({
-                                      class: "provider_error",
-                                      message: "Interrupted",
-                                    }),
-                                    latestItemOrdinal + 1,
-                                  ),
-                                  providerThreadId: providerThread.id,
-                                  status: "interrupted",
-                                  failure: null,
-                                  threadDisposition: "broken",
-                                  promptDropped: true,
-                                };
-                                yield* writeFinalRunEvents({
-                                  run: input.run,
-                                  rootNode: input.rootNode,
-                                  checkpointScope: input.checkpointScope,
-                                  providerThread,
-                                  attempt: {
-                                    ...currentAttempt,
+                      : input
+                          .recoverLostNativeSession(turnInput, error, {
+                            reserveRecoveryBudget: () =>
+                              recoveryStore
+                                .tryReserveExternalRecovery({
+                                  taskKey: taskRecoveryKey,
+                                  kind: "stale_session",
+                                  progressFingerprint: buildProgressFingerprint(),
+                                  externalWrites: externalWriteLedger.snapshot(),
+                                  countsAsAutoContinuation: true,
+                                })
+                                .pipe(Effect.map((reservation) => reservation.allowed)),
+                          })
+                          .pipe(
+                            Effect.flatMap((outcome) => {
+                              if (outcome.status === "recovered") {
+                                return Ref.set(latestProviderThread, outcome.providerThread).pipe(
+                                  Effect.andThen(Ref.set(latestAttempt, outcome.attempt)),
+                                );
+                              }
+                              if (outcome.status === "cancelled") {
+                                startSkippedByRecovery = true;
+                                return Effect.gen(function* () {
+                                  if (outcome.providerThread !== undefined) {
+                                    yield* Ref.set(latestProviderThread, outcome.providerThread);
+                                  }
+                                  if (outcome.attempt !== undefined) {
+                                    yield* Ref.set(latestAttempt, outcome.attempt);
+                                  }
+                                  yield* Fiber.interrupt(providerEventFiber);
+                                  const providerThread = yield* Ref.get(latestProviderThread);
+                                  const currentAttempt = yield* Ref.get(latestAttempt);
+                                  const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
+                                  const openSubagents = yield* Ref.get(openRunOwnedSubagents);
+                                  const interruptedTerminal: ProviderTerminalEvent = {
+                                    ...makeFailedTerminalEvent(
+                                      makeProviderFailure({
+                                        class: "provider_error",
+                                        message: "Interrupted",
+                                      }),
+                                      latestItemOrdinal + 1,
+                                    ),
                                     providerThreadId: providerThread.id,
-                                  },
-                                  writeIfRunCurrent: {
-                                    activeAttemptId: input.attempt.id,
-                                    expectedStatus: "running",
-                                  },
-                                  openRunOwnedSubagents: openSubagents,
-                                  terminal: interruptedTerminal,
-                                  failureItemPersisted: true,
-                                  refreshAfterTurn,
-                                });
-                              }).pipe(
-                                Effect.catchCause((writeCause) =>
-                                  Effect.logWarning(
-                                    "orchestration V2 failed to finalize cancelled recovery",
-                                    { runId: input.run.id, cause: writeCause },
+                                    status: "interrupted",
+                                    failure: null,
+                                    threadDisposition: "broken",
+                                    promptDropped: true,
+                                  };
+                                  yield* writeFinalRunEvents({
+                                    run: input.run,
+                                    rootNode: input.rootNode,
+                                    checkpointScope: input.checkpointScope,
+                                    providerThread,
+                                    attempt: {
+                                      ...currentAttempt,
+                                      providerThreadId: providerThread.id,
+                                    },
+                                    writeIfRunCurrent: {
+                                      activeAttemptId: input.attempt.id,
+                                      expectedStatus: "running",
+                                    },
+                                    openRunOwnedSubagents: openSubagents,
+                                    terminal: interruptedTerminal,
+                                    failureItemPersisted: true,
+                                    refreshAfterTurn,
+                                  });
+                                }).pipe(
+                                  Effect.catchCause((writeCause) =>
+                                    Effect.logWarning(
+                                      "orchestration V2 failed to finalize cancelled recovery",
+                                      { runId: input.run.id, cause: writeCause },
+                                    ),
                                   ),
-                                ),
-                              );
-                            }
-                            if (outcome.status === "ownership_lost") {
-                              startSkippedByRecovery = true;
-                              return Fiber.interrupt(providerEventFiber).pipe(Effect.asVoid);
-                            }
-                            if (outcome.status === "failed") {
-                              return Effect.gen(function* () {
-                                if (outcome.providerThread !== undefined) {
-                                  yield* Ref.set(latestProviderThread, outcome.providerThread);
-                                }
-                                if (outcome.attempt !== undefined) {
-                                  yield* Ref.set(latestAttempt, outcome.attempt);
-                                }
-                                return yield* outcome.error;
-                              });
-                            }
-                            return Effect.fail(error);
-                          }),
-                        ),
+                                );
+                              }
+                              if (outcome.status === "ownership_lost") {
+                                startSkippedByRecovery = true;
+                                return Fiber.interrupt(providerEventFiber).pipe(Effect.asVoid);
+                              }
+                              if (outcome.status === "failed") {
+                                return Effect.gen(function* () {
+                                  if (outcome.providerThread !== undefined) {
+                                    yield* Ref.set(latestProviderThread, outcome.providerThread);
+                                  }
+                                  if (outcome.attempt !== undefined) {
+                                    yield* Ref.set(latestAttempt, outcome.attempt);
+                                  }
+                                  return yield* outcome.error;
+                                });
+                              }
+                              return Effect.fail(error);
+                            }),
+                          ),
                   ),
                 );
         yield* Effect.andThen(shouldStart, startTurn).pipe(

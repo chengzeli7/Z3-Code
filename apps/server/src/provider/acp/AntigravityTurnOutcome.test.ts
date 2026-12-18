@@ -36,6 +36,9 @@ const RETIRED_QUOTA_ERROR = errorPayload(
 const INVALID_ARGUMENT_ERROR = errorPayload(
   "Error 400, Message: Request contains an invalid argument., Status: INVALID_ARGUMENT, Details: []",
 );
+const CONTEXT_OVERFLOW_400_ERROR = errorPayload(
+  "Error 400, Message: The input token count exceeds the maximum number of tokens allowed 1048576., Status: INVALID_ARGUMENT, Details: []",
+);
 // The harness renders a gateway failure with its HTTP status line in place of a gRPC status.
 const BAD_GATEWAY_ERROR = Buffer.concat([
   errorPayload(
@@ -292,6 +295,34 @@ describe("watchAntigravityPromptOutcome", () => {
           message: "Request contains an invalid argument.",
           code: "INVALID_ARGUMENT",
           retryable: false,
+        }),
+      );
+      // Mid-turn generic INVALID_ARGUMENT after model/tool progress is suspected state jitter (retryable).
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [PLANNER_RESPONSE, reply],
+          [TOOL, reply],
+          [ERROR_MESSAGE, INVALID_ARGUMENT_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "Request contains an invalid argument.",
+          code: "INVALID_ARGUMENT",
+          retryable: true,
+        }),
+      );
+      // Context window overflow wrapped in 400 INVALID_ARGUMENT is surfaced as CONTEXT_LENGTH_EXCEEDED.
+      assert.deepEqual(
+        yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, CONTEXT_OVERFLOW_400_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "The input token count exceeds the maximum number of tokens allowed 1048576.",
+          code: "CONTEXT_LENGTH_EXCEEDED",
+          retryable: true,
         }),
       );
       assert.deepInclude(

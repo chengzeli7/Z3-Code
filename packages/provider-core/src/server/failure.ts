@@ -278,16 +278,35 @@ function stringField(value: unknown, key: "message" | "code"): string | undefine
   }
 }
 
+const SENSITIVE_KEY_VALUE_PATTERN =
+  /((?<![\w-])[\w-]*(?:access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie|credential|password|passwd|private[_-]?key|secret|session[_-]?token|token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;&'"]+)/giu;
+const SENSITIVE_JSON_FIELD_PATTERN =
+  /(["'][\w-]*(?:access[_-]?token|refresh[_-]?token|api[_-]?key|authorization|cookie|set-cookie|credential|password|passwd|private[_-]?key|secret|session[_-]?token|token)["']\s*:\s*["'])[^"']*(["'])/giu;
+const SENSITIVE_CLI_FLAG_VALUE_PATTERN =
+  /((?:^|[\s(])(?:--[\w-]*(?:token|api[-_]?key|secret|password|passwd|auth|credential|cookie|webhook|sign|bearer)|--user|-u)(?:\s+|=))(?:"[^"]*"|'[^']*'|[^\s;&|]+)/giu;
+const SENSITIVE_HEADER_QUOTED_PATTERN =
+  /((?:^|\s)(?:-H|--header)(?:\s+|=)(["']))([^"']*(?:auth|token|key|secret|cookie|session|credential|sign|bearer|password)[^"':]*\s*:\s*)[^"']*\2/giu;
+const SENSITIVE_HEADER_UNQUOTED_PATTERN =
+  /((?:^|\s)(?:-H|--header)(?:\s+|=)[^\s"'=]*(?:auth|token|key|secret|cookie|session|credential|sign|bearer|password)[^\s"'=:]*\s*:\s*)[^\s;&|]+/giu;
+const BEARER_OR_BASIC_PATTERN = /\b(Bearer|Basic)\s+[^\s,;"']+/giu;
+const COOKIE_HEADER_PATTERN = /\b(Cookie|Set-Cookie)\s*:\s*[^\r\n"']+/giu;
+const KNOWN_TOKEN_PREFIX_PATTERN =
+  /\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|lin_api_[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z._-]{16,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b/gu;
+const URL_PATTERN = /\bhttps?:\/\/[^\s<>"']+/giu;
+
 function redactUrl(match: string): string {
   const trailing = /[),.;!?]+$/u.exec(match)?.[0] ?? "";
   const candidate = trailing.length === 0 ? match : match.slice(0, -trailing.length);
   try {
     const url = new URL(candidate);
-    url.username = "";
-    url.password = "";
-    url.search = "";
-    url.hash = "";
-    return `${url.toString()}${trailing}`;
+    const hasPathOrExtra =
+      (url.pathname.length > 0 && url.pathname !== "/") ||
+      url.search.length > 0 ||
+      url.hash.length > 0;
+    const redacted = hasPathOrExtra
+      ? `${url.protocol}//${url.host}/[REDACTED_PATH]`
+      : `${url.protocol}//${url.host}`;
+    return `${redacted}${trailing}`;
   } catch {
     return "[REDACTED_URL]";
   }
@@ -309,20 +328,26 @@ function replaceUnsafeControlCharacters(value: string): string {
   return sanitized.join("");
 }
 
-function redactProviderFailureText(value: string): string {
+/**
+ * Shared credential/secret sanitizer used across provider failures, handoffs,
+ * recovery logs, and diagnostic evidence. Strips URL paths/query/credentials,
+ * CLI token flags, auth headers, cookies, JSON secrets, and known token prefixes.
+ */
+export function redactSensitiveText(value: string): string {
   return replaceUnsafeControlCharacters(value)
-    .replace(/\bhttps?:\/\/[^\s<>"']+/giu, redactUrl)
-    .replace(/\b(Bearer|Basic)\s+[^\s,;]+/giu, "$1 [REDACTED]")
-    .replace(
-      /(["'][\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)["']\s*:\s*["'])[^"']*(["'])/giu,
-      "$1[REDACTED]$2",
-    )
-    .replace(
-      /((?<![\w-])[\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu,
-      "$1[REDACTED]",
-    )
-    .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/gu, "[REDACTED]")
-    .trim();
+    .replace(URL_PATTERN, redactUrl)
+    .replace(SENSITIVE_HEADER_QUOTED_PATTERN, "$1$3[REDACTED]$2")
+    .replace(SENSITIVE_HEADER_UNQUOTED_PATTERN, "$1[REDACTED]")
+    .replace(SENSITIVE_CLI_FLAG_VALUE_PATTERN, "$1[REDACTED]")
+    .replace(BEARER_OR_BASIC_PATTERN, "$1 [REDACTED]")
+    .replace(COOKIE_HEADER_PATTERN, "$1: [REDACTED]")
+    .replace(SENSITIVE_JSON_FIELD_PATTERN, "$1[REDACTED]$2")
+    .replace(SENSITIVE_KEY_VALUE_PATTERN, "$1[REDACTED]")
+    .replace(KNOWN_TOKEN_PREFIX_PATTERN, "[REDACTED]");
+}
+
+function redactProviderFailureText(value: string): string {
+  return redactSensitiveText(value).trim();
 }
 
 const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });

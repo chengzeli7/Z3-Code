@@ -5721,6 +5721,101 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "re-checks authorizeAdapterRetry after backoff sleep and aborts Codex capacity retry when denied",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "capacity-post-sleep-denied";
+        const nativeThreadId = `native-${scenario}`;
+        const nativeTurnId = `${nativeThreadId}-0`;
+        const prompt = "Push after verification.";
+        const turnError = {
+          message: "Selected model is at capacity. Please try a different model.",
+          codexErrorInfo: "serverOverloaded",
+        };
+        const entries: Array<CodexReplay.CodexAppServerReplayEntry> = [
+          ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+          {
+            type: "emit_inbound",
+            frame: {
+              method: "error",
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                willRetry: false,
+                error: turnError,
+              },
+            },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              method: "turn/completed",
+              params: {
+                threadId: nativeThreadId,
+                turn: {
+                  ...makeCodexReplayTurn({ id: nativeTurnId, status: "failed" }),
+                  error: turnError,
+                },
+              },
+            },
+          },
+        ];
+        const milestones = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const starts: Array<unknown> = [];
+        const authModes: Array<string> = [];
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({ scenario, entries }),
+          (event) =>
+            event.type === "turn.terminal" ||
+            (event.type === "turn_item.updated" &&
+              event.turnItem.type === "error" &&
+              event.turnItem.status === "running")
+              ? Queue.offer(milestones, event)
+              : Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "turn/start") starts.push(params);
+            }),
+        );
+        const turnInput = {
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make(scenario),
+            text: prompt,
+          }),
+          authorizeAdapterRetry: (req: {
+            readonly reason: string;
+            readonly countsAsAutoContinuation?: boolean;
+            readonly mode?: "check" | "reserve";
+          }) =>
+            Effect.sync(() => {
+              const mode = req.mode ?? "reserve";
+              authModes.push(mode);
+              // Preflight before sleep passes, but post-sleep reserve sees an external write / budget block.
+              return mode === "check";
+            }),
+        };
+        yield* harness.runtime.startTurn(turnInput);
+        const retryMilestone = yield* Queue.take(milestones);
+        assert.equal(retryMilestone.type, "turn_item.updated");
+        yield* TestClock.adjust("2 seconds");
+        const terminal = yield* Queue.take(milestones);
+        assert.equal(terminal.type, "turn.terminal");
+        if (terminal.type === "turn.terminal") {
+          assert.equal(terminal.status, "failed");
+        }
+        assert.deepEqual(authModes, ["check", "reserve"]);
+        assert.lengthOf(
+          starts,
+          1,
+          "must not start retry turn after post-sleep authorization fails",
+        );
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("reports a thread another Codex client is writing to as in use", () =>
     Effect.gen(function* () {
       const nativeThreadId = "thread-open-elsewhere";

@@ -82,8 +82,29 @@ interface ClientSettingsHotData {
   clientSettingsState?: ClientSettingsHotState;
 }
 
-const clientSettingsHotState = (import.meta.hot?.data as ClientSettingsHotData | undefined)
-  ?.clientSettingsState;
+interface ClientSettingsHmrHandle {
+  readonly readAndDispose: () => ClientSettingsHotState;
+}
+
+const CLIENT_SETTINGS_HMR_SYMBOL = Symbol.for("t3code:clientSettings:hmrHandle");
+
+function takePreviousClientSettingsHotState(): ClientSettingsHotState | undefined {
+  const fromHotData = (import.meta.hot?.data as ClientSettingsHotData | undefined)
+    ?.clientSettingsState;
+  if (!import.meta.hot) {
+    return fromHotData;
+  }
+  const host = globalThis as Record<PropertyKey, unknown>;
+  const previousHandle = host[CLIENT_SETTINGS_HMR_SYMBOL] as ClientSettingsHmrHandle | undefined;
+  if (previousHandle) {
+    delete host[CLIENT_SETTINGS_HMR_SYMBOL];
+    const fromPrevious = previousHandle.readAndDispose();
+    return fromHotData ?? fromPrevious;
+  }
+  return fromHotData;
+}
+
+const clientSettingsHotState = takePreviousClientSettingsHotState();
 
 const clientSettingsListeners = new Set<() => void>();
 const clientSettingsHydrationListeners = new Set<() => void>();
@@ -104,14 +125,28 @@ if (clientSettingsHydrationStatus === "ready") {
   );
 }
 
-import.meta.hot?.dispose((data: ClientSettingsHotData) => {
-  data.clientSettingsState = {
+function readAndDisposeClientSettingsHotState(): ClientSettingsHotState {
+  unsubscribeOtherTabClientSettings?.();
+  unsubscribeOtherTabClientSettings = null;
+  return {
     snapshot: clientSettingsSnapshot,
     hydrationStatus: clientSettingsHydrationStatus === "ready" ? "ready" : "pending",
   };
-  unsubscribeOtherTabClientSettings?.();
-  unsubscribeOtherTabClientSettings = null;
-});
+}
+
+if (import.meta.hot) {
+  const host = globalThis as Record<PropertyKey, unknown>;
+  const currentHandle: ClientSettingsHmrHandle = {
+    readAndDispose: readAndDisposeClientSettingsHotState,
+  };
+  host[CLIENT_SETTINGS_HMR_SYMBOL] = currentHandle;
+  import.meta.hot.dispose((data: ClientSettingsHotData) => {
+    data.clientSettingsState = readAndDisposeClientSettingsHotState();
+    if (host[CLIENT_SETTINGS_HMR_SYMBOL] === currentHandle) {
+      delete host[CLIENT_SETTINGS_HMR_SYMBOL];
+    }
+  });
+}
 
 function emitClientSettingsChange() {
   for (const listener of clientSettingsListeners) {

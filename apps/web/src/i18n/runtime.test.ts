@@ -3,7 +3,13 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { DEFAULT_LOCALE } from "./locales";
 import { readRestoredActiveLocale } from "./messages";
-import { createI18nRuntime, type I18nRuntimeDeps, type I18nRuntimeHotState } from "./runtime";
+import {
+  createI18nRuntime,
+  resolveI18nRuntimeHotState,
+  type I18nRuntimeDeps,
+  type I18nRuntimeHmrRegistry,
+  type I18nRuntimeHotState,
+} from "./runtime";
 
 function createTestHarness(initial?: {
   language?: ClientSettings["language"];
@@ -215,9 +221,55 @@ describe("i18n runtime HMR preservation", () => {
     runtime2.dispose();
   });
 
-  it("restores activeLocale from messages HMR data and falls back to DEFAULT_LOCALE", () => {
+  it("preserves zh locale across transitive HMR when Vite does not invoke dispose()", async () => {
+    const harness = createTestHarness({ language: "zh" });
+    const registry: I18nRuntimeHmrRegistry = {};
+
+    const runtime1 = createI18nRuntime(harness.deps);
+    registry.activeRuntime = runtime1;
+    const subscriber = vi.fn();
+    const unsubscribe = runtime1.subscribeI18n(subscriber);
+
+    runtime1.startI18n();
+    await runtime1.whenLocaleReady();
+    expect(runtime1.getI18nSnapshot()).toEqual({ locale: "zh", formattingLocale: "zh" });
+    expect(harness.settingsListenerCount).toBe(1);
+    expect(harness.languageChangeListenerCount).toBe(1);
+
+    // Simulate transitive Vite HMR under an ancestor React boundary: runtime.ts re-evaluates
+    // with empty hot.data and without its own dispose() callback having been called.
+    const restoredHotState = resolveI18nRuntimeHotState({}, registry);
+    expect(restoredHotState?.started).toBe(true);
+    expect(harness.settingsListenerCount).toBe(0);
+    expect(harness.languageChangeListenerCount).toBe(0);
+    expect(registry.activeRuntime).toBeUndefined();
+
+    const runtime2 = createI18nRuntime(harness.deps, restoredHotState);
+    registry.activeRuntime = runtime2;
+
+    expect(runtime2.getI18nSnapshot()).toEqual({ locale: "zh", formattingLocale: "zh" });
+    expect(harness.activeLocale).toBe("zh");
+    expect(harness.settingsListenerCount).toBe(1);
+    expect(harness.languageChangeListenerCount).toBe(1);
+    expect(harness.initializeI18n).toHaveBeenCalledTimes(1);
+    expect(harness.ensureI18nInitialized).toHaveBeenCalledTimes(1);
+
+    // Calling startI18n again on an already-started runtime does not wipe GT's cache.
+    runtime2.startI18n();
+    expect(harness.initializeI18n).toHaveBeenCalledTimes(1);
+    expect(harness.ensureI18nInitialized).toHaveBeenCalledTimes(2);
+
+    unsubscribe();
+    runtime2.dispose();
+    expect(harness.settingsListenerCount).toBe(0);
+    expect(harness.languageChangeListenerCount).toBe(0);
+  });
+
+  it("restores activeLocale from messages HMR data or global fallback and defaults to DEFAULT_LOCALE", () => {
     expect(readRestoredActiveLocale({ activeLocale: "zh" })).toBe("zh");
-    expect(readRestoredActiveLocale({ activeLocale: "" })).toBe(DEFAULT_LOCALE);
+    expect(readRestoredActiveLocale({}, "zh")).toBe("zh");
+    expect(readRestoredActiveLocale({ activeLocale: "" }, "zh")).toBe("zh");
+    expect(readRestoredActiveLocale({ activeLocale: "" }, "")).toBe(DEFAULT_LOCALE);
     expect(readRestoredActiveLocale(undefined)).toBe(DEFAULT_LOCALE);
   });
 });

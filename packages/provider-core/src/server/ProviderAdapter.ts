@@ -626,6 +626,25 @@ export interface ProviderAdapterV2TurnInput {
     readonly threadId: ThreadId;
     readonly providerThreadId: ProviderThreadId;
   }) => Effect.Effect<number>;
+  /**
+   * Optional server-owned atomic ordinal allocator shared across initial starts,
+   * runtime recoveries, and adapter-internal retries for the same provider thread.
+   */
+  readonly reserveProviderTurnOrdinal?: (input: {
+    readonly threadId: ThreadId;
+    readonly providerThreadId: ProviderThreadId;
+    readonly requestedOrdinal: number;
+  }) => Effect.Effect<number>;
+  /**
+   * Optional server-owned recovery budget gate for adapter-internal retries/continuations.
+   * When provided, adapters must reserve budget through this gate before retrying internally
+   * so retries share the task's persistent budget, zero-progress breaker, and external-write guard.
+   */
+  readonly authorizeAdapterRetry?: (input: {
+    readonly reason: string;
+    readonly countsAsAutoContinuation?: boolean;
+    readonly mode?: "check" | "reserve";
+  }) => Effect.Effect<boolean>;
 }
 
 export type ProviderAdapterV2ResumeTurnInput = Omit<

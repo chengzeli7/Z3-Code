@@ -2757,3 +2757,285 @@ describe("composer bottom mask and floating scroll-to-end button", () => {
     }
   });
 });
+
+describe("P0 thinking status row and subagent aggregation", () => {
+  const runId = RunId.make("run-p0-browser");
+  const threadId = ThreadId.make("thread-p0-browser");
+
+  it("renders robot-icon subagent wait aggregation in Chinese and expands child details on click", async () => {
+    setup();
+    vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(
+      Atom.make({ projection: { subagents: [] } }) as never,
+    );
+    const makeChild = (id: string, title: string, status: "completed" | "running") => ({
+      id,
+      kind: "event" as const,
+      createdAt: "2026-12-16T06:50:02Z",
+      projectedItem: {
+        position: 0,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make(`item:${id}`),
+        item: {
+          id: TurnItemId.make(`item:${id}`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status,
+          title,
+          startedAt: DateTime.makeUnsafe("2026-12-16T06:50:02Z"),
+          completedAt: status === "completed" ? DateTime.makeUnsafe("2026-12-16T06:50:12Z") : null,
+          updatedAt: DateTime.makeUnsafe("2026-12-16T06:50:12Z"),
+          type: "subagent" as const,
+          subagentId: NodeId.make(id),
+          origin: "app_owned" as const,
+          driver: ProviderDriverKind.make("antigravity"),
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          childThreadId: null,
+          prompt: title,
+          result: null,
+        },
+      },
+    });
+
+    await using screen = await render(
+      <div style={{ height: 420, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...baseProps()}
+          isWorking
+          runningRunId={runId}
+          latestRun={{
+            runId,
+            status: "running",
+            startedAt: "2026-12-16T06:50:00Z",
+            completedAt: null,
+          }}
+          activeTurnStartedAt="2026-12-16T06:50:00Z"
+          timelineEntries={[
+            makeChild("child-done", "检查事件流", "completed"),
+            makeChild("child-live", "分析前端渲染", "running"),
+          ]}
+        />
+      </div>,
+      { locale: "zh" },
+    );
+
+    const trigger = screen.container.querySelector<HTMLButtonElement>(
+      "[data-subagent-wait-row] button",
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger?.textContent).toContain("等待 2 个子代理 · 1/2 完成");
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.container.querySelector("[data-subagent-wait-row] .rounded-lg")).toBeNull();
+
+    await userEvent.click(trigger!);
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+    const detailPanel = screen.container.querySelector("[data-subagent-wait-row] .rounded-lg");
+    expect(detailPanel?.textContent).toContain("检查事件流");
+    expect(detailPanel?.textContent).toContain("分析前端渲染");
+  });
+
+  it("shows elapsed hint after 20s stall and interrupt action after 120s, pausing ticks while hidden", async () => {
+    setup();
+    using _timers = fakeTimers({ now: new Date("2026-12-16T06:50:00Z") });
+    const previousVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    onTestFinished(() => {
+      if (previousVisibility) {
+        Object.defineProperty(document, "visibilityState", previousVisibility);
+      } else {
+        delete (document as { visibilityState?: unknown }).visibilityState;
+      }
+    });
+    const onInterrupt = vi.fn();
+
+    await using screen = await render(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...baseProps()}
+          isWorking
+          canOperateThread
+          onInterrupt={onInterrupt}
+          runningRunId={runId}
+          latestRun={{
+            runId,
+            status: "running",
+            startedAt: "2026-12-16T06:50:00Z",
+            completedAt: null,
+          }}
+          activeTurnStartedAt="2026-12-16T06:50:00Z"
+          timelineEntries={[]}
+        />
+      </div>,
+      { locale: "zh" },
+    );
+
+    expect(screen.container.textContent).toContain("正在思考");
+    expect(screen.container.textContent).not.toContain("仍在思考");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000);
+    });
+    expect(screen.container.textContent).toContain("仍在思考 · 25 秒");
+    expect(screen.container.querySelector('button[aria-label="中断当前思考"]')).toBeNull();
+
+    // Hide the document: elapsed text stays paused while in background.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(screen.container.textContent).toContain("仍在思考 · 25 秒");
+
+    // Return to foreground past 120s: timer catches up and offers interrupt action.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(85_000);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(screen.container.textContent).toContain("仍在思考 · 2 分 5 秒");
+    const interruptBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="中断当前思考"]',
+    );
+    expect(interruptBtn).not.toBeNull();
+    expect(interruptBtn?.textContent).toContain("可中断");
+
+    await userEvent.click(interruptBtn!);
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-collapses reasoning into elapsed summary on first reply text unless manually expanded", async () => {
+    setup();
+    const thoughtEntry = {
+      id: "reason-auto",
+      kind: "work" as const,
+      createdAt: "2026-12-16T06:50:00Z",
+      entry: {
+        id: "reason-auto",
+        runId,
+        createdAt: "2026-12-16T06:50:00Z",
+        label: "Thought",
+        tone: "thinking" as const,
+        itemType: "reasoning" as const,
+        detail: "Checking reasoning collapse behavior in browser.",
+        toolLifecycleStatus: "completed" as const,
+        projectedItem: {
+          position: 0,
+          visibility: "local" as const,
+          sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("reason-auto"),
+          item: {
+            id: TurnItemId.make("reason-auto"),
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed" as const,
+            title: null,
+            startedAt: DateTime.makeUnsafe("2026-12-16T06:50:00Z"),
+            completedAt: DateTime.makeUnsafe("2026-12-16T06:50:38Z"),
+            updatedAt: DateTime.makeUnsafe("2026-12-16T06:50:38Z"),
+            type: "reasoning" as const,
+            text: "Checking reasoning collapse behavior in browser.",
+            streaming: false,
+          },
+        },
+      },
+    };
+    const replyEntry = {
+      id: "reply-first",
+      kind: "message" as const,
+      createdAt: "2026-12-16T06:50:38Z",
+      message: {
+        id: MessageId.make("reply-first"),
+        role: "assistant" as const,
+        text: "正文首字到达",
+        runId,
+        createdAt: "2026-12-16T06:50:38Z",
+        updatedAt: "2026-12-16T06:50:39Z",
+        streaming: true,
+      },
+    };
+
+    const props = {
+      ...baseProps(),
+      routeThreadKey: "p0-auto-collapse-thread",
+      isWorking: true,
+      runningRunId: runId,
+      latestRun: {
+        runId,
+        status: "running" as const,
+        startedAt: "2026-12-16T06:50:00Z",
+        completedAt: null,
+      },
+      activeTurnStartedAt: "2026-12-16T06:50:00Z",
+    };
+
+    // Case 1: without manual expand -> auto-collapses to "已思考 38s".
+    await using screenAuto = await render(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline {...props} timelineEntries={[thoughtEntry]} />
+      </div>,
+      { locale: "zh" },
+    );
+    await screenAuto.rerender(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline {...props} timelineEntries={[thoughtEntry, replyEntry]} />
+      </div>,
+    );
+    const collapsedToggle = screenAuto.container.querySelector<HTMLButtonElement>(
+      '[data-timeline-row-kind="work-toggle"] button',
+    );
+    expect(collapsedToggle).not.toBeNull();
+    expect(collapsedToggle?.textContent).toContain("已思考 38 秒");
+    expect(collapsedToggle?.getAttribute("aria-expanded")).toBe("false");
+
+    // Case 2: user manually expanded before reply arrives -> stays expanded.
+    await using screenManual = await render(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="p0-manual-expand-thread"
+          timelineEntries={[thoughtEntry]}
+        />
+      </div>,
+      { locale: "zh" },
+    );
+    const liveButton = screenManual.container.querySelector<HTMLButtonElement>(
+      '[data-timeline-row-kind="work-live"] button',
+    );
+    expect(liveButton).not.toBeNull();
+    await userEvent.click(liveButton!);
+    await screenManual.rerender(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="p0-manual-expand-thread"
+          timelineEntries={[thoughtEntry, replyEntry]}
+        />
+      </div>,
+    );
+    const keptOpenToggle = screenManual.container.querySelector<HTMLButtonElement>(
+      '[data-timeline-row-kind="work-toggle"] button',
+    );
+    expect(keptOpenToggle?.textContent).toContain("已思考 38 秒");
+    expect(keptOpenToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(screenManual.container.textContent).toContain(
+      "Checking reasoning collapse behavior in browser.",
+    );
+  });
+});

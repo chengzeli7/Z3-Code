@@ -404,6 +404,24 @@ export function buildSidebarThreadMenuItems(
               },
         ]
       : []),
+    // Always keep thread/scheduled-task mute visible in the sidebar context menu (never hide).
+    state.isMuted
+      ? {
+          id: "unmute" as const,
+          label: resolve(
+            state.isScheduledTaskThread
+              ? msg("Unmute scheduled task notifications")
+              : msg("Unmute notifications"),
+          ),
+        }
+      : {
+          id: "mute" as const,
+          label: resolve(
+            state.isScheduledTaskThread
+              ? msg("Mute scheduled task notifications")
+              : msg("Mute notifications"),
+          ),
+        },
     ...(state.supports.settlement
       ? [
           state.isSettled
