@@ -219,6 +219,8 @@ interface StartThreadBootstrap {
 export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly initialFallback?: import("@t3tools/contracts").InitialModelFallback;
   readonly modelSelectionExplicit?: boolean;
+  /** Applies to this run only, including a launch's initial message. */
+  readonly allowFallback?: boolean;
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -935,6 +937,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       workspaceStrategy,
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
       initialMessage: {
+        ...(input.allowFallback === false ? { allowFallback: false } : {}),
         messageId: input.message.messageId,
         text: input.message.text,
         ...(context ? { context } : {}),
@@ -971,6 +974,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
         ...(input.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+        ...(input.allowFallback === false ? { allowFallback: false } : {}),
         ...(input.sourceProposedPlan === undefined
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
@@ -1003,6 +1007,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+      ...(input.allowFallback === false ? { allowFallback: false } : {}),
       ...(input.sourceProposedPlan === undefined
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),

@@ -1033,6 +1033,7 @@ export const layer: Layer.Layer<
         readonly willRetry?: boolean;
       },
       captureStartingRun: (run: OrchestrationV2Run) => void,
+      pendingProbe: { release: (() => void) | undefined },
     ) {
       const { runId, threadId } = input;
       const projection = yield* projectionStore.getTurnStartContext(input.threadId, runId);
@@ -1648,6 +1649,50 @@ export const layer: Layer.Layer<
         });
         return;
       }
+      pendingProbe.release = claim.release;
+      const handleStartFailure = Effect.fn("ProviderTurnStartService.handleStartFailure")(
+        function* (failure: Error, stage: "open" | "load", blocked: boolean) {
+          const extracted = extractFailureFromCause(failure, startFailureMessage(failure));
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const failureContext = {
+            driver: providerThread.driver,
+            failure: extracted,
+            threadDisposition: "broken" as const,
+            isScheduledRun: message.scheduledTaskId !== undefined,
+            hadProgress: false,
+            nowMs,
+          };
+          if (
+            input.willRetry &&
+            !blocked &&
+            !claim.probe &&
+            !fallbackReason(failureContext, false)
+          ) {
+            // The outbox owns startup backoff, but the task owns its retry budget.
+            const classification = classifyProviderFailure(failureContext);
+            if (
+              classification.category !== "transient_transport_or_rate_limit" ||
+              (!unsafeStart &&
+                (yield* recoveryStore.tryReserveExternalRecovery({
+                  taskKey: makeTaskRecoveryKey(threadId, recoveryRootRunId),
+                  kind: "adapter_retry",
+                  progressFingerprint: `${stage}:${run.providerInstanceId}:${run.modelSelection.model}`,
+                  externalWrites: [],
+                  countsAsAutoContinuation: false,
+                })).allowed)
+            )
+              return "retry" as const;
+          }
+          claim.finish(false, nowMs);
+          if (blocked) return null;
+          return yield* switchAttempt(run, attempt, providerThread, {
+            failure: extracted,
+            phase: "starting",
+            unsafe: unsafeStart,
+            hadProgress: false,
+          });
+        },
+      );
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -1676,44 +1721,12 @@ export const layer: Layer.Layer<
           isProviderAdapterOpenSessionError(failure.cause) &&
           failure.cause.requiresSignIn === true;
         const workspaceMissing = failure._tag === "ProviderWorkspaceMissingError";
-        const extracted = extractFailureFromCause(failure, startFailureMessage(failure));
-        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-        const failureContext = {
-          driver: providerThread.driver,
-          failure: extracted,
-          threadDisposition: "broken" as const,
-          isScheduledRun: message.scheduledTaskId !== undefined,
-          hadProgress: false,
-          nowMs,
-        };
-        const immediate = fallbackReason(failureContext, false);
-        if (input.willRetry && !requiresSignIn && !workspaceMissing && !immediate && !claim.probe) {
-          // The outbox owns open-session backoff, but the task owns its retry budget.
-          const classification = classifyProviderFailure(failureContext);
-          if (classification.category !== "transient_transport_or_rate_limit")
-            return yield* failure;
-          if (
-            !unsafeStart &&
-            (yield* recoveryStore.tryReserveExternalRecovery({
-              taskKey: makeTaskRecoveryKey(threadId, recoveryRootRunId),
-              kind: "adapter_retry",
-              progressFingerprint: `open:${run.providerInstanceId}:${run.modelSelection.model}`,
-              externalWrites: [],
-              countsAsAutoContinuation: false,
-            })).allowed
-          )
-            return yield* failure;
-        }
-        claim.finish(false, nowMs);
-        const outcome =
-          requiresSignIn || workspaceMissing
-            ? null
-            : yield* switchAttempt(run, attempt, providerThread, {
-                failure: extracted,
-                phase: "starting",
-                unsafe: unsafeStart,
-                hadProgress: false,
-              });
+        const outcome = yield* handleStartFailure(
+          failure,
+          "open",
+          requiresSignIn || workspaceMissing,
+        );
+        if (outcome === "retry") return yield* failure;
         if (outcome?.switched) return;
         yield* settleStartFailure({
           signal: "provider-session-open-failure",
@@ -1914,13 +1927,18 @@ export const layer: Layer.Layer<
       ) {
         const loaded = yield* Effect.result(load);
         if (loaded._tag === "Success") return loaded.success;
-        if (input.willRetry === true && !outcomeUnknown(loaded.failure)) {
-          return yield* loaded.failure;
-        }
+        const outcome = yield* handleStartFailure(
+          loaded.failure,
+          "load",
+          outcomeUnknown(loaded.failure),
+        );
+        if (outcome === "retry") return yield* loaded.failure;
+        if (outcome?.switched) return undefined;
         yield* settleStartFailure({
           signal: "provider-thread-load-failure",
           title: "Provider turn failed to start",
           error: loaded.failure,
+          ...(outcome?.failure.class === "usage_limit" ? { failure: outcome.failure } : {}),
         });
         return undefined;
       });
@@ -4067,6 +4085,10 @@ export const layer: Layer.Layer<
           ),
 
         finishModelProbe: claim.finish,
+        releaseModelProbe: claim.release,
+        onModelProbeStarted: () => {
+          pendingProbe.release = undefined;
+        },
         outcomeUnknown,
         loadInheritedBackgroundTurnItems: runControls.loadInheritedBackgroundTurnItems,
         relatedThreadIds: routableSubagents.flatMap((subagent) =>
@@ -4124,7 +4146,11 @@ export const layer: Layer.Layer<
     )(
       function* (input) {
         let startingRun: OrchestrationV2Run | undefined;
+        // Keep ownership across the workspace lease until the provider turn actually starts.
+        const pendingProbe: { release: (() => void) | undefined } = { release: undefined };
         const captureStartingRun = (run: OrchestrationV2Run) => {
+          pendingProbe.release?.();
+          pendingProbe.release = undefined;
           startingRun = run;
         };
         return yield* Effect.gen(function* () {
@@ -4138,14 +4164,14 @@ export const layer: Layer.Layer<
               .pipe(Effect.map((project) => Option.getOrUndefined(project)?.workspaceRoot)));
           // Settling a turn a restart cut off, or moving to a compacted session, changes what a
           // start reads, so it starts again; each can happen once.
-          const startSettled = start(input, captureStartingRun).pipe(
+          const startSettled = start(input, captureStartingRun, pendingProbe).pipe(
             Effect.filterOrElse(
               (started) => started !== CUT_TURN_SETTLED,
-              () => start(input, captureStartingRun),
+              () => start(input, captureStartingRun, pendingProbe),
             ),
             Effect.filterOrElse(
               (started) => started !== CUT_TURN_SETTLED,
-              () => start(input, captureStartingRun),
+              () => start(input, captureStartingRun, pendingProbe),
             ),
             Effect.map((started) => (started === CUT_TURN_SETTLED ? undefined : started)),
           );
@@ -4177,6 +4203,7 @@ export const layer: Layer.Layer<
             );
           }
         }).pipe(
+          Effect.ensuring(Effect.sync(() => pendingProbe.release?.())),
           Effect.catchCauseIf(
             (cause) => !Cause.hasInterruptsOnly(cause),
             (cause) =>

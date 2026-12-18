@@ -4,6 +4,7 @@ import {
   NodeId,
   ORCHESTRATION_V2_WS_METHODS,
   PlanId,
+  ProviderInstanceId,
   RunId,
   ThreadId,
   WS_METHODS,
@@ -34,6 +35,8 @@ import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRe
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
 import { openThreadPopout, threadPopoutWindow } from "~/threadPopoutStore";
 import {
+  CLAUDE_PROVIDER,
+  CODEX_PROVIDER,
   ENVIRONMENT_ID,
   PROJECT_ID,
   answerRpc,
@@ -137,6 +140,77 @@ it("starts the desktop router at the saved thread from a bare landing", () => {
   getRouter(history);
   expect(history.location.pathname).toBe(`/${saved.environmentId}/${saved.threadId}`);
 });
+it.each(["keep", "reselect"] as const)(
+  "sends a restored draft with explicit fallback enabled (%s)",
+  async (action) => {
+    const source = {
+      instanceId: ProviderInstanceId.make(CODEX_PROVIDER.instanceId),
+      model: "gpt-5.4",
+    };
+    const backup = { instanceId: CLAUDE_PROVIDER.instanceId, model: "claude-opus-4-6" };
+    using _environment = installFakeEnvironment([], {
+      providers: [
+        {
+          ...CODEX_PROVIDER,
+          usageLimits: {
+            checkedAt: "2026-01-01T00:00:00Z",
+            windows: [{ id: "session", kind: "session", label: "Session", usedPercent: 100 }],
+          },
+        },
+        CLAUDE_PROVIDER,
+      ],
+      settings: {
+        defaultModelSelection: source,
+        fallbackModelSelections: [backup],
+        fallbackOnExplicitSelection: true,
+      },
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const draftId = DraftId.make(`draft-restored-${action}`);
+    useComposerDraftStore
+      .getState()
+      .setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+        threadId: ThreadId.make(`thread-restored-${action}`),
+      });
+    using launch = holdRpc(
+      ORCHESTRATION_V2_WS_METHODS.launchThread,
+      Effect.fail(new LaunchRefused()),
+    );
+    const router = getRouter(createMemoryHistory({ initialEntries: [`/draft/${draftId}`] }));
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await page.getByRole("button", { name: "Switch back to GPT-5.4" }).click();
+    if (action === "reselect") {
+      const store = useComposerDraftStore.getState();
+      await act(async () =>
+        store.setModelSelection(draftId, { ...source, model: "gpt-5.5" }, { explicit: true }),
+      );
+      await act(async () => store.setModelSelection(draftId, source, { explicit: true }));
+    }
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await userEvent.keyboard("Send{Enter}");
+    await vi.waitFor(() => expect(launch.calls).toHaveLength(1));
+    launch.release();
+    if (action === "reselect") {
+      expect(launch.calls[0]).toMatchObject({
+        modelSelection: backup,
+        initialFallback: { from: source, to: backup },
+      });
+      expect(launch.calls[0]).not.toHaveProperty("initialMessage.allowFallback");
+      return;
+    }
+    expect(launch.calls[0]).toMatchObject({
+      modelSelection: source,
+      modelSelectionExplicit: true,
+      initialMessage: { allowFallback: false },
+    });
+    expect(launch.calls[0]).not.toHaveProperty("initialFallback");
+  },
+);
+
 it("a new draft does not load its reserved thread before the server lists it", async () => {
   using _environment = installFakeEnvironment([]);
   using fetchSpy = vi.spyOn(globalThis, "fetch");

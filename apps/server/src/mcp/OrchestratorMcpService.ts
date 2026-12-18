@@ -3308,10 +3308,8 @@ const make = Effect.gen(function* () {
         input.target?.providerInstanceId ||
         input.target?.driverKind
       );
-      const allowFallback =
-        input.role !== "review" &&
-        input.allowFallback !== false &&
-        (!explicit || settings.fallbackOnExplicitSelection);
+      const pinned = input.role === "review" || input.allowFallback === false;
+      const allowFallback = !pinned && (!explicit || settings.fallbackOnExplicitSelection);
       const capable = yield* loadOrchestrationCapableInstanceIds();
       const now = DateTime.toEpochMillis(yield* DateTime.now);
       const inherited = parent.thread.modelSelection;
@@ -3442,7 +3440,8 @@ const make = Effect.gen(function* () {
           const result = yield* threadManagement
             .dispatch({
               type: "delegated_task.request",
-              ...(!allowFallback ? { allowFallback: false } : {}),
+              ...(pinned ? { allowFallback: false } : {}),
+              ...(explicit ? { modelSelectionExplicit: true } : {}),
               ...(routed.fallback ? { initialFallback: routed.fallback.initialFallback } : {}),
               createdBy: "agent",
               creationSource: "mcp",

@@ -230,6 +230,7 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
 type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
+  readonly restoredDraftModel: ModelSelection | null;
   readonly initialFallback?: import("@t3tools/contracts").InitialModelFallback | undefined;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
@@ -869,8 +870,14 @@ export function useComposerSend(input: ComposerSendInput) {
     const modelSelectionExplicit = useComposerDraftStore
       .getState()
       .getComposerDraft(composerDraftTarget)?.modelSelectionExplicit;
+    const keepDraftModel =
+      isLocalDraftThread &&
+      multipleModelSelections === null &&
+      input.restoredDraftModel?.instanceId === originalSelection.instanceId &&
+      input.restoredDraftModel.model === originalSelection.model;
     const initialFallback =
       isLocalDraftThread &&
+      !keepDraftModel &&
       input.initialFallback &&
       [input.initialFallback.from, input.initialFallback.to].some(
         (selection) =>
@@ -1752,6 +1759,7 @@ export function useComposerSend(input: ComposerSendInput) {
           titleSeed: title,
           ...(modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
           ...(initialFallback ? { initialFallback } : {}),
+          ...(keepDraftModel ? { allowFallback: false } : {}),
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,

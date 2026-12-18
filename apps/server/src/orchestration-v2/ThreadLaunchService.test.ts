@@ -626,6 +626,49 @@ it.effect("runs a thread-bound automation on the provider the thread uses now", 
   }).pipe(Effect.provide(Layer.mergeAll(harness.layer, layerScheduledTasks)));
 });
 
+it.effect.each(["explicit", "restored"] as const)(
+  "keeps a %s selection scoped to the first run",
+  (selection) => {
+    const harness = makeHarness({ runSetup: () => Effect.never });
+    return Effect.gen(function* () {
+      const launches = yield* ThreadLaunch.ThreadLaunchService;
+      const threads = yield* ThreadManagement.ThreadManagementService;
+      const input = launchInput({
+        command: "command:selection",
+        thread: "thread:selection",
+        message: "First message",
+      });
+      const launched = yield* launches.launch({
+        ...input,
+        createdBy: selection === "explicit" ? "agent" : "user",
+        creationSource: selection === "explicit" ? "mcp" : "web",
+        modelSelectionExplicit: true,
+        initialMessage: {
+          ...input.initialMessage!,
+          ...(selection === "restored" ? { allowFallback: false } : {}),
+        },
+      });
+      const projection = yield* threads.getThreadProjection(launched.threadId);
+      assert.isUndefined(projection.thread.allowFallback);
+      assert.isTrue(projection.runs[0]?.modelSelectionExplicit);
+      assert.equal(projection.runs[0]?.allowFallback, selection === "restored" ? false : undefined);
+      const next = yield* threads.sendToThread({
+        projectId,
+        commandId: CommandId.make("command:selection:next"),
+        threadId: launched.threadId,
+        messageId: MessageId.make("message:selection:next"),
+        text: "Continue",
+        attachments: [],
+        mode: "queue",
+        createdBy: "user",
+        creationSource: "web",
+      });
+      assert.isUndefined(next.run.modelSelectionExplicit);
+      assert.isUndefined(next.run.allowFallback);
+    }).pipe(Effect.provide(harness.layer));
+  },
+);
+
 it.effect("retains automation and sender attribution while a message waits in the queue", () => {
   const harness = makeHarness({ runSetup: () => Effect.never });
   return Effect.gen(function* () {

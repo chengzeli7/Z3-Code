@@ -72,6 +72,7 @@ export class ModelCooldowns {
       return {
         allowed: true as const,
         probe: false,
+        release: () => {},
         finish: (_success: boolean, _at: number) => {},
       };
     if (entry.until > now)
@@ -81,6 +82,9 @@ export class ModelCooldowns {
     return {
       allowed: true as const,
       probe: true,
+      release: () => {
+        if (this.entries.get(key)?.probe === probe) this.entries.set(key, entry);
+      },
       finish: (success: boolean, at: number) => {
         if (this.entries.get(key)?.probe !== probe) return;
         if (success) this.entries.delete(key);

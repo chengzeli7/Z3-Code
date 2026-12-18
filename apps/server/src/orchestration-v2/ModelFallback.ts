@@ -209,6 +209,7 @@ export const makeModelFallback = Effect.gen(function* () {
     if (
       (!request.preflight && !settings.fallbackMidTurn) ||
       thread.allowFallback === false ||
+      run.allowFallback === false ||
       (run.modelSelectionExplicit && !settings.fallbackOnExplicitSelection) ||
       !fallbackModels(settings).length
     )

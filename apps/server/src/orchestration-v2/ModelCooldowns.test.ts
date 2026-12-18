@@ -52,6 +52,26 @@ describe("automatic model fallback", () => {
     table.record(key, reason({ class: "usage_limit", code: "429", resetAt }), resetAt, 0);
     assert.equal(table.snapshot(0).size, 0);
   });
+  it("releases an abandoned probe without undoing a later claim or finish", () => {
+    const table = new ModelCooldowns();
+    table.record(key, "billing", null, 0);
+    const first = table.claim(key, 300000);
+    if (!first.allowed) return assert.fail("expected probe");
+    first.release();
+    const second = table.claim(key, 300001);
+    if (!second.allowed) return assert.fail("expected immediate probe");
+    assert.isTrue(second.probe);
+    first.release();
+    assert.isFalse(table.claim(key, 300002).allowed);
+    second.finish(false, 300003);
+    second.release();
+    assert.isFalse(table.claim(key, 300004).allowed);
+    const last = table.claim(key, 600003);
+    if (!last.allowed) return assert.fail("expected probe");
+    last.finish(true, 600004);
+    last.release();
+    assert.deepInclude(table.claim(key, 600005), { allowed: true, probe: false });
+  });
   it("isolates pools and instances, grants one probe, and ignores stale successes", () => {
     const table = new ModelCooldowns();
     table.record(key, "quota", "1970-01-01T00:02:00.000Z", 0);

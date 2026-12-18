@@ -9703,6 +9703,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       const run: OrchestrationV2Run = {
         ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+        ...(command.allowFallback === false ? { allowFallback: false } : {}),
         id: runId,
         threadId: command.threadId,
         ordinal,
@@ -10152,6 +10153,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               );
       const run: OrchestrationV2Run = {
         ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+        ...(command.allowFallback === false ? { allowFallback: false } : {}),
         id: runId,
         threadId: command.threadId,
         ordinal,
@@ -11004,6 +11006,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     const run: OrchestrationV2Run = {
       ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+      ...(command.allowFallback === false ? { allowFallback: false } : {}),
       id: runId,
       threadId: command.threadId,
       ordinal,
@@ -11749,6 +11752,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: childThreadId,
         senderThreadId: command.parentThreadId,
         messageId: childMessageId,
+        ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
         text: command.task,
         attachments: [],
         modelSelection: command.modelSelection,

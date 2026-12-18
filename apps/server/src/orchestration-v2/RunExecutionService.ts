@@ -738,6 +738,8 @@ export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
 export interface RunExecutionServiceV2StartRootRunInput {
   readonly tryModelFallback?: (request: FallbackRequest) => Effect.Effect<FallbackOutcome>;
+  readonly releaseModelProbe?: () => void;
+  readonly onModelProbeStarted?: () => void;
   readonly finishModelProbe?: (success: boolean, at: number) => void;
   readonly outcomeUnknown?: (cause: unknown) => boolean;
   readonly commandId: CommandId;
@@ -3817,6 +3819,7 @@ export const layer: Layer.Layer<
           input.shouldStartProviderTurn === undefined
             ? Exit.succeed(true)
             : yield* Effect.exit(input.shouldStartProviderTurn());
+        if (Exit.isFailure(shouldStart) || !shouldStart.value) input.releaseModelProbe?.();
         if (Exit.isSuccess(shouldStart) && !shouldStart.value) {
           yield* Fiber.interrupt(providerEventFiber);
           return;
@@ -3958,6 +3961,7 @@ export const layer: Layer.Layer<
                   ),
                 );
         const startWithRetry = Effect.gen(function* () {
+          input.onModelProbeStarted?.();
           let result = yield* Effect.result(startTurn);
           while (
             result._tag === "Failure" &&
@@ -4038,6 +4042,16 @@ export const layer: Layer.Layer<
               Effect.flatMap((result) =>
                 Effect.gen(function* () {
                   if (result.switched) return;
+                  const shortThrottle =
+                    result.failure.class === "usage_limit" &&
+                    classifyProviderFailure({
+                      driver: input.session.driver,
+                      failure: result.failure,
+                      threadDisposition: "broken",
+                      hadProgress: false,
+                      isScheduledRun: input.message.scheduledTaskId !== undefined,
+                      nowMs: DateTime.toEpochMillis(yield* DateTime.now),
+                    }).reason === "short_window_rate_limit";
                   const providerThread = yield* Ref.get(latestProviderThread);
                   const currentAttempt = yield* Ref.get(latestAttempt);
                   const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
@@ -4053,12 +4067,14 @@ export const layer: Layer.Layer<
                     },
                     openRunOwnedSubagents: yield* Ref.get(openRunOwnedSubagents),
                     terminal: makeFailedTerminalEvent(
-                      result.failure.class === "usage_limit" && result.failure.resetAt
-                        ? result.failure
-                        : makeProviderFailure({
-                            cause: Cause.squash(cause),
-                            class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
-                          }),
+                      shortThrottle
+                        ? { ...result.failure, class: "provider_error", resetAt: null }
+                        : result.failure.class === "usage_limit" && result.failure.resetAt
+                          ? result.failure
+                          : makeProviderFailure({
+                              cause: Cause.squash(cause),
+                              class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+                            }),
                       latestItemOrdinal + 1,
                     ),
                     failureItemPersisted: false,
