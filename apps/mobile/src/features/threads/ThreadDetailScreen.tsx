@@ -570,6 +570,9 @@ function ThreadDetailBody(
   const toolCallVisibility = AsyncResult.isSuccess(preferences)
     ? (preferences.value.toolCallVisibility ?? "showAll")
     : "showAll";
+  const openAtLastUserMessage = AsyncResult.isSuccess(preferences)
+    ? preferences.value.openThreadsAtLastUserMessage === true
+    : false;
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
   const agentsSegment = resolveSubagentPillSegment(turnSubagents, messages);
@@ -1732,6 +1735,7 @@ function ThreadDetailBody(
                     freeze={freeze}
                     anchorMessageId={anchorMessageId}
                     resumePosition={resumePosition}
+                    openAtLastUserMessage={openAtLastUserMessage}
                     jumpToMessageId={jumpMessageLoaded ? jumpMessageId : null}
                     onJumpedToMessage={() => finishThreadMessageJump(selectedThreadKey)}
                     contentInsetEndAdjustment={combinedContentInsetEndAdjustment}
