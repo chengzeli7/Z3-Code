@@ -1,8 +1,5 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import {
-  hasUnseenCompletion,
-  resolveThreadListRowStatus,
-} from "@t3tools/client-runtime/state/thread-status";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { memo } from "react";
 
@@ -36,23 +33,16 @@ function UnreadPill({ count }: { readonly count: number }) {
  */
 const SidebarGuaguaLiveUnreadBadge = memo(function SidebarGuaguaLiveUnreadBadge({
   thread,
-  isActive,
 }: {
   readonly thread: EnvironmentThreadShell;
-  readonly isActive: boolean;
 }) {
-  const threadKey = guaguaSidebarThreadKey(thread);
-  const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
-  const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt);
-  const hasUnreadReply = !isActive && hasUnseenCompletion({ ...thread, lastVisitedAt });
-
   const workflowsLive = useEnvironmentQuery(
     serverEnvironment.workflowsLive({ environmentId: thread.environmentId, input: {} }),
   );
-  const pendingDecisions = summarizeGuaguaRelaySnapshot(workflowsLive.data).pendingDecisionCount;
-  const totalUnread = (hasUnreadReply ? 1 : 0) + pendingDecisions;
+  // The sidebar badge tracks Feishu reply work only, matching the right rail.
+  const pendingDecisions = summarizeGuaguaRelaySnapshot(workflowsLive.data).pendingFeishuCount ?? 0;
 
-  return <UnreadPill count={totalUnread} />;
+  return <UnreadPill count={pendingDecisions} />;
 });
 
 /**
@@ -142,7 +132,7 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
         {unreadCount !== undefined ? (
           <UnreadPill count={unreadCount} />
         ) : thread ? (
-          <SidebarGuaguaLiveUnreadBadge thread={thread} isActive={isActive} />
+          <SidebarGuaguaLiveUnreadBadge thread={thread} />
         ) : null}
       </button>
     </div>

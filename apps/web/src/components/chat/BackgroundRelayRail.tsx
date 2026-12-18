@@ -3,6 +3,7 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
+import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   AlertTriangleIcon,
@@ -14,6 +15,7 @@ import {
   FlaskConicalIcon,
   InboxIcon,
   MessageSquarePlusIcon,
+  MessagesSquareIcon,
   RotateCcwIcon,
   XIcon,
 } from "lucide-react";
@@ -54,12 +56,19 @@ import {
   adaptGuaguaRelayModel,
   compactGuaguaQuoteText,
   countGuaguaActionableNeeds,
+  FEISHU_RADAR_FRESH_MS,
+  isFeishuSending,
+  supersededFeishuSubmissionKeys,
+  focusGuaguaRelayModelOnFeishu,
+  readFeishuRadarStatus,
+  summarizeGuaguaRelaySnapshot,
   resolveGuaguaExecutionOutcome,
   validateFeishuEditDraft,
   type GuaguaBriefMetricTone,
   type GuaguaCardKind,
   type GuaguaExecutionReceiptKind,
   type GuaguaFeishuCard,
+  type GuaguaFeishuRadarState,
   type GuaguaGenericDecisionCard,
   type GuaguaHandoffCard,
   type GuaguaNeedsItem,
@@ -123,6 +132,7 @@ function formatWorkingStatusLabel(
   item: Extract<GuaguaWorkingItem, { readonly kind: "workflow-run" }>,
 ): string {
   if (item.stepKind === "paused") return gt`Paused`;
+  if (isFeishuSending(item)) return gt`Sending…`;
   if (item.stepKind === "retry_wait") return gt`Waiting to retry`;
   switch (item.workflowKind) {
     case "feishu": {
@@ -153,6 +163,8 @@ export function formatGuaguaExecutionReceiptMessage(
       return resolve(msg`Deferred PR merge: ${{ title }}`);
     case "feishu_shadow":
       return resolve(msg`Trial run complete (not sent to Feishu): ${{ title }}`);
+    case "feishu_unverified":
+      return resolve(msg`Delivery unconfirmed. Check Feishu before retrying: ${{ title }}`);
     case "feishu_sent":
       return resolve(msg`Sent Feishu reply: ${{ title }}`);
     case "pr_shadow":
@@ -1267,6 +1279,121 @@ function OrphanChildRow(props: {
   );
 }
 
+function feishuSourceLabel(
+  gt: ReturnType<typeof useGT>,
+  kind: "at_me" | "p2p_dm" | "group_watch" | null,
+): string {
+  switch (kind) {
+    case "at_me":
+      return gt`@me`;
+    case "p2p_dm":
+      return gt`Direct message`;
+    case "group_watch":
+      return gt`Watched group`;
+    default:
+      return gt`Feishu message`;
+  }
+}
+
+/**
+ * A Feishu message that just landed and is still being read or drafted. Rendered from the topic
+ * run's preview tags, so it shows up seconds after the colleague hits send, before any model call.
+ */
+function FeishuPreviewCard(props: {
+  readonly item: Extract<GuaguaWorkingItem, { readonly kind: "workflow-run" }>;
+  readonly timestampFormat: TimestampFormat;
+  readonly canCancelWorkflow: boolean;
+  readonly cancelling: boolean;
+  readonly onCancelWorkflowRun?: (runId: string) => void;
+}) {
+  const gt = useGT();
+  const { item } = props;
+  const preview = item.feishuPreview ?? null;
+  const sender = preview?.senderName ?? null;
+  const where = preview?.chatName ?? null;
+  const heading = sender
+    ? where
+      ? gt`${{ sender }} in ${{ where }}`
+      : sender
+    : item.title || gt`Feishu message`;
+  return (
+    <article
+      data-guagua-working={item.code}
+      data-guagua-feishu-preview={preview?.stage ?? "drafting"}
+      className="flex min-w-0 flex-col gap-1.5 overflow-x-hidden rounded-xl border border-info/30 bg-info/5 p-2.5"
+    >
+      <CardHeaderRow
+        code={item.code}
+        label={feishuSourceLabel(gt, preview?.kind ?? null)}
+        timestamp={preview?.messageAt ?? item.updatedAt}
+        timestampFormat={props.timestampFormat}
+        badge={null}
+        badgeTone="info"
+      />
+      <p className="line-clamp-1 break-words text-xs font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
+        {heading}
+      </p>
+      {preview?.quote ? (
+        <blockquote className="line-clamp-3 min-w-0 overflow-x-hidden border-l-2 border-info/40 pl-2 text-2xs leading-relaxed text-muted-foreground break-words [overflow-wrap:anywhere]">
+          {preview.quote}
+        </blockquote>
+      ) : null}
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
+          <span aria-hidden="true" className="relative inline-flex size-1.5 shrink-0">
+            <span className="absolute inline-flex size-full animate-ping rounded-full bg-info/60 motion-reduce:animate-none" />
+            <span className="relative inline-flex size-1.5 rounded-full bg-info" />
+          </span>
+          <span className="min-w-0 truncate">{formatWorkingStatusLabel(gt, item)}</span>
+        </div>
+        {props.canCancelWorkflow && props.onCancelWorkflowRun !== undefined ? (
+          <Button
+            type="button"
+            size="micro"
+            variant="ghost-muted"
+            data-guagua-cancel-working={item.code}
+            disabled={props.cancelling}
+            onClick={() => props.onCancelWorkflowRun?.(item.runId)}
+          >
+            <T>Ignore</T>
+          </Button>
+        ) : null}
+      </div>
+    </article>
+  );
+}
+
+function FeishuRadarChip(props: { readonly state: GuaguaFeishuRadarState }) {
+  const gt = useGT();
+
+  const label =
+    props.state === "live"
+      ? gt`Listening`
+      : props.state === "paused"
+        ? gt`Paused`
+        : props.state === "sleeping"
+          ? gt`Off hours`
+          : gt`Offline`;
+  return (
+    <span
+      data-feishu-radar-state={props.state}
+      className={cn(
+        "inline-flex h-4 shrink-0 items-center gap-1 rounded-full px-1.5 text-3xs font-medium",
+        props.state === "live" ? "bg-success/12 text-success" : "bg-muted text-muted-foreground",
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          "size-1.5 rounded-full",
+          props.state === "live" ? "bg-success" : "bg-muted-foreground/60",
+        )}
+      />
+      {label}
+    </span>
+  );
+}
+
 function WorkingCard(props: {
   readonly item: GuaguaWorkingItem;
   readonly timestampFormat: TimestampFormat;
@@ -1285,6 +1412,7 @@ function WorkingCard(props: {
     item.subjectUrl.includes("github.com");
   const showCancelButton =
     item.kind === "workflow-run" &&
+    !isFeishuSending(item) &&
     props.canCancelWorkflow &&
     props.onCancelWorkflowRun !== undefined;
 
@@ -1761,6 +1889,8 @@ export function BackgroundRelayRail(props: {
   /** Optional pre-built model for isolated component tests. */
   readonly model?: GuaguaRelayViewModel;
   readonly timestampFormat: TimestampFormat;
+  /** "feishu" narrows the rail to Feishu @me / DM reply work only. Defaults to everything. */
+  readonly focus?: "all" | "feishu";
   readonly mode: "inline" | "popover";
   readonly collapsed: boolean;
   readonly canAnswer: boolean;
@@ -1810,13 +1940,15 @@ export function BackgroundRelayRail(props: {
   const completeSubmissions = useGuaguaRailStore((state) => state.completeSubmissions);
   const clearBannerReceipt = useGuaguaRailStore((state) => state.clearBannerReceipt);
 
-  const model: GuaguaRelayViewModel =
+  const feishuFocus = props.focus === "feishu";
+  const fullModel: GuaguaRelayViewModel =
     props.model !== undefined
       ? props.model
       : isCollapsed
         ? EMPTY_VIEW_MODEL
         : adaptGuaguaRelayModel({
             snapshot,
+            pendingSubmissions,
             snapshotSummary: props.snapshotSummary,
             environmentId,
             threads: threadShells,
@@ -1824,20 +1956,31 @@ export function BackgroundRelayRail(props: {
             dismissedOrphans,
             resolve: m,
           });
+  const focused = feishuFocus ? focusGuaguaRelayModelOnFeishu(fullModel) : null;
+  const model: GuaguaRelayViewModel = focused?.model ?? fullModel;
+  const otherNeedsCount = focused?.otherNeedsCount ?? 0;
+  const radar = readFeishuRadarStatus(feishuFocus && !isCollapsed ? snapshot : null);
+  const expired = useDeadlinePassed(
+    radar.checkedAt ? Date.parse(radar.checkedAt) + FEISHU_RADAR_FRESH_MS : null,
+  );
+  const radarState = expired ? "unknown" : radar.state;
 
   // Unified actionable needs count matching sidebar badge, topbar pill, and "Needs decision" tab.
   const headerBadgeCount =
     props.model !== undefined
-      ? props.model.counts.needs
+      ? model.counts.needs
       : isCollapsed
-        ? countGuaguaActionableNeeds({
-            snapshot,
-            snapshotSummary: props.snapshotSummary,
-            environmentId,
-            activeThreadId: props.activeThreadId ?? null,
-            threads: threadShells,
-            dismissedOrphans,
-          })
+        ? feishuFocus
+          ? ((props.snapshotSummary ?? summarizeGuaguaRelaySnapshot(snapshot)).pendingFeishuCount ??
+            0)
+          : countGuaguaActionableNeeds({
+              snapshot,
+              snapshotSummary: props.snapshotSummary,
+              environmentId,
+              activeThreadId: props.activeThreadId ?? null,
+              threads: threadShells,
+              dismissedOrphans,
+            })
         : model.counts.needs;
 
   // Smart default tab: when the user hasn't picked a tab and "Needs decision" is empty,
@@ -1858,13 +2001,13 @@ export function BackgroundRelayRail(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-hides the completion feedback banner after 5 seconds
   useEffect(() => {
-    if (bannerReceipt === null) return;
+    if (bannerReceipt === null || (feishuFocus && bannerReceipt.outcome === "blocked")) return;
     const receiptId = bannerReceipt.id;
     const timer = window.setTimeout(() => {
       clearBannerReceipt(environmentId, receiptId);
     }, FEEDBACK_BANNER_MS);
     return () => window.clearTimeout(timer);
-  }, [bannerReceipt, clearBannerReceipt, environmentId]);
+  }, [bannerReceipt, clearBannerReceipt, environmentId, feishuFocus]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending two-stage exit animation timers on unmount
   useEffect(() => {
@@ -1921,6 +2064,12 @@ export function BackgroundRelayRail(props: {
   const handleCancelWorkingRun = (runId: string) => {
     const cancelFn = props.onCancelWorkflowRun;
     if (!cancelFn || cancellingRunIds.has(runId)) return;
+    if (
+      !model.working.some(
+        (item) => item.kind === "workflow-run" && item.runId === runId && !isFeishuSending(item),
+      )
+    )
+      return;
     setCancellingRunIds((current) => {
       const next = new Set(current);
       next.add(runId);
@@ -1971,7 +2120,14 @@ export function BackgroundRelayRail(props: {
       readonly receipt: GuaguaExecutionReceipt;
     }> = [];
 
+    const superseded = supersededFeishuSubmissionKeys(
+      pendingSubmissions,
+      snapshot.questions,
+      recentReceipts,
+      runsById,
+    );
     for (const submission of pendingSubmissions) {
+      if (superseded.has(submission.key)) continue;
       const run = runsById.get(submission.runId);
       const isTerminalRun =
         run !== undefined &&
@@ -1981,12 +2137,12 @@ export function BackgroundRelayRail(props: {
           run.status === "skipped" ||
           run.status === "cancelled");
       const questionGone = !openQuestionKeys.has(submission.key);
-      if (!isTerminalRun && !questionGone) continue;
+      if (!isTerminalRun && (!questionGone || submission.cardKind === "feishu")) continue;
 
       const resolved = resolveGuaguaExecutionOutcome({
         submission,
         run,
-        hasActiveAlerts: model.counts.alerts > 0,
+        hasActiveAlerts: !feishuFocus && model.counts.alerts > 0,
       });
       const completedAt = run?.endedAt ?? run?.updatedAt ?? new Date().toISOString();
       completed.push({
@@ -1994,6 +2150,7 @@ export function BackgroundRelayRail(props: {
         receipt: {
           id: `${submission.key}:${submission.submittedAt}`,
           runId: submission.runId,
+          questionName: submission.questionName,
           code: submission.code,
           title: submission.title,
           outcome: resolved.outcome,
@@ -2004,9 +2161,17 @@ export function BackgroundRelayRail(props: {
       });
     }
 
-    if (completed.length === 0) return;
-    completeSubmissions(environmentId, completed);
-  }, [completeSubmissions, environmentId, m, model.counts.alerts, pendingSubmissions, snapshot]);
+    completeSubmissions(environmentId, completed, superseded);
+  }, [
+    completeSubmissions,
+    environmentId,
+    feishuFocus,
+    m,
+    model.counts.alerts,
+    pendingSubmissions,
+    recentReceipts,
+    snapshot,
+  ]);
 
   const scheduleCardExit = <T extends { readonly key: string }>(
     item: T,
@@ -2205,6 +2370,7 @@ export function BackgroundRelayRail(props: {
       const receipt: GuaguaExecutionReceipt = {
         id: `${key}:${submittedAt}`,
         runId: input.runId,
+        questionName: input.name,
         code: context.code,
         title: context.title,
         outcome: resolved.outcome,
@@ -2345,9 +2511,16 @@ export function BackgroundRelayRail(props: {
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          <InboxIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          {feishuFocus ? (
+            <MessagesSquareIcon
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+          ) : (
+            <InboxIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
           <span className="truncate text-xs font-medium text-foreground">
-            <T>Background activity</T>
+            {feishuFocus ? <T>Feishu</T> : <T>Background activity</T>}
           </span>
           <span
             data-background-relay-count-pill="true"
@@ -2361,6 +2534,7 @@ export function BackgroundRelayRail(props: {
           >
             {headerBadgeCount}
           </span>
+          {feishuFocus ? <FeishuRadarChip state={radarState} /> : null}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {props.mode === "popover" && props.onClosePopover ? (
@@ -2395,60 +2569,63 @@ export function BackgroundRelayRail(props: {
 
       {!isCollapsed ? (
         <>
-          <div className="flex shrink-0 items-center gap-1 border-b border-border/50 bg-muted/45 px-2 py-1.5">
-            <div
-              className="grid w-full grid-cols-3 gap-1"
-              role="tablist"
-              aria-label={gt`Filter background activity`}
-            >
-              {(
-                [
-                  { id: "needs", label: gt`Needs decision`, count: model.counts.needs },
-                  { id: "working", label: gt`In progress`, count: visibleWorking.length },
-                  { id: "brief", label: gt`Summary`, count: model.counts.brief },
-                ] as const
-              ).map((entry) => {
-                const active = tab === entry.id;
-                const hasNeedsAttention = entry.id === "needs" && !active && model.counts.needs > 0;
-                const hasAlertDot = entry.id === "brief" && model.counts.alerts > 0;
-                return (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    data-guagua-tab={entry.id}
-                    data-guagua-tab-highlight={hasNeedsAttention ? "true" : "false"}
-                    onClick={() => setManualTab(entry.id)}
-                    className={cn(
-                      "inline-flex cursor-pointer items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-3xs transition-colors",
-                      active
-                        ? "border-border bg-card font-semibold text-foreground shadow-2xs"
-                        : hasNeedsAttention
-                          ? "border-transparent font-medium text-foreground/85 hover:bg-background/40 hover:text-foreground"
-                          : "border-transparent text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {hasNeedsAttention || hasAlertDot ? (
-                      <span
-                        aria-hidden="true"
-                        className="size-1.5 shrink-0 rounded-full bg-warning"
-                      />
-                    ) : null}
-                    <span className="truncate">{entry.label}</span>
-                    <span
+          {feishuFocus ? null : (
+            <div className="flex shrink-0 items-center gap-1 border-b border-border/50 bg-muted/45 px-2 py-1.5">
+              <div
+                className="grid w-full grid-cols-3 gap-1"
+                role="tablist"
+                aria-label={gt`Filter background activity`}
+              >
+                {(
+                  [
+                    { id: "needs", label: gt`Needs decision`, count: model.counts.needs },
+                    { id: "working", label: gt`In progress`, count: visibleWorking.length },
+                    { id: "brief", label: gt`Summary`, count: model.counts.brief },
+                  ] as const
+                ).map((entry) => {
+                  const active = tab === entry.id;
+                  const hasNeedsAttention =
+                    entry.id === "needs" && !active && model.counts.needs > 0;
+                  const hasAlertDot = entry.id === "brief" && model.counts.alerts > 0;
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      data-guagua-tab={entry.id}
+                      data-guagua-tab-highlight={hasNeedsAttention ? "true" : "false"}
+                      onClick={() => setManualTab(entry.id)}
                       className={cn(
-                        "text-3xs tabular-nums",
-                        hasNeedsAttention ? "font-semibold text-warning" : "opacity-75",
+                        "inline-flex cursor-pointer items-center justify-center gap-1 rounded-md border px-1.5 py-1 text-3xs transition-colors",
+                        active
+                          ? "border-border bg-card font-semibold text-foreground shadow-2xs"
+                          : hasNeedsAttention
+                            ? "border-transparent font-medium text-foreground/85 hover:bg-background/40 hover:text-foreground"
+                            : "border-transparent text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      {entry.count}
-                    </span>
-                  </button>
-                );
-              })}
+                      {hasNeedsAttention || hasAlertDot ? (
+                        <span
+                          aria-hidden="true"
+                          className="size-1.5 shrink-0 rounded-full bg-warning"
+                        />
+                      ) : null}
+                      <span className="truncate">{entry.label}</span>
+                      <span
+                        className={cn(
+                          "text-3xs tabular-nums",
+                          hasNeedsAttention ? "font-semibold text-warning" : "opacity-75",
+                        )}
+                      >
+                        {entry.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           <ExecutionStatusBanner
             latestPending={latestPending}
@@ -2479,7 +2656,90 @@ export function BackgroundRelayRail(props: {
               </div>
             ) : null}
 
-            {tab === "needs" ? (
+            {feishuFocus ? (
+              <>
+                {visibleAlerts.map((entry) => (
+                  <ExitAnimatedCard key={entry.item.key} exitPhase={entry.exitPhase} spacing="sm">
+                    <SummaryCard
+                      card={entry.item}
+                      timestampFormat={props.timestampFormat}
+                      canAnswer={props.canAnswer}
+                      leaving={entry.exitPhase !== null}
+                      onSubmit={submitAnswer}
+                    />
+                  </ExitAnimatedCard>
+                ))}
+                {focused?.sending.map((item) => (
+                  <div
+                    key={item.key}
+                    data-guagua-feishu-sending={item.runId}
+                    role="status"
+                    className="flex items-center gap-2 rounded-lg bg-info/5 p-2.5 text-xs text-info"
+                  >
+                    <ClockIcon aria-hidden="true" className="size-3 shrink-0" />
+                    <span>{formatWorkingStatusLabel(gt, item)}</span>
+                    <span className="min-w-0 truncate">
+                      {item.feishuPreview?.senderName ?? item.title}
+                    </span>
+                  </div>
+                ))}
+                {visibleNeeds.length === 0 &&
+                visibleWorking.length === 0 &&
+                !focused?.sending.length &&
+                !visibleAlerts.length ? (
+                  <div
+                    data-feishu-focus-empty="true"
+                    className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground"
+                  >
+                    {radarState === "sleeping" ? (
+                      <T>
+                        Off hours. The radar watches @me and direct messages on weekdays
+                        10:00–21:00.
+                      </T>
+                    ) : radarState !== "live" ? (
+                      <T>No Feishu messages waiting.</T>
+                    ) : (
+                      <T>
+                        No Feishu messages waiting. @mentions, direct messages in frequent chats,
+                        and messages in watched groups usually appear within seconds. First-time
+                        messages from new contacts use a 30-second sync cycle.
+                      </T>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {visibleNeeds.length > 0 ? (
+                      <div className="flex flex-col">{visibleNeeds.map(renderNeedsItem)}</div>
+                    ) : null}
+                    {visibleWorking.map((item) =>
+                      item.kind === "workflow-run" ? (
+                        <FeishuPreviewCard
+                          key={item.key}
+                          item={item}
+                          timestampFormat={props.timestampFormat}
+                          canCancelWorkflow={props.canCancelWorkflow ?? props.canAnswer}
+                          cancelling={cancellingRunIds.has(item.runId)}
+                          {...(props.onCancelWorkflowRun !== undefined
+                            ? { onCancelWorkflowRun: handleCancelWorkingRun }
+                            : {})}
+                        />
+                      ) : null,
+                    )}
+                  </>
+                )}
+                <Link
+                  to="/workflows"
+                  search={{ env: environmentId }}
+                  data-feishu-focus-other="true"
+                  className="inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-3xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {otherNeedsCount > 0
+                    ? gt`${{ count: otherNeedsCount }} other background items in Workflows`
+                    : gt`Workflows`}
+                  <ArrowUpRightIcon aria-hidden="true" className="size-2.5" />
+                </Link>
+              </>
+            ) : tab === "needs" ? (
               visibleNeeds.length === 0 ? (
                 <div className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground">
                   <T>

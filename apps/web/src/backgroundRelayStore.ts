@@ -34,6 +34,7 @@ export interface GuaguaTrackedSubmission {
 }
 
 export interface GuaguaExecutionReceipt {
+  readonly questionName?: string;
   readonly id: string;
   readonly runId: string;
   readonly code: string;
@@ -76,6 +77,7 @@ interface GuaguaRailStoreState extends GuaguaRailPersistedState {
   readonly completeSubmissions: (
     environmentId: string,
     completed: ReadonlyArray<{ readonly key: string; readonly receipt: GuaguaExecutionReceipt }>,
+    superseded?: ReadonlySet<string>,
   ) => void;
   readonly clearBannerReceipt: (environmentId: string, receiptId?: string) => void;
   readonly setQuotedCard: (threadKey: string, card: GuaguaBringToChatInput | null) => void;
@@ -196,12 +198,17 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
           };
         });
       },
-      completeSubmissions: (environmentId, completed) => {
-        if (completed.length === 0) return;
+      completeSubmissions: (environmentId, completed, superseded) => {
+        if (completed.length === 0 && !superseded?.size) return;
         set((state) => {
           const completedKeys = new Set(completed.map((entry) => entry.key));
           const currentPending = state.pendingByEnv[environmentId] ?? [];
-          const nextPending = currentPending.filter((item) => !completedKeys.has(item.key));
+          const nextPending = currentPending.filter(
+            (item) => !completedKeys.has(item.key) && !superseded?.has(item.key),
+          );
+          const pendingByEnv = { ...state.pendingByEnv, [environmentId]: nextPending };
+          // Retiring an old question must not replace the current banner or add a receipt.
+          if (!completed.length) return { pendingByEnv };
           const currentReceipts = state.recentReceiptsByEnv[environmentId] ?? [];
           const existingIds = new Set(completed.map((entry) => entry.receipt.id));
           const nextReceipts = [
@@ -210,10 +217,7 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
           ].slice(0, MAX_RECENT_RECEIPTS);
           const latestReceipt = completed.at(-1)?.receipt ?? null;
           return {
-            pendingByEnv: {
-              ...state.pendingByEnv,
-              [environmentId]: nextPending,
-            },
+            pendingByEnv,
             recentReceiptsByEnv: {
               ...state.recentReceiptsByEnv,
               [environmentId]: nextReceipts,

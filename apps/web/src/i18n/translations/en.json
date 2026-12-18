@@ -9535,6 +9535,8 @@
   "862aaa58c16f2c78": ["Dismissed without sending to Feishu: ", ["title"]],
   "1b8a06395a799f5c": ["Deferred PR merge: ", ["title"]],
   "bcb5c6cb7b6e2d81": ["Trial run complete (not sent to Feishu): ", ["title"]],
+  "cf3fd6abc8803e44": ["Delivery unconfirmed. Check Feishu before retrying: ", ["title"]],
+  "8d4fcd52ba011247": "No Feishu messages waiting.",
   "abe5e7b959198e0e": ["Sent Feishu reply: ", ["title"]],
   "de28b2c634757688": ["Trial merge complete (PR not merged): ", ["title"]],
   "4866e622f02bf1ae": ["Merged PR: ", ["title"]],
@@ -23533,5 +23535,14 @@
   "8a7fde7c3ead39fc": "Review guide ready",
   "6d7f7e9d1c304fbf": "Review guide failed",
   "3c0251c48f1b09b1": "Open guide",
-  "f105ebba00bd4f07": "Could not start a review guide"
+  "f105ebba00bd4f07": "Could not start a review guide",
+  "468c9153759035a0": [["sender"], " in ", ["where"]],
+  "b78ee00d0ca202cb": "@me",
+  "fd4e2e237ac171f6": "Off hours",
+  "ff266f07a5c0c7b7": [["count"], " other background items in Workflows"],
+  "bae05e9f8633c60e": "Direct message",
+  "345db563707e1e82": "Watched group",
+  "88e1ff6312d29daf": "Feishu",
+  "4c231d15f550250e": "Off hours. The radar watches @me and direct messages on weekdays 10:00–21:00.",
+  "30c6e430f70ed394": "No Feishu messages waiting. @mentions, direct messages in frequent chats, and messages in watched groups usually appear within seconds. First-time messages from new contacts use a 30-second sync cycle."
 }

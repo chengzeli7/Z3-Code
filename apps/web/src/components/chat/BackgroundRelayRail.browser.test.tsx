@@ -1,7 +1,7 @@
 import { EnvironmentId, ThreadId, type WorkflowRunsSnapshot } from "@t3tools/contracts";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { act, render } from "../../../test/render";
+import { act, fakeTimers, render } from "../../../test/render";
 import { guaguaDraftQuestionPrefix, useGuaguaRailStore } from "../../backgroundRelayStore";
 import {
   BackgroundRelayRail,
@@ -1795,5 +1795,334 @@ describe("BackgroundRelayRail", () => {
       name: "open-brief",
       choice: "已知晓，进入收件箱处理",
     });
+  });
+
+  it.each(["sent", "unverified", "blocked", "failed"])(
+    "waits for the Feishu terminal result %s without offering cancellation",
+    async (action) => {
+      using _reset = resetGuaguaStore();
+      const onCancel = vi.fn(async () => true);
+      const at = "2026-12-08T02:00:00.000Z";
+      const run = {
+        runId: "topic",
+        workflow: "guagua-feishu-topic",
+        version: 7,
+        title: "reply",
+        status: "running",
+        detail: null,
+        result: null,
+        pauses: 0,
+        retired: false,
+        resumesAt: null,
+        parentRunId: null,
+        parentStep: null,
+        startedAt: at,
+        updatedAt: at,
+        endedAt: null,
+      } as const;
+      const show = (runs: WorkflowRunsSnapshot["runs"]) => (
+        <BackgroundRelayRail
+          environmentId={ENV_ID}
+          snapshot={{ workflows: [], questions: [], runs }}
+          timestampFormat="24-hour"
+          focus="feishu"
+          mode="inline"
+          collapsed={false}
+          canAnswer
+          onToggleCollapsed={vi.fn()}
+          onAnswerQuestion={vi.fn(async () => true)}
+          onCancelWorkflowRun={onCancel}
+          onBringToChat={vi.fn()}
+          onOpenThread={vi.fn()}
+        />
+      );
+      await using screen = await render(show([{ ...run, tags: ["feishu:stage:sending"] }]));
+      const root = screen.container;
+      expect(root.querySelector("[data-guagua-feishu-sending]")?.textContent).toContain("Sending");
+      expect(root.querySelector("[data-guagua-feishu-preview]")).toBeNull();
+      expect(root.querySelector("[data-guagua-feishu-sending] button")).toBeNull();
+      expect(root.querySelector("[data-feishu-focus-other]")?.textContent).toBe("Workflows");
+      await act(() =>
+        useGuaguaRailStore.getState().trackSubmission(ENV_ID, {
+          key: "topic:q",
+          runId: "topic",
+          questionName: "q",
+          code: "F1",
+          cardKind: "feishu",
+          title: "reply",
+          choice: "发稳妥版",
+          shadowMode: false,
+          instantDismiss: false,
+          submittedAt: at,
+        }),
+      );
+      await screen.rerender(show([run]));
+      expect(root.querySelector("[data-guagua-feishu-sending]")).not.toBeNull();
+      expect(root.querySelector('[data-guagua-execution-banner="pending"]')).not.toBeNull();
+      expect(onCancel).not.toHaveBeenCalled();
+      await screen.rerender(
+        show([
+          {
+            ...run,
+            status: "completed",
+            endedAt: at,
+            result: { action, verified: action === "sent" },
+          },
+        ]),
+      );
+      expect(root.querySelector("[data-guagua-feishu-sending]")).toBeNull();
+      const banner = root.querySelector("[data-guagua-execution-banner]");
+      expect(banner?.getAttribute("data-guagua-execution-banner")).toBe(
+        action === "sent" ? "done" : "blocked",
+      );
+      expect(banner?.textContent).toContain(
+        action === "sent" ? "Sent Feishu" : action === "unverified" ? "Check Feishu" : "blocked",
+      );
+    },
+  );
+
+  it.each(["open", "terminal", "legacy"])(
+    "retires superseded Feishu decisions on %s snapshots",
+    async (phase) => {
+      using _reset = resetGuaguaStore();
+      const at = "2026-12-08T02:00:00.000Z";
+      const run = {
+        runId: "topic",
+        workflow: "guagua-feishu-topic",
+        version: 7,
+        title: "reply",
+        status: "running",
+        detail: null,
+        result: null,
+        pauses: 0,
+        retired: false,
+        resumesAt: null,
+        parentRunId: null,
+        parentStep: null,
+        startedAt: at,
+        updatedAt: at,
+        endedAt: null,
+      } as const;
+      const show = (snapshot: WorkflowRunsSnapshot) => (
+        <BackgroundRelayRail
+          environmentId={ENV_ID}
+          snapshot={snapshot}
+          timestampFormat="24-hour"
+          focus="feishu"
+          mode="inline"
+          collapsed={false}
+          canAnswer
+          onToggleCollapsed={vi.fn()}
+          onAnswerQuestion={vi.fn()}
+          onBringToChat={vi.fn()}
+          onOpenThread={vi.fn()}
+        />
+      );
+      const track = (name: string) =>
+        useGuaguaRailStore.getState().trackSubmission(ENV_ID, {
+          key: "topic:" + name,
+          runId: "topic",
+          questionName: name,
+          code: "F1",
+          cardKind: "feishu",
+          title: name,
+          choice: "发稳妥版",
+          shadowMode: false,
+          instantDismiss: false,
+          submittedAt: at,
+        });
+      const store = () => useGuaguaRailStore.getState();
+      track("decide-2");
+      const sent = { action: "sent", verified: true };
+      const terminal: WorkflowRunsSnapshot = {
+        workflows: [],
+        questions: [],
+        runs: [
+          {
+            ...run,
+            status: "completed",
+            endedAt: at,
+            result:
+              phase === "legacy" ? sent : { ...sent, askName: "decide-10", messageVersion: 42 },
+          },
+        ],
+      };
+      if (phase === "open") {
+        await using screen = await render(
+          show({
+            workflows: [],
+            runs: [run],
+            questions: [
+              {
+                runId: "topic",
+                name: "decide-10",
+                askedAt: at,
+                thread: null,
+                request: { title: "new", choices: ["发稳妥版"] },
+              },
+            ],
+          }),
+        );
+        expect(store().pendingByEnv[ENV_ID]).toEqual([]);
+        expect(store().recentReceiptsByEnv[ENV_ID] ?? []).toEqual([]);
+        expect(screen.container.querySelector("[data-guagua-execution-banner]")).toBeNull();
+        return;
+      }
+      track("decide-10");
+      await using screen = await render(show(terminal));
+      expect(store().pendingByEnv[ENV_ID]).toEqual([]);
+      expect(store().recentReceiptsByEnv[ENV_ID]?.map((receipt) => receipt.title)).toEqual([
+        "decide-10",
+      ]);
+      expect(
+        screen.container.querySelector('[data-guagua-execution-banner="done"]')?.textContent,
+      ).toContain("decide-10");
+      await act(() => track("decide-2"));
+      expect(store().pendingByEnv[ENV_ID]).toEqual([]);
+      expect(store().recentReceiptsByEnv[ENV_ID]?.map((receipt) => receipt.title)).toEqual([
+        "decide-10",
+      ]);
+    },
+  );
+
+  it("expires a silent radar without a new snapshot", async () => {
+    using _reset = resetGuaguaStore();
+    const at = "2026-12-08T02:00:00.000Z";
+    using _timers = fakeTimers({ now: new Date(at) });
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      questions: [],
+      runs: [
+        {
+          runId: "poller",
+          workflow: "guagua-feishu",
+          version: 7,
+          title: "radar",
+          status: "running",
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          startedAt: at,
+          updatedAt: at,
+          endedAt: null,
+        },
+      ],
+    };
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        snapshot={snapshot}
+        timestampFormat="24-hour"
+        focus="feishu"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={vi.fn()}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+    expect(screen.container.querySelector('[data-feishu-radar-state="live"]')).not.toBeNull();
+    const empty = screen.container.querySelector("[data-feishu-focus-empty]")?.textContent;
+    expect(empty).toContain("frequent chats");
+    expect(empty).toContain("watched groups");
+    expect(empty).toContain("30-second");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150000);
+    });
+    expect(
+      screen.container.querySelector('[data-feishu-radar-state="unknown"]')?.textContent,
+    ).toContain("Offline");
+  });
+
+  it("in Feishu focus mode shows only Feishu reply cards and a drafting preview without other tabs", async () => {
+    using _reset = resetGuaguaStore();
+    const base = makeViewModel();
+    const model: GuaguaRelayViewModel = {
+      ...base,
+      working: [
+        {
+          kind: "workflow-run",
+          key: "run-draft-effect",
+          code: "R1",
+          runId: "run-draft-effect",
+          workflow: "guagua-feishu-topic",
+          workflowKind: "feishu",
+          title: "飞书 topic",
+          subtitle: null,
+          detail: "drafting",
+          stepKind: "running",
+          statusTone: "info",
+          shadowMode: false,
+          status: "running",
+          updatedAt: "2026-12-08T01:50:00.000Z",
+          subjectUrl: null,
+          feishuPreview: {
+            stage: "drafting",
+            kind: "at_me",
+            senderName: "林舟",
+            chatName: "Android 原生",
+            quote: "1985 已经全绿，麻烦看下合入权限？",
+            messageAt: "2026-12-08T01:49:58.000Z",
+          },
+        },
+        {
+          kind: "workflow-run",
+          key: "run-pr-watch",
+          code: "R2",
+          runId: "run-pr-watch",
+          workflow: "guagua-pr-watch",
+          workflowKind: "pr_watch",
+          title: "PR watch",
+          subtitle: null,
+          detail: "watching",
+          stepKind: "watching",
+          statusTone: "info",
+          shadowMode: false,
+          status: "running",
+          updatedAt: "2026-12-08T01:50:00.000Z",
+          subjectUrl: null,
+        },
+      ],
+    };
+
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        focus="feishu"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+
+    const root = screen.container;
+    // Only the Feishu card and the drafting preview render; no tab bar, no PR card, no handoff.
+    expect(root.querySelector('[data-guagua-tab="needs"]')).toBeNull();
+    expect(root.querySelector('[data-guagua-kind="feishu"]')).not.toBeNull();
+    expect(root.querySelector('[data-guagua-feishu-preview="drafting"]')).not.toBeNull();
+    expect(root.querySelector('[data-guagua-working="R1"]')?.textContent).toContain("林舟");
+    expect(root.querySelector('[data-guagua-working="R1"]')?.textContent).toContain(
+      "1985 已经全绿",
+    );
+    expect(root.querySelector('[data-guagua-working="R2"]')).toBeNull();
+    expect(root.querySelector('[data-guagua-kind="feishu"]')?.textContent).not.toContain(
+      "PR #1988",
+    );
+    // Header badge counts Feishu cards only, and the remaining six items are pointed to Workflows.
+    const countPill = root.querySelector<HTMLElement>("[data-background-relay-count-pill]");
+    expect(countPill?.textContent).toBe("1");
+    expect(root.querySelector("[data-feishu-focus-other]")?.textContent).toContain("6");
   });
 });

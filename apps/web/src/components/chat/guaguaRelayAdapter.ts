@@ -1,4 +1,8 @@
-import type { GuaguaExecutionOutcome, GuaguaTrackedSubmission } from "../../backgroundRelayStore";
+import type {
+  GuaguaExecutionOutcome,
+  GuaguaTrackedSubmission,
+  GuaguaExecutionReceipt,
+} from "../../backgroundRelayStore";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import { msg } from "gt-react";
@@ -145,6 +149,8 @@ interface GuaguaWorkingRunItem {
   readonly status: WorkflowRun["status"];
   readonly updatedAt: string;
   readonly subjectUrl: string | null;
+  /** Preview-stage Feishu topic tags (topic v7+): who wrote, where, and what, before any draft. */
+  readonly feishuPreview?: GuaguaFeishuPreview | null;
 }
 
 interface GuaguaWorkingThreadItem {
@@ -435,6 +441,8 @@ function recordCutoff(map: Map<ThreadId, number>, threadId: string, cutoffMs: nu
 
 export interface GuaguaRelaySnapshotSummary {
   readonly pendingDecisionCount: number;
+  /** Open Feishu reply cards only: the count the Feishu-focused rail and sidebar badge show. */
+  readonly pendingFeishuCount?: number;
   readonly coveredHandoffCutoffByThreadId: ReadonlyMap<ThreadId, number>;
 }
 
@@ -447,7 +455,7 @@ export function summarizeGuaguaRelaySnapshot(
 ): GuaguaRelaySnapshotSummary {
   const coveredHandoffCutoffByThreadId = new Map<ThreadId, number>();
   if (!snapshot) {
-    return { pendingDecisionCount: 0, coveredHandoffCutoffByThreadId };
+    return { pendingDecisionCount: 0, pendingFeishuCount: 0, coveredHandoffCutoffByThreadId };
   }
   const runsById = new Map<string, WorkflowRun>();
   for (const run of snapshot.runs) {
@@ -480,11 +488,13 @@ export function summarizeGuaguaRelaySnapshot(
 
   const { questions } = filterActiveSnapshotQuestions(snapshot, runsById);
   let pendingDecisionCount = 0;
+  let pendingFeishuCount = 0;
   for (const question of questions) {
     const kind = classifyGuaguaQuestionKind(question, runsById.get(question.runId));
     if (isNeedsDecisionKind(kind)) pendingDecisionCount += 1;
+    if (kind === "feishu") pendingFeishuCount += 1;
   }
-  return { pendingDecisionCount, coveredHandoffCutoffByThreadId };
+  return { pendingDecisionCount, pendingFeishuCount, coveredHandoffCutoffByThreadId };
 }
 
 const VIDEO_TAG_RE = /<video\b([^>]*)>(?:<\/video>)?/gi;
@@ -826,10 +836,7 @@ function deriveLegacyLinearMetric(linearLine: string, resolve: MessageResolver):
   };
 }
 
-function deriveLegacyQuotaMetric(
-  quotaLine: string,
-  resolve: MessageResolver,
-): GuaguaBriefMetric {
+function deriveLegacyQuotaMetric(quotaLine: string, resolve: MessageResolver): GuaguaBriefMetric {
   const label = resolve(msg("Quota"));
   const cleaned = quotaLine
     .replace(/^(?:(?:API|Router)\s*)?(?:额度|预算)[：:]\s*/i, "")
@@ -1092,7 +1099,9 @@ function formatBriefCardDisplay(input: {
     null;
   const quotaLine =
     readString(input.data, "quotaLine") ??
-    input.rawBody?.match(/(?:(?:API|Router)\s*)?(?:额度|预算)[^：\n:]*[：:]\s*([^\n]+)/i)?.[1]?.trim() ??
+    input.rawBody
+      ?.match(/(?:(?:API|Router)\s*)?(?:额度|预算)[^：\n:]*[：:]\s*([^\n]+)/i)?.[1]
+      ?.trim() ??
     null;
   const feishuAuthLine =
     readString(input.data, "feishuAuthLine") ??
@@ -1287,6 +1296,7 @@ export type GuaguaExecutionReceiptKind =
   | "dismissed_no_send"
   | "dismissed_no_merge"
   | "feishu_shadow"
+  | "feishu_unverified"
   | "feishu_sent"
   | "pr_shadow"
   | "pr_merged"
@@ -1303,6 +1313,42 @@ interface GuaguaResolvedExecution {
 const NORMAL_STOP_DETAIL_RE =
   /暂不|忽略|已知晓|已读|already decided|self already replied|deferred|dismiss|skipped|shadow/i;
 const BLOCKED_DETAIL_RE = /拦截|未通过|失败|中止|拒绝|blocked|rejected|invalid|error|ambiguous/i;
+
+function feishuDecisionRound(name: string): number {
+  return Number(/^decide-(\d+)$/.exec(name)?.[1]);
+}
+
+/** A single topic can ask again after a stale send. Only its last decision owns the receipt. */
+export function supersededFeishuSubmissionKeys(
+  pending: ReadonlyArray<GuaguaTrackedSubmission>,
+  questions: ReadonlyArray<WorkflowQuestion>,
+  receipts: ReadonlyArray<GuaguaExecutionReceipt>,
+  runsById: ReadonlyMap<string, WorkflowRun>,
+): ReadonlySet<string> {
+  const latest = new Map<string, number>();
+  const observe = (runId: string, name: string) => {
+    const round = feishuDecisionRound(name);
+    if (round > (latest.get(runId) ?? -1)) latest.set(runId, round);
+  };
+  for (const q of questions) observe(q.runId, q.name);
+  for (const item of pending) observe(item.runId, item.questionName);
+  for (const receipt of receipts) {
+    if (receipt.questionName) observe(receipt.runId, receipt.questionName);
+  }
+
+  const superseded = new Set<string>();
+  for (const item of pending) {
+    if (item.cardKind !== "feishu") continue;
+    const askName = asRecord(runsById.get(item.runId)?.result)?.askName;
+    if (
+      (typeof askName === "string" && askName !== item.questionName) ||
+      feishuDecisionRound(item.questionName) < (latest.get(item.runId) ?? -1)
+    ) {
+      superseded.add(item.key);
+    }
+  }
+  return superseded;
+}
 
 /**
  * Classifies a completed or vanished workflow answer into a clear human-readable execution result
@@ -1355,7 +1401,22 @@ export function resolveGuaguaExecutionOutcome(input: {
     if (submission.shadowMode || choice.includes("影子")) {
       return { outcome: "shadow", receiptKind: "feishu_shadow", hasAlertHint: false };
     }
-    return { outcome: "done", receiptKind: "feishu_sent", hasAlertHint: false };
+    const result = asRecord(run?.result);
+    if (
+      run?.status === "completed" &&
+      result?.action === "sent" &&
+      result.verified === true &&
+      (result.askName === undefined || result.askName === submission.questionName)
+    ) {
+      return { outcome: "done", receiptKind: "feishu_sent", hasAlertHint: false };
+    }
+    const blocked =
+      run?.status === "stopped" || result?.action === "blocked" || result?.action === "failed";
+    return {
+      outcome: "blocked",
+      receiptKind: blocked ? "blocked" : "feishu_unverified",
+      hasAlertHint: hasActiveAlerts,
+    };
   }
 
   if (submission.cardKind === "pr") {
@@ -1405,6 +1466,7 @@ function isRunActiveForWorkingTab(run: WorkflowRun): boolean {
 export function adaptGuaguaRelayModel(input: {
   readonly snapshot: WorkflowRunsSnapshot | null | undefined;
   readonly snapshotSummary?: GuaguaRelaySnapshotSummary | null | undefined;
+  readonly pendingSubmissions?: ReadonlyArray<GuaguaTrackedSubmission>;
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly threads?: ReadonlyArray<GuaguaChildThreadCandidate> | undefined;
   readonly activeThreadId?: ThreadId | null | undefined;
@@ -1629,6 +1691,17 @@ export function adaptGuaguaRelayModel(input: {
     if (openRunIds.has(run.runId)) continue;
     if (!isRunActiveForWorkingTab(run)) continue;
     const workflowKind = classifyWorkflowKind(run.workflow);
+    // Older topic runs have no stage tags. A locally accepted answer still locks cancellation.
+    const answered =
+      workflowKind === "feishu" &&
+      input.pendingSubmissions?.some(
+        (submission) =>
+          submission.runId === run.runId && !submission.instantDismiss && !submission.shadowMode,
+      );
+    const feishuPreview =
+      workflowKind === "feishu"
+        ? readFeishuPreviewTags(answered ? ["feishu:stage:sending", ...(run.tags ?? [])] : run.tags)
+        : null;
     const stepKind = classifyWorkingStepKind(run.detail, run.status);
     const display =
       workflowKind === "pr_watch"
@@ -1655,6 +1728,7 @@ export function adaptGuaguaRelayModel(input: {
       status: run.status,
       updatedAt: run.updatedAt,
       subjectUrl: run.subject?.url ?? null,
+      ...(feishuPreview !== null ? { feishuPreview } : {}),
     });
   }
 
@@ -1721,5 +1795,178 @@ export function adaptGuaguaRelayModel(input: {
       unlistedOpenQuestions: unlistedCount,
       total: needs.length + working.length + briefCount,
     },
+  };
+}
+
+// Feishu focus mode: the right rail shows only Feishu @me / DM reply work.
+
+export interface GuaguaFeishuPreview {
+  readonly stage: "drafting" | "asking" | "sending" | null;
+  readonly kind: "at_me" | "p2p_dm" | "group_watch" | null;
+  readonly senderName: string | null;
+  readonly chatName: string | null;
+  readonly quote: string | null;
+  /** When the colleague's latest message landed, as ISO time. */
+  readonly messageAt: string | null;
+}
+
+const FEISHU_PREVIEW_TAG_PREFIX = "feishu:";
+
+/**
+ * Reads the `feishu:<field>:<value>` tags a topic run sets before drafting (see
+ * `~/.z3-code/workflows/_bot/feishu-preview.ts`). Returns null when the run carries none.
+ */
+export function readFeishuPreviewTags(
+  tags: ReadonlyArray<string> | null | undefined,
+): GuaguaFeishuPreview | null {
+  if (!tags || tags.length === 0) return null;
+  const fields = new Map<string, string>();
+  for (const tag of tags) {
+    if (!tag.startsWith(FEISHU_PREVIEW_TAG_PREFIX)) continue;
+    const rest = tag.slice(FEISHU_PREVIEW_TAG_PREFIX.length);
+    const sep = rest.indexOf(":");
+    if (sep <= 0) continue;
+    const field = rest.slice(0, sep);
+    const value = rest.slice(sep + 1).trim();
+    if (value && !fields.has(field)) fields.set(field, value);
+  }
+  const stageRaw = fields.get("stage");
+  const kindRaw = fields.get("kind");
+  const senderName = fields.get("from") ?? null;
+  const quote = fields.get("quote") ?? null;
+  if (!stageRaw && !senderName && !quote) return null;
+  const atMs = Number(fields.get("at"));
+  return {
+    stage:
+      stageRaw === "drafting" || stageRaw === "asking" || stageRaw === "sending" ? stageRaw : null,
+    kind: kindRaw === "at_me" || kindRaw === "p2p_dm" || kindRaw === "group_watch" ? kindRaw : null,
+    senderName,
+    chatName: fields.get("chat") ?? null,
+    quote: quote ? compactGuaguaQuoteText(quote) : null,
+    messageAt: Number.isFinite(atMs) && atMs > 0 ? new Date(atMs).toISOString() : null,
+  };
+}
+
+export type GuaguaFeishuRadarState = "live" | "sleeping" | "paused" | "unknown";
+
+export interface GuaguaFeishuRadarStatus {
+  readonly state: GuaguaFeishuRadarState;
+  readonly checkedAt: string | null;
+}
+
+const FEISHU_POLLER_WORKFLOW = "guagua-feishu";
+// The poller starts every 60 s and runs ~50 s of radar cycles; allow one missed start.
+export const FEISHU_RADAR_FRESH_MS = 150_000;
+
+function radarEvidence(run: WorkflowRun): "success" | "failure" | "none" {
+  const detail = run.detail ?? "";
+  if (/^(?:stopped|cancelled|failed|errored)$/i.test(run.status)) return "failure";
+  if (/^radar\b/i.test(detail)) {
+    const cycles = Number(/\bcycles=(\d+)\b/i.exec(detail)?.[1]);
+    const ok = Number(/\bok=(\d+)\b/i.exec(detail)?.[1]);
+    return cycles > 0 && ok > 0 ? "success" : "failure";
+  }
+  return /(?:^|[\s_:-])(?:failed|errored|error|blocked)(?:$|[\s_:-（(])/i.test(detail) ||
+    /lark_init_failed|memory gate blocked/i.test(detail)
+    ? "failure"
+    : "none";
+}
+
+/** Live state of the `guagua-feishu` radar poller, read from its most recent run. */
+export function readFeishuRadarStatus(
+  snapshot: WorkflowRunsSnapshot | null | undefined,
+  nowMs: number = Date.now(),
+): GuaguaFeishuRadarStatus {
+  let latest: WorkflowRun | null = null;
+  let lastFinished: WorkflowRun | null = null;
+  for (const run of snapshot?.runs ?? []) {
+    if (run.workflow !== FEISHU_POLLER_WORKFLOW) continue;
+    if (latest === null || compareCodePoint(run.startedAt, latest.startedAt) > 0) latest = run;
+    if (
+      (run.endedAt !== null || !isActiveRunStatus(run.status)) &&
+      (!lastFinished || compareCodePoint(run.startedAt, lastFinished.startedAt) > 0)
+    ) {
+      lastFinished = run;
+    }
+  }
+  if (latest === null) return { state: "unknown", checkedAt: null };
+  const checkedAt = [latest.startedAt, latest.updatedAt, latest.endedAt].reduce<string>(
+    (last, at) => (at && parseIsoMs(at) > parseIsoMs(last) ? at : last),
+    latest.startedAt,
+  );
+  const ageMs = nowMs - parseIsoMs(checkedAt);
+  if (ageMs >= FEISHU_RADAR_FRESH_MS || !parseIsoMs(checkedAt)) {
+    return { state: "unknown", checkedAt };
+  }
+  const detail = latest.detail ?? "";
+  if (latest.status === "paused" || /^paused\b/i.test(detail))
+    return { state: "paused", checkedAt };
+  if (/^off-(?:hours|day)\b/i.test(detail) || /quiet night/i.test(detail)) {
+    return { state: "sleeping", checkedAt };
+  }
+  const evidence = radarEvidence(latest);
+  if (evidence === "success") return { state: "live", checkedAt };
+  // A new start alone cannot demonstrate recovery after a failed poll.
+  if (
+    latest.status === "running" &&
+    evidence === "none" &&
+    (!lastFinished || radarEvidence(lastFinished) !== "failure")
+  ) {
+    return { state: "live", checkedAt };
+  }
+  return { state: "unknown", checkedAt };
+}
+
+/** An asking run with no open question may already be executing its answer. */
+export function isFeishuSending(item: GuaguaWorkingItem): boolean {
+  return (
+    item.kind === "workflow-run" &&
+    item.workflowKind === "feishu" &&
+    (item.feishuPreview?.stage === "asking" || item.feishuPreview?.stage === "sending")
+  );
+}
+
+export function focusGuaguaRelayModelOnFeishu(model: GuaguaRelayViewModel): {
+  readonly model: GuaguaRelayViewModel;
+  readonly sending: ReadonlyArray<GuaguaWorkingRunItem>;
+  readonly otherNeedsCount: number;
+} {
+  const needs = model.needs.filter((item) => item.kind === "feishu");
+  const topics = model.working.filter(
+    (item): item is GuaguaWorkingRunItem =>
+      item.kind === "workflow-run" && item.workflowKind === "feishu",
+  );
+  const working = topics.filter((item) => !isFeishuSending(item));
+  const sending = topics.filter(isFeishuSending);
+  const alerts = model.alerts.filter(
+    (item) => item.component === "feishu-send" || item.component === "feishu-readback",
+  );
+  const otherNeedsCount =
+    model.needs.length -
+    needs.length +
+    model.working.length -
+    topics.length +
+    model.briefs.length +
+    model.alerts.length -
+    alerts.length;
+  return {
+    sending,
+    model: {
+      needs,
+      working,
+      briefs: [],
+      alerts,
+      counts: {
+        needs: needs.length,
+        workflowNeeds: needs.length,
+        orphanNeeds: 0,
+        working: working.length,
+        brief: alerts.length,
+        alerts: alerts.length,
+        unlistedOpenQuestions: model.counts.unlistedOpenQuestions,
+        total: needs.length + working.length + alerts.length,
+      },
+    },
+    otherNeedsCount,
   };
 }

@@ -1,3 +1,4 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createRef } from "react";
@@ -35,6 +36,20 @@ function resetAvatarStore(): Disposable {
 }
 
 describe("Guagua standalone console UI", () => {
+  it("does not badge an ordinary unread manager reply without a Feishu decision", async () => {
+    const thread = {
+      id: GUAGUA_THREAD_ID,
+      environmentId: ENV_ID,
+      lastVisitedAt: "2026-12-01T11:00:00Z",
+      latestRun: { status: "completed", completedAt: "2026-12-01T12:00:00Z" },
+    } as EnvironmentThreadShell;
+    await using screen = await render(
+      <SidebarGuaguaEntry thread={thread} isActive={false} isWorking={false} onSelect={vi.fn()} />,
+    );
+    expect(screen.container.querySelector("[data-guagua-sidebar-entry]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-guagua-unread-badge]")).toBeNull();
+  });
+
   it("renders a minimalist standalone sidebar entry that reflects custom display name", async () => {
     using _reset = resetAvatarStore();
     const onSelect = vi.fn();
