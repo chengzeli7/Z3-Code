@@ -1178,5 +1178,47 @@ describe("Feishu focus mode", () => {
         now,
       ).state,
     ).toBe("unknown");
+    expect(
+      readFeishuRadarStatus(
+        snap(
+          poller({
+            runId: "init-fail",
+            status: "skipped",
+            detail: "lark_init_failed（基线初始化延后：timeout）",
+            startedAt: "2026-12-08T01:58:00.000Z",
+            endedAt: "2026-12-08T01:58:02.000Z",
+          }),
+          poller({
+            runId: "next-running",
+            status: "running",
+            detail: null,
+            startedAt: "2026-12-08T01:59:50.000Z",
+            endedAt: null,
+          }),
+        ),
+        now,
+      ).state,
+    ).toBe("unknown");
+    expect(
+      readFeishuRadarStatus(
+        snap(
+          poller({
+            runId: "mem-blocked",
+            status: "skipped",
+            detail: "memory gate blocked: free 8% < 10%",
+            startedAt: "2026-12-08T01:58:00.000Z",
+            endedAt: "2026-12-08T01:58:01.000Z",
+          }),
+          poller({
+            runId: "next-running",
+            status: "running",
+            detail: null,
+            startedAt: "2026-12-08T01:59:50.000Z",
+            endedAt: null,
+          }),
+        ),
+        now,
+      ).state,
+    ).toBe("unknown");
   });
 });

@@ -1867,7 +1867,10 @@ function radarEvidence(run: WorkflowRun): "success" | "failure" | "none" {
     const ok = Number(/\bok=(\d+)\b/i.exec(detail)?.[1]);
     return cycles > 0 && ok > 0 ? "success" : "failure";
   }
-  return /\b(?:failed|errored|error)\b/i.test(detail) ? "failure" : "none";
+  return /(?:^|[\s_:-])(?:failed|errored|error|blocked)(?:$|[\s_:-（(])/i.test(detail) ||
+    /lark_init_failed|memory gate blocked/i.test(detail)
+    ? "failure"
+    : "none";
 }
 
 /** Live state of the `guagua-feishu` radar poller, read from its most recent run. */
