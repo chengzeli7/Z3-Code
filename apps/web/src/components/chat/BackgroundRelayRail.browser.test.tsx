@@ -378,17 +378,35 @@ describe("BackgroundRelayRail", () => {
       choice: "暂不合并",
     });
 
-    const mergeBtn = prCard.querySelector<HTMLButtonElement>("[data-guagua-action-armed]")!;
-    expect(mergeBtn.dataset.guaguaActionArmed).toBe("false");
-    await userEvent.click(mergeBtn);
-    expect(mergeBtn.dataset.guaguaActionArmed).toBe("true");
-    expect(onAnswerQuestion).toHaveBeenCalledTimes(2);
-    await userEvent.click(mergeBtn);
-    expect(onAnswerQuestion).toHaveBeenCalledWith({
-      runId: "run-p1",
-      name: "merge-confirm-0",
-      choice: "Squash 合并",
-    });
+    {
+      await using prMergeScreen = await render(
+        <BackgroundRelayRail
+          environmentId={ENV_ID}
+          model={model}
+          timestampFormat="24-hour"
+          mode="inline"
+          collapsed={false}
+          canAnswer
+          onToggleCollapsed={vi.fn()}
+          onAnswerQuestion={onAnswerQuestion}
+          onBringToChat={onBringToChat}
+          onOpenThread={onOpenThread}
+        />,
+      );
+      const mergeBtn = prMergeScreen.container.querySelector<HTMLButtonElement>(
+        '[data-guagua-card="P1"] [data-guagua-action-armed]',
+      )!;
+      expect(mergeBtn.dataset.guaguaActionArmed).toBe("false");
+      await userEvent.click(mergeBtn);
+      expect(mergeBtn.dataset.guaguaActionArmed).toBe("true");
+      expect(onAnswerQuestion).toHaveBeenCalledTimes(2);
+      await userEvent.click(mergeBtn);
+      expect(onAnswerQuestion).toHaveBeenCalledWith({
+        runId: "run-p1",
+        name: "merge-confirm-0",
+        choice: "Squash 合并",
+      });
+    }
 
     // Handoff card: multi-line textarea opens and submits reason directly to workflows.answer.
     await userEvent.click(
@@ -1471,6 +1489,8 @@ describe("BackgroundRelayRail", () => {
           detail: "paused",
           stepKind: "paused",
           statusTone: "warning",
+          shadowMode: false,
+          status: "paused",
           subjectUrl: "https://example.com/client/chat/open?chatId=demo-chat",
           updatedAt: "2026-12-10T09:28:00.000Z",
         },

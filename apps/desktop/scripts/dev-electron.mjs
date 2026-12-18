@@ -5,10 +5,19 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
 import {
+  DEV_ELECTRON_OWNER_FILE,
+  DEV_INSTANCE_FLAG_PREFIX,
+  listProcesses,
+  resolveDevElectronStateDir,
+  verifyOwnedChildProcess,
+  verifyStaleDevElectronRecord,
+} from "./dev-electron-ownership.mjs";
+import {
   desktopDir,
   resolveDevProtocolClient,
   resolveElectronLaunchCommand,
 } from "./electron-launcher.mjs";
+import * as DevAppCleanup from "./dev-app-cleanup.ts";
 import { waitForResources } from "./wait-for-resources.mjs";
 
 const devServerUrl = process.env.VITE_DEV_SERVER_URL?.trim();
@@ -49,12 +58,30 @@ const watchedDirectories = [
 ];
 const forcedShutdownTimeoutMs = 1_500;
 const restartDebounceMs = 120;
+// An app that exits on its own this soon after starting (a crash, or a copy that lost the
+// single-instance lock to a window still running) is retried with backoff, then left stopped
+// until the next rebuild, so the supervisor never respawns it in a loop.
+const quickExitWindowMs = 10_000;
+const maxQuickExits = 3;
+const quickExitBackoffMs = 1_000;
+// Tags our launches; the app's second-instance handler does not focus the running window for them.
+const devSupervisedLaunchFlag = "--t3code-dev-supervised";
+// DesktopLifecycle exits with this code in development to ask us for a relaunch.
+const devRelaunchExitCode = 75;
 const childTreeGracePeriodMs = 1_200;
 const remoteDebuggingPort = process.env.T3CODE_DESKTOP_REMOTE_DEBUGGING_PORT?.trim();
 // oxlint-disable-next-line t3code/no-global-process-runtime -- Standalone dev script has no Effect runtime.
 const hostPlatform = NodeOS.platform();
 const parentPid = process.ppid;
 const parentWatchIntervalMs = 1_000;
+
+const { stateDir } = resolveDevElectronStateDir({
+  env: process.env,
+  homeDirectory: typeof NodeOS.homedir === "function" ? NodeOS.homedir() : "",
+  pathModule: NodePath,
+  pathExists: typeof NodeFS.existsSync === "function" ? NodeFS.existsSync : undefined,
+});
+const ownerRecordPath = NodePath.join(stateDir, DEV_ELECTRON_OWNER_FILE);
 
 NodeChildProcess.execFileSync(
   process.execPath,
@@ -87,33 +114,174 @@ if (devProtocolClient) {
 let shuttingDown = false;
 let restartTimer = null;
 let currentApp = null;
+let currentAppRecord = null;
+const ownedChildRecords = new Set();
+const rejectedPids = new Set();
+let quickExits = 0;
+// Bumped by each rebuild, so a crash recovery that started before it stands down.
+let rebuildGeneration = 0;
 let restartQueue = Promise.resolve();
 let restartRequest = 0;
 let launchedFingerprint = null;
 const expectedExits = new WeakSet();
 const watchers = [];
 
-function killChildTreeByPid(pid, signal) {
-  if (hostPlatform === "win32" || typeof pid !== "number") {
-    return;
+function log(message) {
+  if (typeof console.error === "function") {
+    console.error(`[dev-electron] ${message}`);
+  } else if (typeof console.warn === "function") {
+    console.warn(`[dev-electron] ${message}`);
   }
-
-  NodeChildProcess.spawnSync("pkill", [`-${signal}`, "-P", String(pid)], { stdio: "ignore" });
 }
 
-function cleanupStaleDevApps() {
+function snapshotProcessTable() {
+  return listProcesses({
+    spawnSync: NodeChildProcess.spawnSync,
+    hostPlatform,
+    env: process.env,
+  });
+}
+
+// Read-only diagnostic lookup of possible single-instance lock holders; results are NEVER fed into any signal/kill function.
+function findDevAppsDiagnostic() {
+  if (
+    hostPlatform === "win32" ||
+    typeof DevAppCleanup?.runDevAppCleanup !== "function" ||
+    typeof DevAppCleanup?.findDevApps !== "function"
+  ) {
+    return Promise.resolve([]);
+  }
+  return Promise.resolve(
+    DevAppCleanup.runDevAppCleanup(DevAppCleanup.findDevApps(desktopDir)),
+  ).catch(() => []);
+}
+
+function sendSignalToPid(pid, signal) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) {
+    return false;
+  }
+  if (typeof process.kill !== "function") {
+    return false;
+  }
+  try {
+    process.kill(pid, signal);
+    return true;
+  } catch (error) {
+    if (error && typeof error === "object" && error.code === "ESRCH") {
+      return false;
+    }
+    return false;
+  }
+}
+
+function readOwnerRecord() {
+  if (typeof NodeFS.readFileSync !== "function") {
+    return null;
+  }
+  try {
+    return JSON.parse(NodeFS.readFileSync(ownerRecordPath, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeOwnerRecord(record) {
+  if (typeof NodeFS.mkdirSync !== "function" || typeof NodeFS.writeFileSync !== "function") {
+    return;
+  }
+  try {
+    NodeFS.mkdirSync(stateDir, { recursive: true });
+    NodeFS.writeFileSync(ownerRecordPath, `${JSON.stringify(record, null, 2)}\n`, "utf8");
+  } catch {
+    // Non-fatal: the held ChildProcess handle still tracks the active child.
+  }
+}
+
+function clearOwnerRecord(instanceId) {
+  if (typeof NodeFS.rmSync !== "function") {
+    return;
+  }
+  const existing = readOwnerRecord();
+  if (!existing || existing.instanceId !== instanceId) {
+    return;
+  }
+  try {
+    NodeFS.rmSync(ownerRecordPath, { force: true });
+  } catch {
+    // Ignore best-effort cleanup failure.
+  }
+}
+
+function reconcileStaleDevElectronRecord() {
   if (hostPlatform === "win32") {
     return;
   }
 
-  const escapedDesktopDir = desktopDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  NodeChildProcess.spawnSync(
-    "pkill",
-    ["-f", "--", `(^| )--t3code-dev-root=${escapedDesktopDir}( |$)`],
-    {
-      stdio: "ignore",
-    },
-  );
+  const record = readOwnerRecord();
+  if (!record) {
+    return;
+  }
+
+  const processTable = snapshotProcessTable();
+  const verdict = verifyStaleDevElectronRecord({
+    processTable,
+    record,
+    desktopDir,
+    stateDir,
+    currentPid: process.pid,
+  });
+
+  if (verdict.action === "stop") {
+    for (const descendantPid of verdict.descendants) {
+      sendSignalToPid(descendantPid, "SIGTERM");
+    }
+    sendSignalToPid(verdict.pid, "SIGTERM");
+    return;
+  }
+
+  if (verdict.action === "preserve") {
+    console.warn(
+      `[dev-electron] Preserving PID ${String(verdict.pid)} from previous owner record (${verdict.reason}); refusing to signal an unverified process.`,
+    );
+  }
+}
+
+function signalVerifiedAppRecord(record, signal) {
+  if (!record || record.exited) {
+    return;
+  }
+  if (typeof record.pid === "number" && rejectedPids.has(record.pid)) {
+    return;
+  }
+
+  const processTable = snapshotProcessTable();
+  if (processTable !== null && typeof record.pid === "number") {
+    const verification = verifyOwnedChildProcess({
+      processTable,
+      pid: record.pid,
+      expectedParentPid: process.pid,
+      expectedStartTime: record.childStartTime,
+      expectedInstanceId: record.instanceId,
+    });
+    if (!verification.owned) {
+      if (verification.reason !== "not-running") {
+        rejectedPids.add(record.pid);
+        console.warn(
+          `[dev-electron] Skipping ${signal} for PID ${String(record.pid)} (${verification.reason}); refusing to signal an unverified process.`,
+        );
+      }
+      return;
+    }
+    for (const descendantPid of verification.descendants) {
+      if (!rejectedPids.has(descendantPid)) {
+        sendSignalToPid(descendantPid, signal);
+      }
+    }
+  }
+
+  if (!record.exited && typeof record.app.kill === "function") {
+    record.app.kill(signal);
+  }
 }
 
 // Builds in this checkout rewrite outputs with identical bytes; restarting on mtime alone kills the app.
@@ -136,10 +304,14 @@ function startApp() {
   }
 
   launchedFingerprint = readBundleFingerprint();
+  const instanceId = NodeCrypto.randomUUID();
+  const instanceFlag = `${DEV_INSTANCE_FLAG_PREFIX}${instanceId}`;
 
-  const electronArgs = remoteDebuggingPort
-    ? [`--remote-debugging-port=${remoteDebuggingPort}`]
-    : [];
+  const electronArgs = [
+    devSupervisedLaunchFlag,
+    ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []),
+    instanceFlag,
+  ];
   const launchArgs = devProtocolClient
     ? electronArgs
     : [...electronArgs, `--t3code-dev-root=${desktopDir}`, "dist-electron/main.cjs"];
@@ -150,38 +322,135 @@ function startApp() {
     stdio: "inherit",
   });
 
-  currentApp = app;
+  const processTable = snapshotProcessTable();
+  const childStartTime =
+    processTable && typeof app.pid === "number"
+      ? (processTable.get(app.pid)?.startTime ?? null)
+      : null;
+  const supervisorStartTime =
+    processTable && typeof process.pid === "number"
+      ? (processTable.get(process.pid)?.startTime ?? null)
+      : null;
 
-  app.once("error", (error) => {
+  const record = {
+    version: 1,
+    app,
+    pid: app.pid,
+    instanceId,
+    desktopDir,
+    stateDir,
+    supervisorPid: process.pid,
+    supervisorStartTime,
+    childPid: app.pid,
+    childStartTime,
+    devServerUrl,
+    exited: false,
+  };
+
+  currentApp = app;
+  currentAppRecord = record;
+  ownedChildRecords.add(record);
+
+  if (typeof app.pid === "number" && app.pid > 0) {
+    writeOwnerRecord({
+      version: 1,
+      instanceId,
+      desktopDir,
+      stateDir,
+      supervisorPid: process.pid,
+      supervisorStartTime,
+      childPid: app.pid,
+      childStartTime,
+      devServerUrl,
+    });
+  }
+
+  let settled = false;
+  const stableTimer = setTimeout(() => {
+    quickExits = 0;
+  }, quickExitWindowMs);
+  if (stableTimer && typeof stableTimer.unref === "function") {
+    stableTimer.unref();
+  }
+
+  const onUnexpectedEnd = (reason) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    clearTimeout(stableTimer);
+    record.exited = true;
+    ownedChildRecords.delete(record);
+    clearOwnerRecord(instanceId);
     if (currentApp === app) {
       currentApp = null;
+      currentAppRecord = null;
     }
+    if (shuttingDown || expectedExits.has(app) || reason === null) {
+      return;
+    }
+    void restartAfterUnexpectedExit(reason);
+  };
 
-    if (!shuttingDown) {
-      scheduleRestart(`spawn failed: ${error.message}`, { force: true });
-    }
+  app.once("error", (error) => {
+    onUnexpectedEnd(`failed to start (${error?.message ?? error})`);
   });
 
   app.once("exit", (code, signal) => {
-    if (currentApp === app) {
-      currentApp = null;
+    if (code === devRelaunchExitCode) {
+      onUnexpectedEnd(null);
+      if (!shuttingDown && !expectedExits.has(app)) {
+        quickExits = 0;
+        scheduleRestart("Electron requested relaunch", { force: true });
+      }
+      return;
     }
-
     const exitedAbnormally = signal !== null || code !== 0;
-    if (!shuttingDown && !expectedExits.has(app) && exitedAbnormally) {
-      scheduleRestart(`Electron exited (code=${code}, signal=${signal})`, { force: true });
-    }
+    onUnexpectedEnd(exitedAbnormally ? `exited (${signal ?? `code ${code}`})` : null);
   });
+}
+
+async function restartAfterUnexpectedExit(reason) {
+  // The stable timer resets quickExits once an app has run quickExitWindowMs, so a nonzero count
+  // here means this app died soon after starting.
+  quickExits += 1;
+  const generation = rebuildGeneration;
+  const holders = await findDevAppsDiagnostic();
+  // A rebuild during discovery owns the restart now.
+  if (generation !== rebuildGeneration || shuttingDown) {
+    return;
+  }
+  const holderNote =
+    holders.length > 0
+      ? `; T3 Code (Dev) pid ${holders.join(", ")} is still running and holds the single-instance lock`
+      : "";
+  if (quickExits >= maxQuickExits) {
+    log(
+      `T3 Code (Dev) ${reason} ${quickExits} times within ${quickExitWindowMs / 1000}s of starting${holderNote}. ` +
+        "Not relaunching until the next rebuild.",
+    );
+    return;
+  }
+  const delay = quickExitBackoffMs * 2 ** (quickExits - 1);
+  log(`T3 Code (Dev) ${reason}${holderNote}; relaunching in ${delay / 1000}s`);
+  scheduleRestart(`unexpected exit: ${reason}`, { force: true, delayMs: delay });
 }
 
 async function stopApp() {
   const app = currentApp;
-  if (!app) {
+  const record = currentAppRecord;
+  if (!app || !record) {
     return;
   }
 
   currentApp = null;
+  currentAppRecord = null;
   expectedExits.add(app);
+
+  if (record.exited) {
+    clearOwnerRecord(record.instanceId);
+    return;
+  }
 
   await new Promise((resolve) => {
     let settled = false;
@@ -192,28 +461,26 @@ async function stopApp() {
       }
 
       settled = true;
+      record.exited = true;
+      clearOwnerRecord(record.instanceId);
       resolve();
     };
 
     app.once("exit", finish);
-    app.kill("SIGTERM");
-    killChildTreeByPid(app.pid, "TERM");
-    cleanupStaleDevApps();
+    signalVerifiedAppRecord(record, "SIGTERM");
 
     setTimeout(() => {
       if (settled) {
         return;
       }
 
-      app.kill("SIGKILL");
-      killChildTreeByPid(app.pid, "KILL");
-      cleanupStaleDevApps();
+      signalVerifiedAppRecord(record, "SIGKILL");
       finish();
     }, forcedShutdownTimeoutMs).unref();
   });
 }
 
-function scheduleRestart(reason, { force = false } = {}) {
+function scheduleRestart(reason = "rebuild", { force = false, delayMs = restartDebounceMs } = {}) {
   if (shuttingDown) {
     return;
   }
@@ -245,7 +512,7 @@ function scheduleRestart(reason, { force = false } = {}) {
       .catch((error) => {
         console.warn("[dev-electron] Restart deferred:", error);
       });
-  }, restartDebounceMs);
+  }, delayMs);
 }
 
 function startWatchers() {
@@ -258,6 +525,9 @@ function startWatchers() {
           return;
         }
 
+        // A rebuild may fix whatever made the app exit early, so it gets a fresh set of tries.
+        quickExits = 0;
+        rebuildGeneration += 1;
         scheduleRestart(`${eventType}: ${directory}/${filename}`);
       },
     );
@@ -266,14 +536,41 @@ function startWatchers() {
   }
 }
 
-function killChildTree(signal) {
-  if (hostPlatform === "win32") {
+function signalVerifiedOwnedTrees(signal) {
+  if (hostPlatform === "win32" || typeof process.pid !== "number" || process.pid <= 0) {
     return;
   }
-
-  NodeChildProcess.spawnSync("pkill", [`-${signal}`, "-P", String(process.pid)], {
-    stdio: "ignore",
-  });
+  const processTable = snapshotProcessTable();
+  if (!processTable) {
+    return;
+  }
+  for (const record of ownedChildRecords) {
+    if (typeof record.pid !== "number" || record.pid <= 0 || rejectedPids.has(record.pid)) {
+      continue;
+    }
+    const verification = verifyOwnedChildProcess({
+      processTable,
+      pid: record.pid,
+      expectedParentPid: process.pid,
+      expectedStartTime: record.childStartTime,
+      expectedInstanceId: record.instanceId,
+    });
+    if (!verification.owned) {
+      if (verification.reason !== "not-running") {
+        rejectedPids.add(record.pid);
+        console.warn(
+          `[dev-electron] Skipping shutdown ${signal} for unverified PID ${String(record.pid)} (${verification.reason}).`,
+        );
+      }
+      continue;
+    }
+    for (const descendantPid of verification.descendants) {
+      if (!rejectedPids.has(descendantPid)) {
+        sendSignalToPid(descendantPid, signal);
+      }
+    }
+    sendSignalToPid(record.pid, signal);
+  }
 }
 
 async function shutdown(exitCode) {
@@ -290,18 +587,19 @@ async function shutdown(exitCode) {
   }
 
   await stopApp();
-  killChildTree("TERM");
+  signalVerifiedOwnedTrees("SIGTERM");
   await new Promise((resolve) => {
     setTimeout(resolve, childTreeGracePeriodMs);
   });
-  killChildTree("KILL");
+  signalVerifiedOwnedTrees("SIGKILL");
 
   process.exit(exitCode);
 }
 
-startWatchers();
-cleanupStaleDevApps();
+// Reconcile verified stale owner records before starting watchers/app so a rebuild cannot race startup.
+reconcileStaleDevElectronRecord();
 startApp();
+startWatchers();
 
 process.once("SIGINT", () => {
   void shutdown(130);

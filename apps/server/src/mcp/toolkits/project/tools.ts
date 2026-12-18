@@ -19,10 +19,13 @@ import {
   OrchestratorMcpClientRequestId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
+  OrchestratorMcpModelSelection,
   SourceControlCloneRepositoryInput,
   SourceControlCloneRepositoryResult,
   OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadImportResult,
+  OrchestratorMcpThreadLaunchLookupInput,
+  OrchestratorMcpThreadLaunchLookupResult,
 } from "@t3tools/contracts";
 import * as FileSystem from "effect/FileSystem";
 import * as DocumentText from "../../../provider/DocumentText.ts";
@@ -89,6 +92,7 @@ const ProjectCreateTool = Tool.make("t3_project_create", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     ...ProjectCreatePayload.fields,
     workspaceRoot: Schema.optional(ProjectCreatePayload.fields.workspaceRoot),
+    defaultModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
   }),
   success: Schema.Struct({ ...Project.fields, commitError: Schema.optional(Schema.String) }),
   dependencies: [...shared.dependencies, ManagedProjectFolders.ManagedProjectFolders],
@@ -100,6 +104,7 @@ const ProjectUpdateTool = Tool.make("t3_project_update", {
     environmentId: OrchestratorMcpEnvironmentTarget,
     projectId: ProjectId,
     ...ProjectUpdatePayload.fields,
+    defaultModelSelection: Schema.optional(Schema.NullOr(OrchestratorMcpModelSelection)),
   }),
 }).annotate(Tool.Destructive, true);
 const ProjectDeleteTool = Tool.make("t3_project_delete", {
@@ -147,7 +152,7 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
-    modelSelection: Schema.optional(ModelSelection),
+    modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),
     workspaceStrategy: Schema.optional(
@@ -168,6 +173,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
       }),
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+    notifyOnCompletion: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Wake you once when its first run ends, only to act on its result. Best effort.",
+      }),
+    ),
     /** Set by a linked environment launching its agent's delegated task here; ignored otherwise. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
     /** Set by a linked environment whose workflow run this thread is a step of; ignored otherwise. */
@@ -197,6 +208,18 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+const ThreadLaunchLookupTool = Tool.make("t3_thread_launch_lookup", {
+  ...shared,
+  description:
+    "Read-only lookup of a previously launched thread by its `clientRequestId` for the calling linked environment.",
+  parameters: OrchestratorMcpThreadLaunchLookupInput,
+  success: OrchestratorMcpThreadLaunchLookupResult,
+  dependencies: [...shared.dependencies, Digest.Digest],
+})
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Idempotent, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.linkedCallersOnly);
+
 const ThreadImportTool = Tool.make("t3_thread_import", {
   ...shared,
   description:
@@ -219,6 +242,7 @@ const ThreadImportTool = Tool.make("t3_thread_import", {
 
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
+  ThreadLaunchLookupTool,
   ThreadImportTool,
   ProjectListTool,
   ProjectReadTool,

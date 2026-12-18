@@ -7,8 +7,10 @@ import {
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -17,6 +19,10 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import {
+  inspectAbandonedWorktreeCheckout,
+  resolveRefCommitSha,
+} from "../vcs/abandonedWorktreeInspection.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as LayoutCommandApprovals from "./LayoutCommandApprovals.ts";
 import * as LayoutCommandApprovalWrites from "./LayoutCommandApprovalWrites.ts";
@@ -38,6 +44,8 @@ export interface TaskFoldersTestState {
   onLayoutCommand?: Effect.Effect<void>;
   /** Runs in place of forgetting a task folder's record. */
   onForget?: Effect.Effect<void, TaskFolderError>;
+  /** Folders of other registered projects. */
+  otherProjectRoots?: ReadonlyArray<string>;
 }
 
 /**
@@ -51,6 +59,8 @@ export const layerTaskFoldersWithGit = (
   const layerWorkflow = Layer.unwrap(
     Effect.gen(function* () {
       const git = yield* GitVcsDriver.GitVcsDriver;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
       const succeeds = (cwd: string, args: ReadonlyArray<string>) =>
         git
           .execute({ operation: "task-folders-test", cwd, args, allowNonZeroExit: true })
@@ -58,6 +68,13 @@ export const layerTaskFoldersWithGit = (
       return Layer.mock(GitWorkflowService.GitWorkflowService)({
         createWorktree: git.createWorktree,
         removeWorktree: git.removeWorktree,
+        resolveRefCommit: ({ cwd, refName }) =>
+          resolveRefCommitSha({ cwd, refName, execute: git.execute }),
+        inspectAbandonedWorktree: (input) =>
+          inspectAbandonedWorktreeCheckout({ ...input, execute: git.execute }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+          ),
         deleteLocalBranch: git.deleteLocalBranch,
         listLocalBranchNames: (cwd) =>
           git
@@ -129,6 +146,15 @@ export const layerTaskFoldersWithGit = (
       Layer.mergeAll(
         Layer.mock(ProjectStore.ProjectStoreV2)({
           get: () => Effect.succeedSome(project()),
+          listShells: () =>
+            Effect.sync(() =>
+              [state.workspaceRoot, ...(state.otherProjectRoots ?? [])].map((workspaceRoot) => ({
+                ...project(),
+                id: taskFoldersTestProjectId,
+                title: workspaceRoot.split(/[\\/]/).at(-1)!,
+                workspaceRoot,
+              })),
+            ),
           findActiveByWorkspaceRoot: (workspaceRoot) =>
             Effect.succeed(
               workspaceRoot === state.workspaceRoot ? Option.some(project()) : Option.none(),

@@ -1,7 +1,16 @@
 import { assert, it } from "@effect/vitest";
-import { MessageId, ProviderDriverKind, ProviderTurnId, ThreadId } from "@t3tools/contracts";
+import {
+  MessageId,
+  ProviderDriverKind,
+  ProviderThreadId,
+  ProviderTurnId,
+  RuntimeRequestId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { makeProviderEventQueue } from "@t3tools/provider-core/server/ProviderEventQueue";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -650,4 +659,188 @@ it.effect.each(["failure", "stop"] as const)(
         "still available",
       );
     }),
+);
+
+it.effect(
+  "stabilizes upstream ProviderEventQueue memory under slow commit while matching unblocked baseline state",
+  () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe("2026-12-12T00:00:00Z");
+      const threadId = ThreadId.make("single-thread");
+      const providerThreadId = ProviderThreadId.make("pthread:slow-write");
+      const providerTurnId = ProviderTurnId.make("pturn:slow-write");
+      const approval: ProviderAdapter.ProviderAdapterV2Event = {
+        type: "runtime_request.updated",
+        driver,
+        threadId,
+        runtimeRequest: {
+          id: RuntimeRequestId.make("req:slow-write"),
+          threadId,
+          runId: null,
+          nodeId: null,
+          providerThreadId,
+          providerTurnId,
+          kind: "approval",
+          status: "pending",
+          title: "Approve",
+          detail: "run tests",
+          options: [],
+          createdAt: now,
+          updatedAt: now,
+          resolvedAt: null,
+        } as never,
+      };
+      const terminal: ProviderAdapter.ProviderAdapterV2Event = {
+        type: "turn.terminal",
+        driver,
+        providerThreadId,
+        providerTurnId,
+        runOrdinal: 1,
+        status: "completed",
+        failure: null,
+        threadDisposition: "reusable",
+      };
+
+      const rawStream: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> = [
+        ...Array.from({ length: 40 }, (_, i) =>
+          snapshot("msg:stream", `chunk-${i}-${"x".repeat(60)}`),
+        ),
+        ...Array.from({ length: 15 }, (_, i) => ({
+          type: "command_output.delta" as const,
+          driver,
+          threadId,
+          itemId: TurnItemId.make("cmd:1"),
+          chunk: `out-${i}|`,
+        })),
+        approval,
+        ...Array.from({ length: 20 }, (_, i) => snapshot("msg:final", `final-${i}`)),
+        terminal,
+      ];
+
+      const applyState = (events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) => {
+        const messages = new Map<string, string>();
+        let commandOut = "";
+        const approvals: string[] = [];
+        let finalStatus: string | null = null;
+        for (const ev of events) {
+          if (ev.type === "message.updated") messages.set(ev.message.id, ev.message.text);
+          else if (ev.type === "command_output.delta") commandOut += ev.chunk;
+          else if (ev.type === "runtime_request.updated") approvals.push(ev.runtimeRequest.id);
+          else if (ev.type === "turn.terminal") finalStatus = ev.status;
+        }
+        return {
+          messages: Object.fromEntries(messages),
+          commandOut,
+          approvals,
+          finalStatus,
+        };
+      };
+
+      // Unblocked baseline.
+      const baselineSeen: ProviderAdapter.ProviderAdapterV2Event[] = [];
+      const baselineCoord = yield* ProviderCommitBatch.make((work) => work, true);
+      yield* baselineCoord.consume(
+        Stream.fromArray(rawStream),
+        (raw) =>
+          Effect.sync(() => {
+            baselineSeen.push(raw);
+          }),
+        Effect.succeed(false),
+      );
+
+      // Slow writer + bounded ProviderEventQueue.
+      const commitEntered = yield* Deferred.make<void>();
+      const releaseCommit = yield* Deferred.make<void>();
+      let firstCommit = true;
+      const slowSeen: ProviderAdapter.ProviderAdapterV2Event[] = [];
+      const slowCoord = yield* ProviderCommitBatch.make(
+        (work) =>
+          Effect.gen(function* () {
+            if (firstCommit) {
+              firstCommit = false;
+              yield* Deferred.succeed(commitEntered, undefined);
+              yield* Deferred.await(releaseCommit);
+            }
+            yield* work;
+          }),
+        true,
+      );
+
+      const maxRegularBytes = 4_096;
+      const providerQueue = yield* makeProviderEventQueue({
+        maxRegularItems: 8,
+        maxRegularBytes,
+        maxControlItems: 8,
+        maxControlBytes: 4_096,
+      });
+
+      const consumerFiber = yield* slowCoord
+        .consume(
+          providerQueue.stream,
+          (raw) =>
+            Effect.sync(() => {
+              slowSeen.push(raw);
+            }),
+          Effect.succeed(false),
+        )
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+
+      const producerFiber = yield* Effect.forEach(rawStream, (ev) => providerQueue.offer(ev), {
+        discard: true,
+      }).pipe(Effect.andThen(providerQueue.end), Effect.forkScoped({ startImmediately: true }));
+
+      yield* Deferred.await(commitEntered);
+      yield* Effect.yieldNow;
+      const usageWhileBlocked = yield* providerQueue.usage;
+      assert.isAtMost(usageWhileBlocked.regularItems, 8);
+      assert.isAtMost(usageWhileBlocked.peakRegularBytes, maxRegularBytes);
+
+      yield* Deferred.succeed(releaseCommit, undefined);
+      yield* Fiber.join(producerFiber);
+      yield* Fiber.join(consumerFiber);
+
+      assert.deepEqual(applyState(slowSeen), applyState(baselineSeen));
+      assert.isAbove((yield* providerQueue.usage).coalescedSnapshots, 0);
+    }),
+);
+
+it.effect("bounds queued snapshot bytes under slow commits and releases budget on settle", () =>
+  Effect.gen(function* () {
+    const writer = yield* blockFirstCommit;
+    const recorder = yield* recordBatches(writer.block);
+    const leading = yield* recorder
+      .consume(Stream.make(event(-1)), recorder.process, Effect.succeed(false))
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+    yield* Deferred.await(writer.started);
+
+    // Each snapshot is ~512 KiB; 4 MiB total budget allows at most ~8 queued snapshots + 1 waiting read.
+    const bigPayload = "x".repeat(512 * 1024);
+    let arrivals = 0;
+    const largeSnapshots = Array.from({ length: 20 }, (_, idx) =>
+      snapshot(`large:${idx}`, `t:${idx}`, bigPayload),
+    );
+    const consumer = yield* recorder
+      .consume(
+        Stream.fromIterable(largeSnapshots).pipe(
+          Stream.tap(() =>
+            Effect.sync(() => {
+              arrivals += 1;
+            }),
+          ),
+        ),
+        recorder.process,
+        Effect.succeed(false),
+      )
+      .pipe(Effect.forkScoped({ startImmediately: true }));
+
+    yield* TestClock.adjust(0);
+    // Must stop far below the 20 snapshots (count cap 256 would have admitted all 20).
+    assert.isAtMost(arrivals, 9);
+
+    yield* Deferred.succeed(writer.release, undefined);
+    yield* Fiber.join(leading);
+    yield* Fiber.join(consumer);
+    assert.equal(arrivals, 20);
+    assert.lengthOf((yield* Queue.takeAll(recorder.output)).flat(), 21);
+  }),
 );

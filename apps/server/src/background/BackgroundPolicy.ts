@@ -38,6 +38,8 @@ export class BackgroundPolicy extends Context.Service<
     readonly shouldRunOpportunisticWork: Effect.Effect<boolean>;
     /** Host power and lock state only, for server-owned work that no client lease asks for. */
     readonly shouldRunHostWork: Effect.Effect<boolean>;
+    /** Host suspend and thermal state only, for active watches that must keep running while locked or on battery. */
+    readonly shouldRunActiveWatchWork: Effect.Effect<boolean>;
   }
 >()("t3/background/BackgroundPolicy") {}
 
@@ -124,15 +126,19 @@ function hasThermalPressure(hostPower: HostPowerSnapshot): boolean {
   return hostPower.thermalState === "serious" || hostPower.thermalState === "critical";
 }
 
+function isHostUnavailableForActiveWatch(hostPower: HostPowerSnapshot): boolean {
+  if (hostPower.stale) return false;
+  return hostPower.suspended || hasThermalPressure(hostPower);
+}
+
 function isHostConstrained(
   hostPower: HostPowerSnapshot,
   settings: ResolvedBackgroundActivitySettings,
 ): boolean {
   if (hostPower.stale) return false;
   if (
-    hostPower.suspended ||
-    (settings.pauseWhenHostLocked && hostPower.locked === "true") ||
-    hasThermalPressure(hostPower)
+    isHostUnavailableForActiveWatch(hostPower) ||
+    (settings.pauseWhenHostLocked && hostPower.locked === "true")
   ) {
     return true;
   }
@@ -268,6 +274,10 @@ export const make = Effect.fn("background.policy.make")(function* () {
     backgroundActivitySettings,
   ]).pipe(Effect.map(([hostPower, settings]) => !isHostConstrained(hostPower, settings)));
 
+  const shouldRunActiveWatchWork = hostPowerMonitor.snapshot.pipe(
+    Effect.map((hostPower) => !isHostUnavailableForActiveWatch(hostPower)),
+  );
+
   const shouldRunOpportunisticWork = Effect.map(
     snapshot,
     (current) => current.shouldRunOpportunisticWork,
@@ -299,6 +309,7 @@ export const make = Effect.fn("background.policy.make")(function* () {
     shouldRunScopeWork,
     shouldRunOpportunisticWork,
     shouldRunHostWork,
+    shouldRunActiveWatchWork,
   });
 });
 

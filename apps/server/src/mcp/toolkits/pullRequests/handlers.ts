@@ -1,5 +1,7 @@
 import {
   CommandId,
+  GitCommandError,
+  GitManagerError,
   NonNegativeInt,
   type ProviderApprovalPushHooks,
   type PullRequestActivity,
@@ -18,7 +20,12 @@ import {
   type ThreadPullRequestLink,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
-import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import {
+  evaluateThreadPullRequestLinkEligibility,
+  evaluateThreadPullRequestWatchEligibility,
+  isDelegatedThread,
+} from "@t3tools/shared/guaguaManagerThread";
+import { makeGuaguaManagerRoleResolver } from "../../../orchestration-v2/guaguaManagerRole.ts";
 import { PullRequestProviderError } from "@t3tools/source-control-core/server/PullRequestProvider";
 import * as Cause from "effect/Cause";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -62,6 +69,7 @@ import {
   PullRequestBranchHasNoneError,
   PullRequestCursorInvalidError,
   PullRequestForgeError,
+  type PullRequestLocalFailure,
   PullRequestNothingToDoError,
   type PullRequestReadSection,
   type ReadPullRequestResult,
@@ -78,6 +86,7 @@ import {
   type ThreadPullRequestEntry,
   alreadyEndedWatchNext,
   CHECKS_ALREADY_PASSED_WATCH_NEXT,
+  snoozedUnwatchNext,
   CHILD_PULL_REQUEST_REPORT_NEXT,
 } from "./tools.ts";
 
@@ -101,6 +110,7 @@ const decodeListCursorsJson = Schema.decodeUnknownEffect(ListCursorsJson);
 
 const decodeCursorText = (cursor: string) =>
   Effect.fromResult(Base64Url.decodeString(cursor)).pipe(
+    // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
     Effect.mapError(() => new PullRequestCursorInvalidError({})),
   );
 
@@ -109,6 +119,7 @@ const readCursors = {
   decode: (cursor: string) =>
     decodeCursorText(cursor).pipe(
       Effect.flatMap(decodeReadCursorJson),
+      // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
       Effect.mapError(() => new PullRequestCursorInvalidError({})),
     ),
 };
@@ -118,6 +129,7 @@ const listCursors = {
   decode: (cursor: string) =>
     decodeCursorText(cursor).pipe(
       Effect.flatMap(decodeListCursorsJson),
+      // oxlint-disable-next-line t3code/require-error-cause -- tool failure is encoded to the agent; a malformed cursor's decode detail adds nothing
       Effect.mapError(() => new PullRequestCursorInvalidError({})),
     ),
 };
@@ -302,6 +314,48 @@ const forgeFailureReason = (
     : {};
 };
 const isPullRequestNotOpened = Schema.is(GitManager.GitPullRequestNotOpenedError);
+const isForgeError = Schema.is(PullRequestForgeError);
+const isGitManagerError = Schema.is(GitManagerError);
+const isGitCommandError = Schema.is(GitCommandError);
+
+/**
+ * Why a call failed on this machine rather than at the host, for analytics. Git's own reason
+ * comes first: why it refused a push says more than that the push failed.
+ */
+const localFailureReason = (error: unknown): PullRequestLocalFailure | undefined => {
+  const chain: Array<object> = [];
+  for (let at = error; chain.length <= 3 && typeof at === "object" && at !== null;) {
+    chain.push(at);
+    at = "cause" in at ? at.cause : undefined;
+  }
+  const git = chain.find(isGitCommandError);
+  const reason = git?.reason ?? chain.find(isGitManagerError)?.reason;
+  if (reason !== undefined) return reason;
+  if (chain.some(isPushHooksUnapproved)) return "push-hooks-unapproved";
+  // No provider has this kind: the remote is no forge T3 Code knows, so no host was asked.
+  if (chain.some((cause) => isSourceControlProviderError(cause) && cause.provider === "unknown")) {
+    return "unknown-host";
+  }
+  return git === undefined ? undefined : "git-failed";
+};
+
+/** The thread and project lookups fail with a forge error of their own, told apart here. */
+const projectUnreadable = <E>(error: E) =>
+  isForgeError(error)
+    ? new PullRequestForgeError({ local: "project-unreadable", cause: error.cause })
+    : error;
+
+/** A failed pull_request_create, with the forge's reason or else why it failed on this machine. */
+const createFailure = (error: { readonly message: string }, detail = error.message) => {
+  const forge = forgeFailureReason(error);
+  const local = forge.reason === undefined ? localFailureReason(error) : undefined;
+  return new PullRequestForgeError({
+    detail,
+    ...forge,
+    ...(local === undefined ? {} : { local }),
+    cause: error,
+  });
+};
 
 const PUSH_HOOKS_DECLINED =
   "The person declined to run this repository's push hooks. Nothing was pushed and no PR was opened.";
@@ -313,6 +367,14 @@ const LABELS_NOT_ADDED =
   "Its labels could not be added. Add them with pull_request_update, which says why if it fails.";
 const PUSH_HOOKS_SKIPPED =
   "The repository's push hooks were not run, because this client cannot ask a person to approve them.";
+
+const pushHooksRefused = (answer: "declined" | "unconfirmed") =>
+  answer === "declined"
+    ? new PullRequestForgeError({ local: "push-hooks-declined", detail: PUSH_HOOKS_DECLINED })
+    : new PullRequestForgeError({
+        local: "push-hooks-unconfirmed",
+        detail: PUSH_HOOKS_UNCONFIRMED,
+      });
 
 // Each request is followed by one push, so the last approval is tried too.
 const PUSH_HOOKS_MAX_REQUESTS = 3;
@@ -386,6 +448,7 @@ const make = Effect.gen(function* () {
 
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
+  const guaguaRole = yield* makeGuaguaManagerRoleResolver;
   // The administrator's limit, fixed for the server's life as it is where turns start.
   const maxRuntimeMode = (yield* ServerSettings.ServerSettingsService).managedPolicy?.limits
     ?.maxRuntimeMode;
@@ -445,10 +508,20 @@ const make = Effect.gen(function* () {
     if (ownIsRepository) return own;
     const { folders } = yield* workspaceFolders
       .forThread({ projectId: thread.projectId, worktreePath: thread.worktreePath })
-      .pipe(Effect.mapError(forgeFailure));
+      .pipe(
+        Effect.mapError(
+          (error) =>
+            new PullRequestForgeError({
+              local: "project-unreadable",
+              detail: error.message,
+              cause: error,
+            }),
+        ),
+      );
     const repositories = folders.filter((folder) => folder.isGitRepository);
     if (repositories.length <= 1) return repositories[0]?.path ?? own;
     return yield* new PullRequestForgeError({
+      local: "several-repositories",
       detail: `This project's folder is not a repository and holds several (${repositories
         .map((folder) => folder.name)
         .join(", ")}), so pull_request_create cannot tell which one to open a PR from.`,
@@ -464,6 +537,17 @@ const make = Effect.gen(function* () {
         ? Effect.failCause(cause as Cause.Cause<never>)
         : Effect.fail(new Failure({ cause }));
 
+  const resolveGuaguaProject = (
+    thread: OrchestrationV2ThreadShell,
+    fallback: OrchestrationProjectShell | undefined,
+  ) =>
+    fallback !== undefined
+      ? Effect.succeed(fallback)
+      : projects.getShell(thread.projectId).pipe(
+          Effect.map(Option.getOrUndefined),
+          Effect.orElseSucceed(() => undefined),
+        );
+
   // The domain service owns the registration span.
   const setWatching = Effect.fnUntraced(function* (
     input: PullRequestTargetInput & { readonly until?: PullRequestWatchUntil | undefined },
@@ -472,6 +556,47 @@ const make = Effect.gen(function* () {
     const scope = yield* McpInvocationContext.requireMcpCapability("pull-requests");
     const threadId = input.threadId ?? scope.thread?.threadId;
     if (threadId === undefined) return yield* new PullRequestThreadRequiredError();
+    if (watching) {
+      const thread = yield* engine.getThreadShell(threadId).pipe(
+        Effect.map(Option.fromNullishOr),
+        Effect.mapError(
+          (cause) => new PullRequestWatchService.PullRequestWatchFailedError({ cause }),
+        ),
+      );
+      if (Option.isSome(thread) && thread.value.deletedAt === null) {
+        const shellProject = Option.getOrUndefined(
+          yield* projects
+            .getShell(thread.value.projectId)
+            .pipe(Effect.orElseSucceed(() => Option.none())),
+        );
+        const project =
+          shellProject ??
+          (yield* pullRequests
+            .addressedProject(thread.value.projectId)
+            .pipe(Effect.orElseSucceed(() => undefined)));
+        const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+          project,
+          thread: thread.value,
+          findThread: (id) => engine.getThreadShell(id),
+        });
+        const eligibility = evaluateThreadPullRequestWatchEligibility({
+          project,
+          thread: thread.value,
+          managerIdentity,
+        });
+        if (!eligibility.eligible) {
+          if (eligibility.reason === "guagua-manager") {
+            return yield* new PullRequestWatchService.PullRequestWatchFromGuaguaManagerError();
+          }
+          if (
+            eligibility.reason === "subagent" ||
+            eligibility.reason === "provider-native-subagent"
+          ) {
+            return yield* new PullRequestWatchService.PullRequestWatchFromSubagentError();
+          }
+        }
+      }
+    }
     return yield* watches
       .setWatching({ threadId, target: input, watching, until: input.until })
       .pipe(
@@ -480,7 +605,9 @@ const make = Effect.gen(function* () {
             ? { ...result, next: alreadyEndedWatchNext(result.state) }
             : result.checksState === "passing"
               ? { ...result, next: CHECKS_ALREADY_PASSED_WATCH_NEXT }
-              : result,
+              : result.snoozedUntil !== undefined
+                ? { ...result, next: snoozedUnwatchNext(result.snoozedUntil) }
+                : result,
         ),
         Effect.catchTags({
           PullRequestWatchThreadNotFoundError: (error) =>
@@ -859,7 +986,12 @@ const make = Effect.gen(function* () {
     const project = Option.getOrUndefined(
       yield* projects.getShell(thread.projectId).pipe(Effect.orElseSucceed(() => Option.none())),
     );
-    if (isGuaguaManagerThread({ project, thread })) {
+    const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+      project,
+      thread,
+      findThread: (id) => engine.getThreadShell(id),
+    });
+    if (!evaluateThreadPullRequestLinkEligibility({ project, thread, managerIdentity }).eligible) {
       return;
     }
     if (
@@ -887,14 +1019,26 @@ const make = Effect.gen(function* () {
     link_pull_request: writesThread((input) =>
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
-        const next =
-          thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {};
+        const next = isDelegatedThread(thread) ? { next: CHILD_PULL_REQUEST_REPORT_NEXT } : {};
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
-        if (isGuaguaManagerThread({ project, thread })) {
+        const guaguaProject = yield* resolveGuaguaProject(thread, project);
+        const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+          project: guaguaProject,
+          thread,
+          findThread: (id) => engine.getThreadShell(id),
+        });
+        if (
+          !evaluateThreadPullRequestLinkEligibility({
+            project: guaguaProject,
+            thread,
+            managerIdentity,
+          }).eligible
+        ) {
+          const detail =
+            "Pull requests cannot be linked to the Guagua manager thread. Pass the target task thread's threadId instead.";
           return yield* new PullRequestLinkFailedError({
-            cause: "Pull requests cannot be linked to the Guagua manager thread.",
+            detail,
+            cause: detail,
           });
         }
         const target = yield* resolveTarget(input, project);
@@ -926,9 +1070,24 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         const thread = yield* requireThread(PullRequestLinkFailedError, input.threadId);
         const project = yield* projectOf(thread, PullRequestLinkFailedError);
-        if (isGuaguaManagerThread({ project, thread })) {
+        const guaguaProject = yield* resolveGuaguaProject(thread, project);
+        const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+          project: guaguaProject,
+          thread,
+          findThread: (id) => engine.getThreadShell(id),
+        });
+        if (
+          !evaluateThreadPullRequestLinkEligibility({
+            project: guaguaProject,
+            thread,
+            managerIdentity,
+          }).eligible
+        ) {
+          const detail =
+            "Pull requests cannot be linked to the Guagua manager thread. Pass the target task thread's threadId instead.";
           return yield* new PullRequestLinkFailedError({
-            cause: "Pull requests cannot be linked to the Guagua manager thread.",
+            detail,
+            cause: detail,
           });
         }
         const targets: Array<ResolvedTarget> = [];
@@ -971,9 +1130,7 @@ const make = Effect.gen(function* () {
           alreadyLinked: byRepository(alreadyLinked),
           linkedCount: targets.length,
           ...(invalidUrls.length > 0 ? { invalidUrls } : {}),
-          ...(thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {}),
+          ...(isDelegatedThread(thread) ? { next: CHILD_PULL_REQUEST_REPORT_NEXT } : {}),
         };
       }),
     ),
@@ -1230,8 +1387,12 @@ const make = Effect.gen(function* () {
     ),
     pull_request_create: McpToolAccess.writesWithCapability((input) =>
       Effect.gen(function* () {
-        const thread = yield* requireThread(PullRequestForgeError, undefined);
-        const project = yield* projectOf(thread, PullRequestForgeError);
+        const thread = yield* requireThread(PullRequestForgeError, undefined).pipe(
+          Effect.mapError(projectUnreadable),
+        );
+        const project = yield* projectOf(thread, PullRequestForgeError).pipe(
+          Effect.mapError(projectUnreadable),
+        );
         if (project === undefined) {
           return yield* new PullRequestProjectNotFoundError({ repository: "" });
         }
@@ -1259,12 +1420,8 @@ const make = Effect.gen(function* () {
                 isPushHooksUnapproved(error)
                   ? error
                   : isPullRequestNotOpened(error)
-                    ? new PullRequestForgeError({
-                        detail: `${error.message} ${error.cause.message}`,
-                        ...forgeFailureReason(error),
-                        cause: error,
-                      })
-                    : forgeFailure(error),
+                    ? createFailure(error, `${error.message} ${error.cause.message}`)
+                    : createFailure(error),
               ),
             );
         // The repository's push hooks are its owner's code. Below Full access the agent's own
@@ -1278,9 +1435,7 @@ const make = Effect.gen(function* () {
           // any push: a decline pushes nothing, whatever the hooks are by now.
           const reply = yield* McpClientInput.answered("push-hooks");
           if (reply !== undefined && reply.answer !== "accepted") {
-            return yield* new PullRequestForgeError({
-              detail: reply.answer === "declined" ? PUSH_HOOKS_DECLINED : PUSH_HOOKS_UNCONFIRMED,
-            });
+            return yield* pushHooksRefused(reply.answer);
           }
           const approved = reply === undefined ? undefined : pushHooksRequestOf(reply.state);
           let approvedDigest: string | null = approved?.digest ?? null;
@@ -1296,7 +1451,10 @@ const make = Effect.gen(function* () {
             );
             if (!isPushHooksUnapproved(outcome)) return outcome;
             if (requests >= PUSH_HOOKS_MAX_REQUESTS) {
-              return yield* new PullRequestForgeError({ detail: PUSH_HOOKS_KEPT_CHANGING });
+              return yield* new PullRequestForgeError({
+                local: "push-hooks-changing",
+                detail: PUSH_HOOKS_KEPT_CHANGING,
+              });
             }
             const pushHooks = pushHooksNamed(cwd, outcome);
             const answer = yield* McpClientInput.askApproval({
@@ -1312,22 +1470,17 @@ const make = Effect.gen(function* () {
             if (answer === "unavailable") {
               hooksSkipped = true;
               return yield* create("off").pipe(
-                Effect.catchTags({ GitPushHooksUnapprovedError: forgeFailure }),
+                Effect.catchTags({ GitPushHooksUnapprovedError: createFailure }),
               );
             }
-            return yield* new PullRequestForgeError({
-              detail:
-                answer === "declined"
-                  ? PUSH_HOOKS_DECLINED
-                  : answer === "unconfirmed"
-                    ? PUSH_HOOKS_UNCONFIRMED
-                    : // Never read: the question is this call's answer.
-                      "Waiting for approval.",
-            });
+            return yield* answer === "asked"
+              ? // Never read: the question is this call's answer.
+                new PullRequestForgeError({ detail: "Waiting for approval." })
+              : pushHooksRefused(answer);
           }
         });
         const created = yield* fullAccess
-          ? create().pipe(Effect.catchTags({ GitPushHooksUnapprovedError: forgeFailure }))
+          ? create().pipe(Effect.catchTags({ GitPushHooksUnapprovedError: createFailure }))
           : createOnceApproved;
         if (created.url === undefined) {
           return yield* new PullRequestForgeError({
@@ -1350,9 +1503,7 @@ const make = Effect.gen(function* () {
           headBranch: created.headBranch,
           created: created.status === "created",
           ...(notes.length === 0 ? {} : { note: notes.join(" ") }),
-          ...(thread.lineage.relationshipToParent === "subagent"
-            ? { next: CHILD_PULL_REQUEST_REPORT_NEXT }
-            : {}),
+          ...(isDelegatedThread(thread) ? { next: CHILD_PULL_REQUEST_REPORT_NEXT } : {}),
         };
       }),
     ),

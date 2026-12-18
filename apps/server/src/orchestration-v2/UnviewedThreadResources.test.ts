@@ -20,22 +20,24 @@ const makeFixture = (options: { readonly busy?: ReadonlySet<string> } = {}) =>
     const closedIdleTerminals = yield* Ref.make<ReadonlyArray<string>>([]);
     const layer = Layer.mergeAll(
       ThreadViewers.layer,
-      Layer.mock(PreviewManager.PreviewManager)({
+      Layer.succeed(PreviewManager.PreviewManager, {
         threadIds: Effect.succeed(["tabs", "both"]),
-        close: (input) => Ref.update(closedPreviews, (ids) => [...ids, input.threadId]),
-      }),
-      Layer.mock(TerminalManager.TerminalManager)({
+        close: (input: { readonly threadId: string }) =>
+          Ref.update(closedPreviews, (ids) => [...ids, input.threadId]),
+      } as unknown as PreviewManager.PreviewManager["Service"]),
+      Layer.succeed(TerminalManager.TerminalManager, {
         threadIdsWithRunningSessions: Effect.succeed(["shells", "both"]),
-        closeIdle: (input) => Ref.update(closedIdleTerminals, (ids) => [...ids, input.threadId]),
-      }),
-      Layer.mock(ProjectionStore.ProjectionStoreV2)({
-        getThreadShell: (threadId) =>
+        closeIdle: (input: { readonly threadId: string }) =>
+          Ref.update(closedIdleTerminals, (ids) => [...ids, input.threadId]),
+      } as unknown as TerminalManager.TerminalManager["Service"]),
+      Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+        getThreadShell: (threadId: string) =>
           Effect.succeed({
             status: options.busy?.has(threadId) ? "running" : "idle",
             activityRunStatus: null,
             pendingRuntimeRequest: null,
           } as unknown as OrchestrationV2ThreadShell),
-      }),
+      } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
     );
     return { closedPreviews, closedIdleTerminals, layer };
   });

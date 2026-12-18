@@ -14,6 +14,6 @@ Node WebSocket server (`apps/server`) wrapping coding-agent providers and servin
 - Server features use Effect services (`ServiceMap.Service`, `Effect.fn`, `Schema.TaggedError`) with thin transport handlers.
 - Client mutations go through `createEnvironmentRpcCommand`, `CLIENT_GUARDED_RPC_SCOPES`, and `permissionAtom`.
 - Before finishing user-visible changes, walk applicable surfaces: entry points, clients (`web`/`desktop`/`mobile`/`mobile-nitro`), wire contracts, reverse states, connection modes, and i18n (`vp run i18n:check`).
-- Run targeted tests (`./node_modules/.bin/vp test run <files>`) and `vp run check:changed` before pushing; do not run repo-wide suites unless asked. Verify user-visible frontend work with `test-t3-app` / `test-t3-mobile`.
+- Run targeted tests (`./node_modules/.bin/vp test run <files>`), `vp run check <paths>`, and `vp run check:changed` before pushing; do not run repo-wide suites unless asked. Verify user-visible frontend work with `test-t3-app` / `test-t3-mobile`.
 - Conventional commits, zero AI attribution or AI `Co-authored-by` trailers (enforced by `.vite-hooks/commit-msg`), and never open a PR unless asked.
 - On-demand core internals: `docs/internals/{00_glossary,01_architecture,02_effect-services,06_t3-connect,09_connection-runtime,10_web-ui,13_mobile-development,14_i18n,15_testing,16_performance-regressions}.md`.

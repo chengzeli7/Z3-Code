@@ -6,6 +6,7 @@ import { Input } from "~/components/ui/input";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { renderClosingPositioner } from "./closing-positioner";
 import { OpenPopupRegistration, PopupActionsProvider, usePopupActionsRef } from "./open-popups";
+import { usePortalContainer } from "./portal-container";
 
 function Autocomplete<ItemValue = unknown>(props: AutocompletePrimitive.Root.Props<ItemValue>) {
   const actionsRef = usePopupActionsRef(props.actionsRef);
@@ -104,7 +105,7 @@ function AutocompletePopup({
   anchor?: AutocompletePrimitive.Positioner.Props["anchor"];
 }) {
   return (
-    <AutocompletePrimitive.Portal>
+    <AutocompletePrimitive.Portal container={usePortalContainer()}>
       <OpenPopupRegistration />
       <AutocompletePrimitive.Positioner
         align={align}

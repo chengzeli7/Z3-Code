@@ -159,7 +159,6 @@ function makeThread(overrides: Partial<ThreadStructure["thread"]> = {}): ThreadS
     activeOrderKey: null,
     autoSettleDisabledAt: null,
     guestShare: null,
-    opens: null,
     deletedAt: null,
     titleRegeneration: null,
     titleRenamed: false,

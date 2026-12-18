@@ -44,6 +44,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useProject, useServerConfigs } from "../../state/entities";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useEnvironmentQuery } from "../../state/query";
+import { ThreadDetailsThreadIssueRows } from "./ThreadDetailsIssueRows";
 import { ThreadDetailsThreadPrRows } from "./ThreadDetailsPrRows";
 import { cn } from "../../lib/utils";
 import { SlidersHorizontalIcon } from "lucide-react";
@@ -190,7 +191,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         // Popups the card opens bubble here through React; they, fields, links, and selected text
         // keep their own menus.
         const target = event.target;
-        const selection = window.getSelection();
+        const selection = event.currentTarget.ownerDocument.getSelection();
         if (
           !(target instanceof Element) ||
           !event.currentTarget.contains(target) ||
@@ -214,7 +215,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             !isGuaguaManager && density !== "essential" && visible.openIn && props.showOpenInPicker,
           scripts: !isGuaguaManager && visible.scripts && props.activeProjectScripts !== undefined,
           branch: !isGuaguaManager && offersGit && folderIsRepo && visible.branch,
-          // Without a branch selector, linked pull requests still need somewhere to show (never on Guagua).
+          // Without a branch selector, linked pull requests and issues still need somewhere to show (never on Guagua).
           pullRequests: !isGuaguaManager && !(offersGit && folderIsRepo) && visible.branch,
           // A plain folder that tracks repositories is not asked to become one itself.
           git:
@@ -225,7 +226,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             (visible.gitActions || (visible.changes && folderIsRepo)),
           // Also for a project that tracks nothing: a thread can change a submodule.
           repositories:
-            !isGuaguaManager && offersGit && density !== "essential" && visible.gitActions,
+            !isGuaguaManager && offersGit && density !== "essential" && visible.repositories,
         };
         const blocks: Record<ThreadDetailsBlockId, ReactNode> = {
           environment: show.environment ? (
@@ -275,11 +276,14 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                   <BranchToolbar layout="panel" panelSection="branch" {...branchToolbarProps} />
                 ) : null}
                 {show.pullRequests ? (
-                  <ThreadDetailsThreadPrRows
-                    threadRef={activeThreadRef}
-                    project={project}
-                    composerTarget={props.composerDraftTarget}
-                  />
+                  <>
+                    <ThreadDetailsThreadPrRows
+                      threadRef={activeThreadRef}
+                      project={project}
+                      composerTarget={props.composerDraftTarget}
+                    />
+                    <ThreadDetailsThreadIssueRows threadRef={activeThreadRef} />
+                  </>
                 ) : null}
               </>
             ) : null,

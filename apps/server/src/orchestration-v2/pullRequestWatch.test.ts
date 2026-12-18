@@ -704,6 +704,59 @@ describe("evaluatePullRequestWatch", () => {
     assert.deepEqual(evaluatePullRequestWatch(report.next, detail(), comments).changes, []);
   });
 
+  it("wakes once for each consecutive CHANGES_REQUESTED review including bodiless verdicts", () => {
+    const firstReview: PullRequestComment = {
+      ...remark("reviewer", "2026-10-02T12:05:00Z", "Please fix the edge case."),
+      id: "review-1",
+      kind: "review",
+      path: null,
+      reviewState: "CHANGES_REQUESTED",
+    };
+    const secondReview: PullRequestComment = {
+      ...remark("reviewer", "2026-10-02T12:10:00Z", ""),
+      id: "review-2",
+      kind: "review",
+      path: null,
+      reviewState: "CHANGES_REQUESTED",
+    };
+    const sameSecondReview: PullRequestComment = {
+      ...remark("reviewer-2", "2026-10-02T12:10:00Z", ""),
+      id: "review-3",
+      kind: "review",
+      path: null,
+      reviewState: "CHANGES_REQUESTED",
+    };
+
+    const first = evaluatePullRequestWatch(watch(), detail(), [firstReview]);
+    assert.deepEqual(first.changes, [{ kind: "remarks", remarks: [firstReview] }]);
+    assert.deepEqual(evaluatePullRequestWatch(first.next, detail(), [firstReview]).changes, []);
+
+    const second = evaluatePullRequestWatch(first.next, detail(), [firstReview, secondReview]);
+    assert.deepEqual(second.changes, [{ kind: "remarks", remarks: [secondReview] }]);
+    assert.include(
+      pullRequestWatchMessage({
+        number: 1,
+        url: "https://github.com/o/r/pull/1",
+        baseBranch: "main",
+        headSha: null,
+        report: second,
+      }).text,
+      "reviewer: CHANGES_REQUESTED",
+    );
+
+    const third = evaluatePullRequestWatch(second.next, detail(), [
+      firstReview,
+      secondReview,
+      sameSecondReview,
+    ]);
+    assert.deepEqual(third.changes, [{ kind: "remarks", remarks: [sameSecondReview] }]);
+    assert.deepEqual(
+      evaluatePullRequestWatch(third.next, detail(), [firstReview, secondReview, sameSecondReview])
+        .changes,
+      [],
+    );
+  });
+
   it("keeps other replies and outcomes actionable beside CodeRabbit review progress", () => {
     const bodies = [
       codeRabbitReply("Full review triggered.", "Actions performed"),

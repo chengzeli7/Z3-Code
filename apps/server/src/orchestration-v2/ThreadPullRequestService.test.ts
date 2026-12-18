@@ -946,7 +946,7 @@ describe("ThreadPullRequestServiceV2 reads", () => {
         }),
         Layer.mock(ProjectStore.ProjectStoreV2)({
           listShells: () => Effect.succeed([z3DotProject]),
-          getShell: () => Effect.succeed(Option.some(z3DotProject)),
+          getShell: () => Effect.succeedSome(z3DotProject),
         }),
         Layer.mock(GitManager.GitManager)({
           branchPullRequest: () =>

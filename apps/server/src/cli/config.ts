@@ -26,6 +26,7 @@ import * as CliError from "effect/cli/CliError";
 import { readBootstrapEnvelope } from "../bootstrap.ts";
 import { resolveServiceLauncherMode } from "../cloud/serviceLauncherClient.ts";
 import * as ServerConfig from "../config.ts";
+import { DEFAULT_LEGACY_HOME_DIR_NAMES } from "@t3tools/shared/statePaths";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { isServerOwnershipHeld } from "../serverOwnership.ts";
@@ -140,6 +141,10 @@ const EnvServerConfig = Config.all({
   port: Config.Port("T3CODE_PORT").pipe(Config.option, Config.map(Option.getOrUndefined)),
   host: Config.String("T3CODE_HOST").pipe(Config.option, Config.map(Option.getOrUndefined)),
   t3Home: Config.String("T3CODE_HOME").pipe(Config.option, Config.map(Option.getOrUndefined)),
+  t3HomeIsExplicit: Config.Boolean("T3CODE_HOME_EXPLICIT").pipe(
+    Config.option,
+    Config.map(Option.getOrUndefined),
+  ),
   devUrl: Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option, Config.map(Option.getOrUndefined)),
   devAllowedOrigins: Config.String("T3CODE_DEV_ALLOWED_ORIGINS").pipe(
     Config.withDefault(""),
@@ -329,21 +334,32 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   );
   const devAuthToken =
     mode === "web" && devUrl !== undefined ? yield* DevAuthTokenConfig : undefined;
-  const explicitBaseDir = resolveOptionPrecedence(
-    normalizedFlags.baseDir,
-    Option.fromUndefinedOr(env.t3Home),
-  ).pipe(Option.filter((value) => value.trim().length > 0));
+  const flagBaseDir = normalizedFlags.baseDir.pipe(
+    Option.filter((value) => value.trim().length > 0),
+  );
+  const envBaseDir = Option.fromUndefinedOr(env.t3Home).pipe(
+    Option.filter((value) => value.trim().length > 0),
+  );
+  const bootstrapBaseDir = Option.fromUndefinedOr(bootstrap?.t3Home).pipe(
+    Option.filter((value) => value.trim().length > 0),
+  );
+  const baseDirIsExplicit = Option.isSome(flagBaseDir)
+    ? true
+    : Option.isSome(envBaseDir)
+      ? (env.t3HomeIsExplicit ?? true)
+      : Option.isSome(bootstrapBaseDir)
+        ? (bootstrap?.t3HomeIsExplicit ?? false)
+        : false;
   const baseDir = yield* resolveBaseDir(
-    Option.getOrUndefined(
-      resolveOptionPrecedence(explicitBaseDir, Option.fromUndefinedOr(bootstrap?.t3Home)),
-    ),
+    Option.getOrUndefined(resolveOptionPrecedence(flagBaseDir, envBaseDir, bootstrapBaseDir)),
+    env.t3HomeIsExplicit === false ? { legacyDirNames: DEFAULT_LEGACY_HOME_DIR_NAMES } : undefined,
   );
   const rawCwd = Option.isSome(normalizedFlags.cwd)
     ? yield* normalizeServerCwdArgument(normalizedFlags.cwd.value)
     : process.cwd().trim();
   const cwd = path.resolve(yield* expandHomePath(rawCwd));
   const derivedPaths = yield* ServerConfig.deriveServerPaths(baseDir, devUrl, {
-    baseDirIsExplicit: Option.isSome(explicitBaseDir),
+    baseDirIsExplicit,
   });
   // An interactive CLI must not start over a discovered server. Lifetime locking
   // and supervisor handoff are separate; this preflight cannot arbitrate two starts.

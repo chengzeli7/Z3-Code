@@ -12,7 +12,14 @@ import {
   type ThreadId,
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts";
-import { commandIndicatesFailure } from "@t3tools/shared/toolOutput";
+import {
+  evaluateThreadPullRequestWatchEligibility,
+  isGuaguaControlProject,
+  type GuaguaManagerIdentity,
+  type GuaguaProjectLike,
+} from "@t3tools/shared/guaguaManagerThread";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { commandIndicatesFailure, compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import {
   changeRequestsClosedBy,
   isChangeRequestCloseCommand,
@@ -31,6 +38,8 @@ import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Queue from "effect/Queue";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -42,8 +51,10 @@ import {
   type ProviderChangeRequestWatchFingerprint,
   PullRequestProviderError,
 } from "@t3tools/source-control-core/server/PullRequestProvider";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
 import { forkParked } from "../serverActivation.ts";
+import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isTerminalRunStatus } from "./ThreadManagementService.ts";
@@ -54,6 +65,27 @@ import {
   pullRequestWatchEndMessage,
   pullRequestWatchMessage,
 } from "./pullRequestWatch.ts";
+
+/**
+ * The pull requests a `pull_request_merge` call merges, or undefined for any other tool or an
+ * `auto` merge, which the host makes later. Some providers nest the arguments under `args`.
+ */
+const changeRequestsMergedByTool = (
+  toolName: string | null,
+  input: unknown,
+): ReadonlySet<number> | "any" | undefined => {
+  if (resolveT3McpToolId(toolName) !== "pull_request_merge") return undefined;
+  const fields = Predicate.isObject(input)
+    ? Predicate.isObject(input.args)
+      ? input.args
+      : input
+    : undefined;
+  if (fields?.auto === true) return undefined;
+  // A stack merge also merges the layers below the one it names.
+  return typeof fields?.number === "number" && fields.stack !== true
+    ? new Set([fields.number])
+    : "any";
+};
 
 /** Checks take minutes; faster sweeps waste the account's shared host quota. */
 const SWEEP_MINUTES = 2;
@@ -134,8 +166,10 @@ type WatchEndReason =
   | "unreadable"
   | "comment-limit"
   | "settled"
+  | "archived"
   | "moved"
   | "subagent"
+  | "guagua-manager"
   | "stopped";
 
 interface WatchLife {
@@ -175,6 +209,7 @@ function planRead(
   last: LastRead | undefined,
   fingerprint: ProviderChangeRequestWatchFingerprint | null,
   now: number,
+  hostChanged = false,
 ): ReadPlan {
   if (last === undefined || group.targets.some((target) => !last.watches.has(watchKey(target)))) {
     return { detail: true, activity: true };
@@ -189,6 +224,7 @@ function planRead(
   );
   if (fingerprint === null) {
     const read =
+      hostChanged ||
       last.inFlight ||
       !last.remarksComplete ||
       last.fingerprint !== group.fingerprint ||
@@ -244,13 +280,24 @@ export class PullRequestWatchReactor extends Context.Service<
   }
 >()("t3/orchestration-v2/PullRequestWatchReactor") {}
 
+export class PullRequestWatchSource extends Context.Service<
+  PullRequestWatchSource,
+  Pick<
+    PullRequestService.PullRequestService["Service"],
+    "detail" | "activity" | "threadComments" | "watchFingerprint" | "invalidate" | "changes"
+  >
+>()("t3/orchestration-v2/PullRequestWatchReactor/PullRequestWatchSource") {}
+
 /** @public */
-export const make = Effect.gen(function* () {
+export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource")(function* (
+  pullRequests: PullRequestWatchSource["Service"],
+) {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const pullRequests = yield* PullRequestService.PullRequestService;
   const random = yield* SecureRandom.SecureRandom;
   const backgroundPolicy = yield* Effect.serviceOption(BackgroundPolicy.BackgroundPolicy);
+  const projectStore = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
+  const guaguaRole = yield* makeGuaguaManagerRoleResolver;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
 
@@ -580,15 +627,44 @@ export const make = Effect.gen(function* () {
         });
   };
 
+  const resolveProjectsAndManagers = Effect.fn(
+    "PullRequestWatchReactor.resolveProjectsAndManagers",
+  )(function* (targets: ReadonlyArray<WatchTarget>) {
+    const projectById = new Map<string, GuaguaProjectLike>();
+    const managerByProjectId = new Map<string, GuaguaManagerIdentity | null>();
+    if (targets.length === 0 || Option.isNone(projectStore)) {
+      return { projectById, managerByProjectId };
+    }
+    const projectIds = [...new Set(targets.map((target) => target.thread.projectId))];
+    const rows = yield* projectStore.value
+      .list({ projectIds })
+      .pipe(Effect.catchCause(() => Effect.succeed([] as const)));
+    for (const row of rows) {
+      projectById.set(row.projectId, row);
+      if (isGuaguaControlProject(row)) {
+        const identity = yield* guaguaRole.resolveManagerIdentity({
+          project: row,
+          findThread: (id) => projections.findThread(id),
+        });
+        managerByProjectId.set(row.projectId, identity);
+      }
+    }
+    return { projectById, managerByProjectId };
+  });
+
   // A merged snapshot still gets one read, so the wake can name the merge commit.
-  const endsWithoutRead = ({ thread }: WatchTarget): WatchEndReason | undefined =>
-    thread.handoff?.state === "departed"
-      ? "moved"
-      : thread.settledOverride === "settled" || thread.settledAt !== null
-        ? "settled"
-        : thread.lineage.relationshipToParent === "subagent"
-          ? "subagent"
-          : undefined;
+  const eligibilityOf = (
+    { thread }: WatchTarget,
+    context: {
+      readonly projectById: ReadonlyMap<string, GuaguaProjectLike>;
+      readonly managerByProjectId: ReadonlyMap<string, GuaguaManagerIdentity | null>;
+    },
+  ) =>
+    evaluateThreadPullRequestWatchEligibility({
+      project: context.projectById.get(thread.projectId),
+      thread,
+      managerIdentity: context.managerByProjectId.get(thread.projectId),
+    });
 
   const eachTarget = <E>(
     group: WatchGroup,
@@ -640,15 +716,17 @@ export const make = Effect.gen(function* () {
   const readGroup = Effect.fn("PullRequestWatchReactor.readGroup")(function* (
     group: WatchGroup,
     fingerprint: ProviderChangeRequestWatchFingerprint | null,
+    hostChanged = false,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const last = lastReads.get(group.key);
-    const plan = planRead(group, last, fingerprint, now);
+    const plan = planRead(group, last, fingerprint, now, hostChanged);
     if (!plan.detail) return;
     if (
       last === undefined ||
       group.targets.some((target) => !last.watches.has(watchKey(target))) ||
-      (fingerprint !== null && last.remarks !== fingerprint.remarks)
+      (fingerprint !== null && last.remarks !== fingerprint.remarks) ||
+      (fingerprint === null && hostChanged)
     ) {
       // A new watch or changed host remarks needs a fresh view of every tail.
       threadTails.delete(group.key);
@@ -804,16 +882,25 @@ export const make = Effect.gen(function* () {
       );
     }
     for (const target of targets) lifeOf(target);
+    const roleContext = yield* resolveProjectsAndManagers(targets);
     const byPullRequest = new Map<string, Array<WatchTarget>>();
     const ending: Array<readonly [WatchTarget, WatchEndReason]> = [];
     for (const target of targets) {
-      const reason = endsWithoutRead(target);
-      if (reason !== undefined) {
+      const eligibility = eligibilityOf(target, roleContext);
+      if (!eligibility.eligible) {
+        if (!eligibility.endsWatch) {
+          // The watch must survive a failed handoff, but it cannot wake the source during the move.
+          continue;
+        }
+        const reason: WatchEndReason =
+          eligibility.reason === "provider-native-subagent"
+            ? "subagent"
+            : eligibility.reason === "departing"
+              ? "moved"
+              : eligibility.reason;
         ending.push([target, reason]);
         continue;
       }
-      // The watch must survive a failed handoff, but it cannot wake the source during the move.
-      if (target.thread.handoff?.state === "departing") continue;
       // Group by project because checkout access differs; one failure must not end another project's watches.
       const key = `${target.thread.projectId} ${threadPullRequestKeyOf(target.link)}`;
       byPullRequest.set(key, [...(byPullRequest.get(key) ?? []), target]);
@@ -871,7 +958,7 @@ export const make = Effect.gen(function* () {
             fingerprint === "paused"
               ? endMergedSnapshots(group).pipe(Effect.asVoid)
               : reads.withPermit(
-                  readGroup(group, fingerprint).pipe(
+                  readGroup(group, fingerprint, changed !== undefined).pipe(
                     Effect.catchCause(
                       logFailure("pull request watch check failed", { pullRequest: group.key }),
                     ),
@@ -938,16 +1025,26 @@ export const make = Effect.gen(function* () {
         }
         if (event.type !== "turn-item.updated") return Effect.void;
         const item = event.payload;
-        if (
-          item.type !== "command_execution" ||
-          finished.has(item.id) ||
-          !isChangeRequestCloseCommand(item.input)
-        ) {
+        if (finished.has(item.id)) return Effect.void;
+        const closes =
+          item.type === "command_execution"
+            ? isChangeRequestCloseCommand(item.input)
+              ? changeRequestsClosedBy(item.input)
+              : undefined
+            : item.type === "dynamic_tool"
+              ? changeRequestsMergedByTool(item.toolName, item.input)
+              : undefined;
+        if (closes === undefined) {
+          // An update can reveal `auto` after an earlier one, without the input, counted it.
+          const commands = agentEnds.get(event.threadId);
+          if (commands?.delete(item.id) === true && commands.size === 0) {
+            agentEnds.delete(event.threadId);
+          }
           return Effect.void;
         }
         const commands = agentEnds.get(event.threadId) ?? new Map();
         agentEnds.set(event.threadId, commands);
-        commands.set(item.id, changeRequestsClosedBy(item.input));
+        commands.set(item.id, closes);
         if (isOrchestrationV2WorkActive(item.status)) return Effect.void;
         finished.add(item.id);
         const done = Effect.sync(() => {
@@ -958,7 +1055,13 @@ export const make = Effect.gen(function* () {
         });
         // Some providers report a command that failed as completed.
         return Effect.andThen(
-          item.status === "completed" && !commandIndicatesFailure(item) ? Effect.void : done,
+          item.status === "completed" &&
+            !(item.type === "command_execution"
+              ? commandIndicatesFailure(item)
+              : item.type === "dynamic_tool" &&
+                compactDynamicToolOutput(item.output, item.toolName)?.isError === true)
+            ? Effect.void
+            : done,
           FiberMap.run(
             agentReads,
             item.id,
@@ -988,21 +1091,90 @@ export const make = Effect.gen(function* () {
       }
     });
     // A watch's first read is its baseline, so it reads now: CI that finishes before the next
-    // sweep would otherwise be taken as old news and never wake the thread.
+    // sweep would otherwise be taken as old news and never wake the thread. Keep the domain
+    // subscription callback lightweight and non-blocking by coalescing keys into a bounded worker
+    // queue, falling back to a full reconcile sweep if the pending key cap overflows.
+    const maxPendingWatchRefreshKeys = 64;
+    const pendingWatchRefreshKeys = new Set<string>();
+    let needsFullWatchReconcile = false;
+    const watchRefreshWake = yield* Queue.sliding<void>(1);
+
+    const enqueueWatchRefresh = (keys: Iterable<string>) =>
+      Effect.suspend(() => {
+        let enqueuedAny = false;
+        for (const key of keys) {
+          if (needsFullWatchReconcile) {
+            enqueuedAny = true;
+            break;
+          }
+          if (pendingWatchRefreshKeys.has(key)) {
+            continue;
+          }
+          if (pendingWatchRefreshKeys.size >= maxPendingWatchRefreshKeys) {
+            pendingWatchRefreshKeys.clear();
+            needsFullWatchReconcile = true;
+            enqueuedAny = true;
+            break;
+          }
+          pendingWatchRefreshKeys.add(key);
+          enqueuedAny = true;
+        }
+        return enqueuedAny
+          ? Queue.offer(watchRefreshWake, undefined).pipe(Effect.asVoid)
+          : Effect.void;
+      });
+
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) => {
-        if (event.type !== "thread.pull-request-synced") return Effect.void;
+      Effect.forever(
+        Effect.gen(function* () {
+          yield* Queue.take(watchRefreshWake);
+          for (;;) {
+            if (needsFullWatchReconcile) {
+              needsFullWatchReconcile = false;
+              pendingWatchRefreshKeys.clear();
+              yield* sweep;
+              yield* follow;
+              continue;
+            }
+            const nextKey = pendingWatchRefreshKeys.values().next();
+            if (nextKey.done) {
+              break;
+            }
+            pendingWatchRefreshKeys.delete(nextKey.value);
+            yield* readOnChange(nextKey.value);
+          }
+        }),
+      ).pipe(Effect.catchCause(logFailure("pull request watch refresh worker failed", {}))),
+    );
+
+    const pullRequestSyncedEvents =
+      engine.streamDomainEventsByType !== undefined
+        ? engine.streamDomainEventsByType("thread.pull-request-synced")
+        : engine.streamDomainEvents.pipe(
+            Stream.filter(
+              (
+                event,
+              ): event is Orchestrator.OrchestrationV2DomainEventByType<"thread.pull-request-synced"> =>
+                event.type === "thread.pull-request-synced",
+            ),
+          );
+
+    yield* forkParked(
+      Stream.runForEach(pullRequestSyncedEvents, (event) => {
         const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
           link.watch === undefined || lives.has(lifeKeyOf(event.threadId, link, link.watch))
             ? []
             : [threadPullRequestKeyOf(link)],
         );
-        return Effect.forEach(new Set(unread), readOnChange, { discard: true });
+        return unread.length === 0 ? Effect.void : enqueueWatchRefresh(unread);
       }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
     );
     yield* forkParked(
       Effect.gen(function* () {
-        if (Option.isSome(backgroundPolicy) && !(yield* backgroundPolicy.value.shouldRunHostWork)) {
+        if (
+          Option.isSome(backgroundPolicy) &&
+          !(yield* backgroundPolicy.value.shouldRunActiveWatchWork)
+        ) {
           return;
         }
         yield* sweep;
@@ -1013,5 +1185,11 @@ export const make = Effect.gen(function* () {
 
   return { start, sweep } satisfies PullRequestWatchReactor["Service"];
 });
+
+/** @public */
+export const makeFromSource = Effect.flatMap(PullRequestWatchSource, makeWithSource);
+
+/** @public */
+export const make = Effect.flatMap(PullRequestService.PullRequestService, makeWithSource);
 
 export const layer = Layer.effect(PullRequestWatchReactor, make);

@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 
-import * as NodeOS from "node:os";
-
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NetService from "@t3tools/shared/Net";
 import { resolveGitWorktreePath, resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import {
+  COMPAT_T3_HOME_DIR_NAME,
+  expandHomePathPure,
+  isDefaultLiveHomeDir,
+  parseHomeExplicitFlag,
+  resolveDefaultHomeBaseDirEffect,
+  resolveStateDir,
+} from "@t3tools/shared/statePaths";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -81,9 +87,14 @@ function backendLoopbackHost(host: string | undefined): string {
   return normalized === "::1" || normalized === "::" ? "[::1]" : "127.0.0.1";
 }
 
-export const DEFAULT_T3_HOME = Effect.map(Effect.service(Path.Path), (path) =>
-  path.join(NodeOS.homedir(), ".t3"),
-);
+export const DEFAULT_T3_HOME = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  return yield* resolveDefaultHomeBaseDirEffect({
+    homeDirectory,
+    joinPath: path.join,
+  });
+});
 
 const MODE_ARGS = {
   dev: [
@@ -289,14 +300,10 @@ const resolveBaseDir = Effect.fn("dev-runner.resolveBaseDir")(function* (
   const path = yield* Path.Path;
   const configured = baseDir?.trim();
 
-  if (configured === "~") {
-    return yield* HostProcess.HomeDirectory;
-  }
-  if (configured?.startsWith("~/") || configured?.startsWith("~\\")) {
-    return path.join(yield* HostProcess.HomeDirectory, configured.slice(2));
-  }
   if (configured) {
-    return path.resolve(configured);
+    return path.resolve(
+      expandHomePathPure(configured, yield* HostProcess.HomeDirectory, path.join),
+    );
   }
 
   return yield* DEFAULT_T3_HOME;
@@ -308,6 +315,7 @@ interface CreateDevRunnerEnvInput {
   readonly serverOffset: number;
   readonly webOffset: number;
   readonly t3Home: string | undefined;
+  readonly t3HomeIsExplicit?: boolean | undefined;
   readonly browser: boolean | undefined;
   readonly autoBootstrapProjectFromCwd: boolean | undefined;
   readonly logWebSocketEvents: boolean | undefined;
@@ -322,6 +330,7 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   serverOffset,
   webOffset,
   t3Home,
+  t3HomeIsExplicit,
   browser,
   autoBootstrapProjectFromCwd,
   logWebSocketEvents,
@@ -345,13 +354,22 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   };
 
   const path = yield* Path.Path;
-  // The server stores an explicit home's state in userdata, which for ~/.t3 is the live
-  // install. Left implicit, dev state goes to ~/.t3/dev.
-  const isLiveHome = resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, ".t3");
+  const homeDirectory = yield* HostProcess.HomeDirectory;
+  // The server stores an explicit home's state in userdata, which for default live homes
+  // (~/.z3-code, ~/.ze-code, ~/.t3) is the live install. Left implicit, dev state goes to dev/.
+  const isLiveHome = isDefaultLiveHomeDir({
+    baseDir: resolvedBaseDir,
+    homeDirectory,
+    joinPath: path.join,
+    resolvePath: path.resolve,
+  });
   if (configuredBaseDir !== undefined && !isLiveHome) {
     output.T3CODE_HOME = resolvedBaseDir;
+    const explicit = t3HomeIsExplicit ?? true;
+    output.T3CODE_HOME_EXPLICIT = explicit ? "1" : "0";
   } else {
     delete output.T3CODE_HOME;
+    output.T3CODE_HOME_EXPLICIT = "0";
   }
 
   // Managed T3 service shells leak launcher variables that make dev servers fail version checks.
@@ -681,7 +699,15 @@ const prepareFirstStart = Effect.fn("dev-runner.prepareFirstStart")(function* (i
         );
       }
     }
-    const source = path.join(yield* HostProcess.HomeDirectory, ".t3", "userdata", "statev2.sqlite");
+    const defaultHome = yield* DEFAULT_T3_HOME;
+    const compatHome = path.join(yield* HostProcess.HomeDirectory, COMPAT_T3_HOME_DIR_NAME);
+    const seedCandidates =
+      defaultHome === compatHome
+        ? [path.join(defaultHome, "userdata", "statev2.sqlite")]
+        : [
+            path.join(defaultHome, "userdata", "statev2.sqlite"),
+            path.join(compatHome, "userdata", "statev2.sqlite"),
+          ];
     // A V1 state.sqlite counts as data too: the server imports it only while
     // statev2.sqlite is missing, so seeding would hide it.
     if (
@@ -689,8 +715,17 @@ const prepareFirstStart = Effect.fn("dev-runner.prepareFirstStart")(function* (i
       !(yield* exists(path.join(stateDir, "statev2.sqlite"))) &&
       !(yield* exists(path.join(stateDir, "state.sqlite")))
     ) {
-      const info = yield* fs.stat(source).pipe(Effect.option);
-      if (Option.isSome(info)) {
+      let source: string | undefined;
+      let info: Option.Option<FileSystem.File.Info> = Option.none();
+      for (const candidate of seedCandidates) {
+        const candidateInfo = yield* fs.stat(candidate).pipe(Effect.option);
+        if (Option.isSome(candidateInfo)) {
+          source = candidate;
+          info = candidateInfo;
+          break;
+        }
+      }
+      if (Option.isSome(info) && source !== undefined) {
         if (Number(info.value.size) > LARGE_DEV_DATABASE_BYTES) {
           yield* Effect.logWarning(
             `[dev-runner] ${source} exceeds 500 MiB; skipping automatic database seeding and starting with an empty database. Run \`vp run migrate-dev-db\` manually with dev stopped if needed; it may use substantial disk space before pruning.`,
@@ -756,6 +791,7 @@ const prepareFirstStart = Effect.fn("dev-runner.prepareFirstStart")(function* (i
 interface DevRunnerCliInput {
   readonly mode: DevMode;
   readonly t3Home: string | undefined;
+  readonly t3HomeIsExplicit?: boolean | undefined;
   readonly browser: boolean | undefined;
   readonly autoBootstrapProjectFromCwd: boolean | undefined;
   readonly logWebSocketEvents: boolean | undefined;
@@ -822,16 +858,22 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   // Trim before choosing: `--home-dir ""` is not a selection, and treating it
   // as one would skip the worktree default and land on the shared home —
   // exactly the outcome this precedence exists to prevent.
-  const resolvedT3Home =
-    (input.t3Home?.trim() || undefined) ??
-    worktreeHome ??
-    (hostEnvironment.T3CODE_HOME?.trim() || undefined);
+  const cliT3Home = input.t3Home?.trim() || undefined;
+  const ambientT3Home = hostEnvironment.T3CODE_HOME?.trim() || undefined;
+  const resolvedT3Home = cliT3Home ?? worktreeHome ?? ambientT3Home;
+  const resolvedT3HomeIsExplicit =
+    cliT3Home !== undefined || worktreeHome !== undefined
+      ? true
+      : ambientT3Home !== undefined
+        ? (parseHomeExplicitFlag(hostEnvironment.T3CODE_HOME_EXPLICIT) ?? true)
+        : false;
   const env = yield* createDevRunnerEnv({
     mode: input.mode,
     baseEnv: hostEnvironment,
     serverOffset,
     webOffset,
     t3Home: resolvedT3Home,
+    t3HomeIsExplicit: resolvedT3HomeIsExplicit,
     browser: input.browser,
     autoBootstrapProjectFromCwd: input.autoBootstrapProjectFromCwd,
     logWebSocketEvents: input.logWebSocketEvents,
@@ -860,8 +902,14 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   // Same state directory as the server's deriveServerPaths, so `dev:web` (no server) skips it.
   if (input.mode !== "dev:web") {
     const path = yield* Path.Path;
+    const stateDir = resolveStateDir({
+      baseDir,
+      isDevelopment: true,
+      baseDirIsExplicit: env.T3CODE_HOME !== undefined && env.T3CODE_HOME_EXPLICIT !== "0",
+      joinPath: path.join,
+    });
     yield* acquireDevRunnerLock(
-      env.T3CODE_HOME ? path.join(env.T3CODE_HOME, "userdata") : path.join(baseDir, "dev"),
+      stateDir,
       `pid ${String(process.pid)}, ${input.mode}, server port ${String(env.T3CODE_PORT)}, web port ${String(env.PORT)}`,
     );
   }

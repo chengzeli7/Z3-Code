@@ -8,7 +8,12 @@ import {
   type ThreadLinkedPullRequest,
 } from "@t3tools/contracts";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
-import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import {
+  evaluateThreadPullRequestLinkEligibility,
+  isGuaguaControlProject,
+  type GuaguaManagerIdentity,
+} from "@t3tools/shared/guaguaManagerThread";
+import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -130,6 +135,7 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
+  const guaguaRole = yield* makeGuaguaManagerRoleResolver;
   const pendingBackfill = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
 
@@ -172,11 +178,15 @@ export const make = Effect.gen(function* () {
     refresh: boolean,
   ) {
     const tracked = project.trackedFolders ?? [];
-    if (
-      tracked.length === 0 ||
-      thread.archivedAt !== null ||
-      isGuaguaManagerThread({ project, thread })
-    ) {
+    if (tracked.length === 0 || thread.archivedAt !== null) {
+      return;
+    }
+    const managerIdentity = yield* guaguaRole.resolveManagerIdentity({
+      project,
+      thread,
+      findThread: (id) => orchestrator.getThreadShell(id),
+    });
+    if (!evaluateThreadPullRequestLinkEligibility({ project, thread, managerIdentity }).eligible) {
       return;
     }
     const { checkpointScopes } = yield* orchestrator.getThreadRecords(thread.id, [
@@ -281,10 +291,26 @@ export const make = Effect.gen(function* () {
     for (const threadId of checkedIds) {
       if (!visibleThreadIds.has(threadId)) pendingBackfill.delete(threadId);
     }
+    const managerByProjectId = new Map<string, GuaguaManagerIdentity | null>();
+    for (const [projectId, project] of projects) {
+      if (isGuaguaControlProject(project)) {
+        managerByProjectId.set(
+          projectId,
+          yield* guaguaRole.resolveManagerIdentity({
+            project,
+            findThread: (id) => orchestrator.getThreadShell(id),
+          }),
+        );
+      }
+    }
     const threads = snapshotThreads.filter(
       (thread) =>
         thread.archivedAt === null &&
-        !isGuaguaManagerThread({ project: projects.get(thread.projectId), thread }) &&
+        evaluateThreadPullRequestLinkEligibility({
+          project: projects.get(thread.projectId),
+          thread,
+          managerIdentity: managerByProjectId.get(thread.projectId),
+        }).eligible &&
         ((thread.settledOverride !== "settled" && thread.settledAt === null) ||
           request.threadId !== null ||
           pendingBackfill.has(thread.id)) &&

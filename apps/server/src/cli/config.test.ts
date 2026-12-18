@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- spawns a real live process and opens raw file descriptors for the cases
 import * as NodeChildProcess from "node:child_process";
 import * as NodeEvents from "node:events";
 import * as NodeFS from "node:fs";
@@ -630,5 +630,89 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         privateNetworkOnly: undefined,
       });
     }),
+  );
+
+  it.effect(
+    "honors explicitness flags from bootstrap and T3CODE_HOME_EXPLICIT without silently flipping dev/ to userdata/",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-explicit-flag-" });
+        const devUrl = Option.some(new URL("http://127.0.0.1:5733"));
+        const baseFlags = {
+          mode: Option.none<"web" | "desktop">(),
+          port: Option.some(13773),
+          host: Option.none<string>(),
+          baseDir: Option.none<string>(),
+          cwd: Option.some(tempRoot),
+          devUrl,
+          noBrowser: Option.some(true),
+          bootstrapFd: Option.none<number>(),
+          autoBootstrapProjectFromCwd: Option.none<boolean>(),
+          logWebSocketEvents: Option.none<boolean>(),
+          tailscaleServeEnabled: Option.none<boolean>(),
+          tailscaleServePort: Option.none<number>(),
+          lan: Option.none<boolean>(),
+        };
+
+        // 1. Desktop bootstrap passes default home with t3HomeIsExplicit: false -> dev/
+        const implicitFd = yield* openBootstrapFd(
+          makeDesktopBootstrap({
+            t3Home: path.join(tempRoot, ".z3-code"),
+            t3HomeIsExplicit: false,
+          }),
+        );
+        const implicitDesktop = yield* resolveServerConfig(
+          { ...baseFlags, bootstrapFd: Option.some(implicitFd) },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              NetService.layer,
+            ),
+          ),
+        );
+        assert.equal(implicitDesktop.stateDir, path.join(tempRoot, ".z3-code", "dev"));
+
+        // 2. Desktop bootstrap passes custom home with t3HomeIsExplicit: true -> userdata/
+        const explicitFd = yield* openBootstrapFd(
+          makeDesktopBootstrap({
+            t3Home: path.join(tempRoot, "custom-home"),
+            t3HomeIsExplicit: true,
+          }),
+        );
+        const explicitDesktop = yield* resolveServerConfig(
+          { ...baseFlags, bootstrapFd: Option.some(explicitFd) },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+              NetService.layer,
+            ),
+          ),
+        );
+        assert.equal(explicitDesktop.stateDir, path.join(tempRoot, "custom-home", "userdata"));
+
+        // 3. Env passes T3CODE_HOME_EXPLICIT=0 with a default home -> stays in dev/
+        const envImplicit = yield* resolveServerConfig(baseFlags, Option.none()).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    T3CODE_HOME: path.join(tempRoot, ".ze-code"),
+                    T3CODE_HOME_EXPLICIT: "0",
+                  },
+                }),
+              ),
+              NetService.layer,
+            ),
+          ),
+        );
+        assert.equal(envImplicit.stateDir, path.join(tempRoot, ".ze-code", "dev"));
+      }),
   );
 });

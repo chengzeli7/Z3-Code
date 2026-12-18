@@ -15,6 +15,7 @@ import { msg } from "gt-react";
 import { useEffect, useRef } from "react";
 import { m } from "~/i18n/messages";
 import {
+  pullRequestSurface,
   selectActiveRightPanelSurface,
   useRightPanelStore,
   withPullRequestUrlHost,
@@ -79,9 +80,13 @@ export function useThreadLinkedPullRequest(input: {
       openSurface.repository.toLowerCase() === persisted.repository.toLowerCase() &&
       openSurface.number === persisted.number
     ) {
-      useRightPanelStore
-        .getState()
-        .openPullRequest(serverThreadRef, withPullRequestUrlHost(replacement));
+      const panels = useRightPanelStore.getState();
+      panels.openProactive(
+        serverThreadRef,
+        pullRequestSurface(withPullRequestUrlHost(replacement)),
+        panels.getUserActionRevision(serverThreadRef),
+        true,
+      );
     }
 
     relinkWriteRef.current = relinkWriteRef.current.then(async () => {

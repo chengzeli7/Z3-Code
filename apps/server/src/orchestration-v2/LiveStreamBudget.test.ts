@@ -165,4 +165,81 @@ describe("replayAndBufferProjectedLiveEvents", () => {
         expect(yield* PubSub.size(pubsub)).toBe(0);
       }),
   );
+
+  it.effect(
+    "releases budget on disconnect after burst overflow and catches up to steady state on reconnect",
+    () =>
+      Effect.gen(function* () {
+        const pubsub = yield* PubSub.unbounded<Event>();
+        const stored: Array<Event> = [{ sequence: 1, text: "seed-1" }];
+        const subscribed = yield* Deferred.make<PubSub.Subscription<Event>>();
+
+        const pull = yield* Stream.toPull(
+          replayAndBufferProjectedLiveEvents(
+            {
+              project: (event: Event) => event,
+              subscribe: PubSub.subscribe(pubsub).pipe(
+                Effect.tap((sub) => Deferred.succeed(subscribed, sub)),
+              ),
+              latestSequence: Effect.sync(() => stored.at(-1)!.sequence),
+              replay: (highWater) =>
+                Stream.fromIterable(stored.filter((event) => event.sequence <= highWater)),
+              afterSequence: 0,
+            },
+            { maxItems: 2, maxSerializedBytes: 128 },
+          ),
+        );
+
+        const initial = [...(yield* pull)];
+        expect(initial.map((event) => event.sequence)).toEqual([1]);
+
+        // Sustained burst while consumer is stalled triggers LiveStreamBufferError and disconnects.
+        const burst = Array.from({ length: 10 }, (_, idx) => ({
+          sequence: idx + 2,
+          text: `burst-${idx + 2}`,
+        }));
+        stored.push(...burst);
+        yield* PubSub.publishAll(pubsub, burst);
+        yield* (yield* Deferred.await(subscribed)).shutdownHook.await;
+
+        const failed = yield* pull.pipe(Effect.result);
+        expect(failed._tag).toBe("Failure");
+        if (failed._tag === "Failure") {
+          expect(failed.failure._tag).toBe("LiveStreamBufferError");
+        }
+
+        // Reconnect from last acknowledged sequence and verify catch-up + live steady state.
+        const resumeAfter = initial.at(-1)!.sequence;
+        const reconnectedSub = yield* Deferred.make<PubSub.Subscription<Event>>();
+        const steadyReader = yield* replayAndBufferProjectedLiveEvents(
+          {
+            project: (event: Event) => event,
+            subscribe: PubSub.subscribe(pubsub).pipe(
+              Effect.tap((sub) => Deferred.succeed(reconnectedSub, sub)),
+            ),
+            latestSequence: Effect.sync(() => stored.at(-1)!.sequence),
+            replay: (highWater) =>
+              Stream.fromIterable(
+                stored.filter(
+                  (event) => event.sequence > resumeAfter && event.sequence <= highWater,
+                ),
+              ),
+            afterSequence: resumeAfter,
+          },
+          { maxItems: 16, maxSerializedBytes: 4_096 },
+        ).pipe(Stream.take(burst.length + 1), Stream.runCollect, Effect.forkScoped);
+
+        yield* Deferred.await(reconnectedSub);
+        const liveAfterReconnect = { sequence: 12, text: "steady-12" };
+        stored.push(liveAfterReconnect);
+        yield* PubSub.publish(pubsub, liveAfterReconnect);
+
+        const recovered = yield* Fiber.join(steadyReader);
+        expect(recovered.map((event) => event.sequence)).toEqual([
+          ...burst.map((event) => event.sequence),
+          12,
+        ]);
+        expect(yield* PubSub.size(pubsub)).toBe(0);
+      }),
+  );
 });

@@ -3,10 +3,16 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 
-import { resolveDesktopBaseDir, resolveDesktopBaseDirEffect } from "./DesktopStatePaths.ts";
+import {
+  resolveDesktopBaseDir,
+  resolveDesktopBaseDirEffect,
+  resolveDesktopBaseDirIsExplicit,
+  resolveDesktopStateDir,
+} from "./DesktopStatePaths.ts";
 
 describe("DesktopStatePaths", () => {
   const joinPath = (...segments: [string, ...Array<string>]) => segments.join("/");
@@ -85,6 +91,40 @@ describe("DesktopStatePaths", () => {
           t3Home: Option.none(),
         });
         assert.equal(both, path.join(tempHome, ".z3-code"));
-      }).pipe(Effect.provide(NodeServices.layer), Effect.provide(NodePath.layerPosix)),
+      }).pipe(Effect.provide(Layer.merge(NodeServices.layer, NodePath.layerPosix))),
   );
+
+  it("respects explicitness flag so implicit homes stay in dev/ during development", () => {
+    const implicitWithHome = resolveDesktopBaseDirIsExplicit({
+      t3Home: Option.some("/Users/alice/.ze-code"),
+      t3HomeIsExplicit: Option.some(false),
+    });
+    assert.isFalse(implicitWithHome);
+    assert.equal(
+      resolveDesktopStateDir({
+        baseDir: "/Users/alice/.ze-code",
+        isDevelopment: true,
+        joinPath,
+        t3Home: Option.some("/Users/alice/.ze-code"),
+        baseDirIsExplicit: implicitWithHome,
+      }),
+      "/Users/alice/.ze-code/dev",
+    );
+
+    const explicitHome = resolveDesktopBaseDirIsExplicit({
+      t3Home: Option.some("/tmp/custom"),
+      t3HomeIsExplicit: Option.none(),
+    });
+    assert.isTrue(explicitHome);
+    assert.equal(
+      resolveDesktopStateDir({
+        baseDir: "/tmp/custom",
+        isDevelopment: true,
+        joinPath,
+        t3Home: Option.some("/tmp/custom"),
+        baseDirIsExplicit: explicitHome,
+      }),
+      "/tmp/custom/userdata",
+    );
+  });
 });

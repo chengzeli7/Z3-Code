@@ -16,6 +16,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import { FetchHttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
@@ -65,13 +66,13 @@ const providerInstance = {
 } satisfies ProviderInstance;
 
 const layerPlatformTest = Layer.mergeAll(
-  Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
+  Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
     runForThread: () => Effect.succeed({ status: "no-script" }),
-  }),
-  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer),
-  Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+  } as unknown as ProjectSetupScriptRunner.ProjectSetupScriptRunner["Service"]),
+  Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, FetchHttpClient.layer),
+  Layer.succeed(SourceControlProviderRegistry.SourceControlProviderRegistry, {
     resolveLink: () => Effect.die("unused"),
-  }),
+  } as unknown as SourceControlProviderRegistry.SourceControlProviderRegistry["Service"]),
 );
 
 const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
@@ -84,7 +85,7 @@ const layerVcsDriverRegistryTest = VcsDriverRegistry.layer.pipe(
   Layer.provide(layerPlatformTest),
 );
 
-const layerTest = Layer.mergeAll(RuntimeLayer.layer, ProjectStore.layer, NodeServices.layer).pipe(
+const layerTest = Layer.mergeAll(RuntimeLayer.layer, ProjectStore.layer).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(SqlitePersistence.layerMemory),
@@ -106,19 +107,19 @@ const layerTest = Layer.mergeAll(RuntimeLayer.layer, ProjectStore.layer, NodeSer
   ),
   Layer.provide(
     Layer.merge(
-      Layer.mock(GitWorkflow.GitWorkflowService)({
+      Layer.succeed(GitWorkflow.GitWorkflowService, {
         pruneWorktrees: () => Effect.void,
         createWorktree: () => Effect.succeed({} as never),
-      }),
+      } as unknown as GitWorkflow.GitWorkflowService["Service"]),
       layerNoTaskFolders,
     ),
   ),
   Layer.provide(
-    Layer.mock(ProjectService.ProjectService)({
+    Layer.succeed(ProjectService.ProjectService, {
       getById: () => Effect.succeedNone,
-    }),
+    } as unknown as ProjectService.ProjectService["Service"]),
   ),
-  Layer.provide(layerPlatformTest),
+  Layer.provideMerge(layerPlatformTest),
 );
 
 const seedProject = (input: {
@@ -494,4 +495,99 @@ it.effect("atomically repairs Guagua ahead of historical pins with pinOrderKey <
     assert.isTrue(ordered[1]!.key! < ordered[2]!.key!);
     assert.strictEqual(ordered[2]!.key, "g");
   }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "rejects pull request link, watch, and linkedPullRequest metadata writes on Guagua manager thread",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const dotProject = ProjectId.make("proj-z3-dot-pr-guard");
+      yield* seedProject({
+        projectId: dotProject,
+        title: "Z3 Dot",
+        workspaceRoot: "/nonexistent/test-pr-guard/.z3-code-dot",
+      });
+
+      const guagua = ThreadId.make("thread-guagua-pr-guard");
+      yield* createThread({ threadId: guagua, projectId: dotProject, title: "呱呱" });
+      yield* orchestrator.dispatch({
+        type: "thread.pin",
+        commandId: CommandId.make("pin-guagua-pr-guard"),
+        threadId: guagua,
+      });
+
+      const linkError = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.pull-request.link",
+          commandId: CommandId.make("pr-link-guagua"),
+          threadId: guagua,
+          host: "github.com",
+          repository: "acme/mobile-app",
+          number: 2015,
+          url: "https://github.com/acme/mobile-app/pull/2015",
+          source: "agent",
+        }),
+      );
+      assert.strictEqual(linkError._tag, "OrchestratorDispatchError");
+
+      const watchError = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("pr-watch-guagua"),
+          threadId: guagua,
+          host: "github.com",
+          repository: "acme/mobile-app",
+          number: 2015,
+          watching: true,
+          link: {
+            url: "https://github.com/acme/mobile-app/pull/2015",
+            source: "agent",
+          },
+        }),
+      );
+      assert.strictEqual(watchError._tag, "OrchestratorDispatchError");
+
+      const metaError = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make("pr-meta-guagua"),
+          threadId: guagua,
+          linkedPullRequest: {
+            projectId: dotProject,
+            repository: "acme/mobile-app",
+            number: 2015,
+            url: "https://github.com/acme/mobile-app/pull/2015",
+          },
+        }),
+      );
+      assert.strictEqual(metaError._tag, "OrchestratorDispatchError");
+
+      const groupError = yield* Effect.flip(
+        orchestrator.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make("group-set-guagua"),
+          threadId: guagua,
+          group: { id: "grp-test", name: "Grouped" },
+        }),
+      );
+      assert.strictEqual(groupError._tag, "OrchestratorDispatchError");
+
+      // Unwatching remains permitted so any legacy watch can still be cleared.
+      yield* orchestrator.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("pr-unwatch-guagua"),
+        threadId: guagua,
+        host: "github.com",
+        repository: "acme/mobile-app",
+        number: 2015,
+        watching: false,
+      });
+
+      const shell = yield* orchestrator.getThreadShell(guagua);
+      assert.isNotNull(shell);
+      assert.deepEqual(shell?.pullRequests ?? [], []);
+      assert.isNull(shell?.linkedPullRequest ?? null);
+      assert.isNull(shell?.group ?? null);
+    }).pipe(Effect.provide(layerTest)),
 );

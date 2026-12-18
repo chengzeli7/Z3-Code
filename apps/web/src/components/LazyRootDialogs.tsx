@@ -6,11 +6,12 @@ import {
   readRelayClientInstallDialogState,
   subscribeRelayClientInstallDialog,
 } from "../cloud/relayClientInstallDialog";
-import { threadHandoffDialogThreadAtom } from "../state/threadHandoff";
+import { threadHandoffDialog } from "../state/threadHandoff";
 import { threadWorkspaceDialogAtom } from "../state/threadWorkspace";
 import { useAddProjectToMachineRequest } from "./addProjectToMachineDialogStore";
-import { guestShareDialogThreadAtom } from "./chat/guestShareDialogState";
+import { guestShareDialog } from "./chat/guestShareDialogState";
 import { finishCustomSnooze, useCustomSnoozeRequest } from "./customSnoozeDialogStore";
+import { DialogWindow } from "./DialogWindow";
 import { mcpAppDialogRequestAtom } from "./mcp/useInAnotherAppDialogStore";
 
 const LazyCustomSnoozeDialog = lazy(() =>
@@ -60,14 +61,16 @@ export function CustomSnoozeDialogHost() {
   useEffect(() => () => finishCustomSnooze(null), []);
   if (!mounted) return null;
   return (
-    <Suspense fallback={null}>
-      <LazyCustomSnoozeDialog
-        open={request !== null}
-        onOpenChangeComplete={(open) => {
-          if (!open) setMounted(false);
-        }}
-      />
-    </Suspense>
+    <DialogWindow onWindowClosed={() => finishCustomSnooze(null)}>
+      <Suspense fallback={null}>
+        <LazyCustomSnoozeDialog
+          open={request !== null}
+          onOpenChangeComplete={(open) => {
+            if (!open) setMounted(false);
+          }}
+        />
+      </Suspense>
+    </DialogWindow>
   );
 }
 
@@ -106,7 +109,7 @@ export function RelayClientInstallDialogHost() {
 }
 
 export function GuestShareDialogHost() {
-  const threadRef = useAtomValue(guestShareDialogThreadAtom);
+  const threadRef = useAtomValue(guestShareDialog.atom);
   if (threadRef === null) return null;
   return (
     <Suspense fallback={null}>
@@ -116,7 +119,7 @@ export function GuestShareDialogHost() {
 }
 
 export function ThreadHandoffDialogHost() {
-  const threadRef = useAtomValue(threadHandoffDialogThreadAtom);
+  const threadRef = useAtomValue(threadHandoffDialog.atom);
   if (threadRef === null) return null;
   return (
     <Suspense fallback={null}>

@@ -124,6 +124,63 @@ describe("BackgroundPolicy", () => {
     }),
   );
 
+  it.effect(
+    "active watch work ignores lock, low-power, and battery constraints across presets",
+    () =>
+      Effect.gen(function* () {
+        const lockedOnBatteryLowPower: HostPowerSnapshot = {
+          ...nominalHostPower,
+          locked: "true",
+          lowPowerMode: "true",
+          onBattery: "true",
+          thermalState: "fair",
+          stale: false,
+        };
+        for (const profile of ["performance", "balanced", "battery-saver"] as const) {
+          const policy = yield* BackgroundPolicy.BackgroundPolicy.pipe(
+            Effect.provide(
+              layerFor(lockedOnBatteryLowPower, { backgroundActivityProfile: profile }),
+            ),
+          );
+          assert.equal(yield* policy.shouldRunHostWork, false);
+          assert.equal(yield* policy.shouldRunActiveWatchWork, true);
+        }
+      }),
+  );
+
+  it.effect(
+    "active watch work pauses only on non-stale suspend or serious/critical thermal pressure",
+    () =>
+      Effect.gen(function* () {
+        const suspended = yield* BackgroundPolicy.BackgroundPolicy.pipe(
+          Effect.provide(layerFor({ ...nominalHostPower, suspended: true, stale: false })),
+        );
+        assert.equal(yield* suspended.shouldRunActiveWatchWork, false);
+
+        const seriousThermal = yield* BackgroundPolicy.BackgroundPolicy.pipe(
+          Effect.provide(layerFor({ ...nominalHostPower, thermalState: "serious", stale: false })),
+        );
+        assert.equal(yield* seriousThermal.shouldRunActiveWatchWork, false);
+
+        const criticalThermal = yield* BackgroundPolicy.BackgroundPolicy.pipe(
+          Effect.provide(layerFor({ ...nominalHostPower, thermalState: "critical", stale: false })),
+        );
+        assert.equal(yield* criticalThermal.shouldRunActiveWatchWork, false);
+
+        const staleCritical = yield* BackgroundPolicy.BackgroundPolicy.pipe(
+          Effect.provide(
+            layerFor({
+              ...nominalHostPower,
+              suspended: true,
+              thermalState: "critical",
+              stale: true,
+            }),
+          ),
+        );
+        assert.equal(yield* staleCritical.shouldRunActiveWatchWork, true);
+      }),
+  );
+
   it.effect("keeps background demand visible while preventing scoped work", () =>
     Effect.gen(function* () {
       const policy = yield* BackgroundPolicy.BackgroundPolicy;

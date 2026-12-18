@@ -245,7 +245,7 @@ export function resolvePreviewMiniPlayerFrame(input: {
   const { detailsCard } = obstacles;
   const minimumWidth = minimumPreviewMiniPlayerWidth(source);
   const desiredWidth = width ?? defaultPreviewMiniPlayerWidth(source);
-  let area = availableArea(
+  let initialArea = availableArea(
     container,
     position && width ? { composer: obstacles.composer, detailsCard: null } : obstacles,
     position && width ? spanOf(position.x, width) : null,
@@ -263,19 +263,29 @@ export function resolvePreviewMiniPlayerFrame(input: {
       PREVIEW_MINI_PLAYER_EDGE_GAP * 2;
     const minHeight = minimumWidth / (source.width / source.height);
     if (belowHeight >= minHeight) {
-      area = { width: area.width, height: Math.min(area.height, belowHeight) };
+      initialArea = { width: initialArea.width, height: Math.min(initialArea.height, belowHeight) };
     }
   }
-  const size = fitPreviewMiniPlayerWidth(desiredWidth, source, area, width ?? minimumWidth);
-  const anchored =
+  const size = fitPreviewMiniPlayerWidth(desiredWidth, source, initialArea, width ?? minimumWidth);
+  const anchor = (w: number) =>
     position ??
     (detailsCard
-      ? { x: detailsCard.right - size.width, y: detailsCard.bottom + PREVIEW_MINI_PLAYER_EDGE_GAP }
+      ? { x: detailsCard.right - w, y: detailsCard.bottom + PREVIEW_MINI_PLAYER_EDGE_GAP }
       : {
-          x: container.width - PREVIEW_MINI_PLAYER_EDGE_GAP - size.width,
+          x: container.width - PREVIEW_MINI_PLAYER_EDGE_GAP - w,
           y: PREVIEW_MINI_PLAYER_EDGE_GAP,
         });
-  return { ...clampPreviewMiniPlayerPosition(anchored, container, size, obstacles), ...size };
+  const place = (player: PreviewMiniPlayerSize): PreviewMiniPlayerFrame => ({
+    ...clampPreviewMiniPlayerPosition(anchor(player.width), container, player, obstacles),
+    ...player,
+  });
+  const frame = place(size);
+  if (width !== null || !overlapsObstacle(frame, size, container, obstacles)) return frame;
+  // A stored width keeps its size on purpose.
+  const area = availableArea(container, obstacles, spanOf(frame.x, size.width));
+  return area.height < PREVIEW_MINI_PLAYER_MIN_SIZE.height
+    ? frame
+    : place(fitPreviewMiniPlayerWidth(size.width, source, area));
 }
 
 export function resizePreviewMiniPlayer(input: {

@@ -12,6 +12,7 @@ import {
   RuntimeRequestId,
   NodeId,
   type ProjectId,
+  ProviderUserInputAnswers,
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -216,11 +217,22 @@ export interface EventSinkV2Shape {
     readonly events: ReadonlyArray<OrchestrationV2DomainEvent>;
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
     readonly cancelUnsettledEffects?: {
+      readonly threadIds?: ReadonlyArray<ThreadId>;
       readonly effectTypes: ReadonlyArray<EffectOutbox.OrchestrationEffectRequestV2["type"]>;
       readonly reason: string;
     };
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** Atomically marks a remote delegation intent recorded/recovered inside the same SQLite transaction. */
+    readonly completeRemoteDelegationIntent?: {
+      readonly intentId: string;
+      readonly status: "recorded" | "recovered";
+      readonly claimRequestNamespace?: string | undefined;
+      readonly remoteThreadId: ThreadId;
+      readonly remoteRunId: RunId | null;
+      readonly taskId: NodeId;
+      readonly updatedAt: DateTime.Utc;
+    };
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -408,6 +420,53 @@ const layerBase: Layer.Layer<
         });
       });
 
+    // Live adapters report a resolved question from their own pending copy, which
+    // never carries the user's answer. Keep the answer the orchestrator recorded.
+    const decodeStoredAnswers = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(ProviderUserInputAnswers),
+    );
+    // The enclosing write span already traces this projection bookkeeping.
+    const keepRecordedAnswer = Effect.fnUntraced(function* (
+      event: OrchestrationV2DomainEvent,
+    ): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+      if (
+        event.type === "runtime-request.updated" &&
+        event.payload.kind === "user_input" &&
+        event.payload.answers === undefined
+      ) {
+        const rows = yield* sql<{ readonly answers: string | null }>`
+          SELECT json_extract(payload_json, '$.answers') AS answers
+          FROM orchestration_v2_projection_runtime_requests
+          WHERE thread_id = ${event.threadId} AND runtime_request_id = ${event.payload.id}
+        `;
+        const stored = rows[0]?.answers;
+        if (stored != null) {
+          const answers = yield* decodeStoredAnswers(stored);
+          return { ...event, payload: { ...event.payload, answers } };
+        }
+      }
+      if (
+        event.type === "turn-item.updated" &&
+        event.payload.type === "user_input_request" &&
+        event.payload.questionAnswer === undefined
+      ) {
+        const current = yield* projectionStore.getTurnItem({
+          threadId: event.payload.threadId,
+          itemId: event.payload.id,
+        });
+        if (
+          current?.type === "user_input_request" &&
+          current.questionAnswer?.requestId === event.payload.requestId
+        ) {
+          return {
+            ...event,
+            payload: { ...event.payload, questionAnswer: current.questionAnswer },
+          };
+        }
+      }
+      return event;
+    });
+
     const normalizeEvents = (
       events: ReadonlyArray<OrchestrationV2DomainEvent>,
       moveTurnItemToEnd?: OrchestrationV2TurnItem["id"],
@@ -421,16 +480,17 @@ const layerBase: Layer.Layer<
       );
       return Effect.forEach(
         events,
-        (event): Effect.Effect<OrchestrationV2DomainEvent, unknown> =>
-          event.type === "turn-item.updated"
-            ? turnItemPositions
-                .normalize(
-                  event.payload,
-                  event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
-                  event.payload.id === moveTurnItemToEnd,
-                )
-                .pipe(Effect.map((payload) => ({ ...event, payload })))
-            : Effect.succeed(event),
+        (input) =>
+          Effect.gen(function* (): Effect.fn.Return<OrchestrationV2DomainEvent, unknown> {
+            const event = yield* keepRecordedAnswer(input);
+            if (event.type !== "turn-item.updated") return event;
+            const payload = yield* turnItemPositions.normalize(
+              event.payload,
+              event.payload.runId === null ? undefined : runOrdinals.get(event.payload.runId),
+              event.payload.id === moveTurnItemToEnd,
+            );
+            return { ...event, payload };
+          }),
         { concurrency: 1 },
       );
     };
@@ -791,6 +851,12 @@ const layerBase: Layer.Layer<
       Effect.fnUntraced(function* (commandId: CommandId) {
         const existing = yield* commandReceipts.getByCommandId(commandId);
         if (Option.isNone(existing)) {
+          const projectExisting = yield* commandReceipts.getProjectByCommandId(commandId);
+          if (Option.isSome(projectExisting)) {
+            return yield* Effect.fail(
+              `Command ${commandId} was already used by a project command.` as const,
+            );
+          }
           return yield* Effect.die(
             new Error(`Command receipt ${commandId} disappeared during its transaction.`),
           );
@@ -876,6 +942,13 @@ const layerBase: Layer.Layer<
             );
           }
           const outcomes = yield* applyStoredEvents(storedEvents);
+          const cancelledEffectIds =
+            input.cancelUnsettledEffects === undefined
+              ? []
+              : yield* effectOutbox.cancelUnsettled({
+                  threadId: input.threadId,
+                  ...input.cancelUnsettledEffects,
+                });
           yield* effectOutbox.enqueue(input.effects);
           const receipt: CommandReceiptStore.CommandReceiptV2 = {
             commandId: input.commandId,
@@ -887,13 +960,78 @@ const layerBase: Layer.Layer<
             error: null,
           };
           yield* commandReceipts.upsert(receipt);
-          const cancelledEffectIds =
-            input.cancelUnsettledEffects === undefined
-              ? []
-              : yield* effectOutbox.cancelUnsettled({
-                  threadId: input.threadId,
-                  ...input.cancelUnsettledEffects,
+          if (input.completeRemoteDelegationIntent !== undefined) {
+            const intent = input.completeRemoteDelegationIntent;
+            if (intent.claimRequestNamespace !== undefined) {
+              const targetRows = yield* sql<{
+                readonly environment_id: string;
+                readonly operation_key: string;
+                readonly request_namespace: string;
+              }>`
+                SELECT environment_id, operation_key, request_namespace
+                FROM remote_delegation_intents
+                WHERE intent_id = ${intent.intentId}
+                LIMIT 1
+              `;
+              const targetRow = targetRows[0];
+              if (
+                targetRow !== undefined &&
+                targetRow.request_namespace !== intent.claimRequestNamespace
+              ) {
+                yield* sql`
+                  DELETE FROM remote_delegation_intents
+                  WHERE environment_id = ${targetRow.environment_id}
+                    AND request_namespace = ${intent.claimRequestNamespace}
+                    AND operation_key = ${targetRow.operation_key}
+                    AND intent_id != ${intent.intentId}
+                    AND status IN ('rejected', 'not_launched', 'stopped')
+                `;
+              }
+            }
+            const updatedIntentRows = yield* sql<{ readonly intent_id: string }>`
+              UPDATE remote_delegation_intents
+              SET status = ${intent.status},
+                  request_namespace = COALESCE(${intent.claimRequestNamespace ?? null}, request_namespace),
+                  remote_thread_id = ${intent.remoteThreadId},
+                  remote_run_id = ${intent.remoteRunId},
+                  task_id = ${intent.taskId},
+                  last_error_code = NULL,
+                  last_error_message = NULL,
+                  updated_at = ${DateTime.formatIso(intent.updatedAt)}
+              WHERE intent_id = ${intent.intentId}
+                AND status IN ('pending', 'stopping', 'unknown')
+              RETURNING intent_id
+            `;
+            if (updatedIntentRows.length === 0) {
+              const existingIntentRows = yield* sql<{
+                readonly status: string;
+                readonly remote_thread_id: string | null;
+                readonly remote_run_id: string | null;
+                readonly task_id: string | null;
+              }>`
+                SELECT status, remote_thread_id, remote_run_id, task_id
+                FROM remote_delegation_intents
+                WHERE intent_id = ${intent.intentId}
+                LIMIT 1
+              `;
+              const existingIntent = existingIntentRows[0];
+              const matchesIdempotently =
+                existingIntent !== undefined &&
+                existingIntent.status === intent.status &&
+                existingIntent.remote_thread_id === intent.remoteThreadId &&
+                existingIntent.remote_run_id === intent.remoteRunId &&
+                existingIntent.task_id === intent.taskId;
+              if (!matchesIdempotently) {
+                return yield* new EventSinkWriteError({
+                  eventCount: input.events.length,
+                  commandId: input.commandId,
+                  cause: new Error(
+                    `Remote delegation intent ${intent.intentId} could not transition to ${intent.status} (existing=${existingIntent?.status ?? "missing"}).`,
+                  ),
                 });
+              }
+            }
+          }
           return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
         }),
         (result) =>

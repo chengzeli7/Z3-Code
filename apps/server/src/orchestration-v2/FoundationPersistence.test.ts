@@ -127,7 +127,7 @@ const layerTest = Layer.mergeAll(
   IdAllocator.layer,
   layerProjectionMaintenanceProvided,
   layerProjectionReplayProvided,
-);
+).pipe(Layer.provide(NodeCrypto.layerSecureRandom));
 
 const providerInstanceId = ProviderInstanceId.make("codex");
 const providerDriver = ProviderDriverKind.make("codex");
@@ -1027,6 +1027,62 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
         live.map((stored) => stored.sequence),
       );
     }),
+  );
+
+  it.effect(
+    "isolates per-type pull-request-synced subscriptions from unrelated bursts without dropping sequences",
+    () =>
+      Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const thread = makeThread(ThreadId.make("thread:typed-pr-stream"), now);
+        const [created] = yield* sink.write({
+          events: [threadCreatedEvent({ id: "event:typed-pr-stream:created", thread, now })],
+        });
+
+        const pull = yield* Stream.toPull(
+          sink.stream({
+            afterSequence: created!.sequence,
+            eventType: "thread.pull-request-synced",
+          }),
+        );
+
+        // Flood unrelated metadata events beyond LIVE_STREAM_MAX_ITEMS.
+        yield* sink.write({
+          events: Array.from({ length: LIVE_STREAM_MAX_ITEMS + 5 }, (_, index) => ({
+            id: EventId.make(`event:typed-pr-stream:noise:${index}`),
+            type: "thread.metadata-updated" as const,
+            threadId: thread.id,
+            occurredAt: now,
+            payload: { ...thread, title: `Noise ${index}` },
+          })),
+        });
+
+        const synced = yield* sink.write({
+          events: [
+            {
+              id: EventId.make("event:typed-pr-stream:sync:1"),
+              type: "thread.pull-request-synced",
+              threadId: thread.id,
+              occurredAt: now,
+              payload: { ...thread, pullRequests: [] },
+            },
+            {
+              id: EventId.make("event:typed-pr-stream:sync:2"),
+              type: "thread.pull-request-synced",
+              threadId: thread.id,
+              occurredAt: now,
+              payload: { ...thread, pullRequests: [] },
+            },
+          ],
+        });
+
+        const received = yield* pull;
+        assert.deepEqual(
+          received.map((stored) => stored.sequence),
+          synced.map((stored) => stored.sequence),
+        );
+      }),
   );
 
   it.effect("paginates catch-up beyond the event-store read limit", () =>

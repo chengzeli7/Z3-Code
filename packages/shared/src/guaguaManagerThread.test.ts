@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  evaluateThreadPullRequestLinkEligibility,
+  evaluateThreadPullRequestWatchEligibility,
+  isDelegatedThread,
   isGuaguaControlProject,
   isGuaguaManagerThread,
   isGuaguaOpsThread,
@@ -159,5 +162,85 @@ describe("guaguaManagerThread", () => {
         threadKey: "local:t-agent-mcp",
       }),
     ).toBe(true);
+  });
+
+  it("prefers stable project and thread IDs over title keywords and supports role switches", () => {
+    const project = { id: "proj-dot", title: "Z3 Dot", workspaceRoot: "/Users/me/.z3-code-dot" };
+    const renamedMain = {
+      id: "thread-main",
+      projectId: "proj-dot",
+      title: "Control Room",
+      pinnedAt: "2026-12-07T08:09:23.953Z",
+    };
+    const oldNamedThread = {
+      id: "thread-old",
+      projectId: "proj-dot",
+      title: "呱呱 · 旧线程",
+      pinnedAt: "2026-12-07T08:09:23.953Z",
+    };
+    const identity = { projectId: "proj-dot", threadId: "thread-main" };
+
+    expect(isGuaguaManagerThread({ project, thread: renamedMain, managerIdentity: identity })).toBe(
+      true,
+    );
+    expect(
+      isGuaguaManagerThread({ project, thread: oldNamedThread, managerIdentity: identity }),
+    ).toBe(false);
+    // Without stable ID, title keywords act as initial/legacy compatibility fallback.
+    expect(isGuaguaManagerThread({ project, thread: renamedMain })).toBe(false);
+    expect(isGuaguaManagerThread({ project, thread: oldNamedThread })).toBe(true);
+  });
+
+  it("unifies local subagents and cross-machine delegated threads while allowing normal forks", () => {
+    const project = { id: "proj-app", title: "App", workspaceRoot: "/Users/me/app" };
+    const localSubagent = {
+      id: "t-local-sub",
+      lineage: { relationshipToParent: "subagent" },
+    };
+    const remoteDelegated = {
+      id: "t-remote-sub",
+      lineage: { relationshipToParent: null },
+      delegatedFrom: { environmentId: "env-laptop", threadId: "t-parent", title: "Parent" },
+    };
+    const normalFork = {
+      id: "t-fork",
+      lineage: { relationshipToParent: "fork" },
+      delegatedFrom: null,
+    };
+
+    expect(isDelegatedThread(localSubagent)).toBe(true);
+    expect(isDelegatedThread(remoteDelegated)).toBe(true);
+    expect(isDelegatedThread(normalFork)).toBe(false);
+
+    expect(evaluateThreadPullRequestWatchEligibility({ project, thread: localSubagent })).toEqual({
+      eligible: false,
+      reason: "subagent",
+      endsWatch: true,
+    });
+    expect(evaluateThreadPullRequestWatchEligibility({ project, thread: remoteDelegated })).toEqual(
+      { eligible: false, reason: "subagent", endsWatch: true },
+    );
+    expect(evaluateThreadPullRequestWatchEligibility({ project, thread: normalFork })).toEqual({
+      eligible: true,
+    });
+    expect(
+      evaluateThreadPullRequestWatchEligibility({
+        project,
+        thread: { ...localSubagent, creationSource: "provider" },
+      }),
+    ).toEqual({ eligible: false, reason: "provider-native-subagent", endsWatch: true });
+    expect(
+      evaluateThreadPullRequestWatchEligibility({
+        project,
+        thread: { id: "t-departing", handoff: { state: "departing" } },
+      }),
+    ).toEqual({ eligible: false, reason: "departing", endsWatch: false });
+    expect(
+      evaluateThreadPullRequestLinkEligibility({
+        project: { id: "proj-dot", title: "Z3 Dot", workspaceRoot: "/Users/me/.z3-code-dot" },
+        thread: { id: "t-main", title: "Neutral", pinnedAt: "2026-12-07T08:09:23.953Z" },
+        managerIdentity: { projectId: "proj-dot", threadId: "t-main" },
+      }),
+    ).toEqual({ eligible: false, reason: "guagua-manager" });
   });
 });
