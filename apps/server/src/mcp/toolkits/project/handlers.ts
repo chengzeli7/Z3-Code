@@ -42,6 +42,7 @@ import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
+import { modelCooldowns } from "../../../orchestration-v2/ModelCooldowns.ts";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import {
   resolveProjectFileBackedSetting,
@@ -655,23 +656,27 @@ const launchesThread = McpToolAccess.startsThreads(
         // project's effective defaults, as the composer does. Its mode stays
         // within the ceiling it was approved with.
         const projectDefaults = caller === undefined ? projectSettings : undefined;
-        const modelSelection =
-          launchedModel ??
-          validatedModelSelection ??
-          caller?.modelSelection ??
-          (projectDefaults
-            ? resolveNewThreadModelSelection({
-                defaultSelection: projectDefaults.defaultModelSelection,
-                fallbackSelection: projectDefaults.fallbackModelSelection,
-                providers: yield* ProviderRegistry.ProviderRegistry.pipe(
-                  Effect.flatMap((registry) => registry.getProviders),
-                ),
-                settings: projectDefaults,
-                projectId,
-                now: DateTime.toEpochMillis(yield* DateTime.now),
-              }).selection
-            : null) ??
-          undefined;
+        const now = DateTime.toEpochMillis(yield* DateTime.now);
+        const allowFallback =
+          input.allowFallback !== false &&
+          (validatedModelSelection === undefined ||
+            projectSettings?.fallbackOnExplicitSelection === true ||
+            (!!input.delegatedFrom && input.allowFallback === true));
+        const routed = launchedModel
+          ? { selection: launchedModel, fallback: null }
+          : resolveNewThreadModelSelection({
+              defaultSelection:
+                caller?.modelSelection ?? projectDefaults?.defaultModelSelection ?? null,
+              explicitSelection: validatedModelSelection ?? null,
+              fallbackOnExplicitSelection: allowFallback,
+              allowFallback,
+              cooldowns: modelCooldowns.snapshot(now),
+              providers: yield* (yield* ProviderRegistry.ProviderRegistry).getProviders,
+              ...(projectSettings ? { settings: projectSettings } : {}),
+              projectId,
+              now,
+            });
+        const modelSelection = routed.selection ?? undefined;
         if (modelSelection === undefined)
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -702,6 +707,8 @@ const launchesThread = McpToolAccess.startsThreads(
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
           modelSelection,
           runtimeMode: startedRuntimeMode,
+          ...(!allowFallback ? { allowFallback: false } : {}),
+          ...(routed.fallback ? { initialFallback: routed.fallback.initialFallback } : {}),
           interactionMode,
           // A worker gets its caller's tools as they are now; later changes stay with the caller.
           ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),

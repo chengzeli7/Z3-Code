@@ -3012,6 +3012,10 @@ export const layerWsRpc = (
                     ),
                     Effect.flatMap((workspaceStrategy) =>
                       ThreadMessageIntake.launchThread({
+                        ...(input.initialFallback
+                          ? { initialFallback: input.initialFallback }
+                          : {}),
+                        ...(input.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
                         commandId: input.commandId,
                         ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
                         ...(input.reuseExistingThread === undefined

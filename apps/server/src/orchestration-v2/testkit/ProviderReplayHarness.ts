@@ -7,6 +7,7 @@ import type {
   ProviderDriverKind,
   ProviderInstanceId,
   ProviderReplayTranscript,
+  ServerProvider,
   ResponseStreamingMode,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -30,6 +31,7 @@ import * as ManagedPolicy from "../../policy/ManagedPolicy.ts";
 import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
 import * as ProjectSetupScriptRunner from "../../project/ProjectSetupScriptRunner.ts";
 import * as WorktreeSetupTracker from "../../project/WorktreeSetupTracker.ts";
+import * as ProviderRegistry from "../../provider/ProviderRegistry.ts";
 import * as ProviderInstanceRegistry from "../../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../../serverSettings.ts";
 import * as TextGeneration from "../../textGeneration/TextGeneration.ts";
@@ -187,6 +189,7 @@ export const enabledInstanceSettings = (variant: {
 });
 
 export interface ProviderReplayLayerOptions {
+  readonly providers?: readonly ServerProvider[];
   readonly databaseLayer?: Layer.Layer<
     SqlClient.SqlClient,
     MigrationError | PlatformError.PlatformError | SqlError
@@ -397,6 +400,9 @@ export function layerWithRegistry<Error>(
     Layer.provide(ProviderTurnStartServiceTestkit.layer),
     Layer.provide(
       Layer.mergeAll(
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(options.providers ?? []),
+        }),
         Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)(
           options.providerInstances ?? { getInstance: () => Effect.undefined },
         ),

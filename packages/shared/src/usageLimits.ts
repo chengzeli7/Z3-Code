@@ -1,4 +1,5 @@
 import {
+  type InitialModelFallback,
   type EnvironmentId,
   type ModelSelection,
   type ServerSettings,
@@ -79,43 +80,136 @@ export function exhaustedUsageWindow(
   }
 }
 
-export function resolveNewThreadModelSelection(input: {
+export function fallbackModels(
+  settings: Pick<ServerSettings, "fallbackModelSelection" | "fallbackModelSelections">,
+) {
+  return (
+    settings.fallbackModelSelections ??
+    (settings.fallbackModelSelection ? [settings.fallbackModelSelection] : [])
+  );
+}
+
+export function quotaBucketKey(
+  provider: Pick<ServerProvider, "instanceId" | "driver" | "models">,
+  model: string,
+) {
+  const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
+  const bucket =
+    provider.driver === "antigravity"
+      ? slug.startsWith("gemini-")
+        ? "gemini"
+        : "3p"
+      : provider.driver;
+  return JSON.stringify([provider.instanceId, bucket]);
+}
+
+export interface ModelRoutingInput {
   readonly defaultSelection: ModelSelection | null;
   readonly explicitSelection?: ModelSelection | null;
-  readonly fallbackSelection: ModelSelection | null;
+  readonly fallbackSelection?: ModelSelection | null;
+  readonly fallbackModelSelections?: readonly ModelSelection[];
+  readonly fallbackOnExplicitSelection?: boolean;
+  readonly allowFallback?: boolean;
+  readonly excludeModelSelections?: readonly ModelSelection[];
+  readonly excludeProviders?: readonly ProviderInstanceId[];
+  readonly cooldowns?: ReadonlyMap<string, number>;
+  readonly capable?: (provider: ServerProvider, selection: ModelSelection) => boolean;
   readonly providers: readonly ServerProvider[];
   readonly now: number;
   readonly settings?: ServerSettings;
   readonly projectId?: ProjectId | null;
-}) {
+}
+
+export function resolveNewThreadModelSelection(input: ModelRoutingInput) {
   const selection = input.explicitSelection ?? input.defaultSelection;
   const unchanged = { selection, fallback: null };
-  if (input.explicitSelection || !selection || !input.fallbackSelection) return unchanged;
-  const provider = input.providers.find((entry) => entry.instanceId === selection.instanceId);
-  const window = exhaustedUsageWindow(provider, input.now, selection.model);
-  const fallback = input.providers.find(
-    (entry) => entry.instanceId === input.fallbackSelection?.instanceId,
-  );
+  if (!selection) return unchanged;
+  const providerFor = (model: ModelSelection) =>
+    input.providers.find((entry) => entry.instanceId === model.instanceId);
+  const excluded = (model: ModelSelection) =>
+    input.excludeProviders?.includes(model.instanceId) ||
+    input.excludeModelSelections?.some(
+      (other) => other.instanceId === model.instanceId && other.model === model.model,
+    );
+  const provider = providerFor(selection);
+  const blocked = excluded(selection);
+  const original = blocked ? { selection: null, fallback: null } : unchanged;
   if (
-    !provider ||
-    !window ||
-    !fallback?.enabled ||
-    !fallback.installed ||
-    fallback.auth.status === "unauthenticated" ||
-    !isProviderAvailable(fallback) ||
-    exhaustedUsageWindow(fallback, input.now, input.fallbackSelection.model) ||
-    (input.settings &&
-      !resolveProjectProviderInstanceEnabled(
+    input.allowFallback === false ||
+    (input.explicitSelection &&
+      !(input.fallbackOnExplicitSelection ?? input.settings?.fallbackOnExplicitSelection))
+  )
+    return original;
+  const cooling = (entry: ServerProvider, model: string) =>
+    (input.cooldowns?.get(quotaBucketKey(entry, model)) ?? 0) > input.now;
+  const enabled = (entry: ServerProvider) =>
+    entry.enabled &&
+    entry.installed &&
+    entry.status !== "error" &&
+    entry.status !== "disabled" &&
+    isProviderAvailable(entry) &&
+    entry.auth.status !== "unauthenticated" &&
+    (!input.settings ||
+      resolveProjectProviderInstanceEnabled(
         input.settings,
         input.projectId ?? null,
-        fallback.instanceId,
-      ))
+        entry.instanceId,
+      ));
+  const window = exhaustedUsageWindow(provider, input.now, selection.model);
+  if (
+    provider &&
+    !blocked &&
+    !window &&
+    enabled(provider) &&
+    !cooling(provider, selection.model) &&
+    input.capable?.(provider, selection) !== false
   )
     return unchanged;
-  return {
-    selection: input.fallbackSelection,
-    fallback: { provider, resetsAt: window.resetsAt ?? null },
-  };
+  const chain =
+    input.fallbackModelSelections ??
+    input.settings?.fallbackModelSelections ??
+    (input.fallbackSelection
+      ? [input.fallbackSelection]
+      : input.settings
+        ? fallbackModels(input.settings)
+        : []);
+  for (const candidate of chain.slice(0, 5)) {
+    if (
+      excluded(candidate) ||
+      (candidate.model === selection.model && candidate.instanceId === selection.instanceId)
+    )
+      continue;
+    const entry = providerFor(candidate);
+    if (
+      !entry ||
+      !enabled(entry) ||
+      entry.auth.status !== "authenticated" ||
+      cooling(entry, candidate.model) ||
+      exhaustedUsageWindow(entry, input.now, candidate.model) ||
+      input.capable?.(entry, candidate) === false
+    )
+      continue;
+    const model = entry.models.find(
+      (item) => item.slug === candidate.model || item.aliases?.includes(candidate.model),
+    );
+    if (
+      (!model && entry.models.length > 0 && !entry.modelsIncomplete) ||
+      entry.updateRequiredModels?.some((item) => item.slug === candidate.model) ||
+      entry.subProviders?.some((sub) => sub.name === model?.subProvider && sub.unavailableReason)
+    )
+      continue;
+    const initialFallback: InitialModelFallback = {
+      from: selection,
+      to: candidate,
+      reason: window ? "quota" : "unavailable",
+      resetAt: window?.resetsAt ?? null,
+    };
+    return {
+      selection: candidate,
+      fallback: { provider, resetsAt: initialFallback.resetAt, initialFallback },
+    };
+  }
+  return original;
 }
 
 export const CHATGPT_USAGE_URL = "https://chatgpt.com/#settings/Usage";

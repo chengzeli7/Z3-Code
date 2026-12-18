@@ -608,9 +608,16 @@ export function applyServerSettingsPatch(
     ...(patch.defaultModelSelection !== undefined
       ? { defaultModelSelection: patch.defaultModelSelection }
       : {}),
-    ...(patch.fallbackModelSelection !== undefined
-      ? { fallbackModelSelection: patch.fallbackModelSelection }
-      : {}),
+    ...(patch.fallbackModelSelections !== undefined
+      ? { fallbackModelSelections: patch.fallbackModelSelections, fallbackModelSelection: null }
+      : patch.fallbackModelSelection !== undefined
+        ? {
+            fallbackModelSelection: patch.fallbackModelSelection,
+            fallbackModelSelections: patch.fallbackModelSelection
+              ? [patch.fallbackModelSelection]
+              : [],
+          }
+        : {}),
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
       : {}),

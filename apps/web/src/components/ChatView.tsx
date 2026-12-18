@@ -1040,7 +1040,7 @@ export default function ChatView(props: ChatViewProps) {
             settings,
             draftThread.projectId,
           ),
-        fallbackSelection: settings.fallbackModelSelection,
+        explicitSelection: composerModelSelectionExplicit ? composerSelectedModelSelection : null,
         providers: providersByEnvironment.get(draftThread.environmentId) ?? [],
         settings,
         projectId: draftThread.projectId,
@@ -3395,48 +3395,69 @@ export default function ChatView(props: ChatViewProps) {
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
   const composerBannerItems = (() => {
     const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
-    const fallbackSelection = draftFallback?.selection;
-    const defaultSelection =
-      draftDefaultModelSelection ??
-      resolveProjectDefaultProviderModelSelection(
-        providerStatuses,
-        settings,
-        draftThread?.projectId ?? null,
-      );
-    const fallback =
-      !isServerThread &&
-      multipleModelSelections === null &&
-      !composerModelSelectionExplicit &&
-      draftFallback?.fallback &&
-      (!composerSelectedModelSelection ||
-        (composerSelectedModelSelection.instanceId === fallbackSelection?.instanceId &&
-          composerSelectedModelSelection.model === fallbackSelection?.model))
-        ? draftFallback.fallback
-        : null;
-    const fallbackWindow = fallback
-      ? `${fallback.provider.instanceId}:${fallback.resetsAt ?? ""}`
-      : null;
+    const latestSwitch = serverProjection?.turnItems.findLast(
+      (item) => item.type === "system_notice" && item.automaticFallback,
+    );
+    const auto =
+      latestSwitch?.type === "system_notice" ? latestSwitch.automaticFallback : undefined;
+    const source =
+      auto?.from ??
+      (composerModelSelectionExplicit
+        ? composerSelectedModelSelection
+        : (draftDefaultModelSelection ??
+          resolveProjectDefaultProviderModelSelection(
+            providerStatuses,
+            settings,
+            draftThread?.projectId ?? null,
+          )));
+    const destination = auto?.to ?? draftFallback?.selection;
+    const shown = isServerThread ? pendingHandoffSelection : composerSelectedModelSelection;
+    const matches =
+      !shown || (shown.instanceId === destination?.instanceId && shown.model === destination.model);
+    const visible = isServerThread
+      ? !!auto && matches
+      : !!draftFallback &&
+        (matches || (shown?.instanceId === source?.instanceId && shown?.model === source?.model));
+    const resetsAt = auto?.resetAt ?? draftFallback?.fallback?.resetsAt ?? null;
+    const fallbackWindow =
+      auto?.attemptId ??
+      JSON.stringify([
+        routeThreadKey,
+        source?.instanceId,
+        source?.model,
+        destination?.instanceId,
+        destination?.model,
+        resetsAt,
+      ]);
     const fallbackItems: ComposerBannerStackItem[] =
-      fallback &&
-      fallbackSelection &&
-      defaultSelection &&
+      visible &&
+      multipleModelSelections === null &&
+      source &&
+      destination &&
+      !limitRecoveryBanner &&
       fallbackWindow !== dismissedFallbackWindow
         ? [
             modelFallbackBannerItem(
               {
                 fallbackModelName:
                   providerStatuses
-                    .find((provider) => provider.instanceId === fallbackSelection.instanceId)
-                    ?.models.find((model) => model.slug === fallbackSelection.model)?.name ??
-                  fallbackSelection.model,
-                defaultProviderName: fallback.provider.displayName ?? fallback.provider.driver,
+                    .find((p) => p.instanceId === destination.instanceId)
+                    ?.models.find((model) => model.slug === destination.model)?.name ??
+                  destination.model,
                 defaultModelName:
-                  fallback.provider.models.find((model) => model.slug === defaultSelection.model)
-                    ?.name ?? defaultSelection.model,
-                resetsAt: fallback.resetsAt,
+                  providerStatuses
+                    .find((p) => p.instanceId === source.instanceId)
+                    ?.models.find((model) => model.slug === source.model)?.name ?? source.model,
+                reason:
+                  auto?.reason ?? draftFallback?.fallback?.initialFallback.reason ?? "unavailable",
+                resetsAt,
                 timestampFormat,
-                onUseDefault: () =>
-                  onProviderModelSelectStable(defaultSelection.instanceId, defaultSelection.model),
+                onUseDefault: () => {
+                  setDismissedFallbackWindow(fallbackWindow);
+                  onProviderModelSelectStable(source.instanceId, source.model, {
+                    restoreSelection: source,
+                  });
+                },
                 onDismiss: () => setDismissedFallbackWindow(fallbackWindow),
               },
               messages,
@@ -3448,7 +3469,8 @@ export default function ChatView(props: ChatViewProps) {
       deriveProviderExtensionStatuses(serverProjection),
     );
     const extensionStatusItems = extensionStatusBanner === null ? [] : [extensionStatusBanner];
-    const usageLimitsItems = usageLimitsBanner === null ? [] : [usageLimitsBanner];
+    const usageLimitsItems =
+      usageLimitsBanner === null || fallbackItems.length ? [] : [usageLimitsBanner];
     const projectCloneItems = projectCloneBannerItem === null ? [] : [projectCloneBannerItem];
     // An approval's feedback goes to that approval; the armed session waits for the next message.
     const freshSessionItems =
@@ -3866,6 +3888,8 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
+    initialFallback:
+      multipleModelSelections === null ? draftFallback?.fallback?.initialFallback : undefined,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
     routeThreadKey,

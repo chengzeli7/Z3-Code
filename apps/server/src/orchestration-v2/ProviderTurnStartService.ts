@@ -1,3 +1,14 @@
+import { quotaBucketKey } from "@t3tools/shared/usageLimits";
+import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
+import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
+import { CheckpointServiceV2 } from "./CheckpointService.ts";
+import { makeModelFallback, makeFallbackNotice } from "./ModelFallback.ts";
+import { fallbackReason, modelCooldowns } from "./ModelCooldowns.ts";
+import {
+  RuntimeRecoveryStore,
+  makeTaskRecoveryKey,
+  recoveryLineage,
+} from "./RuntimeRecoveryStore.ts";
 import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
@@ -445,6 +456,9 @@ export const layer: Layer.Layer<
   | BackgroundCompactionService.BackgroundCompactions
   | EventSink.EventSinkV2
   | ContextHandoffService.ContextHandoffServiceV2
+  | ProviderRegistry
+  | ProviderAdapterRegistryV2
+  | CheckpointServiceV2
   | IdAllocator.IdAllocatorV2
   | FileSystem.FileSystem
   | Path.Path
@@ -465,6 +479,10 @@ export const layer: Layer.Layer<
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
     const eventSink = yield* EventSink.EventSinkV2;
+    const switchAttempt = yield* makeModelFallback;
+    const recoveryStore = yield* RuntimeRecoveryStore;
+    const fallbackNotice = yield* makeFallbackNotice;
+    const providerRegistry = yield* ProviderRegistry;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
@@ -1154,6 +1172,7 @@ export const layer: Layer.Layer<
         ContextHandoffService.isSideChatContextHandoff(handoff);
       const handoffs = projection.contextHandoffs.filter(
         (handoff) =>
+          (!attempt?.automaticFallback || handoff.toProviderThreadId === run.providerThreadId) &&
           !isSideChatHandoff(handoff) &&
           (handoff.transferId == null || !subagentResultTransfers.has(handoff.transferId)) &&
           isPendingForRun(handoff),
@@ -1230,6 +1249,7 @@ export const layer: Layer.Layer<
           readonly title: string;
           readonly error: Error;
           readonly message?: string;
+          readonly failure?: ReturnType<typeof makeProviderFailure>;
           readonly code?: string;
         }) {
           yield* writeBeforeStart({
@@ -1245,12 +1265,14 @@ export const layer: Layer.Layer<
             item: {
               type: "error",
               title: failed.title,
-              failure: makeProviderFailure({
-                cause: failed.error,
-                message: failed.message ?? startFailureMessage(failed.error),
-                class: "provider_error",
-                code: failed.code,
-              }),
+              failure:
+                failed.failure ??
+                makeProviderFailure({
+                  cause: failed.error,
+                  message: failed.message ?? startFailureMessage(failed.error),
+                  class: "provider_error",
+                  code: failed.code,
+                }),
             },
           });
         },
@@ -1585,6 +1607,47 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      const { recoveryRootRunId } = recoveryLineage(projection.runs, run.id);
+      const snapshot = (yield* providerRegistry.getProviders).find(
+        (p) => p.instanceId === run.providerInstanceId,
+      );
+      const bucket = quotaBucketKey(
+        snapshot ?? {
+          driver: providerThread.driver,
+          instanceId: run.providerInstanceId,
+          models: [],
+        },
+        run.modelSelection.model,
+      );
+      const claim = modelCooldowns.claim(bucket, DateTime.toEpochMillis(yield* DateTime.now));
+      const unsafeStart =
+        inheritedBackgroundTurnItems.length > 0 ||
+        !!providerThread.pendingBackgroundTasks?.length ||
+        projection.providerThreads.some(
+          (other) => other.lastRunOrdinal === run.ordinal && !!other.pendingBackgroundTasks?.length,
+        );
+      if (!claim.allowed) {
+        const failure = makeProviderFailure({
+          class: claim.reason === "quota" ? "usage_limit" : "provider_error",
+          resetAt: claim.resetAt,
+          message: "Provider is in cooldown.",
+        });
+        const outcome = yield* switchAttempt(run, attempt, providerThread, {
+          failure,
+          phase: "starting",
+          unsafe: unsafeStart,
+          hadProgress: false,
+          preflight: claim.reason,
+        });
+        if (outcome.switched) return;
+        yield* settleStartFailure({
+          signal: "provider-cooldown",
+          title: "Provider is in cooldown",
+          error: new Error(failure.message),
+          failure: outcome.failure,
+        });
+        return;
+      }
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -1613,11 +1676,50 @@ export const layer: Layer.Layer<
           isProviderAdapterOpenSessionError(failure.cause) &&
           failure.cause.requiresSignIn === true;
         const workspaceMissing = failure._tag === "ProviderWorkspaceMissingError";
-        if (input.willRetry === true && !requiresSignIn && !workspaceMissing) return yield* failure;
+        const extracted = extractFailureFromCause(failure, startFailureMessage(failure));
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        const failureContext = {
+          driver: providerThread.driver,
+          failure: extracted,
+          threadDisposition: "broken" as const,
+          isScheduledRun: message.scheduledTaskId !== undefined,
+          hadProgress: false,
+          nowMs,
+        };
+        const immediate = fallbackReason(failureContext, false);
+        if (input.willRetry && !requiresSignIn && !workspaceMissing && !immediate && !claim.probe) {
+          // The outbox owns open-session backoff, but the task owns its retry budget.
+          const classification = classifyProviderFailure(failureContext);
+          if (classification.category !== "transient_transport_or_rate_limit")
+            return yield* failure;
+          if (
+            !unsafeStart &&
+            (yield* recoveryStore.tryReserveExternalRecovery({
+              taskKey: makeTaskRecoveryKey(threadId, recoveryRootRunId),
+              kind: "adapter_retry",
+              progressFingerprint: `open:${run.providerInstanceId}:${run.modelSelection.model}`,
+              externalWrites: [],
+              countsAsAutoContinuation: false,
+            })).allowed
+          )
+            return yield* failure;
+        }
+        claim.finish(false, nowMs);
+        const outcome =
+          requiresSignIn || workspaceMissing
+            ? null
+            : yield* switchAttempt(run, attempt, providerThread, {
+                failure: extracted,
+                phase: "starting",
+                unsafe: unsafeStart,
+                hadProgress: false,
+              });
+        if (outcome?.switched) return;
         yield* settleStartFailure({
           signal: "provider-session-open-failure",
           title: "Provider session failed to open",
           error: failure,
+          ...(outcome?.failure.class === "usage_limit" ? { failure: outcome.failure } : {}),
           ...(workspaceMissing
             ? { code: WORKSPACE_MISSING_ERROR_CODE, message: failure.message }
             : {}),
@@ -1842,7 +1944,10 @@ export const layer: Layer.Layer<
         run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
           ? null
           : outputInstructions(run.outputSchema);
-      const userText = [messageText, outputSuffix]
+      const resumeNote = attempt.automaticFallback?.hadProgress
+        ? "Before continuing, inspect the current workspace changes and verify completed actions. Resume from the last safe step. Do not repeat completed writes."
+        : null;
+      const userText = [resumeNote, messageText, outputSuffix]
         .filter((part): part is string => part !== null && part.length > 0)
         .join("\n\n");
       // The provider turn marks cancellation work delivered; restart continuations use their own text or resume natively.
@@ -2919,8 +3024,17 @@ export const layer: Layer.Layer<
         status: "running",
         startedAt: run.startedAt ?? now,
       };
+      const launchFallback = projection.thread.initialFallback;
+      const initialSwitch =
+        run.ordinal === 1 &&
+        attempt.attemptOrdinal === 1 &&
+        launchFallback &&
+        modelSelectionsEqual(run.modelSelection, launchFallback.to)
+          ? { ...launchFallback, attemptId: attempt.id, hadProgress: false }
+          : undefined;
       const runningAttempt: OrchestrationV2RunAttempt = {
         ...attempt,
+        ...(initialSwitch ? { automaticFallback: initialSwitch } : {}),
         ...(runningProviderThread.nativeThreadRef?.nativeId == null
           ? {}
           : { nativeThreadId: runningProviderThread.nativeThreadRef.nativeId }),
@@ -3031,6 +3145,7 @@ export const layer: Layer.Layer<
           payload: runningRootNode,
         },
       ];
+      if (initialSwitch) events.push(yield* fallbackNotice(runningRun, initialSwitch, now));
       if (rewoundHandoff !== undefined) {
         const prior = yield* projectionStore.getTurnItem({
           threadId,
@@ -3549,17 +3664,6 @@ export const layer: Layer.Layer<
               }),
         ),
       );
-      const runsByIdForRecovery = new Map(
-        projection.runs.map((candidate) => [candidate.id, candidate]),
-      );
-      let recoveryRootRunId = run.id;
-      const seenRecoveryRoots = new Set<RunId>([run.id]);
-      let ancestorRunId = run.restartContinuationOfRunId;
-      while (ancestorRunId !== undefined && !seenRecoveryRoots.has(ancestorRunId)) {
-        seenRecoveryRoots.add(ancestorRunId);
-        recoveryRootRunId = ancestorRunId;
-        ancestorRunId = runsByIdForRecovery.get(ancestorRunId)?.restartContinuationOfRunId;
-      }
       const recoverFailedTurn = Effect.fn("ProviderTurnStartService.recoverFailedTurn")(
         function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
@@ -3944,6 +4048,26 @@ export const layer: Layer.Layer<
         recoverLostNativeSession,
         recoveryRootRunId,
         recoverFailedTurn,
+        tryModelFallback: (request) =>
+          switchAttempt(runningRun, runningAttempt, runningProviderThread, request).pipe(
+            Effect.tap((result) =>
+              result.switched
+                ? providerSessions
+                    .detach({ threadId, providerSessionId, revokeMcpCredential: true })
+                    .pipe(
+                      Effect.catchCause((cause) =>
+                        Effect.logWarning("Failed to detach superseded provider session", {
+                          runId,
+                          cause,
+                        }),
+                      ),
+                    )
+                : Effect.void,
+            ),
+          ),
+
+        finishModelProbe: claim.finish,
+        outcomeUnknown,
         loadInheritedBackgroundTurnItems: runControls.loadInheritedBackgroundTurnItems,
         relatedThreadIds: routableSubagents.flatMap((subagent) =>
           subagent.childThreadId === null ? [] : [subagent.childThreadId],

@@ -116,6 +116,9 @@ export interface ThreadLaunchInput {
   /** The caller chose `title`, so a first message keeps it. */
   readonly titleRenamed?: boolean;
   readonly modelSelection: ModelSelection;
+  readonly allowFallback?: boolean;
+  readonly initialFallback?: import("@t3tools/contracts").InitialModelFallback;
+  readonly modelSelectionExplicit?: boolean;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
@@ -1900,6 +1903,9 @@ const make = Effect.gen(function* () {
             })
           : threads.dispatch({
               type: "thread.create",
+              ...(input.initialFallback ? { initialFallback: input.initialFallback } : {}),
+              ...(input.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+              ...(input.allowFallback === undefined ? {} : { allowFallback: input.allowFallback }),
               commandId: input.commandId,
               threadId: candidateThreadId,
               projectId: input.projectId,
@@ -1961,6 +1967,7 @@ const make = Effect.gen(function* () {
             .dispatch({
               ...initialMessage,
               type: "message.dispatch",
+              ...(input.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
               commandId: messageCommandId,
               threadId,
               modelSelection: input.modelSelection,

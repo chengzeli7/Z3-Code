@@ -190,6 +190,12 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  allowFallback: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Set false to pin the model across launch and recovery. Independent reviews stay pinned.",
+    }),
+  ),
   task: OrchestratorMcpPrompt,
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(

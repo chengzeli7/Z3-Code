@@ -23,6 +23,7 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import * as BackgroundCompactionService from "./BackgroundCompactionService.ts";
 import * as CheckpointCaptureService from "./CheckpointCaptureService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as CommandPolicy from "./CommandPolicy.ts";
@@ -179,6 +180,7 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
 const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      layerCheckpointServiceProvided,
       BackgroundCompactionService.layer,
       layerContextHandoffServiceProvided,
       layerEventSink,
@@ -421,7 +423,11 @@ const layerLeaves = Layer.mergeAll(
   layerThreadWorktreeRestore,
 );
 
-export const layer = layerCore.pipe(Layer.provideMerge(layerLeaves));
+// Standalone test graphs have no live provider catalog. Production supplies the real registry.
+export const layer = layerCore.pipe(
+  Layer.provideMerge(layerLeaves),
+  Layer.provide(ProviderRegistry.layerEmpty),
+);
 
 export const layerScheduledTask = layerScheduledTaskProvided.pipe(Layer.provide(layerLeaves));
 

@@ -140,6 +140,12 @@ export interface EventSinkV2Shape {
     readonly effects: ReadonlyArray<EffectOutbox.PendingOrchestrationEffectV2>;
   }) => Effect.Effect<ReadonlyArray<OrchestrationV2StoredEvent>, EventSinkV2Error>;
   readonly writeIfRunCurrent: (input: {
+    /** A replacement is only safe while this provider thread and attempt still own the run. */
+    readonly modelFallback?: {
+      readonly providerThreadId: ProviderThreadId;
+      readonly runOrdinal: number;
+      readonly reserve: Effect.Effect<boolean>;
+    };
     readonly guardPendingUserInputCancellations?: boolean;
     readonly commandId?: CommandId;
     readonly threadId: ThreadId;
@@ -654,6 +660,28 @@ const layerBase: Layer.Layer<
                 storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
               };
             }
+            if (input.modelFallback) {
+              const owner = yield* sql`SELECT 1 FROM orchestration_v2_projection_provider_threads
+                WHERE provider_thread_id = ${input.modelFallback.providerThreadId}
+                  AND thread_id = ${input.threadId}
+                  AND last_run_ordinal = ${input.modelFallback.runOrdinal} LIMIT 1`;
+              if (!owner.length)
+                return {
+                  committed: false as const,
+                  storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+                };
+              const pending = yield* sql`SELECT 1 FROM orchestration_v2_projection_runtime_requests
+                WHERE thread_id = ${input.threadId} AND status = 'pending'
+                UNION ALL SELECT 1 FROM orchestration_v2_projection_turn_items
+                WHERE thread_id = ${input.threadId} AND run_id = ${input.runId}
+                  AND type IN ('secret_request','approval_request','user_input_request','link_request')
+                  AND status IN ('waiting','pending') LIMIT 1`;
+              if (pending.length)
+                return {
+                  committed: false as const,
+                  storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+                };
+            }
             if (input.unlessInterruptRequested !== undefined) {
               const { requestId, resultId } = input.unlessInterruptRequested;
               const pending = yield* sql<{ readonly pending: number }>`
@@ -673,6 +701,12 @@ const layerBase: Layer.Layer<
               }
             }
 
+            if (input.modelFallback && !(yield* input.modelFallback.reserve)) {
+              return {
+                committed: false as const,
+                storedEvents: [] as ReadonlyArray<OrchestrationV2StoredEvent>,
+              };
+            }
             const normalized = yield* normalizeEvents(
               input.guardPendingUserInputCancellations === true
                 ? yield* guardUserInputCancellations(input.events)

@@ -49,6 +49,7 @@ import {
 } from "@t3tools/shared/t3McpToolPresentation";
 import { resolveT3McpToolPresentation } from "@t3tools/shared/t3McpToolPresentationCopy";
 import type {
+  AutomaticModelFallback,
   ChatAttachment,
   MessageId,
   OrchestrationV2Actor,
@@ -309,6 +310,12 @@ export function workEntryRowLabel(
   expanded = false,
   resolve: M = mFallback,
 ): string {
+  if (
+    !expanded &&
+    entry.structuredPayload?.type === "system_notice" &&
+    entry.structuredPayload.automaticFallback
+  )
+    return entry.label;
   if (entry.itemType === "fork") return entry.label;
   if (expanded && entry.itemType === "reasoning")
     return entry.toolLifecycleStatus === "inProgress"
@@ -669,13 +676,31 @@ function itemToolPresentation(
   );
 }
 
+export function automaticFallbackLabel(
+  { from, to, reason }: AutomaticModelFallback,
+  resolve: M,
+): string {
+  const why =
+    reason === "quota"
+      ? resolve(msg("Quota exhausted"))
+      : reason === "billing"
+        ? resolve(msg("Insufficient credit"))
+        : resolve(msg("Provider unavailable"));
+  return resolve(
+    msg`Automatically switched from ${{ source: from.model }} to ${{ target: to.model }} (${{ reason: why }})`,
+  );
+}
+
 function itemSummary(
   item: OrchestrationV2TurnItem,
   toolPresentation: T3McpToolPresentation | null,
   resolve: M,
 ): string {
   if (item.type === "notification") return item.summary;
-  if (item.type === "system_notice") return item.message;
+  if (item.type === "system_notice")
+    return item.automaticFallback
+      ? automaticFallbackLabel(item.automaticFallback, resolve)
+      : item.message;
   if (item.type === "compaction") return contextCompactionLabel(item, resolve);
   const title =
     (item.type === "dynamic_tool"
@@ -798,6 +823,10 @@ function itemPreview(item: OrchestrationV2TurnItem, resolve: M): string | null {
     case "run_interrupt_result":
       return item.message ? runStopReasonLabel(item.message, resolve) : null;
     case "system_notice":
+      if (item.automaticFallback) {
+        const { from, to } = item.automaticFallback;
+        return `${from.instanceId} · ${from.model} → ${to.instanceId} · ${to.model}`;
+      }
       return item.message || null;
     case "error":
       return item.failure.message;

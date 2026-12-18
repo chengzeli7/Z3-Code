@@ -1,3 +1,4 @@
+import { automaticFallbackLabel } from "@t3tools/client-runtime/work-log/thread-feed";
 import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
 import { WorkLogDetails, WorkLogRow } from "./WorkLog";
 import {
@@ -466,6 +467,23 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
     item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
   const notice = workEntry.structuredPayload;
+  if (notice?.type === "system_notice" && notice.automaticFallback) {
+    const { from, to, resetAt } = notice.automaticFallback;
+    return (
+      <details className="min-w-0 text-xs text-muted-foreground">
+        <summary className="cursor-pointer break-words">
+          {automaticFallbackLabel(notice.automaticFallback, m)}
+        </summary>
+        <div className="mt-1 break-words">
+          {from.instanceId} · {from.model} → {to.instanceId} · {to.model}
+        </div>
+        {resetAt && (
+          <div>{gt`Quota resets ${{ time: formatUpcomingTimestamp(resetAt, timestampFormat, undefined, undefined, m) }}`}</div>
+        )}
+      </details>
+    );
+  }
+
   // The sign-in that finishes a server an agent added for the user; other notices stay rows.
   if (
     notice?.type === "system_notice" &&

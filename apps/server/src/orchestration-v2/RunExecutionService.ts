@@ -49,6 +49,8 @@ import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { fallbackReason } from "./ModelCooldowns.ts";
+import type { FallbackRequest, FallbackOutcome } from "./ModelFallback.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -77,6 +79,7 @@ import {
   summarizeShellCommandSafely,
 } from "./ExternalWriteLedger.ts";
 import {
+  extractFailureFromCause,
   type RuntimeRecoveryCategory,
   type RuntimeRecoveryClassification,
   type RuntimeRecoveryStrategy,
@@ -734,6 +737,9 @@ export const RunExecutionServiceV2Error = Schema.Union([
 export type RunExecutionServiceV2Error = typeof RunExecutionServiceV2Error.Type;
 
 export interface RunExecutionServiceV2StartRootRunInput {
+  readonly tryModelFallback?: (request: FallbackRequest) => Effect.Effect<FallbackOutcome>;
+  readonly finishModelProbe?: (success: boolean, at: number) => void;
+  readonly outcomeUnknown?: (cause: unknown) => boolean;
   readonly commandId: CommandId;
   readonly appThread: OrchestrationV2AppThread;
   readonly providerSessionId: ProviderSessionId;
@@ -1424,6 +1430,7 @@ export const layer: Layer.Layer<
         const rootTerminalSeen = yield* Ref.make(false);
         const rootRunFinalized = yield* Ref.make(false);
         const providerThreadOwnerLost = yield* Ref.make(false);
+        const pendingFallback = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const pendingStaleSessionRecovery = yield* Ref.make<ProviderTerminalEvent | null>(null);
         type PendingAutoRecoveryState = {
           readonly terminal: Extract<ProviderTerminalEvent, { readonly status: "failed" }>;
@@ -1871,6 +1878,24 @@ export const layer: Layer.Layer<
           return yield* input.session
             .hasPendingBackgroundWorkForThread(yield* Ref.get(latestProviderThread))
             .pipe(Effect.catchCause(() => Effect.succeed(false)));
+        });
+        const unknownSideEffects = Effect.gen(function* () {
+          if (
+            rootSnapshotPendingWork ||
+            pendingBackgroundProviderTurns.size ||
+            openRootToolCalls.size ||
+            childSnapshotPendingWork.size ||
+            externalWriteLedger.hasInProgressWrites() ||
+            (yield* Ref.get(activeChildProviderTurns)).size ||
+            (yield* Ref.get(activeChildSubagents)).size ||
+            (yield* Ref.get(activeBackgroundTurnItems)).size
+          )
+            return true;
+          return input.session.hasPendingBackgroundWorkForThread === undefined
+            ? false
+            : yield* input.session
+                .hasPendingBackgroundWorkForThread(yield* Ref.get(latestProviderThread))
+                .pipe(Effect.catchCause(() => Effect.succeed(true)));
         });
         const shouldStopProviderEventIngestion = Effect.gen(function* () {
           if (!(yield* agentTurnsSettled)) {
@@ -2537,6 +2562,64 @@ export const layer: Layer.Layer<
                 yield* Ref.set(rootTerminalSeen, true);
                 return;
               }
+              if (
+                input.tryModelFallback &&
+                fallbackReason(
+                  {
+                    driver: event.driver,
+                    failure: event.failure,
+                    threadDisposition: event.threadDisposition,
+                    isScheduledRun: input.message.scheduledTaskId !== undefined,
+                    hadProgress,
+                    nowMs: DateTime.toEpochMillis(now),
+                  },
+                  true,
+                )
+              ) {
+                if (activeRecoveryRetryItem) yield* emitRecoveryRetryStatus("failed");
+                if (yield* unknownSideEffects) {
+                  input.finishModelProbe?.(false, DateTime.toEpochMillis(now));
+                  yield* input.tryModelFallback({
+                    failure: event.failure,
+                    hadProgress,
+                    unsafe: true,
+                    phase: "running",
+                  });
+                  const guarded = {
+                    ...event,
+                    failure: {
+                      ...event.failure,
+                      class: "provider_error" as const,
+                      resetAt: null,
+                      retryable: false,
+                      message:
+                        "Automatic recovery paused. Verify unfinished tools or background work before retrying.",
+                    },
+                  };
+                  yield* Ref.set(terminalEvent, guarded);
+                  yield* Ref.set(rootTerminalSeen, true);
+                  yield* finalizeRootRun(guarded, undefined, { failureItemPersisted: false });
+                  return;
+                }
+                yield* Ref.set(pendingFallback, event);
+                yield* Ref.set(terminalEvent, event);
+                yield* Ref.set(rootTerminalSeen, true);
+                return;
+              }
+              if (
+                !decision.manualConfirmationRequired &&
+                classification.reason === "short_window_rate_limit"
+              ) {
+                if (activeRecoveryRetryItem) yield* emitRecoveryRetryStatus("failed");
+                const throttled = {
+                  ...event,
+                  failure: { ...event.failure, class: "provider_error" as const, resetAt: null },
+                };
+                yield* Ref.set(terminalEvent, throttled);
+                yield* Ref.set(rootTerminalSeen, true);
+                yield* finalizeRootRun(throttled, undefined, { failureItemPersisted: false });
+                return;
+              }
               if (decision.manualConfirmationRequired) {
                 const inProgressList = externalWriteLedger
                   .inProgressEntries()
@@ -2672,6 +2755,10 @@ export const layer: Layer.Layer<
             );
           }
           if (event.type === "turn.terminal") {
+            input.finishModelProbe?.(
+              event.status === "completed",
+              DateTime.toEpochMillis(yield* DateTime.now),
+            );
             if (event.status === "completed" && activeRecoveryRetryItem !== null) {
               yield* emitRecoveryRetryStatus("completed");
             } else if (
@@ -2749,6 +2836,26 @@ export const layer: Layer.Layer<
               ),
               Effect.flatMap(() =>
                 Effect.gen(function* () {
+                  const failed = yield* Ref.getAndSet(pendingFallback, null);
+                  if (failed?.status === "failed" && input.tryModelFallback) {
+                    yield* cleanupDirtyTailFrames();
+                    input.finishModelProbe?.(false, DateTime.toEpochMillis(yield* DateTime.now));
+                    const result = yield* input.tryModelFallback({
+                      failure: failed.failure,
+                      phase: "running",
+                      hadProgress:
+                        rootTurnHadSideEffects || hasSubstantiveAssistantOutput(failed.failure),
+                      unsafe: yield* unknownSideEffects,
+                    });
+                    if (result.switched) {
+                      yield* Ref.set(rootRunFinalized, true);
+                      return;
+                    }
+                    yield* finalizeRootRun({ ...failed, failure: result.failure }, undefined, {
+                      failureItemPersisted: false,
+                    });
+                    return;
+                  }
                   const recoverable = yield* Ref.getAndSet(pendingStaleSessionRecovery, null);
                   if (
                     recoverable !== null &&
@@ -3850,7 +3957,48 @@ export const layer: Layer.Layer<
                           ),
                   ),
                 );
-        yield* Effect.andThen(shouldStart, startTurn).pipe(
+        const startWithRetry = Effect.gen(function* () {
+          let result = yield* Effect.result(startTurn);
+          while (
+            result._tag === "Failure" &&
+            input.tryModelFallback &&
+            !input.resume &&
+            !compact &&
+            !input.outcomeUnknown?.(result.failure) &&
+            !(yield* unknownSideEffects)
+          ) {
+            const failure = extractFailureFromCause(result.failure);
+            const classification = classifyProviderFailure({
+              driver: input.session.driver,
+              failure,
+              threadDisposition: "broken",
+              hadProgress: false,
+              isScheduledRun: input.message.scheduledTaskId !== undefined,
+              nowMs: DateTime.toEpochMillis(yield* DateTime.now),
+            });
+            if (classification.category !== "transient_transport_or_rate_limit") break;
+            const decision = yield* recoveryStore.planAndCommitRecovery({
+              taskKey: taskRecoveryKey,
+              classification,
+              progressFingerprint: buildProgressFingerprint(failure),
+              hadProgress: false,
+              externalWrites: externalWriteLedger.snapshot(),
+              supportsNativeCompaction: false,
+              threadDisposition: "broken",
+            });
+            if (decision.decision === "stop") break;
+            yield* Effect.sleep(decision.delayMs);
+            if (
+              (input.shouldStartProviderTurn && !(yield* input.shouldStartProviderTurn())) ||
+              (yield* unknownSideEffects) ||
+              (yield* Ref.get(rootTerminalSeen))
+            )
+              break;
+            result = yield* Effect.result(startTurn);
+          }
+          if (result._tag === "Failure") return yield* result.failure;
+        });
+        yield* Effect.andThen(shouldStart, startWithRetry).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>
@@ -3867,41 +4015,56 @@ export const layer: Layer.Layer<
               cause,
             }).pipe(
               Effect.andThen(Fiber.interrupt(providerEventFiber)),
-              Effect.andThen(Ref.get(latestProviderThread)),
-              Effect.flatMap((providerThread) =>
-                Ref.get(latestAttempt).pipe(
-                  Effect.flatMap((currentAttempt) =>
-                    Ref.get(latestTurnItemOrdinal).pipe(
-                      Effect.flatMap((latestItemOrdinal) =>
-                        Ref.get(openRunOwnedSubagents).pipe(
-                          Effect.flatMap((openSubagents) =>
-                            writeFinalRunEvents({
-                              run: input.run,
-                              rootNode: input.rootNode,
-                              checkpointScope: input.checkpointScope,
-                              providerThread,
-                              attempt: { ...currentAttempt, providerThreadId: providerThread.id },
-                              writeIfRunCurrent: {
-                                activeAttemptId: input.attempt.id,
-                                expectedStatus: "running",
-                              },
-                              openRunOwnedSubagents: openSubagents,
-                              terminal: makeFailedTerminalEvent(
-                                makeProviderFailure({
-                                  cause: Cause.squash(cause),
-                                  class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
-                                }),
-                                latestItemOrdinal + 1,
-                              ),
-                              failureItemPersisted: false,
-                              refreshAfterTurn,
-                            }),
-                          ),
-                        ),
-                      ),
+              Effect.andThen(
+                Effect.gen(function* () {
+                  const failure = extractFailureFromCause(cause);
+                  input.finishModelProbe?.(false, DateTime.toEpochMillis(yield* DateTime.now));
+                  if (
+                    !input.tryModelFallback ||
+                    Exit.isFailure(shouldStart) ||
+                    Cause.hasInterruptsOnly(cause) ||
+                    input.outcomeUnknown?.(Cause.squash(cause)) ||
+                    (yield* Ref.get(rootRunFinalized))
+                  )
+                    return { switched: false, failure };
+                  return yield* input.tryModelFallback({
+                    failure,
+                    phase: "running",
+                    unsafe: yield* unknownSideEffects,
+                    hadProgress: rootTurnHadSideEffects || hasSubstantiveAssistantOutput(failure),
+                  });
+                }),
+              ),
+              Effect.flatMap((result) =>
+                Effect.gen(function* () {
+                  if (result.switched) return;
+                  const providerThread = yield* Ref.get(latestProviderThread);
+                  const currentAttempt = yield* Ref.get(latestAttempt);
+                  const latestItemOrdinal = yield* Ref.get(latestTurnItemOrdinal);
+                  yield* writeFinalRunEvents({
+                    run: input.run,
+                    rootNode: input.rootNode,
+                    checkpointScope: input.checkpointScope,
+                    providerThread,
+                    attempt: { ...currentAttempt, providerThreadId: providerThread.id },
+                    writeIfRunCurrent: {
+                      activeAttemptId: input.attempt.id,
+                      expectedStatus: "running",
+                    },
+                    openRunOwnedSubagents: yield* Ref.get(openRunOwnedSubagents),
+                    terminal: makeFailedTerminalEvent(
+                      result.failure.class === "usage_limit" && result.failure.resetAt
+                        ? result.failure
+                        : makeProviderFailure({
+                            cause: Cause.squash(cause),
+                            class: Exit.isFailure(shouldStart) ? "unknown" : "provider_error",
+                          }),
+                      latestItemOrdinal + 1,
                     ),
-                  ),
-                ),
+                    failureItemPersisted: false,
+                    refreshAfterTurn,
+                  });
+                }),
               ),
               Effect.mapError(
                 (writeCause) =>
