@@ -3,6 +3,7 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
+import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   AlertTriangleIcon,
@@ -55,6 +56,8 @@ import {
   adaptGuaguaRelayModel,
   compactGuaguaQuoteText,
   countGuaguaActionableNeeds,
+  FEISHU_RADAR_FRESH_MS,
+  isFeishuSending,
   focusGuaguaRelayModelOnFeishu,
   readFeishuRadarStatus,
   summarizeGuaguaRelaySnapshot,
@@ -128,6 +131,7 @@ function formatWorkingStatusLabel(
   item: Extract<GuaguaWorkingItem, { readonly kind: "workflow-run" }>,
 ): string {
   if (item.stepKind === "paused") return gt`Paused`;
+  if (isFeishuSending(item)) return gt`Sending…`;
   if (item.stepKind === "retry_wait") return gt`Waiting to retry`;
   switch (item.workflowKind) {
     case "feishu": {
@@ -158,6 +162,8 @@ export function formatGuaguaExecutionReceiptMessage(
       return resolve(msg`Deferred PR merge: ${{ title }}`);
     case "feishu_shadow":
       return resolve(msg`Trial run complete (not sent to Feishu): ${{ title }}`);
+    case "feishu_unverified":
+      return resolve(msg`Delivery unconfirmed. Check Feishu before retrying: ${{ title }}`);
     case "feishu_sent":
       return resolve(msg`Sent Feishu reply: ${{ title }}`);
     case "pr_shadow":
@@ -1358,9 +1364,15 @@ function FeishuPreviewCard(props: {
 
 function FeishuRadarChip(props: { readonly state: GuaguaFeishuRadarState }) {
   const gt = useGT();
-  if (props.state === "unknown") return null;
+
   const label =
-    props.state === "live" ? gt`Listening` : props.state === "paused" ? gt`Paused` : gt`Off hours`;
+    props.state === "live"
+      ? gt`Listening`
+      : props.state === "paused"
+        ? gt`Paused`
+        : props.state === "sleeping"
+          ? gt`Off hours`
+          : gt`Offline`;
   return (
     <span
       data-feishu-radar-state={props.state}
@@ -1399,6 +1411,7 @@ function WorkingCard(props: {
     item.subjectUrl.includes("github.com");
   const showCancelButton =
     item.kind === "workflow-run" &&
+    !isFeishuSending(item) &&
     props.canCancelWorkflow &&
     props.onCancelWorkflowRun !== undefined;
 
@@ -1934,6 +1947,7 @@ export function BackgroundRelayRail(props: {
         ? EMPTY_VIEW_MODEL
         : adaptGuaguaRelayModel({
             snapshot,
+            pendingSubmissions,
             snapshotSummary: props.snapshotSummary,
             environmentId,
             threads: threadShells,
@@ -1944,9 +1958,11 @@ export function BackgroundRelayRail(props: {
   const focused = feishuFocus ? focusGuaguaRelayModelOnFeishu(fullModel) : null;
   const model: GuaguaRelayViewModel = focused?.model ?? fullModel;
   const otherNeedsCount = focused?.otherNeedsCount ?? 0;
-  const radarState: GuaguaFeishuRadarState = feishuFocus
-    ? readFeishuRadarStatus(snapshot).state
-    : "unknown";
+  const radar = readFeishuRadarStatus(feishuFocus && !isCollapsed ? snapshot : null);
+  const expired = useDeadlinePassed(
+    radar.checkedAt ? Date.parse(radar.checkedAt) + FEISHU_RADAR_FRESH_MS : null,
+  );
+  const radarState = expired ? "unknown" : radar.state;
 
   // Unified actionable needs count matching sidebar badge, topbar pill, and "Needs decision" tab.
   const headerBadgeCount =
@@ -1984,13 +2000,13 @@ export function BackgroundRelayRail(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-hides the completion feedback banner after 5 seconds
   useEffect(() => {
-    if (bannerReceipt === null) return;
+    if (bannerReceipt === null || (feishuFocus && bannerReceipt.outcome === "blocked")) return;
     const receiptId = bannerReceipt.id;
     const timer = window.setTimeout(() => {
       clearBannerReceipt(environmentId, receiptId);
     }, FEEDBACK_BANNER_MS);
     return () => window.clearTimeout(timer);
-  }, [bannerReceipt, clearBannerReceipt, environmentId]);
+  }, [bannerReceipt, clearBannerReceipt, environmentId, feishuFocus]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears pending two-stage exit animation timers on unmount
   useEffect(() => {
@@ -2047,6 +2063,12 @@ export function BackgroundRelayRail(props: {
   const handleCancelWorkingRun = (runId: string) => {
     const cancelFn = props.onCancelWorkflowRun;
     if (!cancelFn || cancellingRunIds.has(runId)) return;
+    if (
+      !model.working.some(
+        (item) => item.kind === "workflow-run" && item.runId === runId && !isFeishuSending(item),
+      )
+    )
+      return;
     setCancellingRunIds((current) => {
       const next = new Set(current);
       next.add(runId);
@@ -2107,12 +2129,12 @@ export function BackgroundRelayRail(props: {
           run.status === "skipped" ||
           run.status === "cancelled");
       const questionGone = !openQuestionKeys.has(submission.key);
-      if (!isTerminalRun && !questionGone) continue;
+      if (!isTerminalRun && (!questionGone || submission.cardKind === "feishu")) continue;
 
       const resolved = resolveGuaguaExecutionOutcome({
         submission,
         run,
-        hasActiveAlerts: model.counts.alerts > 0,
+        hasActiveAlerts: !feishuFocus && model.counts.alerts > 0,
       });
       const completedAt = run?.endedAt ?? run?.updatedAt ?? new Date().toISOString();
       completed.push({
@@ -2132,7 +2154,15 @@ export function BackgroundRelayRail(props: {
 
     if (completed.length === 0) return;
     completeSubmissions(environmentId, completed);
-  }, [completeSubmissions, environmentId, m, model.counts.alerts, pendingSubmissions, snapshot]);
+  }, [
+    completeSubmissions,
+    environmentId,
+    feishuFocus,
+    m,
+    model.counts.alerts,
+    pendingSubmissions,
+    snapshot,
+  ]);
 
   const scheduleCardExit = <T extends { readonly key: string }>(
     item: T,
@@ -2618,7 +2648,35 @@ export function BackgroundRelayRail(props: {
 
             {feishuFocus ? (
               <>
-                {visibleNeeds.length === 0 && visibleWorking.length === 0 ? (
+                {visibleAlerts.map((entry) => (
+                  <ExitAnimatedCard key={entry.item.key} exitPhase={entry.exitPhase} spacing="sm">
+                    <SummaryCard
+                      card={entry.item}
+                      timestampFormat={props.timestampFormat}
+                      canAnswer={props.canAnswer}
+                      leaving={entry.exitPhase !== null}
+                      onSubmit={submitAnswer}
+                    />
+                  </ExitAnimatedCard>
+                ))}
+                {focused?.sending.map((item) => (
+                  <div
+                    key={item.key}
+                    data-guagua-feishu-sending={item.runId}
+                    role="status"
+                    className="flex items-center gap-2 rounded-lg bg-info/5 p-2.5 text-xs text-info"
+                  >
+                    <ClockIcon aria-hidden="true" className="size-3 shrink-0" />
+                    <span>{formatWorkingStatusLabel(gt, item)}</span>
+                    <span className="min-w-0 truncate">
+                      {item.feishuPreview?.senderName ?? item.title}
+                    </span>
+                  </div>
+                ))}
+                {visibleNeeds.length === 0 &&
+                visibleWorking.length === 0 &&
+                !focused?.sending.length &&
+                !visibleAlerts.length ? (
                   <div
                     data-feishu-focus-empty="true"
                     className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground"
@@ -2628,6 +2686,8 @@ export function BackgroundRelayRail(props: {
                         Off hours. The radar watches @me and direct messages on weekdays
                         10:00–21:00.
                       </T>
+                    ) : radarState !== "live" ? (
+                      <T>No Feishu messages waiting.</T>
                     ) : (
                       <T>
                         No Feishu messages waiting. New @me or direct messages show up here within
@@ -2656,17 +2716,17 @@ export function BackgroundRelayRail(props: {
                     )}
                   </>
                 )}
-                {otherNeedsCount > 0 ? (
-                  <Link
-                    to="/workflows"
-                    search={{ env: environmentId }}
-                    data-feishu-focus-other="true"
-                    className="inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-3xs text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    {gt`${{ count: otherNeedsCount }} other background items in Workflows`}
-                    <ArrowUpRightIcon aria-hidden="true" className="size-2.5" />
-                  </Link>
-                ) : null}
+                <Link
+                  to="/workflows"
+                  search={{ env: environmentId }}
+                  data-feishu-focus-other="true"
+                  className="inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-3xs text-muted-foreground transition-colors hover:text-foreground"
+                >
+                  {otherNeedsCount > 0
+                    ? gt`${{ count: otherNeedsCount }} other background items in Workflows`
+                    : gt`Workflows`}
+                  <ArrowUpRightIcon aria-hidden="true" className="size-2.5" />
+                </Link>
               </>
             ) : tab === "needs" ? (
               visibleNeeds.length === 0 ? (

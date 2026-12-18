@@ -9535,6 +9535,8 @@
   "862aaa58c16f2c78": ["Dismissed without sending to Feishu: ", ["title"]],
   "1b8a06395a799f5c": ["Deferred PR merge: ", ["title"]],
   "bcb5c6cb7b6e2d81": ["Trial run complete (not sent to Feishu): ", ["title"]],
+  "cf3fd6abc8803e44": ["Delivery unconfirmed. Check Feishu before retrying: ", ["title"]],
+  "8d4fcd52ba011247": "No Feishu messages waiting.",
   "abe5e7b959198e0e": ["Sent Feishu reply: ", ["title"]],
   "de28b2c634757688": ["Trial merge complete (PR not merged): ", ["title"]],
   "4866e622f02bf1ae": ["Merged PR: ", ["title"]],
