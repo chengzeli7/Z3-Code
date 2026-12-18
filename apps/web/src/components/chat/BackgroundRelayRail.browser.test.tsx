@@ -1841,7 +1841,7 @@ describe("BackgroundRelayRail", () => {
       expect(root.querySelector("[data-guagua-feishu-sending]")?.textContent).toContain("Sending");
       expect(root.querySelector("[data-guagua-feishu-preview]")).toBeNull();
       expect(root.querySelector("[data-guagua-feishu-sending] button")).toBeNull();
-      expect(root.querySelector("[data-feishu-focus-other]")?.textContent).toBe("Workflows");
+      expect(root.querySelector("[data-feishu-focus-other]")).toBeNull();
       await act(() =>
         useGuaguaRailStore.getState().trackSubmission(ENV_ID, {
           key: "topic:q",
@@ -1985,60 +1985,63 @@ describe("BackgroundRelayRail", () => {
     },
   );
 
-  it("expires a silent radar without a new snapshot", async () => {
-    using _reset = resetGuaguaStore();
-    const at = "2026-12-08T02:00:00.000Z";
-    using _timers = fakeTimers({ now: new Date(at) });
-    const snapshot: WorkflowRunsSnapshot = {
-      workflows: [],
-      questions: [],
-      runs: [
-        {
-          runId: "poller",
-          workflow: "guagua-feishu",
-          version: 7,
-          title: "radar",
-          status: "running",
-          detail: null,
-          result: null,
-          pauses: 0,
-          retired: false,
-          resumesAt: null,
-          parentRunId: null,
-          parentStep: null,
-          startedAt: at,
-          updatedAt: at,
-          endedAt: null,
-        },
-      ],
-    };
-    await using screen = await render(
-      <BackgroundRelayRail
-        environmentId={ENV_ID}
-        snapshot={snapshot}
-        timestampFormat="24-hour"
-        focus="feishu"
-        mode="inline"
-        collapsed={false}
-        canAnswer
-        onToggleCollapsed={vi.fn()}
-        onAnswerQuestion={vi.fn()}
-        onBringToChat={vi.fn()}
-        onOpenThread={vi.fn()}
-      />,
-    );
-    expect(screen.container.querySelector('[data-feishu-radar-state="live"]')).not.toBeNull();
-    const empty = screen.container.querySelector("[data-feishu-focus-empty]")?.textContent;
-    expect(empty).toContain("frequent chats");
-    expect(empty).toContain("watched groups");
-    expect(empty).toContain("30-second");
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(150000);
-    });
-    expect(
-      screen.container.querySelector('[data-feishu-radar-state="unknown"]')?.textContent,
-    ).toContain("Offline");
-  });
+  it.each([
+    { state: "live", detail: null, status: "running" },
+    { state: "sleeping", detail: "off-hours sleep", status: "skipped" },
+    { state: "paused", detail: "paused by feishu_watch.json", status: "skipped" },
+    { state: "unknown", detail: null, status: "stopped" },
+  ] as const)(
+    "shows only the short empty message when the radar is $state",
+    async ({ detail, status }) => {
+      using _reset = resetGuaguaStore();
+      const at = "2026-12-08T02:00:00.000Z";
+      using _timers = fakeTimers({ now: new Date(at) });
+      const snapshot: WorkflowRunsSnapshot = {
+        workflows: [],
+        questions: [],
+        runs: [
+          {
+            runId: "poller",
+            workflow: "guagua-feishu",
+            version: 7,
+            title: "radar",
+            status,
+            detail,
+            result: null,
+            pauses: 0,
+            retired: false,
+            resumesAt: null,
+            parentRunId: null,
+            parentStep: null,
+            startedAt: at,
+            updatedAt: at,
+            endedAt: status === "running" ? null : at,
+          },
+        ],
+      };
+      await using screen = await render(
+        <BackgroundRelayRail
+          environmentId={ENV_ID}
+          snapshot={snapshot}
+          timestampFormat="24-hour"
+          focus="feishu"
+          mode="inline"
+          collapsed={false}
+          canAnswer
+          onToggleCollapsed={vi.fn()}
+          onAnswerQuestion={vi.fn()}
+          onBringToChat={vi.fn()}
+          onOpenThread={vi.fn()}
+        />,
+      );
+      const root = screen.container;
+      expect(root.querySelector("[data-feishu-radar-state]")).toBeNull();
+      expect(root.querySelector("[data-feishu-focus-empty]")?.textContent).toBe(
+        "No pending Feishu messages",
+      );
+      expect(root.querySelector("[data-feishu-focus-other]")).toBeNull();
+    },
+  );
 
   it("in Feishu focus mode shows only Feishu reply cards and a drafting preview without other tabs", async () => {
     using _reset = resetGuaguaStore();
@@ -2120,9 +2123,9 @@ describe("BackgroundRelayRail", () => {
     expect(root.querySelector('[data-guagua-kind="feishu"]')?.textContent).not.toContain(
       "PR #1988",
     );
-    // Header badge counts Feishu cards only, and the remaining six items are pointed to Workflows.
+    // Other background items stay out of both the badge and the footer.
     const countPill = root.querySelector<HTMLElement>("[data-background-relay-count-pill]");
     expect(countPill?.textContent).toBe("1");
-    expect(root.querySelector("[data-feishu-focus-other]")?.textContent).toContain("6");
+    expect(root.querySelector("[data-feishu-focus-other]")).toBeNull();
   });
 });

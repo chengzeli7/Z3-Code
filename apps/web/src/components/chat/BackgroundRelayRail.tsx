@@ -3,7 +3,6 @@ import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
-import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   AlertTriangleIcon,
@@ -56,11 +55,9 @@ import {
   adaptGuaguaRelayModel,
   compactGuaguaQuoteText,
   countGuaguaActionableNeeds,
-  FEISHU_RADAR_FRESH_MS,
   isFeishuSending,
   supersededFeishuSubmissionKeys,
   focusGuaguaRelayModelOnFeishu,
-  readFeishuRadarStatus,
   summarizeGuaguaRelaySnapshot,
   resolveGuaguaExecutionOutcome,
   validateFeishuEditDraft,
@@ -68,7 +65,6 @@ import {
   type GuaguaCardKind,
   type GuaguaExecutionReceiptKind,
   type GuaguaFeishuCard,
-  type GuaguaFeishuRadarState,
   type GuaguaGenericDecisionCard,
   type GuaguaHandoffCard,
   type GuaguaNeedsItem,
@@ -1363,37 +1359,6 @@ function FeishuPreviewCard(props: {
   );
 }
 
-function FeishuRadarChip(props: { readonly state: GuaguaFeishuRadarState }) {
-  const gt = useGT();
-
-  const label =
-    props.state === "live"
-      ? gt`Listening`
-      : props.state === "paused"
-        ? gt`Paused`
-        : props.state === "sleeping"
-          ? gt`Off hours`
-          : gt`Offline`;
-  return (
-    <span
-      data-feishu-radar-state={props.state}
-      className={cn(
-        "inline-flex h-4 shrink-0 items-center gap-1 rounded-full px-1.5 text-3xs font-medium",
-        props.state === "live" ? "bg-success/12 text-success" : "bg-muted text-muted-foreground",
-      )}
-    >
-      <span
-        aria-hidden="true"
-        className={cn(
-          "size-1.5 rounded-full",
-          props.state === "live" ? "bg-success" : "bg-muted-foreground/60",
-        )}
-      />
-      {label}
-    </span>
-  );
-}
-
 function WorkingCard(props: {
   readonly item: GuaguaWorkingItem;
   readonly timestampFormat: TimestampFormat;
@@ -1958,12 +1923,6 @@ export function BackgroundRelayRail(props: {
           });
   const focused = feishuFocus ? focusGuaguaRelayModelOnFeishu(fullModel) : null;
   const model: GuaguaRelayViewModel = focused?.model ?? fullModel;
-  const otherNeedsCount = focused?.otherNeedsCount ?? 0;
-  const radar = readFeishuRadarStatus(feishuFocus && !isCollapsed ? snapshot : null);
-  const expired = useDeadlinePassed(
-    radar.checkedAt ? Date.parse(radar.checkedAt) + FEISHU_RADAR_FRESH_MS : null,
-  );
-  const radarState = expired ? "unknown" : radar.state;
 
   // Unified actionable needs count matching sidebar badge, topbar pill, and "Needs decision" tab.
   const headerBadgeCount =
@@ -2534,7 +2493,6 @@ export function BackgroundRelayRail(props: {
           >
             {headerBadgeCount}
           </span>
-          {feishuFocus ? <FeishuRadarChip state={radarState} /> : null}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {props.mode === "popover" && props.onClosePopover ? (
@@ -2691,20 +2649,7 @@ export function BackgroundRelayRail(props: {
                     data-feishu-focus-empty="true"
                     className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground"
                   >
-                    {radarState === "sleeping" ? (
-                      <T>
-                        Off hours. The radar watches @me and direct messages on weekdays
-                        10:00–21:00.
-                      </T>
-                    ) : radarState !== "live" ? (
-                      <T>No Feishu messages waiting.</T>
-                    ) : (
-                      <T>
-                        No Feishu messages waiting. @mentions, direct messages in frequent chats,
-                        and messages in watched groups usually appear within seconds. First-time
-                        messages from new contacts use a 30-second sync cycle.
-                      </T>
-                    )}
+                    <T>No pending Feishu messages</T>
                   </div>
                 ) : (
                   <>
@@ -2727,17 +2672,6 @@ export function BackgroundRelayRail(props: {
                     )}
                   </>
                 )}
-                <Link
-                  to="/workflows"
-                  search={{ env: environmentId }}
-                  data-feishu-focus-other="true"
-                  className="inline-flex items-center justify-center gap-1 rounded-lg px-2 py-1 text-3xs text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  {otherNeedsCount > 0
-                    ? gt`${{ count: otherNeedsCount }} other background items in Workflows`
-                    : gt`Workflows`}
-                  <ArrowUpRightIcon aria-hidden="true" className="size-2.5" />
-                </Link>
               </>
             ) : tab === "needs" ? (
               visibleNeeds.length === 0 ? (
