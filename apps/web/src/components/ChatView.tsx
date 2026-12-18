@@ -1031,6 +1031,16 @@ export default function ChatView(props: ChatViewProps) {
         fallbackDraftProject ?? undefined,
       ).settings.defaultModelSelection
     : null;
+  const [restoredDraft, setRestoredDraft] = useState<{
+    routeThreadKey: string;
+    source: ModelSelection;
+  } | null>(null);
+  const keepDraftModel =
+    !!draftThread &&
+    restoredDraft?.routeThreadKey === routeThreadKey &&
+    composerSelectedModelSelection?.instanceId === restoredDraft.source.instanceId &&
+    composerSelectedModelSelection.model === restoredDraft.source.model;
+  if (restoredDraft && !keepDraftModel) setRestoredDraft(null);
   const draftModelResolution = draftThread
     ? resolveNewThreadModelSelection({
         defaultSelection:
@@ -1041,6 +1051,7 @@ export default function ChatView(props: ChatViewProps) {
             draftThread.projectId,
           ),
         explicitSelection: composerModelSelectionExplicit ? composerSelectedModelSelection : null,
+        allowFallback: !keepDraftModel,
         providers: providersByEnvironment.get(draftThread.environmentId) ?? [],
         settings,
         projectId: draftThread.projectId,
@@ -3454,6 +3465,7 @@ export default function ChatView(props: ChatViewProps) {
                 timestampFormat,
                 onUseDefault: () => {
                   setDismissedFallbackWindow(fallbackWindow);
+                  if (!isServerThread) setRestoredDraft({ routeThreadKey, source });
                   onProviderModelSelectStable(source.instanceId, source.model, {
                     restoreSelection: source,
                   });
@@ -3888,6 +3900,7 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
   });
   const { onSend, captureDetachedSend } = useComposerSend({
+    restoredDraftModel: keepDraftModel ? restoredDraft.source : null,
     initialFallback:
       multipleModelSelections === null ? draftFallback?.fallback?.initialFallback : undefined,
     environmentId,

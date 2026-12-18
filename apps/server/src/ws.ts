@@ -3038,6 +3038,9 @@ export const layerWsRpc = (
                                 ...(input.initialMessage.messageId === undefined
                                   ? {}
                                   : { messageId: input.initialMessage.messageId }),
+                                ...(input.initialMessage.allowFallback === false
+                                  ? { allowFallback: false }
+                                  : {}),
                                 text: input.initialMessage.text,
                                 attachments: input.initialMessage.attachments,
                                 ...(input.initialMessage.context === undefined

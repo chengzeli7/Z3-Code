@@ -936,6 +936,7 @@ export const AutomaticModelFallback = Schema.Struct({
 export type AutomaticModelFallback = typeof AutomaticModelFallback.Type;
 
 export const OrchestrationV2Run = Schema.Struct({
+  allowFallback: Schema.optional(Schema.Boolean),
   modelSelectionExplicit: Schema.optional(Schema.Boolean),
   id: RunId,
   threadId: ThreadId,
@@ -3787,6 +3788,7 @@ export const OrchestrationV2Command = Schema.Union([
      */
     initialMessage: Schema.optional(
       Schema.Struct({
+        allowFallback: Schema.optional(Schema.Boolean),
         messageId: MessageId,
         text: Schema.String,
         attachments: Schema.Array(ChatAttachment),
@@ -4062,6 +4064,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
+    allowFallback: Schema.optional(Schema.Boolean),
     modelSelectionExplicit: Schema.optional(Schema.Boolean),
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
@@ -4248,6 +4251,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    modelSelectionExplicit: Schema.optional(Schema.Boolean),
     allowFallback: Schema.optional(Schema.Boolean),
     initialFallback: Schema.optional(InitialModelFallback),
     ...OrchestrationV2CreationFields,
@@ -4730,6 +4734,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   group: Schema.optional(ThreadGroup),
   initialMessage: Schema.optional(
     Schema.Struct({
+      allowFallback: Schema.optional(Schema.Boolean),
       messageId: Schema.optional(MessageId),
       text: Schema.String,
       context: Schema.optional(OrchestrationMessageContext),

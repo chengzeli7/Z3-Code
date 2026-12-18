@@ -1115,6 +1115,18 @@ it.effect("a client launches with the fallback for an exhausted default", () =>
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
     expect(launched[1]?.modelSelection.instanceId).toBe("claudeAgent");
     expect(launched[1]?.allowFallback).toBe(false);
+    yield* toolkit
+      .handle("t3_thread_launch", {
+        projectId,
+        title: "Explicit",
+        clientRequestId: "explicit",
+        modelSelection: launched[1]!.modelSelection,
+        message: "First turn",
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(launched[2]?.modelSelection).toEqual(launched[1]?.modelSelection);
+    expect(launched[2]?.allowFallback).toBeUndefined();
+    expect(launched[2]?.modelSelectionExplicit).toBe(true);
   }),
 );
 

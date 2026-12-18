@@ -657,11 +657,13 @@ const launchesThread = McpToolAccess.startsThreads(
         // within the ceiling it was approved with.
         const projectDefaults = caller === undefined ? projectSettings : undefined;
         const now = DateTime.toEpochMillis(yield* DateTime.now);
+        // Remote delegation sends the inherited selection explicitly, with allowFallback=true.
+        const explicit =
+          validatedModelSelection !== undefined &&
+          !(input.delegatedFrom && input.allowFallback === true);
         const allowFallback =
           input.allowFallback !== false &&
-          (validatedModelSelection === undefined ||
-            projectSettings?.fallbackOnExplicitSelection === true ||
-            (!!input.delegatedFrom && input.allowFallback === true));
+          (!explicit || projectSettings?.fallbackOnExplicitSelection === true);
         const routed = launchedModel
           ? { selection: launchedModel, fallback: null }
           : resolveNewThreadModelSelection({
@@ -707,7 +709,8 @@ const launchesThread = McpToolAccess.startsThreads(
           ...(input.generateTitle === true ? {} : { titleRenamed: true }),
           modelSelection,
           runtimeMode: startedRuntimeMode,
-          ...(!allowFallback ? { allowFallback: false } : {}),
+          ...(input.allowFallback === false ? { allowFallback: false } : {}),
+          ...(explicit ? { modelSelectionExplicit: true } : {}),
           ...(routed.fallback ? { initialFallback: routed.fallback.initialFallback } : {}),
           interactionMode,
           // A worker gets its caller's tools as they are now; later changes stay with the caller.

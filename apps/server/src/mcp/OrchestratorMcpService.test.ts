@@ -2508,7 +2508,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       ),
   );
 
-  it.effect.each(["project-disabled", "exhausted", "review", "opt-out"] as const)(
+  it.effect.each(["project-disabled", "exhausted", "explicit", "review", "opt-out"] as const)(
     "delegation honors %s routing",
     (scenario) =>
       Effect.gen(function* () {
@@ -2611,7 +2611,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           Layer.mock(RemoteDelegation.RemoteDelegation)({}),
           Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
           ServerSettings.layerTest({
-            fallbackOnExplicitSelection: true,
+            fallbackOnExplicitSelection: scenario !== "explicit",
             providerInstances: {
               [altInstanceId]: {
                 driver: ProviderDriverKind.make("codex"),
@@ -2638,11 +2638,19 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.equal(commands.length, 1);
           const request = commands[0] as {
             allowFallback?: boolean;
+            modelSelectionExplicit?: boolean;
             modelSelection: { instanceId: string; model: string };
           };
           const pinned = scenario === "review" || scenario === "opt-out";
-          assert.equal(request.modelSelection.instanceId, pinned ? codexInstanceId : altInstanceId);
+          assert.equal(
+            request.modelSelection.instanceId,
+            pinned || scenario === "explicit" ? codexInstanceId : altInstanceId,
+          );
           if (pinned) assert.equal(request.allowFallback, false);
+          else {
+            assert.isUndefined(request.allowFallback);
+            assert.isTrue(request.modelSelectionExplicit);
+          }
         }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(layerDependencies))));
       }),
   );

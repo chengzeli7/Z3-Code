@@ -14,6 +14,8 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 
+import { quotaBucketKey } from "@t3tools/shared/usageLimits";
+import { modelCooldowns } from "./ModelCooldowns.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
@@ -35,6 +37,9 @@ const driver = ProviderDriverKind.make("claudeAgent");
 
 it.effect.each([
   "open",
+  "load",
+  "abandoned",
+  "restored",
   "first",
   "partial",
   "background",
@@ -55,6 +60,7 @@ it.effect.each([
   "auth",
   "validation",
   "short",
+  "short-no-reset",
 ] as const)("routes a %s failure without adding a message", (phase) =>
   Effect.gen(function* () {
     const cwd = yield* checkpointWorkspace("model-fallback-" + phase);
@@ -80,6 +86,7 @@ it.effect.each([
       skills: [],
     }));
     const turns: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
+    let interruptDuringOpen: Effect.Effect<void> = Effect.void;
     let checkParent: Effect.Effect<void> = Effect.void;
     const adapter = ({
       instanceId,
@@ -92,6 +99,7 @@ it.effect.each([
       openSession: (session) =>
         Effect.gen(function* () {
           const primary = instanceId === source.instanceId;
+          if (primary && phase === "abandoned") yield* interruptDuringOpen;
           if (primary && phase === "open")
             return yield* new ProviderAdapter.ProviderAdapterOpenSessionError({
               driver,
@@ -120,23 +128,35 @@ it.effect.each([
             hasPendingBackgroundWorkForThread: () =>
               Effect.succeed(phase === "background" || phase === "running-background"),
             ensureThread: ({ threadId }) =>
-              Effect.succeed({
-                id: ProviderThreadId.make("native-" + instanceId),
-                driver,
-                providerInstanceId: instanceId,
-                providerSessionId: session.providerSessionId,
-                appThreadId: threadId,
-                ownerNodeId: null,
-                nativeThreadRef: { driver, nativeId: "native-" + instanceId, strength: "strong" },
-                nativeConversationHeadRef: null,
-                status: "idle",
-                firstRunOrdinal: null,
-                lastRunOrdinal: null,
-                handoffIds: [],
-                forkedFrom: null,
-                createdAt: now,
-                updatedAt: now,
-              }),
+              primary && phase === "load"
+                ? Effect.fail(
+                    new ProviderAdapter.ProviderAdapterEnsureThreadError({
+                      driver,
+                      threadId,
+                      cause: { status: 402, message: "Insufficient balance" },
+                    }),
+                  )
+                : Effect.succeed({
+                    id: ProviderThreadId.make("native-" + instanceId),
+                    driver,
+                    providerInstanceId: instanceId,
+                    providerSessionId: session.providerSessionId,
+                    appThreadId: threadId,
+                    ownerNodeId: null,
+                    nativeThreadRef: {
+                      driver,
+                      nativeId: "native-" + instanceId,
+                      strength: "strong",
+                    },
+                    nativeConversationHeadRef: null,
+                    status: "idle",
+                    firstRunOrdinal: null,
+                    lastRunOrdinal: null,
+                    handoffIds: [],
+                    forkedFrom: null,
+                    createdAt: now,
+                    updatedAt: now,
+                  }),
             resumeThread: ({ providerThread }) => Effect.succeed(providerThread),
             startTurn: (turn) =>
               Effect.gen(function* () {
@@ -174,8 +194,17 @@ it.effect.each([
                           ? { status: 401, message: "Unauthorized" }
                           : phase === "validation"
                             ? { status: 400, message: "Bad request" }
-                            : phase === "short"
-                              ? { status: 429, message: "Rate limit" }
+                            : phase === "short" || phase === "short-no-reset"
+                              ? {
+                                  status: 429,
+                                  message: "Rate limit",
+                                  resetAt:
+                                    phase === "short"
+                                      ? DateTime.formatIso(
+                                          DateTime.add(yield* DateTime.now, { seconds: 1 }),
+                                        )
+                                      : null,
+                                }
                               : { status: 402, message: "Insufficient balance" },
                   });
                 yield* Queue.offer(events, {
@@ -319,6 +348,7 @@ it.effect.each([
               : phase === "chain"
                 ? [middle, source, target]
                 : [target],
+          fallbackOnExplicitSelection: phase === "restored",
           fallbackMidTurn: phase !== "disabled",
         },
       },
@@ -368,13 +398,35 @@ it.effect.each([
         messageId,
         text: "Continue the task",
         attachments,
-        modelSelectionExplicit: phase === "explicit",
+        modelSelectionExplicit: phase === "explicit" || phase === "restored",
+        ...(phase === "restored" ? { allowFallback: false } : {}),
         ...(phase === "scheduled" ? { scheduledTaskId: ScheduledTaskId.make("schedule") } : {}),
         dispatchMode: { type: "start_immediately" },
         createdBy: "user",
         creationSource: "web",
       });
       const initial = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+      if (phase === "abandoned") {
+        const key = quotaBucketKey(providers[0]!, source.model);
+        const now = DateTime.toEpochMillis(yield* DateTime.now);
+        modelCooldowns.record(key, "billing", null, now - 300000);
+        interruptDuringOpen = Effect.gen(function* () {
+          assert.isFalse(modelCooldowns.claim(key, now).allowed);
+          yield* orchestrator.dispatch({
+            type: "run.interrupt",
+            commandId: CommandId.make("interrupt-probe"),
+            threadId,
+            runId: initial.id,
+          });
+        }).pipe(Effect.orDie);
+        yield* worker.drain();
+        assert.isEmpty(turns);
+        const next = modelCooldowns.claim(key, now);
+        if (!next.allowed) return assert.fail("the interrupted start retained its probe");
+        assert.isTrue(next.probe);
+        next.finish(true, now);
+        return;
+      }
       if (phase === "delegated") {
         yield* worker.drain();
         const parent = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
@@ -433,7 +485,8 @@ it.effect.each([
         );
       }
       for (let step = 0; step < 6; step++) {
-        if (phase === "transient" || phase === "short") yield* TestClock.withLive(worker.drain());
+        if (phase === "transient" || phase === "short" || phase === "short-no-reset")
+          yield* TestClock.withLive(worker.drain());
         else yield* worker.drain();
         yield* TestClock.adjust("10 seconds");
       }
@@ -455,15 +508,46 @@ it.effect.each([
         phase === "disabled" ||
         phase === "exhausted" ||
         phase === "explicit" ||
+        phase === "restored" ||
         phase === "auth" ||
         phase === "validation" ||
         phase === "short" ||
+        phase === "short-no-reset" ||
         phase === "no-reset"
       ) {
         assert.lengthOf(snapshot.attempts, 1);
         assert.equal(snapshot.runs[0]?.status, phase === "cancelled" ? "cancelled" : "failed");
         assert.deepEqual(snapshot.thread.modelSelection, source);
-        if (phase === "short") assert.isAbove(turns.length, 1);
+        if (phase === "short" || phase === "short-no-reset") {
+          assert.isAbove(turns.length, 1);
+          const error = snapshot.turnItems.find((item) => item.type === "error");
+          assert.equal(error?.failure.class, "provider_error");
+          assert.isNull(error?.failure.resetAt);
+        }
+        if (phase === "restored" || phase === "explicit") {
+          assert.deepEqual(
+            turns.map((turn) => turn.modelSelection.model),
+            ["primary"],
+          );
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("follow-up"),
+            threadId,
+            messageId: MessageId.make("follow-up"),
+            text: "Continue",
+            attachments: [],
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          for (let i = 0; i < 4; i++) {
+            yield* worker.drain();
+            yield* TestClock.adjust("10 seconds");
+          }
+          const followUp = (yield* orchestrator.getThreadProjection(threadId)).runs[1];
+          assert.equal(followUp?.status, "completed");
+          assert.equal(followUp?.modelSelection.model, "backup");
+        }
         if (phase === "no-reset")
           assert.isFalse(
             snapshot.turnItems.some(
@@ -496,6 +580,11 @@ it.effect.each([
         );
         return;
       }
+      if (phase === "load")
+        assert.deepEqual(
+          turns.map((turn) => turn.modelSelection.model),
+          ["backup"],
+        );
       if (phase === "transient") assert.isAbove(turns.length, 2);
       assert.deepEqual(
         snapshot.attempts.map((a) => a.status),
