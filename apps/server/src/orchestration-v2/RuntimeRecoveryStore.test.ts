@@ -36,6 +36,40 @@ import {
 } from "./RuntimeRecoveryStore.ts";
 
 describe("RuntimeRecoveryStore", () => {
+  it.effect("shares the persistent ceiling and failed selections across model switches", () =>
+    Effect.gen(function* () {
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const store = yield* makeDiskBackedRuntimeRecoveryStore(dir);
+      const taskKey = "fallback-root";
+      const failedModel = { instanceId: ProviderInstanceId.make("test"), model: "test-model" };
+      const base = { taskKey, externalWrites: [], countsAsAutoContinuation: false };
+      yield* store.tryReserveExternalRecovery({
+        ...base,
+        kind: "model_fallback",
+        failedModel,
+        progressFingerprint: "a",
+      });
+      const next = yield* makeDiskBackedRuntimeRecoveryStore(dir);
+      assert.deepEqual((yield* next.getBudget(taskKey)).failedModels, [failedModel]);
+      for (let i = 1; i < MAX_TASK_RECOVERY_REQUESTS; i++) {
+        const result = yield* next.tryReserveExternalRecovery({
+          ...base,
+          kind: "stale_session",
+          progressFingerprint: String(i),
+        });
+        assert.isTrue(result.allowed);
+      }
+      const stopped = yield* next.tryReserveExternalRecovery({
+        ...base,
+        kind: "model_fallback",
+        failedModel,
+        progressFingerprint: "b",
+      });
+      assert.isFalse(stopped.allowed);
+      assert.equal(stopped.reason, "task_recovery_budget_exhausted");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect(
     "persists recovery budgets and external writes across store restarts without resetting",
     () =>

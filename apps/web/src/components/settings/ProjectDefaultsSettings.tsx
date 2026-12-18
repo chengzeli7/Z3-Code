@@ -1,3 +1,5 @@
+import { FallbackModelList } from "./FallbackModelList";
+import { fallbackModels } from "@t3tools/shared/usageLimits";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -96,15 +98,15 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
   const automaticModel =
     targets.length > 0 &&
     targets.every((candidate) => candidate.settings.defaultModelSelection === null);
-  const mixedFallback = useScopedSettingsMixed(["fallbackModelSelection"]);
-  const fallbackSelection = settings.fallbackModelSelection ?? selection;
-  const fallbackEntry = entries.find((entry) => entry.instanceId === fallbackSelection?.instanceId);
-  const fallbackModelOptions = getCustomModelOptionsByInstance(
-    settings,
-    providers,
-    fallbackSelection?.instanceId,
-    fallbackSelection?.model,
-  );
+  const mixedFallback = useScopedSettingsMixed([
+    "fallbackModelSelections",
+    "fallbackModelSelection",
+  ]);
+  const mixedExplicit = useScopedSettingsMixed(["fallbackOnExplicitSelection"]);
+  const mixedMidTurn = useScopedSettingsMixed(["fallbackMidTurn"]);
+  const chain = mixedFallback ? [] : fallbackModels(settings);
+  const saveChain = (next: readonly ModelSelection[]) =>
+    updateSettings({ fallbackModelSelections: next });
   const mixedPermissions = useScopedSettingsMixed(["defaultRuntimeMode"]);
   const PermissionIcon = runtimeModeConfig[settings.defaultRuntimeMode].icon;
   const mixedWorkspace = useScopedSettingsMixed(["defaultThreadEnvMode"]);
@@ -267,85 +269,118 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     />
   );
 
+  const fallbackPicker = (current: ModelSelection, index: number) => {
+    const adding = index === chain.length;
+    const label = adding ? gt`Add fallback model` : gt`Fallback model`;
+    return (
+      <ProviderModelPicker
+        environmentId={representative?.environmentId ?? null}
+        activeInstanceId={current.instanceId}
+        model={current.model}
+        lockedProvider={null}
+        instanceEntries={entries}
+        modelOptionsByInstance={getCustomModelOptionsByInstance(
+          settings,
+          providers,
+          current.instanceId,
+          current.model,
+        )}
+        triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+        triggerAriaLabel={label}
+        {...(adding ? { triggerLabel: label } : {})}
+        getModelDisabledReason={(id, model) =>
+          modelDisabledReason(id, model) ??
+          (chain.some((entry, i) => i !== index && entry.instanceId === id && entry.model === model)
+            ? gt`Already in the fallback list`
+            : null)
+        }
+        onInstanceModelChange={(id, model) => {
+          const reason = modelDisabledReason(id, model);
+          if (reason) {
+            toastManager.add({
+              type: "error",
+              title: gt`Fallback model not saved`,
+              description: reason,
+            });
+            return;
+          }
+          const picked = pickModelSelection(adding ? null : current, id, model);
+          saveChain(adding ? [...chain, picked] : chain.with(index, picked));
+        }}
+      />
+    );
+  };
   const fallbackRow = !isProjectScope ? (
     <SettingsRow
       serverScoped
-      settingKeys={["fallbackModelSelection"]}
+      settingKeys={["fallbackModelSelections", "fallbackOnExplicitSelection", "fallbackMidTurn"]}
       mixed={mixedFallback}
       {...searchableSetting("fallback-model")}
-      description={gt`Used for new threads when the default model's provider is out of usage.`}
+      description={gt`If a provider runs out of quota or stays unavailable, try these models in order. Leave the list empty to turn this off.`}
       resetAction={
-        mixedFallback || settings.fallbackModelSelection !== null ? (
+        mixedFallback || chain.length > 0 ? (
           <SettingResetButton
             ariaLabel={gt`Reset fallback model to default`}
-            onClick={() => updateSettings({ fallbackModelSelection: null })}
+            onClick={() => saveChain([])}
           />
         ) : null
       }
-      control={
-        fallbackSelection ? (
-          <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
-            <ProviderModelPicker
-              environmentId={representative?.environmentId ?? null}
-              activeInstanceId={fallbackSelection.instanceId}
-              model={fallbackSelection.model}
-              lockedProvider={null}
-              instanceEntries={entries}
-              modelOptionsByInstance={fallbackModelOptions}
-              triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-              triggerAriaLabel={gt`Fallback model`}
-              {...(mixedFallback
-                ? { triggerLabel: gt({ context: "values differ across targets" })`Mixed` }
-                : settings.fallbackModelSelection === null
-                  ? { triggerLabel: gt({ context: "no fallback model" })`None` }
-                  : {})}
-              getModelDisabledReason={modelDisabledReason}
-              onInstanceModelChange={(instanceId, model) => {
-                const reason = modelDisabledReason(instanceId, model);
-                if (reason) {
-                  toastManager.add({
-                    type: "error",
-                    title: gt`Fallback model not saved`,
-                    description: reason,
-                  });
-                  return;
-                }
-                updateSettings({
-                  fallbackModelSelection: pickModelSelection(
-                    mixedFallback ? null : settings.fallbackModelSelection,
-                    instanceId,
-                    model,
-                  ),
-                });
-              }}
-            />
-            {settings.fallbackModelSelection !== null && fallbackEntry && !mixedFallback ? (
-              <TraitsPicker
-                provider={fallbackEntry.driverKind}
-                models={fallbackEntry.models}
-                model={fallbackSelection.model}
-                modelOptions={fallbackSelection.options ?? []}
-                allowPromptInjectedEffort={false}
-                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                onModelOptionsChange={(options) =>
-                  updateSettings({
-                    fallbackModelSelection: createModelSelection(
-                      fallbackSelection.instanceId,
-                      fallbackSelection.model,
-                      options,
-                    ),
-                  })
-                }
-              />
-            ) : null}
-          </div>
-        ) : (
+      control={selection && chain.length < 5 ? fallbackPicker(selection, chain.length) : null}
+    >
+      <div className="mt-2 flex min-w-0 flex-col gap-2">
+        <FallbackModelList
+          chain={chain}
+          saveChain={saveChain}
+          renderSelection={(current, index) => {
+            const entry = entries.find((candidate) => candidate.instanceId === current.instanceId);
+            return (
+              <>
+                {fallbackPicker(current, index)}
+                {entry ? (
+                  <TraitsPicker
+                    provider={entry.driverKind}
+                    models={entry.models}
+                    model={current.model}
+                    modelOptions={current.options ?? []}
+                    allowPromptInjectedEffort={false}
+                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                    onModelOptionsChange={(options) =>
+                      saveChain(
+                        chain.with(
+                          index,
+                          createModelSelection(current.instanceId, current.model, options),
+                        ),
+                      )
+                    }
+                  />
+                ) : null}
+              </>
+            );
+          }}
+        />
+        {!selection && (
           <span className="text-sm text-muted-foreground">
             <T>No providers available</T>
           </span>
-        )
-      }
-    />
+        )}
+        <label className="flex items-center justify-between gap-2 text-sm">
+          <T>Allow fallback for manually selected models</T>
+          <Switch
+            mixed={mixedExplicit}
+            checked={settings.fallbackOnExplicitSelection}
+            onCheckedChange={(enabled) => updateSettings({ fallbackOnExplicitSelection: enabled })}
+          />
+        </label>
+        <label className="flex items-center justify-between gap-2 text-sm">
+          <T>Resume automatically during a task</T>
+          <Switch
+            mixed={mixedMidTurn}
+            checked={settings.fallbackMidTurn}
+            onCheckedChange={(enabled) => updateSettings({ fallbackMidTurn: enabled })}
+          />
+        </label>
+      </div>
+    </SettingsRow>
   ) : null;
 
   return (

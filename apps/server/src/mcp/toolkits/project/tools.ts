@@ -152,6 +152,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     ),
     title: TrimmedNonEmptyString,
     generateTitle: Schema.optional(Schema.Boolean),
+    allowFallback: Schema.optional(
+      Schema.Boolean.annotate({
+        description:
+          "Set false to pin the model across launch and recovery. Independent reviews stay pinned.",
+      }),
+    ),
     modelSelection: Schema.optional(OrchestratorMcpModelSelection),
     runtimeMode: Schema.optional(RuntimeMode),
     interactionMode: Schema.optional(ProviderInteractionMode),

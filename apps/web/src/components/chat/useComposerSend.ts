@@ -230,6 +230,7 @@ type UsageLimitsPanel = ReturnType<typeof useUsageLimitsPanel>;
 type TimelineFollow = ReturnType<typeof useTimelineFollow>;
 
 interface ComposerSendInput {
+  readonly initialFallback?: import("@t3tools/contracts").InitialModelFallback | undefined;
   readonly workspaceMissing?: boolean;
   readonly environmentId: EnvironmentId;
   readonly routeThreadKey: string;
@@ -859,12 +860,31 @@ export function useComposerSend(input: ComposerSendInput) {
       reviewComments: composerReviewComments,
       threadContexts: composerThreadContexts,
       environmentContexts: composerEnvironmentContexts,
-      selectedProvider: ctxSelectedProvider,
-      selectedModel: ctxSelectedModel,
+      selectedProvider: originalProvider,
+      selectedModel: originalModel,
       selectedProviderModels: ctxSelectedProviderModels,
       selectedPromptEffort: ctxSelectedPromptEffort,
-      selectedModelSelection: ctxSelectedModelSelection,
+      selectedModelSelection: originalSelection,
     } = sendCtx;
+    const modelSelectionExplicit = useComposerDraftStore
+      .getState()
+      .getComposerDraft(composerDraftTarget)?.modelSelectionExplicit;
+    const initialFallback =
+      isLocalDraftThread &&
+      input.initialFallback &&
+      [input.initialFallback.from, input.initialFallback.to].some(
+        (selection) =>
+          selection.instanceId === originalSelection.instanceId &&
+          selection.model === originalSelection.model,
+      )
+        ? input.initialFallback
+        : undefined;
+    const ctxSelectedModelSelection = initialFallback?.to ?? originalSelection;
+    const fallbackEntry = initialFallback
+      ? providerInstanceEntries.find((entry) => entry.instanceId === initialFallback.to.instanceId)
+      : undefined;
+    const ctxSelectedProvider = fallbackEntry?.driverKind ?? originalProvider;
+    const ctxSelectedModel = initialFallback?.to.model ?? originalModel;
     const { images: composerImages, previewAnnotations: composerPreviewAnnotations } =
       mergeDirectPreviewAnnotation({
         images: sendContextImages,
@@ -1211,8 +1231,8 @@ export function useComposerSend(input: ComposerSendInput) {
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,
       model: ctxSelectedModel,
-      models: ctxSelectedProviderModels,
-      effort: ctxSelectedPromptEffort,
+      models: fallbackEntry?.models ?? ctxSelectedProviderModels,
+      effort: initialFallback ? null : ctxSelectedPromptEffort,
       text: messageTextForSend || ATTACHMENT_ONLY_BOOTSTRAP_PROMPT,
     });
     if (
@@ -1730,6 +1750,8 @@ export function useComposerSend(input: ComposerSendInput) {
           },
           modelSelection: ctxSelectedModelSelection,
           titleSeed: title,
+          ...(modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+          ...(initialFallback ? { initialFallback } : {}),
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,

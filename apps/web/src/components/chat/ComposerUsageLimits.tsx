@@ -84,7 +84,7 @@ export function usageLimitsBannerItem(
 export function modelFallbackBannerItem(
   {
     fallbackModelName,
-    defaultProviderName,
+    reason,
     defaultModelName,
     resetsAt,
     timestampFormat,
@@ -92,7 +92,7 @@ export function modelFallbackBannerItem(
     onDismiss,
   }: {
     readonly fallbackModelName: string;
-    readonly defaultProviderName: string;
+    readonly reason: "quota" | "billing" | "unavailable";
     readonly defaultModelName: string;
     readonly resetsAt: string | null;
     readonly timestampFormat: TimestampFormat;
@@ -106,22 +106,19 @@ export function modelFallbackBannerItem(
     variant: "info",
     icon: <GaugeIcon />,
     title: resolve(msg`Using ${{ model: fallbackModelName }}`),
-    description: resetsAt
-      ? resolve(
-          msg`${{ provider: defaultProviderName }} is out of usage · resets ${{
-            time: formatUpcomingTimestamp(
-              resetsAt,
-              timestampFormat,
-              Date.now(),
-              undefined,
-              resolve,
-            ),
-          }}`,
-        )
-      : resolve(msg`${{ provider: defaultProviderName }} is out of usage`),
+    description:
+      reason === "unavailable"
+        ? resolve(msg`${{ model: defaultModelName }} is unavailable`)
+        : reason === "billing"
+          ? resolve(msg`${{ model: defaultModelName }} has insufficient credit`)
+          : resetsAt
+            ? resolve(
+                msg`${{ model: defaultModelName }} is out of quota · resets ${{ time: formatUpcomingTimestamp(resetsAt, timestampFormat, Date.now(), undefined, resolve) }}`,
+              )
+            : resolve(msg`${{ model: defaultModelName }} is out of quota`),
     actions: (
       <Button size="xs" variant="ghost" onClick={onUseDefault}>
-        {resolve(msg`Use ${{ model: defaultModelName }}`)}
+        {resolve(msg`Switch back to ${{ model: defaultModelName }}`)}
       </Button>
     ),
     dismissLabel: resolve(msg("Dismiss fallback model notice")),

@@ -1104,6 +1104,17 @@ it.effect("a client launches with the fallback for an exhausted default", () =>
       modelSelection: fallbackModel,
     });
     expect(launched[0]?.modelSelection).toEqual(fallbackModel);
+    expect(launched[0]?.initialFallback?.reason).toBe("quota");
+    yield* toolkit
+      .handle("t3_thread_launch", {
+        projectId,
+        title: "Pinned",
+        allowFallback: false,
+        clientRequestId: "pin",
+      })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
+    expect(launched[1]?.modelSelection.instanceId).toBe("claudeAgent");
+    expect(launched[1]?.allowFallback).toBe(false);
   }),
 );
 

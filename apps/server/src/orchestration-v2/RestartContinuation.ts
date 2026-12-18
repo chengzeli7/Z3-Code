@@ -21,6 +21,7 @@ import type {
 import * as ServerSettings from "../serverSettings.ts";
 import { isNativeMaintenanceCommand } from "./CommandPolicy.ts";
 import { ExternalWriteLedger } from "./ExternalWriteLedger.ts";
+import { recoveryLineage } from "./RuntimeRecoveryStore.ts";
 import { RuntimeRecoveryStore, makeTaskRecoveryKey } from "./RuntimeRecoveryStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import {
@@ -337,15 +338,7 @@ export const continueRestartedRun = Effect.fn("RestartContinuation.continueResta
 
     // Resolve the logical root run across restart continuation chains so budget and external write
     // ledgers stay shared across server restarts.
-    const runsById = new Map(projection.runs.map((candidate) => [candidate.id, candidate]));
-    const chainRunIds = new Set<RunId>([source.id]);
-    let recoveryRootRunId = source.id;
-    let ancestorId = source.restartContinuationOfRunId;
-    while (ancestorId !== undefined && !chainRunIds.has(ancestorId)) {
-      chainRunIds.add(ancestorId);
-      recoveryRootRunId = ancestorId;
-      ancestorId = runsById.get(ancestorId)?.restartContinuationOfRunId;
-    }
+    const { chainRunIds, recoveryRootRunId } = recoveryLineage(projection.runs, source.id);
     const taskRecoveryKey = makeTaskRecoveryKey(input.threadId, recoveryRootRunId);
     const recoveryStore = yield* RuntimeRecoveryStore;
     const persistedBudget = yield* recoveryStore.getBudget(taskRecoveryKey);

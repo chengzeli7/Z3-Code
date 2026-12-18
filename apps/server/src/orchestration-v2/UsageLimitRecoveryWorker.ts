@@ -10,6 +10,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ExternalWriteLedger } from "./ExternalWriteLedger.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { recoveryLineage } from "./RuntimeRecoveryStore.ts";
 import { RuntimeRecoveryStore, makeTaskRecoveryKey } from "./RuntimeRecoveryStore.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { routineSpan } from "@t3tools/shared/observability";
@@ -59,15 +60,7 @@ const makeSweep = Effect.gen(function* () {
       };
     }
 
-    const chainRunIds = new Set<RunId>([sourceRunId]);
-    let recoveryRootRunId = sourceRunId;
-    let ancestorId = sourceRun?.restartContinuationOfRunId;
-    while (ancestorId !== undefined && !chainRunIds.has(ancestorId)) {
-      chainRunIds.add(ancestorId);
-      recoveryRootRunId = ancestorId;
-      ancestorId = runsById.get(ancestorId)?.restartContinuationOfRunId;
-    }
-
+    const { chainRunIds, recoveryRootRunId } = recoveryLineage(records.runs, sourceRunId);
     const taskRecoveryKey = makeTaskRecoveryKey(thread.id, recoveryRootRunId);
     const persistedBudget = yield* recoveryStore.getBudget(taskRecoveryKey);
     const externalWriteLedger = new ExternalWriteLedger(persistedBudget.externalWrites);

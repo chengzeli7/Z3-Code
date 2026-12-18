@@ -579,7 +579,17 @@ export const ThreadGroup = Schema.Struct({
 });
 export type ThreadGroup = typeof ThreadGroup.Type;
 
+export const InitialModelFallback = Schema.Struct({
+  from: ModelSelection,
+  to: ModelSelection,
+  reason: Schema.Literals(["quota", "billing", "unavailable"]),
+  resetAt: Schema.NullOr(Schema.String),
+});
+export type InitialModelFallback = typeof InitialModelFallback.Type;
+
 export const OrchestrationV2AppThread = Schema.Struct({
+  allowFallback: Schema.optional(Schema.Boolean),
+  initialFallback: Schema.optional(InitialModelFallback),
   ...OrchestrationV2CreationFields,
   id: ThreadId,
   projectId: ProjectId,
@@ -918,7 +928,15 @@ export const OrchestrationV2RunOutput = Schema.Struct({
 });
 export type OrchestrationV2RunOutput = typeof OrchestrationV2RunOutput.Type;
 
+export const AutomaticModelFallback = Schema.Struct({
+  ...InitialModelFallback.fields,
+  hadProgress: Schema.Boolean,
+  attemptId: RunAttemptId,
+});
+export type AutomaticModelFallback = typeof AutomaticModelFallback.Type;
+
 export const OrchestrationV2Run = Schema.Struct({
+  modelSelectionExplicit: Schema.optional(Schema.Boolean),
   id: RunId,
   threadId: ThreadId,
   ordinal: PositiveInt,
@@ -980,6 +998,7 @@ export function orchestrationV2RunWorkStartedAt(
 }
 
 export const OrchestrationV2RunAttempt = Schema.Struct({
+  automaticFallback: Schema.optional(AutomaticModelFallback),
   id: RunAttemptId,
   // Provider-thread rows can be reused after recovery; retain the native input destination.
   nativeThreadId: Schema.optional(Schema.String),
@@ -2271,6 +2290,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("system_notice"),
+    automaticFallback: Schema.optional(AutomaticModelFallback),
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
@@ -3341,6 +3361,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("system_notice"),
+    automaticFallback: Schema.optional(AutomaticModelFallback),
     message: Schema.String,
     level: Schema.optional(OrchestrationV2SystemNoticeLevel),
     mcpSignIn: Schema.optional(OrchestrationV2McpSignIn),
@@ -3727,6 +3748,9 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("thread.create"),
+    modelSelectionExplicit: Schema.optional(Schema.Boolean),
+    allowFallback: Schema.optional(Schema.Boolean),
+    initialFallback: Schema.optional(InitialModelFallback),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     threadId: ThreadId,
@@ -4038,6 +4062,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("message.dispatch"),
+    modelSelectionExplicit: Schema.optional(Schema.Boolean),
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
@@ -4223,6 +4248,8 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    allowFallback: Schema.optional(Schema.Boolean),
+    initialFallback: Schema.optional(InitialModelFallback),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,
@@ -4686,6 +4713,8 @@ export const OrchestrationV2ArchivedShellSnapshot = withCompactShellWire(
 export type OrchestrationV2ArchivedShellSnapshot = typeof OrchestrationV2ArchivedShellSnapshot.Type;
 
 export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
+  initialFallback: Schema.optional(InitialModelFallback),
+  modelSelectionExplicit: Schema.optional(Schema.Boolean),
   commandId: CommandId,
   creationSource: Schema.optional(OrchestrationV2CreationSource),
   threadId: Schema.optional(ThreadId),

@@ -13955,5 +13955,17 @@
   "fffee9da1a1944db": "The device preference was saved. Update older environment servers to apply the setting there.",
   "025dcc42eb22e58a": "Open threads at your last message",
   "3b2d9ef9d4799c03": "Opening threads",
-  "a4b4399b75cd2179": "Show your last message at the top with the reply below it, instead of jumping to the end."
+  "a4b4399b75cd2179": "Show your last message at the top with the reply below it, instead of jumping to the end.",
+  "c3da42423bdda530": "Quota exhausted",
+  "c1591667372271a5": "Insufficient credit",
+  "4487a1165823ae73": "Provider unavailable",
+  "d2d023c5874f0602": [
+    "Automatically switched from ",
+    ["source"],
+    " to ",
+    ["target"],
+    " (",
+    ["reason"],
+    ")"
+  ]
 }

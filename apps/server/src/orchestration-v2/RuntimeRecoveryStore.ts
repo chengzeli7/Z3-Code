@@ -2,6 +2,7 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+import { ModelSelection, type OrchestrationV2Run } from "@t3tools/contracts";
 import type {
   OrchestrationV2ProviderFailure,
   ProviderDriverKind,
@@ -39,6 +40,8 @@ const TASK_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 export interface TaskRecoveryBudgetState {
   readonly taskKey: string;
+  readonly failedModels?: readonly ModelSelection[];
+  readonly fallbackResetAt?: string;
   readonly totalRecoveryRequests: number;
   readonly autoContinuations: number;
   readonly transientRetries: number;
@@ -90,10 +93,13 @@ export type RecoveryPlanDecision =
 export interface ExternalRecoveryReservationInput {
   readonly taskKey: string;
   readonly kind:
+    | "model_fallback"
     | "stale_session"
     | "adapter_retry"
     | "restart_continuation"
     | "usage_limit_recovery";
+  readonly failedModel?: ModelSelection;
+  readonly fallbackResetAt?: string;
   readonly progressFingerprint: string;
   readonly externalWrites: ReadonlyArray<ExternalWriteLedgerEntry>;
   readonly countsAsAutoContinuation: boolean;
@@ -152,6 +158,8 @@ const ExternalWriteLedgerEntrySchema = Schema.Struct({
 });
 
 const TaskRecoveryBudgetStateSchema = Schema.Struct({
+  failedModels: Schema.optionalKey(Schema.Array(ModelSelection)),
+  fallbackResetAt: Schema.optionalKey(Schema.String),
   taskKey: Schema.String,
   totalRecoveryRequests: Schema.Number,
   autoContinuations: Schema.Number,
@@ -176,6 +184,20 @@ const PersistedBudgetFileSchema = Schema.Struct({
 const decodePersistedBudgetFile = Schema.decodeUnknownOption(
   Schema.fromJsonString(PersistedBudgetFileSchema),
 );
+
+export function recoveryLineage(runs: readonly OrchestrationV2Run[], source: RunId) {
+  const byId = new Map(runs.map((run) => [run.id, run]));
+  const chainRunIds = new Set<RunId>();
+  let recoveryRootRunId = source;
+  while (!chainRunIds.has(recoveryRootRunId)) {
+    chainRunIds.add(recoveryRootRunId);
+    const current = byId.get(recoveryRootRunId);
+    const parent = current?.restartContinuationOfRunId ?? current?.usageLimitContinuationOfRunId;
+    if (!parent || chainRunIds.has(parent)) break;
+    recoveryRootRunId = parent;
+  }
+  return { chainRunIds, recoveryRootRunId };
+}
 
 export function makeTaskRecoveryKey(threadId: ThreadId, rootRunId: RunId): string {
   return `${threadId}:${rootRunId}`;
@@ -567,7 +589,13 @@ export function evaluateExternalRecoveryReservation(
     updatedAt: nowIso,
   };
 
-  if (current.circuitTrippedReason !== null) {
+  // Identical failures stop replay on this model. A distinct, untried model
+  // still spends one request from the same task ceiling.
+  const switching = input.kind === "model_fallback" && input.failedModel !== undefined;
+  if (
+    current.circuitTrippedReason !== null &&
+    !(switching && current.circuitTrippedReason === "zero_progress_circuit_open")
+  ) {
     return { allowed: false, reason: current.circuitTrippedReason, nextState: baseUpdated };
   }
 
@@ -650,7 +678,12 @@ export function evaluateExternalRecoveryReservation(
       ...baseUpdated,
       totalRecoveryRequests: current.totalRecoveryRequests + 1,
       autoContinuations: current.autoContinuations + (input.countsAsAutoContinuation ? 1 : 0),
-      transientRetries: current.transientRetries + (countsAsTransientRetry ? 1 : 0),
+      ...(switching ? { circuitTrippedReason: null } : {}),
+      ...(input.failedModel
+        ? { failedModels: [...(current.failedModels ?? []), input.failedModel] }
+        : {}),
+      ...(input.fallbackResetAt ? { fallbackResetAt: input.fallbackResetAt } : {}),
+      transientRetries: switching ? 0 : current.transientRetries + (countsAsTransientRetry ? 1 : 0),
       staleSessionRecoveries:
         current.staleSessionRecoveries + (input.kind === "stale_session" ? 1 : 0),
       consecutiveZeroProgress: nextConsecutiveZeroProgress,
@@ -973,6 +1006,8 @@ export function makeDiskBackedRuntimeRecoveryStore(
           tasks.set(input.taskKey, result.nextState);
           const flushWarning = flushBudgetsSync(DateTime.toEpochMillis(now));
           yield* logWarnings([loadWarning, flushWarning]);
+          if (flushWarning && input.kind === "model_fallback")
+            return { allowed: false, reason: "persistence_failed", nextState: result.nextState };
           return result;
         },
       ),

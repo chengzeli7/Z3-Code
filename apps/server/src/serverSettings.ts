@@ -646,7 +646,9 @@ function decodeSettingsFile(
       : undefined;
   const settings: ServerSettings =
     Exit.isSuccess(decoded) && failure === undefined
-      ? decoded.value
+      ? decoded.value.fallbackModelSelections === undefined && decoded.value.fallbackModelSelection
+        ? { ...decoded.value, fallbackModelSelections: [decoded.value.fallbackModelSelection] }
+        : decoded.value
       : // The file may hold choices we can no longer read, so opt-in behaviour stays off.
         {
           ...managed.defaults,
@@ -821,6 +823,7 @@ const ATOMIC_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
   "textGenerationModelSelection",
+  "fallbackModelSelections",
   "fallbackModelSelection",
   "pullRequestMergeMethod",
   // Empty by default, these hold one whole value, which a managed policy can default.

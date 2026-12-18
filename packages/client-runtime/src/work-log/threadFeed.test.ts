@@ -57,6 +57,28 @@ it.each(["info", "warning", "error", undefined] as const)(
   },
 );
 
+it("localizes the automatic switch entry for both mobile timelines", () => {
+  const item: OrchestrationV2TurnItem = {
+    ...base("switch", "2026-08-29T00:00:00.000Z", 1),
+    type: "system_notice",
+    message: "Switch",
+    level: "info",
+    automaticFallback: {
+      from: { instanceId: ProviderInstanceId.make("one"), model: "A" },
+      to: { instanceId: ProviderInstanceId.make("two"), model: "B" },
+      resetAt: null,
+      reason: "quota",
+      attemptId: RunAttemptId.make("attempt-b"),
+      hadProgress: false,
+    },
+  };
+  const activity = buildThreadFeed([projected(item, 0)]).flatMap((entry) =>
+    entry.type === "activity-group" ? entry.activities : [],
+  )[0]!;
+  expect(activity.summary).toBe("Automatically switched from A to B (Quota exhausted)");
+  expect(workEntryRowLabel(activity.workEntry)).toBe(activity.summary);
+});
+
 it("shows a captured MCP app for a failed deferred write", () => {
   const mcpApp = {
     attachmentId: "deferred-app-html",

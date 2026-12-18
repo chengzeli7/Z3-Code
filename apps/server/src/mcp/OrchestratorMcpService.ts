@@ -75,6 +75,8 @@ import {
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
+import { modelCooldowns } from "../orchestration-v2/ModelCooldowns.ts";
+import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveModelFavoriteSlug } from "@t3tools/shared/serverSettings";
 import { formatThreadLink } from "@t3tools/shared/threadLinks";
@@ -3283,14 +3285,73 @@ const make = Effect.gen(function* () {
           );
         }
       }
-      const target = yield* resolveTargetRechecking({
-        parent,
-        target: input.target,
+      const requestedResult = yield* Effect.result(
+        resolveTargetRechecking({
+          parent,
+          target: input.target,
+          providers,
+          cwd: yield* parentWorkspaceCwd(parent),
+          skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+          skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        }),
+      );
+      if (
+        requestedResult._tag === "Failure" &&
+        requestedResult.failure.code !== "provider_unavailable"
+      )
+        return yield* requestedResult.failure;
+      const settings = yield* serverSettings.getSettings.pipe(
+        Effect.mapError(() => failure("orchestration_error", "Unable to read server settings.")),
+      );
+      const explicit = !!(
+        input.target?.model ||
+        input.target?.providerInstanceId ||
+        input.target?.driverKind
+      );
+      const allowFallback =
+        input.role !== "review" &&
+        input.allowFallback !== false &&
+        (!explicit || settings.fallbackOnExplicitSelection);
+      const capable = yield* loadOrchestrationCapableInstanceIds();
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const inherited = parent.thread.modelSelection;
+      const requested = requestedResult._tag === "Success" ? requestedResult.success : undefined;
+      const unavailableTarget =
+        input.target?.providerInstanceId ??
+        (input.target?.driverKind
+          ? providers.find((provider) => provider.driver === input.target?.driverKind)?.instanceId
+          : inherited.instanceId);
+      const intended =
+        requested?.modelSelection ??
+        (unavailableTarget === inherited.instanceId && !input.target?.model
+          ? inherited
+          : unavailableTarget && input.target?.model
+            ? { instanceId: unavailableTarget, model: input.target.model }
+            : null);
+      const routed = resolveNewThreadModelSelection({
+        defaultSelection: intended,
+        allowFallback: allowFallback && !isRetryOfAcceptedDelegation,
         providers,
-        cwd: yield* parentWorkspaceCwd(parent),
-        skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
-        skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        settings,
+        now,
+        projectId: parent.thread.projectId,
+        cooldowns: modelCooldowns.snapshot(now),
+        capable: (provider) =>
+          providerConstraints(provider, capable.has(provider.instanceId)).length === 0,
       });
+      const target =
+        routed.fallback && routed.selection
+          ? {
+              modelSelection: routed.selection,
+              supportedRuntimeModes: providers.find(
+                (p) => p.instanceId === routed.selection?.instanceId,
+              )?.supportedRuntimeModes,
+            }
+          : requested;
+      if (!target)
+        return yield* requestedResult._tag === "Failure"
+          ? requestedResult.failure
+          : failure("provider_unavailable", "No enabled provider can run this task.");
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3381,6 +3442,8 @@ const make = Effect.gen(function* () {
           const result = yield* threadManagement
             .dispatch({
               type: "delegated_task.request",
+              ...(!allowFallback ? { allowFallback: false } : {}),
+              ...(routed.fallback ? { initialFallback: routed.fallback.initialFallback } : {}),
               createdBy: "agent",
               creationSource: "mcp",
               commandId,

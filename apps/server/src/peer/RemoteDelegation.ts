@@ -1483,6 +1483,11 @@ const make = Effect.gen(function* () {
                     ...(interactionMode === undefined ? {} : { interactionMode }),
                     message: task,
                     clientRequestId: operationKey,
+                    ...(input.role === "review" || input.allowFallback === false
+                      ? { allowFallback: false }
+                      : !target.model && !target.providerInstanceId && !target.driverKind
+                        ? { allowFallback: true }
+                        : {}),
                     // The thread there shows it is this thread's subagent, with a way back.
                     delegatedFrom: {
                       environmentId: hereId,

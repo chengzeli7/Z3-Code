@@ -963,6 +963,7 @@ function threadCreateInitialMessage(
   return {
     ...message,
     type: "message.dispatch",
+    ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
     commandId: command.commandId,
     threadId: command.threadId,
     modelSelection: command.modelSelection,
@@ -4810,6 +4811,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       id: command.threadId,
       projectId: command.projectId,
       title: command.title,
+      ...(command.allowFallback === undefined ? {} : { allowFallback: command.allowFallback }),
+      ...(command.initialFallback ? { initialFallback: command.initialFallback } : {}),
       ...(command.titleRenamed === true ? { titleRenamed: true } : {}),
       providerInstanceId: command.modelSelection.instanceId,
       modelSelection: command.modelSelection,
@@ -9699,6 +9702,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ) + 1;
       }
       const run: OrchestrationV2Run = {
+        ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
         id: runId,
         threadId: command.threadId,
         ordinal,
@@ -10147,6 +10151,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 mapDispatchError(command),
               );
       const run: OrchestrationV2Run = {
+        ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
         id: runId,
         threadId: command.threadId,
         ordinal,
@@ -10998,6 +11003,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ),
       );
     const run: OrchestrationV2Run = {
+      ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
       id: runId,
       threadId: command.threadId,
       ordinal,
@@ -11623,6 +11629,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           createdBy: command.createdBy,
           creationSource: command.creationSource,
         }),
+        ...(command.allowFallback === undefined ? {} : { allowFallback: command.allowFallback }),
+        ...(command.initialFallback ? { initialFallback: command.initialFallback } : {}),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),

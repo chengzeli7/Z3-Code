@@ -1,4 +1,5 @@
 import {
+  ServerSettings,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   ProviderDriverKind,
@@ -6,6 +7,8 @@ import {
   type ServerProvider,
   UsageLimitSourceId,
 } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { applyServerSettingsPatch } from "./serverSettings.ts";
 import * as DateTime from "effect/DateTime";
 import { mFallback, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
@@ -23,12 +26,15 @@ import {
   paceOf,
   paceRemainingPercent,
   usageLimitDisplayPercent,
+  fallbackModels,
+  quotaBucketKey,
   resolveNewThreadModelSelection,
   resetCreditExpiries,
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 import { usageWindowLabel } from "./usageLimitsCopy.ts";
 
+const decodeSettings = Schema.decodeSync(ServerSettings);
 const now = Date.parse("2026-09-03T12:00:00.000Z");
 
 const window = {
@@ -77,6 +83,67 @@ describe("new thread model fallback", () => {
     providers: [limited, available],
     now,
   };
+  it("migrates legacy choices, preserves empty lists and caps the chain", () => {
+    const legacy = decodeSettings({ fallbackModelSelection: fallback });
+    expect(fallbackModels(legacy)).toEqual([fallback]);
+    expect(legacy.fallbackMidTurn).toBe(true);
+    expect(legacy.fallbackOnExplicitSelection).toBe(false);
+    expect(fallbackModels({ ...legacy, fallbackModelSelections: [] })).toEqual([]);
+    expect(
+      fallbackModels(applyServerSettingsPatch(legacy, { fallbackModelSelections: [] })),
+    ).toEqual([]);
+    expect(() =>
+      decodeSettings({
+        fallbackModelSelections: Array.from({ length: 6 }, () => ({ ...fallback })),
+      }),
+    ).toThrow();
+  });
+  it("routes entire selections in order with opt-outs and exclusions", () => {
+    const last = {
+      instanceId: ProviderInstanceId.make("last"),
+      model: "another",
+      options: [{ id: "effort", value: "high" }],
+    };
+    const input = {
+      ...defaults,
+      providers: [limited, available, provider({ instanceId: last.instanceId })],
+      defaultSelection: { ...selection, options: [{ id: "speed", value: "special" }] },
+      fallbackModelSelections: [fallback, last],
+    };
+    expect(resolveNewThreadModelSelection(input).selection).toEqual(fallback);
+    expect(
+      resolveNewThreadModelSelection({ ...input, excludeProviders: [fallback.instanceId] })
+        .selection,
+    ).toEqual(last);
+    expect(
+      resolveNewThreadModelSelection({ ...input, excludeModelSelections: [fallback] }).selection,
+    ).toEqual(last);
+    expect(
+      resolveNewThreadModelSelection({
+        ...input,
+        capable: (p) => p.instanceId !== fallback.instanceId,
+      }).selection,
+    ).toEqual(last);
+    expect(
+      resolveNewThreadModelSelection({
+        ...input,
+        cooldowns: new Map([[quotaBucketKey(available, fallback.model), now + 1]]),
+      }).selection,
+    ).toEqual(last);
+    expect(resolveNewThreadModelSelection({ ...input, allowFallback: false }).selection).toEqual(
+      input.defaultSelection,
+    );
+    expect(
+      resolveNewThreadModelSelection({
+        ...input,
+        explicitSelection: selection,
+        fallbackOnExplicitSelection: true,
+      }).selection,
+    ).toEqual(fallback);
+    expect(
+      resolveNewThreadModelSelection({ ...input, fallbackModelSelections: [] }).selection,
+    ).toEqual(input.defaultSelection);
+  });
   it.each([
     ["exhausted default", {}, fallback],
     ["explicit selection", { explicitSelection: selection }, selection],

@@ -61,7 +61,8 @@ const SAFETY_REFUSAL_CODE =
 const SAFETY_REFUSAL_MESSAGE =
   /\b(?:safety(?:\s+policy|\s+filter|\s+refusal)?|content(?:\s+policy|\s+filter)|prohibited content|blocked by safety|policy violation|cannot assist with that request)\b/i;
 
-const QUOTA_EXHAUSTED_CODE = /^QUOTA_EXHAUSTED$/i;
+const QUOTA_EXHAUSTED_CODE =
+  /^(?:QUOTA_EXHAUSTED|USAGE_LIMIT|QUOTA_EXHAUSTED_DEFER_TO_SCHEDULER)$/i;
 const QUOTA_EXHAUSTED_MESSAGE =
   /\b(?:quota exhausted|reached your .* quota for this period|individual quota reached|usage limit reached)\b/i;
 
@@ -202,7 +203,10 @@ export function classifyProviderFailure(
 
   // Respect explicit adapter-level non-retryable markers (e.g. terminal/unrecoverable errors)
   // after checking context overflow and poisoned native history above.
-  if (failure.retryable === false) {
+  if (
+    failure.retryable === false &&
+    !(failure.class === "usage_limit" && /429|rate.limit/i.test(code))
+  ) {
     return {
       category: "hard_reject",
       reason: "adapter_marked_non_retryable",
@@ -217,6 +221,9 @@ export function classifyProviderFailure(
   const retryAfterMs = computeRetryAfterMs(failure.resetAt, nowMs);
   if (failure.class === "usage_limit" || QUOTA_EXHAUSTED_CODE.test(code)) {
     const isLongQuotaExhaustion =
+      (failure.class === "usage_limit" &&
+        !failure.resetAt &&
+        !/429|rate.limit|too many requests/i.test(`${code} ${message}`)) ||
       QUOTA_EXHAUSTED_CODE.test(code) ||
       QUOTA_EXHAUSTED_MESSAGE.test(message) ||
       (retryAfterMs !== null && retryAfterMs > MAX_INLINE_RETRY_AFTER_MS);
@@ -374,6 +381,7 @@ export function extractFailureFromCause(
     message: null,
     retryable: null,
   };
+  let resetAt: string | null = null;
   let extractedClass: OrchestrationV2ProviderFailure["class"] = "provider_error";
 
   const inspectNode = (node: unknown, depth: number): void => {
@@ -427,6 +435,10 @@ export function extractFailureFromCause(
         collectedCodes.push(val.trim());
       }
     }
+    if (typeof record.resetAt === "string" && Number.isFinite(Date.parse(record.resetAt)))
+      resetAt = record.resetAt;
+    if (record.class === "usage_limit" || record.class === "transport_error")
+      extractedClass = record.class;
     if (state.retryable === null && typeof record.retryable === "boolean") {
       state.retryable = record.retryable;
     }
@@ -461,7 +473,7 @@ export function extractFailureFromCause(
   const normalizedCode = selectedCode?.trim() ?? "";
   if (AUTH_OR_PERMISSION_CODE.test(normalizedCode)) {
     extractedClass = "permission_error";
-  } else if (normalizedCode === "429" || /RATE_LIMIT/i.test(normalizedCode)) {
+  } else if (/429|RATE_LIMIT|QUOTA_EXHAUSTED|USAGE_LIMIT/i.test(normalizedCode)) {
     extractedClass = "usage_limit";
   } else if (
     /^(?:ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|UND_ERR_SOCKET|STREAM_IDLE_TIMEOUT|NETWORK_ERROR)$/i.test(
@@ -477,6 +489,7 @@ export function extractFailureFromCause(
     code: selectedCode,
     message: redactSensitiveText(state.message ?? fallbackMessage),
     retryable: state.retryable,
+    resetAt,
   });
 }
 
