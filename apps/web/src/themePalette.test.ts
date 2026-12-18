@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  applyThemeColorPreview,
   getThemeColorsForMode,
   getThemeModes,
   getCustomThemes,
@@ -334,5 +335,53 @@ describe("theme files", () => {
 
     vi.unstubAllGlobals();
     invalidateCustomThemes();
+  });
+
+  it("solves readable image chip colors for both matching and contrasting message bubbles", () => {
+    const properties = new Map<string, string>();
+    const root = {
+      dataset: {} as Record<string, string>,
+      classList: { toggle: vi.fn() },
+      style: {
+        setProperty: (key: string, value: string) => properties.set(key, value),
+        removeProperty: (key: string) => {
+          properties.delete(key);
+        },
+      },
+    };
+    vi.stubGlobal("document", { documentElement: root });
+
+    try {
+      const darkColors = createVividThemeColors("dark", "#18142b", "#7c8cff");
+      applyThemeColorPreview(darkColors, "dark", undefined);
+      const darkImageChip = properties.get("--context-chip-image");
+      expect(darkImageChip).toBe("#7dc4ff");
+      expect(properties.has("--context-chip-message")).toBe(false);
+      expect(properties.has("--context-chip-image-message")).toBe(false);
+      expect(contrastRatio(darkImageChip!, darkColors.messageSurface)).toBeGreaterThanOrEqual(5);
+
+      const lightColors = createVividThemeColors("light", "#fcfcfc", "#1b4ed8");
+      applyThemeColorPreview(lightColors, "light", undefined);
+      const lightImageChip = properties.get("--context-chip-image");
+      expect(lightImageChip).toBeDefined();
+      expect(contrastRatio(lightImageChip!, lightColors.canvas)).toBeGreaterThanOrEqual(5);
+      expect(contrastRatio(lightImageChip!, lightColors.messageSurface)).toBeGreaterThanOrEqual(5);
+
+      const lightWithDarkBubble = {
+        ...createVividThemeColors("light", "#f8fafc", "#3b82f6"),
+        messageSurface: toCanonicalThemeColor("#1e293b")!,
+        messageForeground: toCanonicalThemeColor("#f8fafc")!,
+      };
+      applyThemeColorPreview(lightWithDarkBubble, "light", undefined);
+      const imageOnDarkBubble = properties.get("--context-chip-image-message");
+      expect(properties.get("--context-chip-message")).toBe(lightWithDarkBubble.messageForeground);
+      expect(imageOnDarkBubble).toBeDefined();
+      expect(imageOnDarkBubble).not.toBe(asHex(lightWithDarkBubble.messageForeground));
+      expect(
+        contrastRatio(imageOnDarkBubble!, lightWithDarkBubble.messageSurface),
+      ).toBeGreaterThanOrEqual(5);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

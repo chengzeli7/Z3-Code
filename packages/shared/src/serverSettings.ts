@@ -611,6 +611,17 @@ export function applyServerSettingsPatch(
     ...(patch.speechPostProcessingModelSelection !== undefined
       ? { speechPostProcessingModelSelection: patch.speechPostProcessingModelSelection }
       : {}),
+    ...(patch.promptSuggestionModelSelection !== undefined
+      ? { promptSuggestionModelSelection: patch.promptSuggestionModelSelection }
+      : {}),
+    ...(patch.promptSuggestionFallbackModelSelections !== undefined
+      ? {
+          promptSuggestionFallbackModelSelections: patch.promptSuggestionFallbackModelSelections,
+        }
+      : {}),
+    ...(patch.promptSuggestionFallbackThreadIds !== undefined
+      ? { promptSuggestionFallbackThreadIds: patch.promptSuggestionFallbackThreadIds }
+      : {}),
     ...(patch.defaultProjectScripts !== undefined
       ? { defaultProjectScripts: patch.defaultProjectScripts }
       : {}),

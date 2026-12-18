@@ -7,7 +7,7 @@ import {
 import type { ProviderOptionDescriptor, RuntimeMode } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { CheckIcon, ChevronRightIcon, ChevronUpIcon, WorkflowIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react";
 
@@ -26,7 +26,13 @@ import type { ComposerControlSize } from "./ComposerControl";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
 import { composerFloatingLayerProps, focusCheckedPermission } from "./composerEventScope";
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from "./EffortGlyph";
-import { modelOptionName, modelOptionValueLabel } from "./modelOptionLabels";
+import {
+  formatReasoningBooleanLabel,
+  modelOptionName,
+  modelOptionValueLabel,
+  REASONING_DEFAULT_BADGE_LABEL,
+  REASONING_FALLBACK_HEADING,
+} from "./modelOptionLabels";
 import { DockedPickerContext } from "./ProviderModelPicker";
 import {
   getTraitsSectionVisibility,
@@ -128,17 +134,22 @@ export function describeComposerEffort(
     : !reasoning
       ? null
       : reasoning.type === "boolean"
-        ? reasoning.currentValue === true
-          ? resolve(msg`${{ option: reasoning.label }} On`)
-          : resolve(msg`${{ option: reasoning.label }} Off`)
+        ? `${modelOptionName(reasoning, resolve)} ${formatReasoningBooleanLabel(reasoning.currentValue === true)}`
         : ultrathink
           ? "Ultrathink"
           : (getProviderOptionCurrentLabel(
               reasoning,
               modelSelection,
               traits.reportedModelSelection,
-            ) ?? (reasoning.id === "thinking" ? reasoning.label : null));
-  const wordLabel = word && reasoning ? modelOptionValueLabel(reasoning, word, resolve) : word;
+            ) ?? (reasoning.id === "thinking" ? modelOptionName(reasoning, resolve) : null));
+  const wordLabel =
+    word && reasoning && reasoning.type !== "boolean"
+      ? modelOptionValueLabel(reasoning, word, resolve)
+      : word;
+  const detail =
+    word && wordLabel && word !== wordLabel
+      ? display.label.replace(word, wordLabel)
+      : display.label;
   const fast = display.speedLabel === "Fast" || display.speedLabel === "Ultrafast";
   // Agent options such as modes live in the picker; the trigger adds only the context window.
   const contextWindow =
@@ -149,9 +160,9 @@ export function describeComposerEffort(
       traits.reportedModelSelection,
     );
   if (!word && !glyph && !fast && !display.ultracode && !contextWindow)
-    return { suffix: null, detail: display.label };
+    return { suffix: null, detail };
   return {
-    detail: display.label,
+    detail,
     suffix: (
       <span
         className={cn(
@@ -205,7 +216,6 @@ function ColumnRow(props: {
   disabled?: boolean;
   onPick: () => void;
 }) {
-  const gt = useGT();
   const rowProps = {
     type: "button",
     role: "radio",
@@ -225,14 +235,12 @@ function ColumnRow(props: {
       {props.selected ? (
         <>
           {props.isDefault ? (
-            <span className="sr-only">{gt({ context: "marks the default option" })`Default`}</span>
+            <span className="sr-only">{REASONING_DEFAULT_BADGE_LABEL}</span>
           ) : null}
           <CheckIcon aria-hidden="true" className="size-3.5" />
         </>
       ) : props.isDefault ? (
-        <span className="text-muted-foreground/70 text-xs">
-          {gt({ context: "marks the default option" })`Default`}
-        </span>
+        <span className="text-muted-foreground/70 text-xs">{REASONING_DEFAULT_BADGE_LABEL}</span>
       ) : null}
     </>
   );
@@ -337,7 +345,6 @@ function EffortLevels(props: { traits: TraitsSelectionInput }) {
 type TraitsSelection = ReturnType<typeof useTraitsSelection>;
 
 function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; locked: boolean }) {
-  const gt = useGT();
   const messages = useMessages();
   const { control, traits } = props;
   const { descriptor } = control;
@@ -351,9 +358,7 @@ function EffortRows(props: { control: ColumnControl; traits: TraitsSelection; lo
         {([true, false] as const).map((value) => (
           <ColumnRow
             key={String(value)}
-            label={
-              value ? gt({ context: "option state" })`On` : gt({ context: "option state" })`Off`
-            }
+            label={formatReasoningBooleanLabel(value)}
             selected={(control.descriptor.currentValue === true) === value}
             tabStop={(control.descriptor.currentValue === true) === value}
             onPick={() => traits.changeBoolean(descriptor.id, value)}
@@ -591,7 +596,7 @@ export function ComposerEffortColumn(props: { traits: TraitsSelectionInput | nul
               ? modelOptionName(controls.effort.descriptor, messages)
               : controls?.others.length
                 ? gt({ context: "heading for model options" })`Options`
-                : gt({ context: "heading for reasoning effort levels" })`Effort`}
+                : REASONING_FALLBACK_HEADING}
           </span>
           <span className="ms-auto min-w-0 truncate text-muted-foreground text-xs">
             {picker.modelLabel}

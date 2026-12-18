@@ -2,6 +2,7 @@ import {
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
   ProjectId,
   ProviderDriverKind,
+  TextGenerationError,
   type ModelSelection,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -22,6 +23,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import { TestClock } from "effect/testing";
 import { createModelSelection } from "@t3tools/shared/model";
 import { expect } from "vite-plus/test";
 
@@ -51,6 +53,7 @@ interface FakeCodexInput {
   stderr?: string;
   requireImage?: boolean;
   requireServiceTier?: string;
+  forbidServiceTier?: boolean;
   requireReasoningEffort?: string;
   forbidReasoningEffort?: boolean;
   requireArg?: string;
@@ -58,6 +61,8 @@ interface FakeCodexInput {
   stdinMustContain?: string;
   stdinMustNotContain?: string;
   mcpServers?: ReadonlyArray<{ name: string; enabled: boolean }> | number;
+  mcpListLogFile?: string;
+  mcpListFailFirstCount?: number;
   requiredCwd?: string;
   requireInstructions?: string;
   requireMcpServersOff?: ReadonlyArray<string>;
@@ -71,6 +76,7 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
   const check = JSON.stringify({
     requireImage: input.requireImage ?? false,
     requireServiceTier: input.requireServiceTier ?? null,
+    forbidServiceTier: input.forbidServiceTier ?? false,
     requireReasoningEffort: input.requireReasoningEffort ?? null,
     forbidReasoningEffort: input.forbidReasoningEffort ?? false,
     requireArg: input.requireArg ?? null,
@@ -78,6 +84,8 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
     stdinMustContain: input.stdinMustContain ?? null,
     stdinMustNotContain: input.stdinMustNotContain ?? null,
     mcpServers: input.mcpServers ?? [],
+    mcpListLogFile: input.mcpListLogFile ?? null,
+    mcpListFailFirstCount: input.mcpListFailFirstCount ?? 0,
     requiredCwd: input.requiredCwd ?? null,
     requireInstructions: input.requireInstructions ?? null,
     requireMcpServersOff: input.requireMcpServersOff ?? [],
@@ -113,6 +121,12 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
               "}",
             ]),
         "if (isMcpList) {",
+        "  let callCount = 1;",
+        "  if (check.mcpListLogFile !== null) {",
+        '    NodeFS.appendFileSync(check.mcpListLogFile, `call:${process.env.CODEX_HOME ?? ""}\\n`);',
+        '    callCount = NodeFS.readFileSync(check.mcpListLogFile, "utf8").trim().split("\\n").filter(Boolean).length;',
+        "  }",
+        "  if (callCount <= check.mcpListFailFirstCount) process.exit(2);",
         '  if (typeof check.mcpServers === "number") process.exit(check.mcpServers);',
         "  process.stdout.write(JSON.stringify(check.mcpServers));",
         "  process.exit(0);",
@@ -195,6 +209,9 @@ function makeFakeCodexBinary(dir: string, input: FakeCodexInput) {
         '  seenServiceTier !== `service_tier="${check.requireServiceTier}"`',
         ") {",
         '  fail("unexpected service tier config: " + seenServiceTier, 5);',
+        "}",
+        "if (check.forbidServiceTier && seenServiceTier.length > 0) {",
+        '  fail("service tier config should be omitted: " + seenServiceTier, 17);',
         "}",
         "if (",
         "  check.requireReasoningEffort !== null &&",
@@ -535,6 +552,141 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
       );
     }),
   );
+
+  it.effect(
+    "caches codex mcp list within the 60s TTL, refreshes after expiry, and separates by CODEX_HOME",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-codex-mcp-cache-" });
+        const mcpListLogFile = path.join(tempDir, "mcp-list.log");
+        const codexPath = yield* makeFakeCodexBinary(tempDir, {
+          output: JSON.stringify({ suggestion: "Run unit tests" }),
+          mcpServers: [{ name: "linear", enabled: true }],
+          mcpListLogFile,
+          requireMcpServersOff: ["linear"],
+        });
+        let currentHome = path.join(tempDir, "home-a");
+        const baseConfig = decodeCodexSettings({ binaryPath: codexPath });
+        const textGeneration = yield* makeCodexTextGeneration(
+          baseConfig,
+          undefined,
+          Effect.succeed({ version: "0.174.0", models: [] }),
+          Effect.sync(() => ({
+            config: { ...baseConfig, homePath: currentHome },
+            environment: process.env,
+            revision: currentHome,
+          })),
+        );
+        const request = {
+          cwd: process.cwd(),
+          projectId: ProjectId.make("project-cache"),
+          conversation: [
+            { role: "user" as const, text: "Fix the cache" },
+            { role: "assistant" as const, text: "Done. Should I run tests?" },
+          ],
+          modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-6.2-sol"),
+        };
+        const readCalls = () =>
+          fs
+            .readFileString(mcpListLogFile)
+            .pipe(Effect.map((content) => content.trim().split("\n").filter(Boolean)));
+
+        expect(yield* textGeneration.generatePromptSuggestion!(request)).toBe("Run unit tests");
+        expect(yield* textGeneration.generatePromptSuggestion!(request)).toBe("Run unit tests");
+        expect((yield* readCalls()).length).toBe(1);
+
+        // Changing CODEX_HOME must use a separate cache key.
+        currentHome = path.join(tempDir, "home-b");
+        expect(yield* textGeneration.generatePromptSuggestion!(request)).toBe("Run unit tests");
+        expect((yield* readCalls()).length).toBe(2);
+
+        // Returning to home-a within 60s still hits cache.
+        currentHome = path.join(tempDir, "home-a");
+        expect(yield* textGeneration.generatePromptSuggestion!(request)).toBe("Run unit tests");
+        expect((yield* readCalls()).length).toBe(2);
+
+        // After the 60s TTL expires, codex mcp list runs again.
+        yield* TestClock.adjust("61 seconds");
+        expect(yield* textGeneration.generatePromptSuggestion!(request)).toBe("Run unit tests");
+        expect((yield* readCalls()).length).toBe(3);
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("does not cache failed codex mcp list calls", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-codex-mcp-fail-" });
+      const mcpListLogFile = path.join(tempDir, "mcp-list.log");
+      yield* withFakeCodexEnv(
+        {
+          output: JSON.stringify({ suggestion: "Ship it" }),
+          mcpServers: [{ name: "linear", enabled: true }],
+          mcpListLogFile,
+          mcpListFailFirstCount: 1,
+          requireMcpServersOff: ["linear"],
+        },
+        (textGeneration) =>
+          Effect.gen(function* () {
+            const request = {
+              cwd: process.cwd(),
+              projectId: ProjectId.make("project-fail"),
+              conversation: [
+                { role: "user" as const, text: "Check tests" },
+                { role: "assistant" as const, text: "All green." },
+              ],
+              modelSelection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-6.2-sol"),
+            };
+            const firstError = yield* textGeneration.generatePromptSuggestion!(request).pipe(
+              Effect.flip,
+            );
+            expect(firstError.detail).toContain("could not list its MCP servers");
+
+            const second = yield* textGeneration.generatePromptSuggestion!(request);
+            expect(second).toBe("Ship it");
+            const calls = (yield* fs.readFileString(mcpListLogFile))
+              .trim()
+              .split("\n")
+              .filter(Boolean);
+            expect(calls.length).toBe(2);
+          }),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("never passes service_tier for gpt-6.3-astra prompt suggestions", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ suggestion: "Check the diff" }),
+        models: ["gpt-6.3-astra"],
+        requireArg: "--model gpt-6.3-astra",
+        requireReasoningEffort: "low",
+        forbidServiceTier: true,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const result = yield* textGeneration.generatePromptSuggestion!({
+            cwd: process.cwd(),
+            projectId: ProjectId.make("project-astra"),
+            conversation: [
+              { role: "user", text: "Fix the bug" },
+              { role: "assistant", text: "Fixed it." },
+            ],
+            modelSelection: createModelSelection(
+              ProviderInstanceId.make("codex"),
+              "gpt-6.3-astra",
+              [
+                { id: "reasoningEffort", value: "low" },
+                { id: "serviceTier", value: "ultrafast" },
+              ],
+            ),
+          });
+          expect(result).toBe("Check the diff");
+        }),
+    ),
+  );
 });
 
 const PREFLIGHT_PRIMARY_STATES = [
@@ -842,5 +994,531 @@ it.effect.each(["openrouter", "opencode"] as const)(
       expect(failure.detail).toMatch(
         /^Review guides need a coding agent that can read the checkout/,
       );
+    }),
+);
+
+it.effect(
+  "generatePromptSuggestion falls back from Antigravity to Codex before Claude, prefers gpt-6.2-sol low + ultrafast, and retries standard tier on error",
+  () =>
+    Effect.gen(function* () {
+      const antigravity = ProviderInstanceId.make("antigravity");
+      const codex = ProviderInstanceId.make("codex");
+      const claude = ProviderInstanceId.make("claudeAgent");
+      const projectId = ProjectId.make("project-prompt-fallback");
+      const calls: Array<{
+        readonly instanceId: ProviderInstanceId;
+        readonly selection: ModelSelection;
+      }> = [];
+      let failUltrafastOnce = true;
+
+      const makeInstance = (
+        instanceId: ProviderInstanceId,
+        driver: ProviderDriverKind,
+        overrides?: Partial<ServerProvider>,
+      ): ProviderInstance => ({
+        instanceId,
+        driverKind: driver,
+        continuationIdentity: { driverKind: driver, continuationKey: instanceId },
+        displayName: undefined,
+        enabled: true,
+        snapshot: {
+          getSnapshot: Effect.succeed<ServerProvider>({
+            instanceId,
+            driver,
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            version: null,
+            checkedAt: "1970-01-01T00:00:00Z",
+            models: [],
+            slashCommands: [],
+            skills: [],
+            ...overrides,
+          }),
+        } as ProviderInstance["snapshot"],
+        orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+        textGeneration: TextGeneration.TextGeneration.of({
+          generateCommitMessage: () => Effect.die("unused"),
+          generatePrContent: () => Effect.die("unused"),
+          generateBranchName: () => Effect.die("unused"),
+          generateReviewGuide: () => Effect.die("unused"),
+          generateThreadTitle: () => Effect.die("unused"),
+          generateTranscriptionPostProcessing: () => Effect.die("unused"),
+          generatePromptSuggestion: (input) =>
+            Effect.suspend(() => {
+              calls.push({ instanceId, selection: input.modelSelection });
+              const tier = input.modelSelection.options?.find((o) => o.id === "serviceTier")?.value;
+              if (failUltrafastOnce && tier === "ultrafast") {
+                failUltrafastOnce = false;
+                return Effect.fail(
+                  new TextGenerationError({
+                    operation: "generatePromptSuggestion",
+                    detail: "service_tier ultrafast is not supported on this account",
+                  }),
+                );
+              }
+              return Effect.succeed("Run the tests");
+            }),
+        }),
+      });
+
+      const instances = [
+        makeInstance(antigravity, ProviderDriverKind.make("antigravity"), {
+          supportsTextGeneration: false,
+        }),
+        makeInstance(codex, ProviderDriverKind.make("codex"), {
+          models: [
+            {
+              slug: "gpt-6.3-astra",
+              name: "GPT-6.3 Astra",
+              isCustom: false,
+              isDefault: true,
+              capabilities: null,
+            },
+            { slug: "gpt-6.2-sol", name: "GPT-6.2 Sol", isCustom: false, capabilities: null },
+            { slug: "gpt-6-luna", name: "GPT-6 Luna", isCustom: false, capabilities: null },
+          ],
+        }),
+        makeInstance(claude, ProviderDriverKind.make("claudeAgent"), {
+          models: [
+            {
+              slug: "claude-haiku-5-5",
+              name: "Claude Haiku 5.5",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+        }),
+      ];
+
+      const service = yield* TextGeneration.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              listInstances: Effect.succeed(instances),
+              getInstance: (id) =>
+                Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+            }),
+            ServerSettings.layerTest({}),
+            Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+            Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+              resolveLink: () => Effect.die("unused"),
+            }),
+            ProviderInstallationGate.layer,
+          ),
+        ),
+      );
+
+      const suggestion = yield* service.generatePromptSuggestion!({
+        cwd: "/tmp",
+        projectId,
+        conversation: [
+          { role: "user", text: "Fix prompt suggestions" },
+          { role: "assistant", text: "Done. Want me to run tests?" },
+        ],
+        modelSelection: {
+          instanceId: antigravity,
+          model: "gemini-4-neon",
+          options: [{ id: "thought_level", value: "high" }],
+        },
+      });
+
+      expect(suggestion).toBe("Run the tests");
+      expect(calls).toEqual([
+        {
+          instanceId: codex,
+          selection: {
+            instanceId: codex,
+            model: "gpt-6.2-sol",
+            options: [
+              { id: "reasoningEffort", value: "low" },
+              { id: "serviceTier", value: "ultrafast" },
+            ],
+          },
+        },
+        {
+          instanceId: codex,
+          selection: {
+            instanceId: codex,
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "low" }],
+          },
+        },
+      ]);
+    }),
+);
+
+it.effect.each([
+  {
+    name: "gpt-6.1-terra when gpt-6.2-sol is unavailable",
+    models: ["gpt-6.1-terra", "gpt-6-luna", "gpt-6.3-astra"],
+    expectedModel: "gpt-6.1-terra",
+    expectedOptions: [{ id: "reasoningEffort", value: "low" }],
+  },
+  {
+    name: "gpt-6-luna when sol and terra are unavailable",
+    models: ["gpt-6-luna", "gpt-6.3-astra"],
+    expectedModel: "gpt-6-luna",
+    expectedOptions: [{ id: "reasoningEffort", value: "low" }],
+  },
+  {
+    name: "gpt-6.3-astra with strictly standard tier (never accelerated)",
+    models: ["gpt-6.3-astra"],
+    expectedModel: "gpt-6.3-astra",
+    expectedOptions: [{ id: "reasoningEffort", value: "low" }],
+  },
+])(
+  "generatePromptSuggestion Codex model fallback selects $name",
+  ({ models, expectedModel, expectedOptions }) =>
+    Effect.gen(function* () {
+      const antigravity = ProviderInstanceId.make("antigravity");
+      const codex = ProviderInstanceId.make("codex");
+      const calls: ModelSelection[] = [];
+
+      const instances: ProviderInstance[] = [
+        {
+          instanceId: antigravity,
+          driverKind: ProviderDriverKind.make("antigravity"),
+          continuationIdentity: {
+            driverKind: ProviderDriverKind.make("antigravity"),
+            continuationKey: antigravity,
+          },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            getSnapshot: Effect.succeed<ServerProvider>({
+              instanceId: antigravity,
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+              installed: true,
+              status: "ready",
+              auth: { status: "authenticated" },
+              version: null,
+              checkedAt: "1970-01-01T00:00:00Z",
+              supportsTextGeneration: false,
+              models: [],
+              slashCommands: [],
+              skills: [],
+            }),
+          } as ProviderInstance["snapshot"],
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: TextGeneration.TextGeneration.of({
+            generateCommitMessage: () => Effect.die("unused"),
+            generatePrContent: () => Effect.die("unused"),
+            generateBranchName: () => Effect.die("unused"),
+            generateReviewGuide: () => Effect.die("unused"),
+            generateThreadTitle: () => Effect.die("unused"),
+            generateTranscriptionPostProcessing: () => Effect.die("unused"),
+            generatePromptSuggestion: () => Effect.die("should not call antigravity"),
+          }),
+        },
+        {
+          instanceId: codex,
+          driverKind: ProviderDriverKind.make("codex"),
+          continuationIdentity: {
+            driverKind: ProviderDriverKind.make("codex"),
+            continuationKey: codex,
+          },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            getSnapshot: Effect.succeed<ServerProvider>({
+              instanceId: codex,
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              installed: true,
+              status: "ready",
+              auth: { status: "authenticated" },
+              version: null,
+              checkedAt: "1970-01-01T00:00:00Z",
+              models: models.map((slug, index) => ({
+                slug,
+                name: slug,
+                isCustom: false,
+                ...(index === models.length - 1 ? { isDefault: true } : {}),
+                capabilities: null,
+              })),
+              slashCommands: [],
+              skills: [],
+            }),
+          } as ProviderInstance["snapshot"],
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: TextGeneration.TextGeneration.of({
+            generateCommitMessage: () => Effect.die("unused"),
+            generatePrContent: () => Effect.die("unused"),
+            generateBranchName: () => Effect.die("unused"),
+            generateReviewGuide: () => Effect.die("unused"),
+            generateThreadTitle: () => Effect.die("unused"),
+            generateTranscriptionPostProcessing: () => Effect.die("unused"),
+            generatePromptSuggestion: (input) =>
+              Effect.sync(() => {
+                calls.push(input.modelSelection);
+                return "Commit the changes";
+              }),
+          }),
+        },
+      ];
+
+      const service = yield* TextGeneration.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              listInstances: Effect.succeed(instances),
+              getInstance: (id) =>
+                Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+            }),
+            ServerSettings.layerTest({}),
+            Layer.mock(TextGenerators.TextGenerators)({ runner: () => Effect.undefined }),
+            Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+              resolveLink: () => Effect.die("unused"),
+            }),
+            ProviderInstallationGate.layer,
+          ),
+        ),
+      );
+
+      const suggestion = yield* service.generatePromptSuggestion!({
+        cwd: "/tmp",
+        projectId: ProjectId.make("project-codex-order"),
+        conversation: [
+          { role: "user", text: "Update tests" },
+          { role: "assistant", text: "Updated and passing." },
+        ],
+        modelSelection: {
+          instanceId: antigravity,
+          model: "gemini-4-neon",
+          options: [
+            { id: "reasoningEffort", value: "high" },
+            { id: "serviceTier", value: "priority" },
+          ],
+        },
+      });
+
+      expect(suggestion).toBe("Commit the changes");
+      expect(calls).toEqual([
+        {
+          instanceId: codex,
+          model: expectedModel,
+          options: expectedOptions,
+        },
+      ]);
+    }),
+);
+
+it.effect(
+  "generatePromptSuggestion uses dedicated HTTP TextGenerator directly, cascades to fallback HTTP models on failure, and falls back to Codex when all HTTP models fail",
+  () =>
+    Effect.gen(function* () {
+      const antigravity = ProviderInstanceId.make("antigravity");
+      const codex = ProviderInstanceId.make("codex");
+      const router = ProviderInstanceId.make("fast-router");
+      const projectId = ProjectId.make("project-http-prompt-suggestion");
+      const httpCalls: Array<{ readonly model: string; readonly operation: string }> = [];
+      const codexCalls: Array<ModelSelection> = [];
+      let failPrimary = false;
+      let failSecondary = false;
+
+      const instances: ProviderInstance[] = [
+        {
+          instanceId: antigravity,
+          driverKind: ProviderDriverKind.make("antigravity"),
+          continuationIdentity: {
+            driverKind: ProviderDriverKind.make("antigravity"),
+            continuationKey: antigravity,
+          },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            getSnapshot: Effect.succeed<ServerProvider>({
+              instanceId: antigravity,
+              driver: ProviderDriverKind.make("antigravity"),
+              enabled: true,
+              installed: true,
+              status: "ready",
+              auth: { status: "authenticated" },
+              version: null,
+              checkedAt: "1970-01-01T00:00:00Z",
+              supportsTextGeneration: false,
+              models: [],
+              slashCommands: [],
+              skills: [],
+            }),
+          } as ProviderInstance["snapshot"],
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: TextGeneration.TextGeneration.of({
+            generateCommitMessage: () => Effect.die("unused"),
+            generatePrContent: () => Effect.die("unused"),
+            generateBranchName: () => Effect.die("unused"),
+            generateReviewGuide: () => Effect.die("unused"),
+            generateThreadTitle: () => Effect.die("unused"),
+            generateTranscriptionPostProcessing: () => Effect.die("unused"),
+            generatePromptSuggestion: () => Effect.die("should not call antigravity"),
+          }),
+        },
+        {
+          instanceId: codex,
+          driverKind: ProviderDriverKind.make("codex"),
+          continuationIdentity: {
+            driverKind: ProviderDriverKind.make("codex"),
+            continuationKey: codex,
+          },
+          displayName: undefined,
+          enabled: true,
+          snapshot: {
+            getSnapshot: Effect.succeed<ServerProvider>({
+              instanceId: codex,
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              installed: true,
+              status: "ready",
+              auth: { status: "authenticated" },
+              version: null,
+              checkedAt: "1970-01-01T00:00:00Z",
+              models: [
+                {
+                  slug: "gpt-6.3-astra",
+                  name: "GPT-6.3 Astra",
+                  isCustom: false,
+                  isDefault: true,
+                  capabilities: null,
+                },
+                {
+                  slug: "gpt-6.2-sol",
+                  name: "GPT-6.2 Sol",
+                  isCustom: false,
+                  capabilities: null,
+                },
+              ],
+              slashCommands: [],
+              skills: [],
+            }),
+          } as ProviderInstance["snapshot"],
+          orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+          textGeneration: TextGeneration.TextGeneration.of({
+            generateCommitMessage: () => Effect.die("unused"),
+            generatePrContent: () => Effect.die("unused"),
+            generateBranchName: () => Effect.die("unused"),
+            generateReviewGuide: () => Effect.die("unused"),
+            generateThreadTitle: () => Effect.die("unused"),
+            generateTranscriptionPostProcessing: () => Effect.die("unused"),
+            generatePromptSuggestion: (input) =>
+              Effect.sync(() => {
+                codexCalls.push(input.modelSelection);
+                return "走本地 Codex 兜底";
+              }),
+          }),
+        },
+      ];
+
+      const httpRunner: TextGenerationOperations.Runner = (request) =>
+        Effect.suspend(() => {
+          httpCalls.push({ model: request.modelSelection.model, operation: request.operation });
+          if (request.modelSelection.model === "primary-model" && failPrimary) {
+            return Effect.fail(
+              new TextGenerationError({
+                operation: request.operation,
+                detail: "FastRouter took too long to respond.",
+              }),
+            );
+          }
+          if (request.modelSelection.model === "secondary-model" && failSecondary) {
+            return Effect.fail(
+              new TextGenerationError({
+                operation: request.operation,
+                detail: "FastRouter is rate-limiting requests.",
+              }),
+            );
+          }
+          return TextGenerationOperations.decodeJsonReply(
+            request,
+            "FastRouter",
+            JSON.stringify({
+              suggestion:
+                request.modelSelection.model === "primary-model"
+                  ? "跑一下相关单测"
+                  : "切到备选模型建议",
+            }),
+          );
+        });
+
+      const service = yield* TextGeneration.make.pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              listInstances: Effect.succeed(instances),
+              getInstance: (id) =>
+                Effect.succeed(instances.find((candidate) => candidate.instanceId === id)),
+            }),
+            ServerSettings.layerTest({
+              textGenerators: {
+                [router]: {
+                  kind: "openaiCompatible",
+                  baseUrl: "https://api.example.test/v1",
+                  apiKey: "test-key",
+                  enabled: true,
+                },
+              },
+              promptSuggestionModelSelection: { instanceId: router, model: "primary-model" },
+              promptSuggestionFallbackModelSelections: [
+                { instanceId: router, model: "secondary-model" },
+              ],
+            }),
+            Layer.mock(TextGenerators.TextGenerators)({
+              runner: (id) => Effect.succeed(id === router ? httpRunner : undefined),
+            }),
+            Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+              resolveLink: () => Effect.die("unused"),
+            }),
+            ProviderInstallationGate.layer,
+          ),
+        ),
+      );
+
+      const input = {
+        cwd: "/tmp",
+        projectId,
+        conversation: [
+          { role: "user" as const, text: "修完提交前要不要跑单测" },
+          { role: "assistant" as const, text: "已修改完成，需要我跑相关单测吗？" },
+        ],
+        modelSelection: { instanceId: antigravity, model: "gemini-4-neon" },
+      };
+
+      // 1. Primary HTTP TextGenerator succeeds directly without invoking Codex.
+      expect(yield* service.generatePromptSuggestion!(input)).toBe("跑一下相关单测");
+      expect(httpCalls).toEqual([
+        { model: "primary-model", operation: "generatePromptSuggestion" },
+      ]);
+      expect(codexCalls).toEqual([]);
+
+      // 2. Primary HTTP model times out -> seamlessly switches to secondary HTTP fallback model.
+      httpCalls.length = 0;
+      failPrimary = true;
+      expect(yield* service.generatePromptSuggestion!(input)).toBe("切到备选模型建议");
+      expect(httpCalls).toEqual([
+        { model: "primary-model", operation: "generatePromptSuggestion" },
+        { model: "secondary-model", operation: "generatePromptSuggestion" },
+      ]);
+      expect(codexCalls).toEqual([]);
+
+      // 3. All HTTP models fail -> falls back to Codex gpt-6.2-sol low + ultrafast.
+      httpCalls.length = 0;
+      failSecondary = true;
+      expect(yield* service.generatePromptSuggestion!(input)).toBe("走本地 Codex 兜底");
+      expect(httpCalls).toEqual([
+        { model: "primary-model", operation: "generatePromptSuggestion" },
+        { model: "secondary-model", operation: "generatePromptSuggestion" },
+      ]);
+      expect(codexCalls).toEqual([
+        {
+          instanceId: codex,
+          model: "gpt-6.2-sol",
+          options: [
+            { id: "reasoningEffort", value: "low" },
+            { id: "serviceTier", value: "ultrafast" },
+          ],
+        },
+      ]);
     }),
 );

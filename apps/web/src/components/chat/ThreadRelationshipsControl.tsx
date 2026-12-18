@@ -17,6 +17,8 @@ import {
   deriveThreadRelationshipGraph,
   immediateThreadRelationships,
   isParentThreadRelationship,
+  partitionPartnersByFreshContext,
+  resolveFreshContextCutoff,
   threadRelationshipRowStatus,
   orderWebThreadLineageRows,
   resolveMergeBackTargetThreadId,
@@ -123,11 +125,14 @@ function resolveThreadLineageWindow<Row>(
 }
 
 function ThreadLineageRowList(props: {
+  readonly ariaLabel?: string | undefined;
   readonly hiddenCount: number;
   readonly onShowMore: () => void;
   readonly children: ReactNode;
 }) {
   const gt = useGT();
+  const defaultAriaLabel = gt`Related threads`;
+  const ariaLabel = props.ariaLabel ?? defaultAriaLabel;
   const listRef = useRef<HTMLUListElement>(null);
   const showMore = () => {
     const exhausting = props.hiddenCount <= THREAD_LINEAGE_PAGE_COUNT;
@@ -141,7 +146,7 @@ function ThreadLineageRowList(props: {
       <ul
         ref={listRef}
         tabIndex={-1}
-        aria-label={gt`Related threads`}
+        aria-label={ariaLabel}
         className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 has-data-workflow-expanded:max-h-[min(28rem,55dvh)]"
       >
         {props.children}
@@ -187,6 +192,7 @@ function partnerRowRank(row: LineageRow): number {
 function ThreadLineageGroup<Row extends LineageRow>(props: {
   readonly label: string | null;
   readonly rows: ReadonlyArray<Row>;
+  readonly previousRows?: ReadonlyArray<Row> | undefined;
   readonly expanded: boolean;
   readonly onExpandedChange?: ((expanded: boolean) => void) | undefined;
   readonly children: (rows: ReadonlyArray<Row>) => ReactNode;
@@ -195,7 +201,11 @@ function ThreadLineageGroup<Row extends LineageRow>(props: {
   const [uncontrolledExpanded, setUncontrolledExpanded] = useState(props.expanded);
   const expanded = props.onExpandedChange ? props.expanded : uncontrolledExpanded;
   const [visibleCount, setVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
+  const [previousExpanded, setPreviousExpanded] = useState(false);
+  const [previousVisibleCount, setPreviousVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
+  const previousRows = props.previousRows ?? [];
   const { visibleRows, hiddenCount } = resolveThreadLineageWindow(props.rows, visibleCount);
+  const previousWindow = resolveThreadLineageWindow(previousRows, previousVisibleCount);
   const failedCount = props.rows.filter((row) => {
     const status = lineageRowStatus(row);
     return status === "failed" || status === "error";
@@ -252,12 +262,56 @@ function ThreadLineageGroup<Row extends LineageRow>(props: {
         </ThreadDetailsControl>
       ) : null}
       {expanded ? (
-        <ThreadLineageRowList
-          hiddenCount={hiddenCount}
-          onShowMore={() => setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)}
-        >
-          {props.children(visibleRows)}
-        </ThreadLineageRowList>
+        <>
+          <ThreadLineageRowList
+            hiddenCount={hiddenCount}
+            onShowMore={() => setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)}
+          >
+            {props.children(visibleRows)}
+          </ThreadLineageRowList>
+          {previousRows.length > 0 ? (
+            <div className="mt-0.5">
+              <button
+                type="button"
+                aria-expanded={previousExpanded}
+                onClick={() => setPreviousExpanded((open) => !open)}
+                className={`flex h-8 w-full cursor-pointer items-center rounded-lg ${THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS} text-xs font-medium text-muted-foreground/70 hover:bg-black/[0.055] hover:text-foreground/80 dark:hover:bg-white/[0.075]`}
+              >
+                <ChevronDownIcon
+                  aria-hidden
+                  className={cn(
+                    "size-3.5 shrink-0 transition-transform",
+                    !previousExpanded && "-rotate-90",
+                  )}
+                />
+                <span className="min-w-0 flex-1 truncate text-left">
+                  {previousExpanded ? (
+                    <T>
+                      Hide previous context (<Var>{previousRows.length}</Var>)
+                    </T>
+                  ) : (
+                    <T>
+                      Show previous context (<Var>{previousRows.length}</Var>)
+                    </T>
+                  )}
+                </span>
+              </button>
+              {previousExpanded ? (
+                <div className="opacity-75">
+                  <ThreadLineageRowList
+                    ariaLabel={gt`Previous context partners`}
+                    hiddenCount={previousWindow.hiddenCount}
+                    onShowMore={() =>
+                      setPreviousVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)
+                    }
+                  >
+                    {props.children(previousWindow.visibleRows)}
+                  </ThreadLineageRowList>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </>
       ) : null}
     </div>
   );
@@ -601,24 +655,23 @@ export function ThreadRelationshipsPanel(props: {
   const projected = projection?.subagents ?? [];
   const runtimeSubagents = projectedSubagentsToRuntime(projected);
   const byId = new Map(runtimeSubagents.map((agent) => [agent.id, agent]));
+  const latestSubagentsByThreadId = selectLatestSubagentsByChildThread(projected);
   const subagentsByThreadId = new Map(
-    [...selectLatestSubagentsByChildThread(projected).entries()].map(
-      ([childThreadId, subagent]) => [
-        childThreadId,
-        {
-          ...byId.get(subagent.id)!,
-          id: subagent.id,
-          threadId: subagent.threadId,
-          runId: subagent.runId,
-          nativeTaskRef: subagent.nativeTaskRef,
-          nativeStatus: subagent.status,
-          driver: subagent.driver,
-          providerInstanceId: subagent.providerInstanceId,
-          origin: subagent.origin,
-          modelSelection: subagent.modelSelection,
-        },
-      ],
-    ),
+    [...latestSubagentsByThreadId.entries()].map(([childThreadId, subagent]) => [
+      childThreadId,
+      {
+        ...byId.get(subagent.id)!,
+        id: subagent.id,
+        threadId: subagent.threadId,
+        runId: subagent.runId,
+        nativeTaskRef: subagent.nativeTaskRef,
+        nativeStatus: subagent.status,
+        driver: subagent.driver,
+        providerInstanceId: subagent.providerInstanceId,
+        origin: subagent.origin,
+        modelSelection: subagent.modelSelection,
+      },
+    ]),
   );
   const workflowGroupsById = new Map(
     deriveWorkflowGroups(runtimeSubagents, m).map((group) => [group.workflow.id, group]),
@@ -721,7 +774,7 @@ export function ThreadRelationshipsPanel(props: {
     (family.data?.threads ?? []).map((thread) => [thread.id, thread]),
   );
   const reopened = useReopenedRemoteTasks(ref);
-  const partners = [
+  const allPartners: ReadonlyArray<LineageRow> = [
     ...localPartners,
     ...projected
       .filter((agent): agent is RemoteSubagent => agent.remoteChild !== undefined)
@@ -732,10 +785,45 @@ export function ThreadRelationshipsPanel(props: {
           : remote,
       })),
   ].sort((left, right) => partnerRowRank(left) - partnerRowRank(right));
+  const freshContextCutoff = resolveFreshContextCutoff(projection);
+  const { current: partners, previous: previousPartners } = partitionPartnersByFreshContext(
+    allPartners,
+    freshContextCutoff,
+    (row) => {
+      if ("remote" in row) {
+        return {
+          runId: row.remote.runId,
+          status: row.remote.status,
+          startedAt: row.remote.startedAt,
+          completedAt: row.remote.completedAt,
+          updatedAt: row.remote.updatedAt,
+        };
+      }
+      const subagent = latestSubagentsByThreadId.get(row.threadId);
+      const childThread =
+        (liveShellIds.has(row.threadId)
+          ? graph.nodes.get(row.threadId)?.thread
+          : familyShellById.get(row.threadId)) ??
+        graph.nodes.get(row.threadId)?.thread ??
+        null;
+      return {
+        runId: subagent?.runId ?? null,
+        status: childThread?.activityRunStatus ?? row.edge.status,
+        hasPendingRuntimeRequest: childThread?.pendingRuntimeRequest != null,
+        startedAt: subagent?.startedAt ?? null,
+        completedAt: subagent?.completedAt ?? null,
+        updatedAt: subagent?.updatedAt ?? childThread?.updatedAt ?? null,
+        createdAt: childThread?.createdAt ?? null,
+        latestRunRequestedAt: childThread?.latestRunRequestedAt ?? null,
+        latestRunStartedAt: childThread?.latestRunStartedAt ?? null,
+      };
+    },
+  );
   const groups: ReadonlyArray<{
     id: string;
     label: string | null;
     rows: ReadonlyArray<LineageRow>;
+    previousRows?: ReadonlyArray<LineageRow>;
     expanded: boolean;
     onExpandedChange?: (expanded: boolean) => void;
   }> = [
@@ -744,6 +832,7 @@ export function ThreadRelationshipsPanel(props: {
       id: "partners",
       label: gt({ context: "thread details section: child agents" })`Partners`,
       rows: partners,
+      previousRows: previousPartners,
       expanded: partnersExpanded,
       onExpandedChange: setPartnersExpanded,
     },
@@ -761,6 +850,7 @@ export function ThreadRelationshipsPanel(props: {
     props.showLineage &&
     (related.length > 0 ||
       partners.length > 0 ||
+      previousPartners.length > 0 ||
       runningWithoutThread > 0 ||
       hasProjectionSubagents ||
       delegatedFrom !== undefined ||
@@ -1144,7 +1234,7 @@ export function ThreadRelationshipsPanel(props: {
     );
   };
 
-  const hasSubagents = partners.length > 0 || hasProjectionSubagents;
+  const hasSubagents = partners.length > 0 || previousPartners.length > 0 || hasProjectionSubagents;
 
   return (
     <TooltipProvider>

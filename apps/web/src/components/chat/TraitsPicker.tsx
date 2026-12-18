@@ -59,9 +59,9 @@ export function readPromptUltrathink(prompt: string): PromptUltrathink {
 
 const SAVED_OPTION_LABELS: Readonly<Record<string, string | Msg>> = {
   agent: msg({ context: "model option name" })`Agent`,
-  effort: msg({ context: "model option name" })`Effort`,
-  reasoningEffort: msg("Reasoning effort"),
-  variant: msg({ context: "model option name" })`Reasoning`,
+  effort: "Effort",
+  reasoningEffort: "Reasoning Effort",
+  variant: "Reasoning",
 };
 
 function savedOptionLabel(id: string, resolve: MessageResolver): string {
@@ -523,7 +523,13 @@ export const TraitsPicker = memo(function TraitsPicker({
   if (!traits.hasAnyControls) {
     return null;
   }
-  const { label: triggerLabel } = buildTraitsTriggerDisplay(
+  const reasoningDescriptor = traits.selectDescriptors.find(isReasoningSelect) ?? null;
+  const rawReasoningLabel = reasoningDescriptor ? traits.currentLabel(reasoningDescriptor) : null;
+  const formattedReasoningLabel =
+    reasoningDescriptor && rawReasoningLabel
+      ? modelOptionValueLabel(reasoningDescriptor, rawReasoningLabel, resolve)
+      : null;
+  const rawTriggerLabel = buildTraitsTriggerDisplay(
     {
       descriptors: traits.descriptors,
       primarySelectDescriptorId: traits.primarySelectDescriptor?.id ?? null,
@@ -535,7 +541,11 @@ export const TraitsPicker = memo(function TraitsPicker({
       reportedModelSelection: props.reportedModelSelection,
     },
     resolve,
-  );
+  ).label;
+  const triggerLabel =
+    rawReasoningLabel && formattedReasoningLabel && rawReasoningLabel !== formattedReasoningLabel
+      ? rawTriggerLabel.replace(rawReasoningLabel, formattedReasoningLabel)
+      : rawTriggerLabel;
   const isCodexStyle = props.provider === "codex";
 
   return (

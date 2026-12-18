@@ -84,20 +84,91 @@ function sourceLabel(id: string, config: UsageLimitSourceConfig): string {
   }
 }
 
+const STARTUP_RETRY_DELAY = Duration.seconds(4);
+
+function hasValidHttpQuotaAccounts(
+  quotaAccounts: UsageLimitSourceSnapshot["quotaAccounts"],
+): quotaAccounts is NonNullable<UsageLimitSourceSnapshot["quotaAccounts"]> {
+  return quotaAccounts !== undefined && quotaAccounts.some((account) => account.windows.length > 0);
+}
+
+function parseHttpQuotaFetchedAt(header: string | undefined): string | undefined {
+  if (header === undefined) return undefined;
+  const trimmed = header.trim();
+  if (trimmed.length === 0) return undefined;
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return undefined;
+  return DateTime.formatIso(DateTime.makeUnsafe(ms));
+}
+
+function sameSourceIdentityConfig(
+  left: UsageLimitSourceConfig | undefined,
+  right: UsageLimitSourceConfig | undefined,
+): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return (
+    left.enabled === right.enabled &&
+    left.kind === right.kind &&
+    left.url === right.url &&
+    samePlainValue(left.managementKey, right.managementKey)
+  );
+}
+
+const STATIC_CONFIG_ERRORS = new Set([
+  "Invalid HTTP quota source URL.",
+  "No management key configured.",
+]);
+
+function isStartupRetryCandidate(source: UsageLimitSourceSnapshot): boolean {
+  if (source.error !== undefined) {
+    return !STATIC_CONFIG_ERRORS.has(source.error);
+  }
+  return source.kind === "http" && !hasValidHttpQuotaAccounts(source.quotaAccounts);
+}
+
 /**
  * A refused read of one account keeps its last good reading, as provider probes keep their bars
  * (see ServerProviderUsageLimits); a reading with none to keep stays listed as unreadable.
+ * Anonymous bare-URL HTTP quota sources also keep their last good `quotaAccounts` on failed or
+ * empty reads so transient bridge errors do not blank out the sidebar or usage overview.
  */
 function keepLastGoodReadings(
   previous: ReadonlyArray<UsageLimitSourceSnapshot>,
   next: ReadonlyArray<UsageLimitSourceSnapshot>,
+  previousEpochs?: ReadonlyMap<UsageLimitSourceId, number>,
+  nextEpochs?: ReadonlyMap<UsageLimitSourceId, number>,
 ): ReadonlyArray<UsageLimitSourceSnapshot> {
   return next.map((source) => {
+    if (
+      previousEpochs !== undefined &&
+      nextEpochs !== undefined &&
+      (previousEpochs.get(source.id) ?? 0) !== (nextEpochs.get(source.id) ?? 0)
+    ) {
+      return source;
+    }
     // Auth file names can be reused, so only the same hub and login may lend a reading.
     const before = previous.find(
-      (candidate) => candidate.id === source.id && candidate.endpoint === source.endpoint,
+      (candidate) =>
+        candidate.id === source.id &&
+        candidate.kind === source.kind &&
+        candidate.endpoint === source.endpoint,
     );
     if (!before) return source;
+    if (source.kind === "http") {
+      // Only an anonymous bare URL carries `endpoint` to prove the target has not changed.
+      if (
+        source.endpoint !== undefined &&
+        !hasValidHttpQuotaAccounts(source.quotaAccounts) &&
+        hasValidHttpQuotaAccounts(before.quotaAccounts)
+      ) {
+        return {
+          ...source,
+          quotaAccounts: before.quotaAccounts,
+          checkedAt: before.checkedAt,
+        };
+      }
+      return source;
+    }
     return {
       ...source,
       accounts: source.accounts.map((account) => {
@@ -181,11 +252,39 @@ export const make = Effect.gen(function* () {
     const resolved = yield* resolveSettingsSecrets(secrets, UsageLimitSourceConfig, config);
     return settingsSecretLiteral(resolved.managementKey);
   });
-  const stateRef = yield* Ref.make<ReadonlyArray<UsageLimitSourceSnapshot>>([]);
+  // `null` until the first authoritative refresh completes so reconnecting clients
+  // keep their carried snapshot instead of flashing empty during server startup/reload.
+  const stateRef = yield* Ref.make<ReadonlyArray<UsageLimitSourceSnapshot> | null>(null);
+  const configEpochRef = yield* Ref.make<ReadonlyMap<UsageLimitSourceId, number>>(new Map());
+  const snapshotEpochRef = yield* Ref.make<ReadonlyMap<UsageLimitSourceId, number>>(new Map());
+  const lastObservedSourcesRef = yield* Ref.make<ServerSettings["usageLimitSources"] | null>(null);
   const changes = yield* Effect.acquireRelease(
     PubSub.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>(),
     PubSub.shutdown,
   );
+
+  const recordWatchedSources = Effect.fn("UsageLimitSources.recordWatchedSources")(function* (
+    nextSources: ServerSettings["usageLimitSources"],
+  ) {
+    const previousSources = yield* Ref.getAndSet(lastObservedSourcesRef, nextSources);
+    if (previousSources === null) return;
+    const allIds = new Set([...Object.keys(previousSources), ...Object.keys(nextSources)]);
+    const changedIds: Array<UsageLimitSourceId> = [];
+    for (const rawId of allIds) {
+      const id = rawId as UsageLimitSourceId;
+      if (!sameSourceIdentityConfig(previousSources[id], nextSources[id])) {
+        changedIds.push(id);
+      }
+    }
+    if (changedIds.length === 0) return;
+    yield* Ref.update(configEpochRef, (epochs) => {
+      const next = new Map(epochs);
+      for (const id of changedIds) {
+        next.set(id, (next.get(id) ?? 0) + 1);
+      }
+      return next;
+    });
+  });
 
   const readSource = Effect.fn("UsageLimitSources.readSource")(function* (
     id: UsageLimitSourceId,
@@ -208,6 +307,8 @@ export const make = Effect.gen(function* () {
       ...(config.kind === "http" &&
       url &&
       /^https?:$/.test(url.protocol) &&
+      !url.username &&
+      !url.password &&
       !url.search &&
       config.managementKey === ""
         ? { endpoint: `${url.origin}${url.pathname}` }
@@ -233,13 +334,29 @@ export const make = Effect.gen(function* () {
         )
         .pipe(
           Effect.flatMap(HttpClientResponse.filterStatusOk),
-          Effect.flatMap(decodeHttpQuotaResponse),
+          Effect.flatMap((response) =>
+            decodeHttpQuotaResponse(response).pipe(
+              Effect.map((body) => ({
+                body,
+                fetchedAt: parseHttpQuotaFetchedAt(response.headers["x-quota-fetched-at"]),
+                refreshError: response.headers["x-quota-refresh-error"] === "1",
+              })),
+            ),
+          ),
           Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
           Effect.timeout("10 seconds"),
           Effect.result,
         );
       return result._tag === "Success"
-        ? { ...base, accounts: [], quotaAccounts: result.success.accounts }
+        ? {
+            ...base,
+            checkedAt: result.success.fetchedAt ?? base.checkedAt,
+            accounts: [],
+            quotaAccounts: result.success.body.accounts,
+            ...(result.success.refreshError
+              ? { error: "HTTP quota source refresh failed; showing cached data." }
+              : {}),
+          }
         : { ...base, accounts: [], error: "Could not read the HTTP quota source." };
     }
     if (managementKey.length === 0) {
@@ -262,10 +379,12 @@ export const make = Effect.gen(function* () {
 
   const publish = Effect.fn("UsageLimitSources.publish")(function* (
     next: ReadonlyArray<UsageLimitSourceSnapshot>,
+    nextEpochs: ReadonlyMap<UsageLimitSourceId, number>,
   ) {
     const changed = yield* Ref.modify(stateRef, (previous) =>
-      samePlainValue(previous, next) ? [false, previous] : [true, next],
+      previous !== null && samePlainValue(previous, next) ? [false, previous] : [true, next],
     );
+    yield* Ref.set(snapshotEpochRef, nextEpochs);
     if (changed) yield* PubSub.publish(changes, next);
   });
 
@@ -275,15 +394,30 @@ export const make = Effect.gen(function* () {
     const settings = yield* settingsService.getSettings.pipe(
       Effect.orElseSucceed((): ServerSettings | null => null),
     );
-    const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
-      ([, config]) => config.enabled,
-    );
+    if (settings === null) return;
+    const configuredSources = settings.usageLimitSources;
+    yield* Ref.update(lastObservedSourcesRef, (current) => current ?? configuredSources);
+    const epochsBefore = new Map(yield* Ref.get(configEpochRef));
+    const entries = Object.entries(configuredSources).filter(([, config]) => config.enabled);
     const snapshots = yield* Effect.forEach(
       entries,
       ([id, config]) => readSource(id as UsageLimitSourceId, config),
       { concurrency: "unbounded" },
     );
-    yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
+    const epochsAfter = yield* Ref.get(configEpochRef);
+    const previous = (yield* Ref.get(stateRef)) ?? [];
+    const previousEpochs = yield* Ref.get(snapshotEpochRef);
+    const validSnapshots = snapshots.filter(
+      (snapshot) => (epochsAfter.get(snapshot.id) ?? 0) === (epochsBefore.get(snapshot.id) ?? 0),
+    );
+    const nextEpochs = new Map<UsageLimitSourceId, number>();
+    for (const snapshot of validSnapshots) {
+      nextEpochs.set(snapshot.id, epochsBefore.get(snapshot.id) ?? 0);
+    }
+    yield* publish(
+      keepLastGoodReadings(previous, validSnapshots, previousEpochs, epochsBefore),
+      nextEpochs,
+    );
   }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
 
   // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
@@ -311,8 +445,12 @@ export const make = Effect.gen(function* () {
     );
     // A redemption changes the reading, so a refused re-read must not bring back the one before it.
     const snapshot = yield* readSource(input.sourceId, config);
-    const previous = yield* Ref.get(stateRef);
-    yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
+    const previous = (yield* Ref.get(stateRef)) ?? [];
+    const previousEpochs = yield* Ref.get(snapshotEpochRef);
+    yield* publish(
+      previous.map((source) => (source.id === input.sourceId ? snapshot : source)),
+      previousEpochs,
+    );
     return result;
   }, refreshLock.withPermits(1));
 
@@ -330,6 +468,7 @@ export const make = Effect.gen(function* () {
     settingsChanges.pipe(Stream.map(watchedUsageLimitSettings)),
   ).pipe(
     Stream.changesWith((previous, next) => samePlainValue(previous, next)),
+    Stream.tap((watched) => recordWatchedSources(watched.usageLimitSources)),
     Stream.drop(1),
     Stream.runForEach(() => refresh),
     Effect.forkScoped,
@@ -355,10 +494,58 @@ export const make = Effect.gen(function* () {
     ),
   ).pipe(Effect.forkScoped);
 
-  yield* refresh.pipe(Effect.forkScoped);
+  const retryStartupFailedSources = Effect.gen(function* () {
+    const current = yield* Ref.get(stateRef);
+    if (current === null) return;
+    const failedIds = new Set(current.filter(isStartupRetryCandidate).map((source) => source.id));
+    if (failedIds.size === 0) return;
+    const settings = yield* settingsService.getSettings.pipe(
+      Effect.orElseSucceed((): ServerSettings | null => null),
+    );
+    if (settings === null) return;
+    const epochsBefore = new Map(yield* Ref.get(configEpochRef));
+    const entries = Object.entries(settings.usageLimitSources).filter(
+      ([id, config]) => config.enabled && failedIds.has(id as UsageLimitSourceId),
+    );
+    if (entries.length === 0) return;
+    const retried = yield* Effect.forEach(
+      entries,
+      ([id, config]) =>
+        readSource(id as UsageLimitSourceId, config).pipe(
+          Effect.map((snapshot) => [id as UsageLimitSourceId, snapshot] as const),
+        ),
+      { concurrency: "unbounded" },
+    );
+    const epochsAfter = yield* Ref.get(configEpochRef);
+    const retriedById = new Map<UsageLimitSourceId, UsageLimitSourceSnapshot>();
+    for (const [id, snapshot] of retried) {
+      if ((epochsAfter.get(id) ?? 0) === (epochsBefore.get(id) ?? 0)) {
+        retriedById.set(id, snapshot);
+      }
+    }
+    if (retriedById.size === 0) return;
+    const latest = (yield* Ref.get(stateRef)) ?? [];
+    const previousEpochs = yield* Ref.get(snapshotEpochRef);
+    const merged = latest.map((existing) => retriedById.get(existing.id) ?? existing);
+    const nextEpochs = new Map(previousEpochs);
+    for (const id of retriedById.keys()) {
+      nextEpochs.set(id, epochsBefore.get(id) ?? 0);
+    }
+    yield* publish(keepLastGoodReadings(latest, merged, previousEpochs, nextEpochs), nextEpochs);
+  }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
+
+  const startupRefresh = Effect.gen(function* () {
+    yield* refresh;
+    const initial = yield* Ref.get(stateRef);
+    if (initial === null || !initial.some(isStartupRetryCandidate)) return;
+    yield* Effect.sleep(STARTUP_RETRY_DELAY);
+    yield* retryStartupFailedSources;
+  }).pipe(Effect.ignoreCause({ log: true }));
+
+  yield* startupRefresh.pipe(Effect.forkScoped);
 
   return {
-    current: Ref.get(stateRef),
+    current: Ref.get(stateRef).pipe(Effect.map((state) => state ?? [])),
     consumeResetCredit,
     refresh,
     get streamChanges() {
@@ -366,7 +553,11 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const subscription = yield* PubSub.subscribe(changes);
           const snapshot = yield* Ref.get(stateRef);
-          return Stream.concat(Stream.make(snapshot), Stream.fromSubscription(subscription)).pipe(
+          const sourceStream =
+            snapshot === null
+              ? Stream.fromSubscription(subscription)
+              : Stream.concat(Stream.make(snapshot), Stream.fromSubscription(subscription));
+          return sourceStream.pipe(
             Stream.changesWith((previous, next) => samePlainValue(previous, next)),
           );
         }),

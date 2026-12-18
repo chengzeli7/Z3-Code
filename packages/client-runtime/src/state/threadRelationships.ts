@@ -1,11 +1,18 @@
 import {
   isOrchestrationV2WorkActive,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
+  type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  cancelledBeforeStart,
+  isScheduledFreshRun,
+} from "@t3tools/shared/orchestrationV2ContextBoundary";
 import * as DateTime from "effect/DateTime";
 
-import type { ThreadStructure } from "./models.ts";
+import type { ThreadStructure, ThreadStructureTurnItem } from "./models.ts";
 
 export type ThreadRelationshipKind = "parent" | "fork" | "subagent" | "transfer";
 
@@ -236,4 +243,216 @@ export function orderWebThreadLineageRows(input: {
     }
     return left.threadId < right.threadId ? -1 : left.threadId > right.threadId ? 1 : 0;
   });
+}
+
+const SCHEDULED_TASK_MESSAGE_PREFIX = "scheduled-task-message:";
+
+const ACTIVE_PARTNER_STATUSES = new Set<string>([
+  "pending",
+  "preparing",
+  "starting",
+  "queued",
+  "running",
+  "in_progress",
+  "waiting",
+  "blocked",
+]);
+
+function timestampMillis(value: DateTime.Utc | string | null | undefined): number | null {
+  if (value == null) return null;
+  if (DateTime.isDateTime(value)) {
+    const millis = DateTime.toEpochMillis(value);
+    return Number.isFinite(millis) ? millis : null;
+  }
+  if (typeof value === "string") {
+    const millis = Date.parse(value);
+    return Number.isFinite(millis) ? millis : null;
+  }
+  return null;
+}
+
+type FreshContextBoundaryRun = Pick<
+  OrchestrationV2Run,
+  "id" | "ordinal" | "status" | "freshContext"
+> & {
+  readonly userMessageId?: OrchestrationV2Run["userMessageId"] | undefined;
+  readonly startedAt?: DateTime.Utc | null | undefined;
+  readonly requestedAt?: DateTime.Utc | null | undefined;
+  readonly restartContinuationOfRunId?: RunId | undefined;
+};
+
+type FreshContextBoundaryTurnItem = Pick<ThreadStructureTurnItem, "type" | "runId" | "ordinal"> & {
+  readonly messageId?: string | null | undefined;
+  readonly scheduledTaskId?: string | null | undefined;
+  readonly createdAt?: DateTime.Utc | null | undefined;
+};
+
+type FreshContextBoundaryMessage = Pick<
+  OrchestrationV2ConversationMessage,
+  "id" | "scheduledTaskId"
+>;
+
+export interface FreshContextCutoff {
+  /** Highest run ordinal of a started non-scheduled `freshContext` run. */
+  readonly boundaryOrdinal: number;
+  /** Known run id -> ordinal mapping on the projection. */
+  readonly runOrdinalById: ReadonlyMap<RunId, number>;
+  /** Epoch millis when the latest fresh-context run began (or was requested), if available. */
+  readonly cutoffMs: number | null;
+}
+
+function findRunPromptCreatedAtMs(
+  run: FreshContextBoundaryRun,
+  turnItems: ReadonlyArray<FreshContextBoundaryTurnItem>,
+): number | null {
+  let matched: FreshContextBoundaryTurnItem | undefined;
+  for (const item of turnItems) {
+    if (item.type !== "user_message") continue;
+    if (item.runId === run.id) {
+      if (matched?.runId !== run.id || item.ordinal < matched.ordinal) matched = item;
+    } else if (
+      matched === undefined &&
+      run.userMessageId !== undefined &&
+      item.messageId === run.userMessageId
+    ) {
+      matched = item;
+    }
+  }
+  return timestampMillis(matched?.createdAt);
+}
+
+/**
+ * Resolves the latest non-scheduled `freshContext` (`/clear`) boundary for a thread projection.
+ * Returns `null` when the thread has never established a fresh-context boundary.
+ */
+export function resolveFreshContextCutoff(
+  projection:
+    | {
+        readonly runs?: ReadonlyArray<FreshContextBoundaryRun> | undefined;
+        readonly turnItems?: ReadonlyArray<FreshContextBoundaryTurnItem> | undefined;
+        readonly messages?: ReadonlyArray<FreshContextBoundaryMessage> | undefined;
+      }
+    | null
+    | undefined,
+): FreshContextCutoff | null {
+  const runs = projection?.runs;
+  if (runs === undefined || runs.length === 0) return null;
+
+  const turnItems = projection?.turnItems ?? [];
+  const messages = projection?.messages;
+  const runOrdinalById = new Map<RunId, number>();
+  let boundaryRun: FreshContextBoundaryRun | undefined;
+
+  for (const run of runs) {
+    runOrdinalById.set(run.id, run.ordinal);
+    if (
+      run.freshContext !== true ||
+      run.status === "queued" ||
+      run.status === "rolled_back" ||
+      cancelledBeforeStart({
+        status: run.status,
+        startedAt: run.startedAt ?? null,
+        restartContinuationOfRunId: run.restartContinuationOfRunId,
+      })
+    ) {
+      continue;
+    }
+    if (
+      typeof run.userMessageId === "string" &&
+      run.userMessageId.startsWith(SCHEDULED_TASK_MESSAGE_PREFIX)
+    ) {
+      continue;
+    }
+    if (
+      run.userMessageId !== undefined &&
+      isScheduledFreshRun(
+        { id: run.id, freshContext: run.freshContext, userMessageId: run.userMessageId },
+        turnItems,
+        messages,
+      )
+    ) {
+      continue;
+    }
+    if (boundaryRun === undefined || run.ordinal > boundaryRun.ordinal) {
+      boundaryRun = run;
+    }
+  }
+
+  if (boundaryRun === undefined) return null;
+
+  const cutoffMs =
+    timestampMillis(boundaryRun.startedAt) ??
+    timestampMillis(boundaryRun.requestedAt) ??
+    findRunPromptCreatedAtMs(boundaryRun, turnItems);
+
+  return {
+    boundaryOrdinal: boundaryRun.ordinal,
+    runOrdinalById,
+    cutoffMs,
+  };
+}
+
+export interface PartnerFreshContextMeta {
+  readonly runId?: RunId | null | undefined;
+  readonly status: string | null | undefined;
+  readonly hasPendingRuntimeRequest?: boolean | undefined;
+  readonly startedAt?: DateTime.Utc | string | null | undefined;
+  readonly completedAt?: DateTime.Utc | string | null | undefined;
+  readonly updatedAt?: DateTime.Utc | string | null | undefined;
+  readonly createdAt?: DateTime.Utc | string | null | undefined;
+  readonly latestRunRequestedAt?: DateTime.Utc | string | null | undefined;
+  readonly latestRunStartedAt?: DateTime.Utc | string | null | undefined;
+}
+
+/** Whether a partner is still running or awaiting input and must remain visible across `/clear`. */
+export function isPartnerActiveForFreshContext(
+  meta: Pick<PartnerFreshContextMeta, "status" | "hasPendingRuntimeRequest">,
+): boolean {
+  if (meta.hasPendingRuntimeRequest === true) return true;
+  return meta.status != null && ACTIVE_PARTNER_STATUSES.has(meta.status);
+}
+
+/**
+ * Splits partner rows into current-context (including any still-active partner) and pre-`/clear`
+ * historical rows. Preserves input order and keeps everything in `current` when `cutoff` is null.
+ */
+export function partitionPartnersByFreshContext<Row>(
+  rows: ReadonlyArray<Row>,
+  cutoff: FreshContextCutoff | null,
+  getMeta: (row: Row) => PartnerFreshContextMeta,
+): { readonly current: ReadonlyArray<Row>; readonly previous: ReadonlyArray<Row> } {
+  if (cutoff === null || rows.length === 0) {
+    return { current: rows, previous: [] };
+  }
+  const current: Row[] = [];
+  const previous: Row[] = [];
+  for (const row of rows) {
+    const meta = getMeta(row);
+    if (isPartnerActiveForFreshContext(meta)) {
+      current.push(row);
+      continue;
+    }
+    const runOrdinal = meta.runId == null ? undefined : cutoff.runOrdinalById.get(meta.runId);
+    if (runOrdinal !== undefined) {
+      if (runOrdinal >= cutoff.boundaryOrdinal) current.push(row);
+      else previous.push(row);
+      continue;
+    }
+    if (cutoff.cutoffMs !== null) {
+      const partnerMs =
+        timestampMillis(meta.startedAt) ??
+        timestampMillis(meta.createdAt) ??
+        timestampMillis(meta.latestRunRequestedAt) ??
+        timestampMillis(meta.latestRunStartedAt) ??
+        timestampMillis(meta.completedAt) ??
+        timestampMillis(meta.updatedAt);
+      if (partnerMs !== null) {
+        if (partnerMs >= cutoff.cutoffMs) current.push(row);
+        else previous.push(row);
+        continue;
+      }
+    }
+    current.push(row);
+  }
+  return { current, previous };
 }

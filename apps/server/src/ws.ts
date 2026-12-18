@@ -4499,11 +4499,12 @@ export const layerWsRpc = (
                   Stream.fromEffect(providerRegistry.getProviders),
                   providerRegistry.streamChanges,
                 ),
-                usageLimitSources.streamChanges.pipe(
-                  Stream.changesWith(
-                    usageLimitsCommand ? sameUsageLimitCommandCoverage : () => true,
-                  ),
-                ),
+                usageLimitsCommand
+                  ? Stream.concat(
+                      Stream.fromEffect(usageLimitSources.current),
+                      usageLimitSources.streamChanges,
+                    ).pipe(Stream.changesWith(sameUsageLimitCommandCoverage))
+                  : Stream.succeed<ReadonlyArray<UsageLimitSourceSnapshot>>([]),
                 (providers, sources) =>
                   usageLimitsCommand ? withUsageLimitsCommands(providers, sources) : providers,
               ).pipe(

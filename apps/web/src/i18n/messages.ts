@@ -9,7 +9,20 @@ export type Unresolved<T> = T extends unknown
   ? Omit<T, "label"> & { readonly label: string | Msg }
   : never;
 
-let activeLocale = DEFAULT_LOCALE;
+interface MessagesHotData {
+  activeLocale?: string;
+}
+
+export function readRestoredActiveLocale(data: unknown): string {
+  const candidate = (data as MessagesHotData | undefined)?.activeLocale;
+  return typeof candidate === "string" && candidate.length > 0 ? candidate : DEFAULT_LOCALE;
+}
+
+let activeLocale = readRestoredActiveLocale(import.meta.hot?.data);
+
+import.meta.hot?.dispose((data: MessagesHotData) => {
+  data.activeLocale = activeLocale;
+});
 
 /** The runtime calls this once the locale's catalog is loaded, before React renders it. */
 export function setActiveLocale(locale: string): void {

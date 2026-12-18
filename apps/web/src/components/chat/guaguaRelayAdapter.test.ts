@@ -679,4 +679,212 @@ describe("guaguaRelayAdapter", () => {
       ),
     ).toBe("看下 <视频 13s> <视频> <图片> <文件> <语音> <链接>，谢谢");
   });
+
+  it("parses explicit briefMetrics/briefAlerts and derives legacy 4-tile metrics with noise-free on-demand alerts", () => {
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({ runId: "run-brief-v2", workflow: "guagua-brief-card", version: 3 }),
+        makeRun({ runId: "run-brief-legacy-healthy", workflow: "guagua-brief-card", version: 2 }),
+        makeRun({ runId: "run-brief-legacy-alert", workflow: "guagua-brief-card", version: 2 }),
+      ],
+      questions: [
+        makeQuestion({
+          runId: "run-brief-v2",
+          name: "open-brief",
+          kind: "brief",
+          askedAt: "2026-12-15T01:00:00.000Z",
+          request: {
+            title: "今日开盘 · 12-15",
+            choices: ["已知晓，进入收件箱处理"],
+            data: {
+              guaguaCardKind: "brief",
+              dateLabel: "12-15",
+              memoryText: "18%",
+              briefMetrics: [
+                {
+                  key: "needs",
+                  label: "待拍板",
+                  value: "2 条",
+                  subtext: "1 飞书 · 1 PR",
+                  tone: "warning",
+                },
+                {
+                  key: "open_pr",
+                  label: "开放 PR",
+                  value: "3 个",
+                  subtext: "1 全绿可合",
+                  tone: "info",
+                },
+                {
+                  key: "linear",
+                  label: "Linear 活跃",
+                  value: "4 条",
+                  subtext: "2 In Progress",
+                  tone: "info",
+                },
+                { key: "quota", label: "额度", value: "$162.40", subtext: "总额 $200", tone: "ok" },
+              ],
+              briefAlerts: [{ label: "内存偏紧 18%（低于 25%）", tone: "warning" }],
+              body: "structured brief body",
+            },
+          },
+        }),
+        makeQuestion({
+          runId: "run-brief-legacy-healthy",
+          name: "open-brief",
+          kind: "brief",
+          askedAt: "2026-12-15T01:01:00.000Z",
+          request: {
+            title: "呱呱今日开盘 · 12-15",
+            choices: ["已知晓"],
+            data: {
+              guaguaCardKind: "brief",
+              dateLabel: "12-15",
+              needsYouCount: 0,
+              openPrCount: 2,
+              linearLine: "5 条活跃（2 In Progress / 3 Todo）",
+              quotaLine: "剩余 $142.50 / $200",
+              memoryText: "52% 可用",
+              feishuAuthLine: "正常（剩余 120h）",
+              body: "legacy healthy brief body",
+            },
+          },
+        }),
+        makeQuestion({
+          runId: "run-brief-legacy-alert",
+          name: "open-brief",
+          kind: "brief",
+          askedAt: "2026-12-15T01:02:00.000Z",
+          request: {
+            title: "呱呱今日开盘 · 12-15",
+            choices: ["已知晓"],
+            data: {
+              guaguaCardKind: "brief",
+              dateLabel: "12-15",
+              needsYouCount: 3,
+              openPrCount: 0,
+              linearLine: "暂无活跃",
+              quotaLine: "已用 92%",
+              memoryText: "19%",
+              feishuAuthLine: "正常（剩余 24h）",
+              body: "legacy alert brief body",
+            },
+          },
+        }),
+      ],
+    };
+
+    const model = adaptGuaguaRelayModel({
+      snapshot,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      nowMs: NOW_MS,
+    });
+
+    expect(model.briefs).toHaveLength(3);
+
+    // 1. Explicit v2 payload passes through directly.
+    const v2 = model.briefs[0]!;
+    expect(v2.dateLabel).toBe("12-15");
+    expect(v2.briefMetrics).toEqual([
+      { key: "needs", label: "待拍板", value: "2 条", subtext: "1 飞书 · 1 PR", tone: "warning" },
+      { key: "open_pr", label: "开放 PR", value: "3 个", subtext: "1 全绿可合", tone: "info" },
+      {
+        key: "linear",
+        label: "Linear 活跃",
+        value: "4 条",
+        subtext: "2 In Progress",
+        tone: "info",
+      },
+      { key: "quota", label: "额度", value: "$162.40", subtext: "总额 $200", tone: "ok" },
+    ]);
+    expect(v2.briefAlerts).toEqual([{ label: "内存偏紧 18%（低于 25%）", tone: "warning" }]);
+
+    // 2. Legacy healthy brief derives 4 tiles and suppresses healthy memory/Feishu noise.
+    const legacyHealthy = model.briefs[1]!;
+    expect(legacyHealthy.dateLabel).toBe("12-15");
+    expect(legacyHealthy.briefMetrics).toEqual([
+      { key: "needs", label: "Needs decision", value: "0", subtext: "All clear", tone: "ok" },
+      { key: "open_pr", label: "Open PRs", value: "2", subtext: "Watching CI", tone: "info" },
+      {
+        key: "linear",
+        label: "Linear active",
+        value: "5",
+        subtext: "2 In Progress / 3 Todo",
+        tone: "info",
+      },
+      { key: "quota", label: "Quota", value: "$142.50", subtext: "Budget $200", tone: "ok" },
+    ]);
+    expect(legacyHealthy.briefAlerts).toEqual([]);
+
+    // 3. Legacy abnormal brief derives low-memory (<25%) and expiring-Feishu (<48h) alerts.
+    const legacyAlert = model.briefs[2]!;
+    expect(legacyAlert.briefMetrics).toEqual([
+      {
+        key: "needs",
+        label: "Needs decision",
+        value: "3",
+        subtext: "Pending your action",
+        tone: "warning",
+      },
+      { key: "open_pr", label: "Open PRs", value: "0", subtext: "None open", tone: "ok" },
+      { key: "linear", label: "Linear active", value: "0", subtext: "None active", tone: "ok" },
+      { key: "quota", label: "Quota", value: "92%", subtext: "Used", tone: "error" },
+    ]);
+    expect(legacyAlert.briefAlerts).toEqual([
+      { label: "Low memory 19% (below 25% floor)", tone: "warning" },
+      { label: "Feishu auth expires in 24h", tone: "warning" },
+    ]);
+
+    // 4. Legacy daily spend format ("今日 $5.94/$200 3.0%") and internal linear source prefix ("t3_tracker") normalize cleanly.
+    const compactSnapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({ runId: "run-brief-legacy-compact", workflow: "guagua-brief-card", version: 2 }),
+      ],
+      questions: [
+        makeQuestion({
+          runId: "run-brief-legacy-compact",
+          name: "open-brief",
+          kind: "brief",
+          askedAt: "2026-12-15T01:43:00.000Z",
+          request: {
+            title: "呱呱今日开盘 · 12-15",
+            choices: ["已知晓"],
+            data: {
+              guaguaCardKind: "brief",
+              dateLabel: "12-15",
+              needsYouCount: 0,
+              openPrCount: 1,
+              linearLine: "已接入（t3_tracker, 追踪 3 条指派单）",
+              quotaLine: "今日 $5.94/$200 3.0%",
+              memoryText: "67% 可用",
+              feishuAuthLine: "正常（valid，剩余 167.7 小时）",
+              body: "### 系统与运行态\n- **安全模式**：实操",
+            },
+          },
+        }),
+      ],
+    };
+    const compactModel = adaptGuaguaRelayModel({
+      snapshot: compactSnapshot,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      nowMs: NOW_MS,
+    });
+    expect(compactModel.briefs[0]?.briefMetrics).toEqual([
+      { key: "needs", label: "Needs decision", value: "0", subtext: "All clear", tone: "ok" },
+      { key: "open_pr", label: "Open PRs", value: "1", subtext: "Watching CI", tone: "info" },
+      {
+        key: "linear",
+        label: "Linear active",
+        value: "3",
+        subtext: "追踪 3 条指派单",
+        tone: "info",
+      },
+      { key: "quota", label: "Quota", value: "$5.94", subtext: "3.0% / $200", tone: "ok" },
+    ]);
+    expect(compactModel.briefs[0]?.briefAlerts).toEqual([]);
+  });
 });

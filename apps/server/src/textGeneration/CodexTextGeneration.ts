@@ -1,3 +1,4 @@
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -40,6 +41,8 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const CODEX_TIMEOUT_MS = 180_000;
 const CODEX_MCP_LIST_TIMEOUT_MS = 10_000;
+const CODEX_MCP_LIST_CACHE_TTL_MS = 60_000;
+const CODEX_MCP_LIST_CACHE_MAX_ENTRIES = 64;
 // Plugins/apps add MCP servers; use trailing config overrides because --disable loses to user -c flags.
 // Codex also reads the legacy connectors key for apps.
 const CODEX_NO_PLUGIN_ARGS = [
@@ -204,6 +207,11 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     return imagePaths;
   });
 
+  const mcpServersCache = new Map<
+    string,
+    { readonly expiresAt: number; readonly servers: ReadonlyArray<string> }
+  >();
+
   // No override turns every MCP server off, so a run whose servers cannot be listed would leave
   // them able to act on the prompt; it fails instead.
   const listEnabledMcpServers = Effect.fn("listEnabledMcpServers")(function* (input: {
@@ -213,6 +221,16 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     readonly env: NodeJS.ProcessEnv;
     readonly launchArgs: ReadonlyArray<string>;
   }) {
+    const cacheKey = `${input.binary}\u0000${input.env.CODEX_HOME ?? ""}\u0000${input.launchArgs.join("\u0000")}`;
+    const now = yield* Clock.currentTimeMillis;
+    const cached = mcpServersCache.get(cacheKey);
+    if (cached !== undefined) {
+      if (cached.expiresAt > now) {
+        return cached.servers;
+      }
+      mcpServersCache.delete(cacheKey);
+    }
+
     const failed = (reason: string, cause?: unknown) =>
       Effect.logWarning("codex mcp list failed; text generation stops", { reason }).pipe(
         Effect.andThen(
@@ -258,7 +276,24 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     const servers = yield* decodeCodexMcpServers(listed.value.stdout).pipe(
       Effect.catch((cause) => failed("decode", cause)),
     );
-    return servers.filter((server) => server.enabled).map((server) => server.name);
+    const enabledServers = servers.filter((server) => server.enabled).map((server) => server.name);
+    const cachedAt = yield* Clock.currentTimeMillis;
+    if (mcpServersCache.size >= CODEX_MCP_LIST_CACHE_MAX_ENTRIES) {
+      for (const [key, entry] of mcpServersCache) {
+        if (entry.expiresAt <= cachedAt) {
+          mcpServersCache.delete(key);
+        }
+      }
+      const oldestKey = mcpServersCache.keys().next().value;
+      if (mcpServersCache.size >= CODEX_MCP_LIST_CACHE_MAX_ENTRIES && oldestKey !== undefined) {
+        mcpServersCache.delete(oldestKey);
+      }
+    }
+    mcpServersCache.set(cacheKey, {
+      expiresAt: cachedAt + CODEX_MCP_LIST_CACHE_TTL_MS,
+      servers: enabledServers,
+    });
+    return enabledServers;
   });
 
   const runCodexJson = Effect.fn("runCodexJson")(function* <S extends Schema.Top>({
@@ -321,8 +356,13 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           ? undefined
           : getModelSelectionStringOptionValue(modelSelection, "reasoningEffort")) ??
         DEFAULT_TEXT_GENERATION_REASONING_EFFORT;
-      const serviceTier =
+      const requestedServiceTier =
         resolved || fellBack ? undefined : getCodexServiceTierOptionValue(modelSelection);
+      // Hard red line: prompt suggestion fallback on gpt-6.3-astra must stay on standard tier.
+      const serviceTier =
+        operation === "generatePromptSuggestion" && codexModelFamily(model) === "gpt-6.3-astra"
+          ? undefined
+          : requestedServiceTier;
       const binary = effectiveConfig.binaryPath || "codex";
       const env = {
         ...codexAppServerEnvironment(effectiveEnvironment),

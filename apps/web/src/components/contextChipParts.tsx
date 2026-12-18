@@ -1,7 +1,14 @@
 import type { EnvironmentId, ProjectId, PullRequestContextMetadata } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { CircleDashedIcon, FilmIcon, ImageIcon, PaperclipIcon, RefreshCwIcon } from "lucide-react";
-import { type ComponentProps, type CSSProperties, type MouseEvent, type ReactNode } from "react";
+import {
+  type ComponentProps,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+  useState,
+} from "react";
+import { cn } from "~/lib/utils";
 
 import { PULL_REQUEST_STATE_PRESENTATION } from "~/components/pullRequest/pullRequestIcons";
 import type { PullRequestContextDisplayState } from "~/lib/composerContextRecords";
@@ -157,29 +164,62 @@ function AttachmentReferenceLabel(props: { name: string; suffix?: string | null 
 
 export function ImageChipButton({
   name,
+  previewUrl,
   size,
   suffix,
   disabled,
+  onPreviewError,
+  className,
   ...props
 }: Omit<ComponentProps<typeof ContextChip>, "kind" | "render"> & {
   name: string;
+  previewUrl?: string | undefined;
   size: string;
   suffix?: string | null | undefined;
   disabled?: boolean | undefined;
+  onPreviewError?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const [failedPreviewUrl, setFailedPreviewUrl] = useState<string | null>(null);
+  const showPreview = Boolean(previewUrl) && failedPreviewUrl !== previewUrl;
   return (
     <ContextChip
+      kind="image"
       render={<button type="button" disabled={disabled} />}
       aria-label={
         suffix
           ? gt`Image attachment, ${{ name }}, ${{ size }}, ${{ status: suffix }}`
           : gt`Image attachment, ${{ name }}, ${{ size }}`
       }
+      className={cn(
+        "gap-1.5 rounded-md px-1 py-0.5 transition-colors motion-reduce:transition-none hover:enabled:bg-(--context-chip-ink)/10 focus-visible:bg-(--context-chip-ink)/10",
+        className,
+      )}
       {...props}
     >
-      <ImageIcon />
-      <AttachmentReferenceLabel name={name} suffix={suffix} />
+      {showPreview ? (
+        <img
+          key={previewUrl}
+          src={previewUrl}
+          alt=""
+          className="size-[1em] shrink-0 self-center rounded-sm object-cover ring-1 ring-black/10 dark:ring-white/15"
+          onError={() => {
+            if (previewUrl) setFailedPreviewUrl(previewUrl);
+            onPreviewError?.();
+          }}
+        />
+      ) : (
+        <ImageIcon />
+      )}
+      <ContextChipLabel className="flex items-baseline gap-[0.33em]">
+        <span className="min-w-0 max-w-72 overflow-x-clip text-ellipsis whitespace-nowrap">
+          {middleTruncateAttachmentName(name)}
+        </span>
+        <span className="shrink-0 text-3xs font-normal tabular-nums text-muted-foreground/80">
+          {size}
+        </span>
+        {suffix ? <span className="text-3xs text-current">{suffix}</span> : null}
+      </ContextChipLabel>
     </ContextChip>
   );
 }

@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ThreadId } from "@t3tools/contracts";
+import { MessageId, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import {
   deriveThreadRelationshipGraph,
   immediateThreadRelationships,
+  isPartnerActiveForFreshContext,
+  partitionPartnersByFreshContext,
+  resolveFreshContextCutoff,
   resolveMergeBackTargetThreadId,
   selectLatestSubagentsByChildThread,
   threadRelationshipRowStatus,
@@ -274,5 +277,243 @@ describe("web thread lineage ordering", () => {
         status: "running",
       },
     ]);
+  });
+});
+
+describe("freshContext partner filtering", () => {
+  const at = (iso: string) => DateTime.makeUnsafe(iso);
+
+  it("returns null when a thread has never established a freshContext boundary", () => {
+    expect(resolveFreshContextCutoff(null)).toBeNull();
+    expect(
+      resolveFreshContextCutoff({
+        runs: [
+          {
+            id: RunId.make("run-1"),
+            ordinal: 1,
+            status: "completed",
+            startedAt: at("2026-10-01T09:00:00.000Z"),
+          },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it("ignores queued, rolled-back, unstarted-cancelled, and scheduled freshContext runs", () => {
+    const cutoff = resolveFreshContextCutoff({
+      runs: [
+        {
+          id: RunId.make("run-1"),
+          ordinal: 1,
+          status: "completed",
+          startedAt: at("2026-10-01T09:00:00.000Z"),
+        },
+        {
+          id: RunId.make("run-2"),
+          ordinal: 2,
+          status: "completed",
+          freshContext: true,
+          userMessageId: MessageId.make("msg-clear-1"),
+          requestedAt: at("2026-10-01T10:00:00.000Z"),
+          startedAt: at("2026-10-01T10:00:05.000Z"),
+        },
+        {
+          id: RunId.make("run-3"),
+          ordinal: 3,
+          status: "completed",
+          freshContext: true,
+          userMessageId: MessageId.make("scheduled-task-message:task-1:1:scheduled"),
+          startedAt: at("2026-10-01T11:00:00.000Z"),
+        },
+        {
+          id: RunId.make("run-4"),
+          ordinal: 4,
+          status: "completed",
+          freshContext: true,
+          userMessageId: MessageId.make("msg-scheduled-item"),
+          startedAt: at("2026-10-01T11:30:00.000Z"),
+        },
+        {
+          id: RunId.make("run-5"),
+          ordinal: 5,
+          status: "rolled_back",
+          freshContext: true,
+          startedAt: at("2026-10-01T12:00:00.000Z"),
+        },
+        {
+          id: RunId.make("run-6"),
+          ordinal: 6,
+          status: "cancelled",
+          freshContext: true,
+          startedAt: null,
+        },
+        {
+          id: RunId.make("run-7"),
+          ordinal: 7,
+          status: "queued",
+          freshContext: true,
+          startedAt: null,
+        },
+      ],
+      turnItems: [
+        {
+          type: "user_message",
+          runId: RunId.make("run-4"),
+          ordinal: 10,
+          messageId: "msg-scheduled-item",
+          scheduledTaskId: "task-2",
+        },
+      ],
+    });
+
+    expect(cutoff?.boundaryOrdinal).toBe(2);
+    expect(cutoff?.cutoffMs).toBe(DateTime.toEpochMillis(at("2026-10-01T10:00:05.000Z")));
+  });
+
+  it("picks the latest freshContext run and falls back to requestedAt or prompt createdAt", () => {
+    const cutoff = resolveFreshContextCutoff({
+      runs: [
+        {
+          id: RunId.make("run-2"),
+          ordinal: 2,
+          status: "completed",
+          freshContext: true,
+          startedAt: at("2026-10-01T10:00:00.000Z"),
+        },
+        {
+          id: RunId.make("run-5"),
+          ordinal: 5,
+          status: "preparing",
+          freshContext: true,
+          userMessageId: MessageId.make("msg-5"),
+          startedAt: null,
+        },
+      ],
+      turnItems: [
+        {
+          type: "user_message",
+          runId: RunId.make("run-5"),
+          ordinal: 20,
+          messageId: "msg-5",
+          createdAt: at("2026-10-01T14:00:00.000Z"),
+        },
+      ],
+    });
+
+    expect(cutoff?.boundaryOrdinal).toBe(5);
+    expect(cutoff?.cutoffMs).toBe(DateTime.toEpochMillis(at("2026-10-01T14:00:00.000Z")));
+  });
+
+  it("partitions partners by run ordinal and timestamp while keeping active partners visible", () => {
+    const cutoff = resolveFreshContextCutoff({
+      runs: [
+        {
+          id: RunId.make("run-1"),
+          ordinal: 1,
+          status: "completed",
+          startedAt: at("2026-10-01T09:00:00.000Z"),
+        },
+        {
+          id: RunId.make("run-2"),
+          ordinal: 2,
+          status: "completed",
+          freshContext: true,
+          startedAt: at("2026-10-01T10:00:00.000Z"),
+        },
+      ],
+    });
+    expect(cutoff).not.toBeNull();
+
+    const rows = [
+      {
+        id: "old-failed",
+        runId: RunId.make("run-1"),
+        status: "failed",
+        startedAt: at("2026-10-01T09:05:00.000Z"),
+      },
+      {
+        id: "old-done",
+        runId: RunId.make("run-1"),
+        status: "completed",
+        startedAt: at("2026-10-01T09:10:00.000Z"),
+      },
+      {
+        id: "old-running",
+        runId: RunId.make("run-1"),
+        status: "running",
+        startedAt: at("2026-10-01T09:15:00.000Z"),
+      },
+      {
+        id: "old-waiting",
+        runId: RunId.make("run-1"),
+        status: "waiting",
+        startedAt: at("2026-10-01T09:16:00.000Z"),
+      },
+      {
+        id: "old-pending-input",
+        runId: RunId.make("run-1"),
+        status: "idle",
+        hasPendingRuntimeRequest: true,
+        startedAt: at("2026-10-01T09:17:00.000Z"),
+      },
+      {
+        id: "paged-old-ts",
+        runId: RunId.make("run-0"),
+        status: "failed",
+        startedAt: at("2026-10-01T08:00:00.000Z"),
+      },
+      {
+        id: "shell-old-ts",
+        runId: null,
+        status: "completed",
+        createdAt: at("2026-10-01T09:30:00.000Z"),
+      },
+      {
+        id: "shell-new-ts",
+        runId: null,
+        status: "completed",
+        createdAt: at("2026-10-01T10:05:00.000Z"),
+      },
+      {
+        id: "new-failed",
+        runId: RunId.make("run-2"),
+        status: "failed",
+        startedAt: at("2026-10-01T10:02:00.000Z"),
+      },
+      { id: "unknown-meta", runId: null, status: "completed" },
+    ];
+
+    const partitioned = partitionPartnersByFreshContext(rows, cutoff, (row) => row);
+    expect(partitioned.current.map((row) => row.id)).toEqual([
+      "old-running",
+      "old-waiting",
+      "old-pending-input",
+      "shell-new-ts",
+      "new-failed",
+      "unknown-meta",
+    ]);
+    expect(partitioned.previous.map((row) => row.id)).toEqual([
+      "old-failed",
+      "old-done",
+      "paged-old-ts",
+      "shell-old-ts",
+    ]);
+
+    // Without a cutoff, every partner stays in current.
+    const unchanged = partitionPartnersByFreshContext(rows, null, (row) => row);
+    expect(unchanged.current.map((row) => row.id)).toEqual(rows.map((row) => row.id));
+    expect(unchanged.previous).toEqual([]);
+  });
+
+  it("recognizes active partner statuses and pending runtime requests", () => {
+    expect(isPartnerActiveForFreshContext({ status: "running" })).toBe(true);
+    expect(isPartnerActiveForFreshContext({ status: "waiting" })).toBe(true);
+    expect(isPartnerActiveForFreshContext({ status: "pending" })).toBe(true);
+    expect(isPartnerActiveForFreshContext({ status: "in_progress" })).toBe(true);
+    expect(
+      isPartnerActiveForFreshContext({ status: "completed", hasPendingRuntimeRequest: true }),
+    ).toBe(true);
+    expect(isPartnerActiveForFreshContext({ status: "completed" })).toBe(false);
+    expect(isPartnerActiveForFreshContext({ status: "failed" })).toBe(false);
   });
 });

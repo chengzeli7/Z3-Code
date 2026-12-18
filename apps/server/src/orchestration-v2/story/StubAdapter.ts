@@ -30,6 +30,7 @@ export interface StoryProviderConfig {
     readonly sessions?: Partial<OrchestrationV2ProviderCapabilities["sessions"]>;
   };
   readonly scriptOpenSession?: boolean;
+  readonly scriptFreshEnsureThread?: boolean;
   readonly scriptResumeThread?: boolean;
   readonly supportsResumeTurn?: boolean;
   readonly continuationKey?: string;
@@ -111,12 +112,17 @@ export const make = (input: {
         threadId: providerThread.appThreadId ?? session.threadId,
         providerThreadId: providerThread.id,
       });
+      let freshNativeSessionSeq = 0;
       const newProviderThread = (
         threadId: ThreadId,
         at: DateTime.Utc,
         forkedFrom: OrchestrationV2ProviderThread["forkedFrom"],
+        options?: {
+          readonly existingId?: ProviderThreadId;
+          readonly forceNewNativeThread?: boolean;
+        },
       ): OrchestrationV2ProviderThread => ({
-        id: providerThreadIdOf(threadId),
+        id: options?.existingId ?? providerThreadIdOf(threadId),
         driver,
         providerInstanceId: instanceId,
         providerSessionId: session.providerSessionId,
@@ -124,7 +130,10 @@ export const make = (input: {
         ownerNodeId: null,
         nativeThreadRef: {
           driver,
-          nativeId: `native:${forkedFrom === null ? "" : "fork:"}${instanceId}:${threadId}`,
+          nativeId:
+            options?.forceNewNativeThread === true
+              ? `native:fresh:${++freshNativeSessionSeq}:${instanceId}:${threadId}`
+              : `native:${forkedFrom === null ? "" : "fork:"}${instanceId}:${threadId}`,
           strength: "strong",
         },
         nativeConversationHeadRef: null,
@@ -144,13 +153,18 @@ export const make = (input: {
         startedAt: DateTime.Utc,
       ) => {
         const replaced = turns.get(turn.threadId);
+        const sameAttemptRetry = replaced?.attemptId === turn.attemptId;
         turns.set(turn.threadId, {
           threadId: turn.threadId,
           instanceId,
           driver,
           providerSessionId: session.providerSessionId,
           providerThreadId: turn.providerThread.id,
-          providerTurnId: ProviderTurnId.make(`provider-turn:${turn.attemptId}`),
+          providerTurnId: ProviderTurnId.make(
+            sameAttemptRetry
+              ? `provider-turn:${turn.attemptId}:${turn.providerTurnOrdinal}`
+              : `provider-turn:${turn.attemptId}`,
+          ),
           runId: turn.runId,
           attemptId: turn.attemptId,
           rootNodeId: turn.rootNodeId,
@@ -179,7 +193,25 @@ export const make = (input: {
           lastError: null,
         },
         events: Stream.fromQueue(events),
-        ensureThread: ({ threadId }) => Effect.succeed(newProviderThread(threadId, now, null)),
+        ensureThread: Effect.fn("Story.StubAdapter.ensureThread")(function* ({
+          threadId,
+          forceNewNativeThread,
+          existingProviderThread,
+        }) {
+          if (input.config.scriptFreshEnsureThread && forceNewNativeThread === true) {
+            yield* calls.suspend("ensureThread", {
+              ...base,
+              threadId,
+              forceNewNativeThread: true,
+            });
+          }
+          return newProviderThread(threadId, now, null, {
+            ...(forceNewNativeThread === true ? { forceNewNativeThread: true } : {}),
+            ...(forceNewNativeThread === true && existingProviderThread !== undefined
+              ? { existingId: existingProviderThread.id }
+              : {}),
+          });
+        }),
         resumeThread: Effect.fn("Story.StubAdapter.resumeThread")(function* ({ providerThread }) {
           if (input.config.scriptResumeThread) {
             yield* calls.suspend("resumeThread", {

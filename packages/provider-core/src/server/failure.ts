@@ -477,3 +477,75 @@ export function makeProviderRetryTurnItem(input: {
     retry: input.retry,
   };
 }
+
+const HTTP_STATUS_BANNER_ONLY =
+  /^HTTP\s+\d{3}(?:\s+(?:Bad Request|Unauthorized|Forbidden|Not Found|Request Timeout|Conflict|Gone|Payload Too Large|Too Many Requests|Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout))?\.?$/i;
+const NETWORK_ISSUE_BANNER_ONLY =
+  /^There was a network issue connecting to the server,\s*please try again\.?$/i;
+const EXECUTOR_ERROR_PREFIX =
+  /^(?:Agent execution terminated due to error\.?(?:\s*[:-]\s*|\s+)|agent executor error:\s*)/i;
+const GRPC_STATUS_PREFIX = /^[A-Z][A-Z0-9_]*\s*\(code\s+\d{3}\):\s*/;
+const API_ERROR_LINE =
+  /^(?:API\s+)?Error\s+\d{3},\s*Message:\s*([^\n]+),\s*Status:\s*([^\n]+?)(?:,\s*Details:\s*\[[^\n]*\])?\.?$/i;
+const ERROR_JSON_SUFFIX = /\n+\s*\{[\s\S]*"error"\s*:[\s\S]*\}\s*$/;
+const HTTP_STATUS_LINE_SUFFIX = /\n+\s*HTTP\s+\d{3}\b[^\n]*$/i;
+
+/**
+ * Returns true when emitted assistant text is empty or solely a provider error banner
+ * (e.g. Antigravity echoing an upstream error before ending the turn), rather than
+ * substantive model output.
+ */
+export function isPureProviderErrorNotice(
+  text: string,
+  failure: Pick<OrchestrationV2ProviderFailure, "message" | "code">,
+): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return true;
+  const failureMessage = failure.message.trim();
+  const code = failure.code?.trim();
+  const matchesFailure = (candidate: string): boolean => {
+    const value = candidate.trim();
+    if (value.length === 0) return false;
+    if (failureMessage.length > 0 && value === failureMessage) return true;
+    if (code && failureMessage.length > 0 && value === `${code}: ${failureMessage}`) return true;
+    if (HTTP_STATUS_BANNER_ONLY.test(value) || NETWORK_ISSUE_BANNER_ONLY.test(value)) return true;
+    return false;
+  };
+  if (matchesFailure(trimmed)) return true;
+
+  let body = trimmed.replace(ERROR_JSON_SUFFIX, "").trim();
+  body = body.replace(HTTP_STATUS_LINE_SUFFIX, "").trim();
+  if (matchesFailure(body)) return true;
+  if (/^Agent execution terminated due to error\.?$/i.test(body)) return true;
+
+  let stripped = body;
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const nextExecutor = stripped.replace(EXECUTOR_ERROR_PREFIX, "").trim();
+    if (nextExecutor !== stripped) {
+      stripped = nextExecutor;
+      changed = true;
+    }
+    const nextGrpc = stripped.replace(GRPC_STATUS_PREFIX, "").trim();
+    if (nextGrpc !== stripped) {
+      stripped = nextGrpc;
+      changed = true;
+    }
+  }
+  if (stripped !== body) {
+    if (stripped.length === 0 || matchesFailure(stripped)) return true;
+    const apiMatch = API_ERROR_LINE.exec(stripped);
+    if (apiMatch !== null && matchesFailure(apiMatch[1]!)) return true;
+  }
+  const directApiMatch = API_ERROR_LINE.exec(body);
+  if (directApiMatch !== null && matchesFailure(directApiMatch[1]!)) return true;
+  return false;
+}
+
+/** Matches gRPC NOT_FOUND and HTTP 404 status lines consistently across adapters and run execution. */
+export function isStaleSessionNotFoundCode(code: string | null | undefined): boolean {
+  if (code == null) return false;
+  const normalized = code.trim().toUpperCase();
+  return normalized === "NOT_FOUND" || /^404(?:\b|\s)/.test(normalized);
+}

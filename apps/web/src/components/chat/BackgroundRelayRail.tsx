@@ -37,6 +37,7 @@ import {
 } from "../../backgroundRelayStore";
 import { useQuietThreadShells } from "../../state/entities";
 import { formatDayAwareTimestamp } from "../../timestampFormat";
+import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import {
@@ -55,6 +56,7 @@ import {
   countGuaguaActionableNeeds,
   resolveGuaguaExecutionOutcome,
   validateFeishuEditDraft,
+  type GuaguaBriefMetricTone,
   type GuaguaCardKind,
   type GuaguaExecutionReceiptKind,
   type GuaguaFeishuCard,
@@ -276,6 +278,32 @@ function TwoStepAnswerButton(props: {
     >
       {props.busy ? gt`Submitting…` : armed ? props.confirmLabel : props.idleLabel}
     </Button>
+  );
+}
+
+function RelayMarkdownBody(props: {
+  readonly text: string;
+  readonly maxHeightClass?: string;
+  readonly fullBodyCode?: string;
+  readonly summaryBodyCode?: string;
+}) {
+  return (
+    <div
+      data-guagua-full-body={props.fullBodyCode}
+      data-guagua-summary-body={props.summaryBodyCode}
+      className={cn(
+        props.maxHeightClass ?? "max-h-56",
+        "overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2.5 py-2",
+      )}
+    >
+      <ChatMarkdown
+        text={props.text}
+        cwd={undefined}
+        isStreaming={false}
+        parseRawHtml={false}
+        className="text-2xs leading-relaxed text-muted-foreground [&>*:first-child]:mt-0 [&>*:last-child]:mb-0 [&_h1]:mt-2 [&_h1]:mb-1 [&_h1]:text-xs [&_h1]:font-semibold [&_h1]:text-foreground [&_h2]:mt-2 [&_h2]:mb-1 [&_h2]:text-xs [&_h2]:font-semibold [&_h2]:text-foreground [&_h3]:mt-2 [&_h3]:mb-1 [&_h3]:text-2xs [&_h3]:font-semibold [&_h3]:text-foreground [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-border [&_blockquote]:pl-2 [&_blockquote]:text-foreground/90 [&_ul]:my-1 [&_ul]:pl-3.5 [&_ol]:my-1 [&_ol]:pl-3.5 [&_li]:my-0.5 [&_p]:my-1 [&_strong]:font-medium [&_strong]:text-foreground"
+      />
+    </div>
   );
 }
 
@@ -558,12 +586,7 @@ function FeishuDecisionCard(props: {
       ) : null}
 
       {showFull && card.body ? (
-        <div
-          data-guagua-full-body={card.code}
-          className="max-h-44 overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words"
-        >
-          {card.body}
-        </div>
+        <RelayMarkdownBody text={card.body} fullBodyCode={card.code} maxHeightClass="max-h-44" />
       ) : null}
 
       <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -1085,9 +1108,7 @@ function GenericDecisionCard(props: {
       <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">{card.title}</p>
 
       {showFull && card.body ? (
-        <div className="max-h-44 overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
-          {card.body}
-        </div>
+        <RelayMarkdownBody text={card.body} maxHeightClass="max-h-44" />
       ) : null}
 
       <div className="flex flex-wrap items-center gap-1 pt-0.5">
@@ -1345,6 +1366,35 @@ function WorkingCard(props: {
   );
 }
 
+const QUICK_LINK_PREFIX_RE = /^(PR\s*#\d+|[A-Z][A-Z0-9]{1,9}-\d+)(?:[\s·:：—–-]+(.*))?$/;
+
+function splitSummaryQuickLinkLabel(label: string): {
+  readonly prefix: string | null;
+  readonly rest: string;
+} {
+  const trimmed = label.trim();
+  const match = QUICK_LINK_PREFIX_RE.exec(trimmed);
+  if (!match?.[1]) {
+    return { prefix: null, rest: trimmed };
+  }
+  const prefix = match[1].replace(/\s+/g, " ");
+  const rest = match[2]?.trim() ?? "";
+  return { prefix, rest };
+}
+
+function briefMetricDotClass(tone: GuaguaBriefMetricTone): string {
+  switch (tone) {
+    case "ok":
+      return "bg-success";
+    case "warning":
+      return "bg-warning";
+    case "error":
+      return "bg-destructive";
+    default:
+      return "bg-info";
+  }
+}
+
 function SummaryCard(props: {
   readonly card: GuaguaSummaryCard;
   readonly timestampFormat: TimestampFormat;
@@ -1353,6 +1403,7 @@ function SummaryCard(props: {
   readonly onSubmit: (input: GuaguaAnswerInput, context: GuaguaSubmitContext) => Promise<boolean>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const { card } = props;
   const [busy, setBusy] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -1363,6 +1414,10 @@ function SummaryCard(props: {
       : card.kind === "linear"
         ? gt`Linear update`
         : gt`Health alert`;
+
+  const hasBriefMetrics = card.kind === "brief" && card.briefMetrics.length > 0;
+  const primaryLink = card.links[0] ?? null;
+  const primaryLinkParts = primaryLink ? splitSummaryQuickLinkLabel(primaryLink.label) : null;
 
   const handleAck = async () => {
     if (!card.ackChoiceValue || busy || !props.canAnswer) return;
@@ -1384,23 +1439,85 @@ function SummaryCard(props: {
     <article
       data-guagua-summary={card.code}
       data-guagua-leaving={props.leaving ? "true" : "false"}
-      className="flex min-w-0 flex-col gap-1.5 overflow-x-hidden rounded-xl border border-border/75 bg-background/85 p-2.5"
+      className="flex min-w-0 flex-col gap-2 overflow-x-hidden rounded-xl border border-border/75 bg-background/85 p-2.5"
     >
-      <CardHeaderRow
-        code={card.code}
-        label={label}
-        timestamp={card.askedAt}
-        timestampFormat={props.timestampFormat}
-        badge={card.kind === "alert" ? (card.severity === "error" ? gt`Error` : gt`Warning`) : null}
-        badgeTone={
-          card.kind === "alert" && (card.severity === "error" || card.severity === "warning")
-            ? "warning"
-            : "muted"
-        }
-      />
-      <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">{card.title}</p>
+      {card.kind === "brief" ? (
+        <div
+          data-guagua-brief-header={card.code}
+          className="flex min-w-0 items-center justify-between gap-2"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="shrink-0 rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-3xs font-semibold leading-tight text-foreground">
+              {card.code}
+            </span>
+            <span className="min-w-0 truncate text-xs font-medium leading-tight text-foreground">
+              {label}
+            </span>
+            {card.dateLabel ? (
+              <span
+                data-guagua-brief-date={card.code}
+                className="shrink-0 font-mono text-3xs leading-tight text-muted-foreground tabular-nums"
+              >
+                {card.dateLabel}
+              </span>
+            ) : null}
+          </div>
+          <span className="shrink-0 text-3xs text-muted-foreground tabular-nums">
+            {formatDayAwareTimestamp(card.askedAt, props.timestampFormat, undefined, undefined, m)}
+          </span>
+        </div>
+      ) : (
+        <>
+          <CardHeaderRow
+            code={card.code}
+            label={label}
+            timestamp={card.askedAt}
+            timestampFormat={props.timestampFormat}
+            badge={
+              card.kind === "alert" ? (card.severity === "error" ? gt`Error` : gt`Warning`) : null
+            }
+            badgeTone={
+              card.kind === "alert" && (card.severity === "error" || card.severity === "warning")
+                ? "warning"
+                : "muted"
+            }
+          />
+          <p className="line-clamp-2 text-xs font-medium leading-snug text-foreground">
+            {card.title}
+          </p>
+        </>
+      )}
 
-      {card.summaryLines.length > 0 ? (
+      {hasBriefMetrics ? (
+        <div data-guagua-brief-metrics={card.code} className="grid grid-cols-2 gap-1.5">
+          {card.briefMetrics.map((metric) => (
+            <div
+              key={metric.key}
+              data-guagua-brief-metric={metric.key}
+              data-guagua-metric-tone={metric.tone}
+              className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-border/60 bg-secondary/50 px-2 py-1.5"
+            >
+              <div className="flex min-w-0 items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className={cn("size-1.5 shrink-0 rounded-full", briefMetricDotClass(metric.tone))}
+                />
+                <span className="min-w-0 truncate text-3xs leading-tight text-muted-foreground">
+                  {metric.label}
+                </span>
+              </div>
+              <span className="truncate text-xs font-semibold leading-snug text-foreground tabular-nums">
+                {metric.value}
+              </span>
+              {metric.subtext ? (
+                <span className="truncate text-3xs leading-tight text-muted-foreground">
+                  {metric.subtext}
+                </span>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : card.summaryLines.length > 0 ? (
         <ul className="flex flex-col gap-0.5 text-2xs text-muted-foreground">
           {card.summaryLines.slice(0, 2).map((line) => (
             <li key={line} className="line-clamp-1 leading-snug">
@@ -1412,51 +1529,98 @@ function SummaryCard(props: {
         <p className="line-clamp-2 text-2xs leading-relaxed text-muted-foreground">{card.detail}</p>
       ) : null}
 
+      {card.kind === "brief" && card.briefAlerts.length > 0 ? (
+        <div data-guagua-brief-alerts={card.code} className="flex min-w-0 flex-col gap-1">
+          {card.briefAlerts.map((alert) => (
+            <div
+              key={`${alert.tone}:${alert.label}`}
+              data-guagua-brief-alert-tone={alert.tone}
+              className={cn(
+                "flex min-w-0 items-center gap-1.5 rounded-lg border px-2 py-1 text-3xs leading-snug",
+                alert.tone === "error"
+                  ? "border-destructive/25 bg-destructive/12 text-destructive"
+                  : "border-warning/25 bg-warning/12 text-warning",
+              )}
+            >
+              <AlertTriangleIcon aria-hidden="true" className="size-3 shrink-0" />
+              <span className="min-w-0 flex-1 truncate">{alert.label}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
       {card.hint ? (
         <p className="line-clamp-1 text-3xs leading-snug text-muted-foreground">{card.hint}</p>
       ) : null}
 
       {expanded && card.body ? (
-        <div className="max-h-48 overflow-y-auto rounded-lg border border-border/60 bg-card/70 px-2 py-1.5 text-2xs leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
-          {card.body}
-        </div>
+        <RelayMarkdownBody text={card.body} summaryBodyCode={card.code} />
       ) : null}
 
-      <div className="flex flex-wrap items-center gap-1 pt-0.5">
-        {card.ackChoiceValue ? (
-          <Button
-            type="button"
-            size="micro"
-            variant="outline"
-            data-guagua-summary-ack={card.code}
-            disabled={busy || !props.canAnswer}
-            onClick={() => void handleAck()}
-          >
-            {busy ? gt`Dismissing…` : gt`Mark read & hide`}
-          </Button>
-        ) : null}
-        {card.body ? (
-          <Button
-            type="button"
-            size="micro"
-            variant="ghost-muted"
-            onClick={() => setExpanded((open) => !open)}
-          >
-            {expanded ? <T>Collapse</T> : <T>Details</T>}
-          </Button>
-        ) : null}
-        {card.links[0] ? (
-          <a
-            href={card.links[0].url}
-            target="_blank"
-            rel="noreferrer"
-            className="ms-auto inline-flex items-center gap-0.5 text-3xs text-muted-foreground hover:text-foreground"
-          >
-            {card.links[0].label}
-            <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
-          </a>
-        ) : null}
-      </div>
+      {primaryLink ? (
+        <a
+          href={primaryLink.url}
+          target="_blank"
+          rel="noreferrer"
+          data-guagua-summary-link={card.code}
+          className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/40 px-2 py-1.5 text-3xs text-muted-foreground transition-colors hover:border-border hover:bg-accent/50 hover:text-foreground"
+        >
+          <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            {primaryLinkParts?.prefix ? (
+              <span
+                data-guagua-summary-link-prefix={card.code}
+                className="shrink-0 font-mono font-semibold text-foreground"
+              >
+                {primaryLinkParts.prefix}
+              </span>
+            ) : null}
+            {primaryLinkParts?.rest ? (
+              <span data-guagua-summary-link-title={card.code} className="min-w-0 truncate">
+                {primaryLinkParts.rest}
+              </span>
+            ) : null}
+          </span>
+          <ExternalLinkIcon aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
+        </a>
+      ) : null}
+
+      {card.ackChoiceValue || card.body ? (
+        <div
+          data-guagua-summary-actions={card.code}
+          className="flex items-center justify-between gap-2 pt-0.5"
+        >
+          <div>
+            {card.ackChoiceValue ? (
+              <Button
+                type="button"
+                size="micro"
+                variant="outline"
+                data-guagua-summary-ack={card.code}
+                disabled={busy || !props.canAnswer}
+                onClick={() => void handleAck()}
+              >
+                {busy ? gt`Dismissing…` : gt`Mark read & hide`}
+              </Button>
+            ) : null}
+          </div>
+          {card.body ? (
+            <Button
+              type="button"
+              size="micro"
+              variant="ghost-muted"
+              aria-expanded={expanded}
+              data-guagua-summary-toggle={card.code}
+              onClick={() => setExpanded((open) => !open)}
+            >
+              {expanded ? <T>Collapse</T> : <T>Details</T>}
+              <ChevronDownIcon
+                aria-hidden="true"
+                className={cn("transition-transform", expanded && "rotate-180")}
+              />
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
     </article>
   );
 }

@@ -135,6 +135,24 @@ it("waits for nested work and retains the report across monitor acknowledgements
       "waiting_for_children",
     );
   }
+  // A terminal child whose wake failed and was deferred until a later parent turn must not
+  // deadlock an outer delegator waiting on this thread's terminal result.
+  assert.equal(
+    delegatedTaskProgress({
+      ...projection,
+      subagents: [
+        {
+          status: "completed",
+          completionDelivery: {
+            state: "pending",
+            observedByRunId: null,
+            deferredAfterFailure: true,
+          },
+        },
+      ],
+    }).state,
+    "result_available",
+  );
   for (const state of ["acknowledged", "delivered", "disposed"] as const) {
     assert.equal(
       delegatedTaskProgress({

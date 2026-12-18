@@ -73,17 +73,45 @@ const CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE = "[CLIENT_SETTINGS]";
 
 type UnifiedSettingsPatch = ServerSettingsPatch & ClientSettingsPatch;
 
+interface ClientSettingsHotState {
+  readonly snapshot: ClientSettings;
+  readonly hydrationStatus: ClientSettingsHydrationStatus;
+}
+
+interface ClientSettingsHotData {
+  clientSettingsState?: ClientSettingsHotState;
+}
+
+const clientSettingsHotState = (import.meta.hot?.data as ClientSettingsHotData | undefined)
+  ?.clientSettingsState;
+
 const clientSettingsListeners = new Set<() => void>();
 const clientSettingsHydrationListeners = new Set<() => void>();
 type ClientSettingsHydrationStatus = "pending" | "ready" | "failed" | "retrying";
-let clientSettingsSnapshot = DEFAULT_CLIENT_SETTINGS;
-let clientSettingsHydrationStatus: ClientSettingsHydrationStatus = "pending";
+let clientSettingsSnapshot = clientSettingsHotState?.snapshot ?? DEFAULT_CLIENT_SETTINGS;
+let clientSettingsHydrationStatus: ClientSettingsHydrationStatus =
+  clientSettingsHotState?.hydrationStatus === "ready" ? "ready" : "pending";
 let clientSettingsHydrationPromise: Promise<void> | null = null;
 let clientSettingsHydrationGeneration = 0;
 let clientSettingsPersistenceQueue: Promise<void> = Promise.resolve();
 let deferredClientSettingsPatchCount = 0;
 let unsubscribeOtherTabClientSettings: (() => void) | null = null;
 let clearMigratedThreadMutes: (() => void) | null = null;
+
+if (clientSettingsHydrationStatus === "ready") {
+  unsubscribeOtherTabClientSettings = subscribeBrowserClientSettingsWrites(
+    refreshClientSettingsFromOtherTab,
+  );
+}
+
+import.meta.hot?.dispose((data: ClientSettingsHotData) => {
+  data.clientSettingsState = {
+    snapshot: clientSettingsSnapshot,
+    hydrationStatus: clientSettingsHydrationStatus === "ready" ? "ready" : "pending",
+  };
+  unsubscribeOtherTabClientSettings?.();
+  unsubscribeOtherTabClientSettings = null;
+});
 
 function emitClientSettingsChange() {
   for (const listener of clientSettingsListeners) {

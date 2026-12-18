@@ -504,6 +504,10 @@ export const ProviderEvents = {
       readonly message: string;
       readonly class?: OrchestrationV2ProviderFailure["class"];
       readonly code?: string;
+      readonly retryable?: boolean;
+      readonly threadDisposition?: "reusable" | "broken";
+      readonly promptDropped?: true;
+      readonly waitForSettle?: boolean;
       readonly resetInMs?: number;
       readonly childTurnsContinue?: boolean;
       /** The provider's last retry before giving up, which started this long ago. */
@@ -529,7 +533,7 @@ export const ProviderEvents = {
                 class: input.class ?? "provider_error",
                 message: input.message,
                 code: input.code ?? null,
-                retryable: false,
+                retryable: input.retryable ?? false,
                 ...(input.resetInMs === undefined
                   ? {}
                   : {
@@ -550,11 +554,12 @@ export const ProviderEvents = {
                       milliseconds: input.retry.startedMsAgo,
                     }),
                   }),
-              threadDisposition: "reusable",
+              threadDisposition: input.threadDisposition ?? "reusable",
+              ...(input.promptDropped === true ? { promptDropped: true as const } : {}),
               ...(input.childTurnsContinue === true ? { childTurnsContinue: true } : {}),
             },
           ],
-          ingested: runIs(turn, "failed"),
+          ...(input.waitForSettle === false ? {} : { ingested: runIs(turn, "failed") }),
         };
       }),
     ),

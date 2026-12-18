@@ -79,6 +79,18 @@ const INVALID_SIGNATURE_ERROR = errorPayload(
 const NOT_FOUND_ERROR = errorPayload(
   "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []",
 );
+const HTTP_NOT_FOUND_ERROR = errorPayload(
+  "Error 404, Message: Requested entity was not found., Status: 404 Not Found, Details: []",
+);
+const MODEL_NOT_FOUND_ERROR = errorPayload(
+  "Error 404, Message: Requested model was not found., Status: NOT_FOUND, Details: []",
+);
+const MODEL_ACCESS_DENIED_404_ERROR = errorPayload(
+  "Error 404, Message: You do not have access to this model., Status: NOT_FOUND, Details: []",
+);
+const OTHER_RESOURCE_404_ERROR = errorPayload(
+  "Error 404, Message: Quota bucket not found., Status: NOT_FOUND, Details: []",
+);
 // Antigravity 1.5 with a Google account writes "STATUS (code NNN): message", then the HTTP body.
 const STATUS_NOT_FOUND_ERROR = Buffer.concat([
   Buffer.from([0x12, 0x37]),
@@ -166,9 +178,15 @@ describe("watchAntigravityPromptOutcome", () => {
         steps: ReadonlyArray<readonly [number, Uint8Array]>,
         result: EffectAcpSchema.PromptResponse = { stopReason: "end_turn" },
         options?: { readonly retired?: boolean },
+        watchOptions?: { readonly modelSwitched?: boolean },
       ) =>
         Effect.gen(function* () {
-          const check = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
+          const check = yield* watchAntigravityPromptOutcome(
+            profileDirectory,
+            sessionId,
+            undefined,
+            watchOptions,
+          );
           appendSteps(steps);
           return failureOf(yield* check(result, options));
         });
@@ -330,13 +348,111 @@ describe("watchAntigravityPromptOutcome", () => {
           },
         );
       }
-      // A 404 before the model answered is an unknown or unentitled model.
-      assert.equal(
-        (yield* turn([
+      // A 404 before the model answered on a brand-new session is an unknown or unentitled model.
+      const freshSessionId = "11111111-2222-4333-8444-555555555555";
+      const appendFreshSteps = (steps: ReadonlyArray<readonly [number, Uint8Array]>) => {
+        const database = new NodeSqlite.DatabaseSync(
+          path.join(conversations, `${freshSessionId}.db`),
+        );
+        try {
+          database.exec(
+            "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)",
+          );
+          const currentMax =
+            (database.prepare("SELECT max(idx) AS idx FROM steps").get()?.idx as number | null) ??
+            -1;
+          let idx = currentMax + 1;
+          const insert = database.prepare("INSERT INTO steps VALUES (?, ?, ?)");
+          for (const [type, payload] of steps) insert.run(idx++, type, payload);
+        } finally {
+          database.close();
+        }
+      };
+      const freshCheck = yield* watchAntigravityPromptOutcome(profileDirectory, freshSessionId);
+      appendFreshSteps([
+        [USER_INPUT, input],
+        [ERROR_MESSAGE, STATUS_NOT_FOUND_ERROR],
+      ]);
+      assert.deepEqual(
+        failureOf(yield* freshCheck({ stopReason: "end_turn" })),
+        reusable({
+          class: "provider_error",
+          message: "Requested entity was not found.",
+          code: "NOT_FOUND",
+          retryable: false,
+        }),
+      );
+      // A 404 before the model answered on a session with prior turns indicates a stale handle:
+      // mark the thread broken and the prompt dropped so one bounded fresh-session retry can run.
+      for (const error of [NOT_FOUND_ERROR, STATUS_NOT_FOUND_ERROR, HTTP_NOT_FOUND_ERROR]) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, error],
+          ]),
+          {
+            failure: {
+              class: "provider_error",
+              message: "Requested entity was not found.",
+              code: "NOT_FOUND",
+              retryable: true,
+            },
+            threadDisposition: "broken",
+            promptDropped: true,
+          },
+        );
+      }
+      // Explicit model-not-found, unentitled-model, or unrelated resource 404s, as well as 404s
+      // right after switching models, must NOT be misclassified as stale session handles.
+      for (const [error, expectedMessage] of [
+        [MODEL_NOT_FOUND_ERROR, "Requested model was not found."],
+        [MODEL_ACCESS_DENIED_404_ERROR, "You do not have access to this model."],
+        [OTHER_RESOURCE_404_ERROR, "Quota bucket not found."],
+      ] as const) {
+        assert.deepEqual(
+          yield* turn([
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, error],
+          ]),
+          reusable({
+            class: "provider_error",
+            message: expectedMessage,
+            code: "NOT_FOUND",
+            retryable: false,
+          }),
+        );
+      }
+      assert.deepEqual(
+        yield* turn(
+          [
+            [USER_INPUT, input],
+            [ERROR_MESSAGE, NOT_FOUND_ERROR],
+          ],
+          undefined,
+          undefined,
+          { modelSwitched: true },
+        ),
+        reusable({
+          class: "provider_error",
+          message: "Requested entity was not found.",
+          code: "NOT_FOUND",
+          retryable: false,
+        }),
+      );
+      // Native TOOL execution steps recorded without a PLANNER_RESPONSE still mean side effects
+      // already ran, so promptDropped must never be set.
+      assert.deepEqual(
+        yield* turn([
           [USER_INPUT, input],
-          [ERROR_MESSAGE, STATUS_NOT_FOUND_ERROR],
-        ]))?.failure.retryable,
-        false,
+          [TOOL, reply],
+          [ERROR_MESSAGE, NOT_FOUND_ERROR],
+        ]),
+        reusable({
+          class: "provider_error",
+          message: "Requested entity was not found.",
+          code: "NOT_FOUND",
+          retryable: false,
+        }),
       );
       // Mid-turn Go transport drops (EOF, network switches, stream idle timeouts) are retryable
       // transport errors and auto-resume once the turn has already reached the model.
@@ -444,14 +560,22 @@ describe("watchAntigravityPromptOutcome", () => {
           resumeWith: "continue",
         },
       );
+      const freshSteerStart = yield* watchAntigravityPromptOutcome(
+        profileDirectory,
+        freshSessionId,
+      );
+      appendFreshSteps([[USER_INPUT, input]]);
+      const freshSteerCheck = yield* watchAntigravityPromptOutcome(
+        profileDirectory,
+        freshSessionId,
+        freshSteerStart,
+      );
+      appendFreshSteps([
+        [USER_INPUT, input],
+        [ERROR_MESSAGE, NOT_FOUND_ERROR],
+      ]);
       assert.equal(
-        (yield* steered(
-          [[USER_INPUT, input]],
-          [
-            [USER_INPUT, input],
-            [ERROR_MESSAGE, NOT_FOUND_ERROR],
-          ],
-        ))?.failure.retryable,
+        failureOf(yield* freshSteerCheck({ stopReason: "end_turn" }))?.failure.retryable,
         false,
       );
       const errorBeforeSteer = [

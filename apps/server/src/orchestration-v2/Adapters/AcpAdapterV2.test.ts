@@ -1470,6 +1470,191 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live("propagates promptDropped on stale-session 404 only when no tool call occurred", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-test-prompt-dropped");
+      const threadId = ThreadId.make("thread-acp-prompt-dropped");
+      const notFound = {
+        class: "provider_error",
+        message: "Requested entity was not found.",
+        code: "NOT_FOUND",
+        retryable: true,
+      } as const;
+      let emitToolOnPrompt = false;
+      let emitAssistantChunks: ReadonlyArray<string> = [];
+      let emitUpdate:
+        | Parameters<AcpSessionRuntime.AcpSessionRuntime["Service"]["handleSessionUpdate"]>[0]
+        | undefined;
+      let activeSession = "";
+      const observedModelSwitched: Array<boolean | undefined> = [];
+      const adapter = yield* makeAcpAdapterV2({
+        instanceId,
+        selfInvocation: yield* resolveSelfInvocation(),
+        flavor: {
+          driver: ACP_TEST_DRIVER,
+          capabilities: AcpProviderCapabilitiesV2,
+          watchPromptOutcome: (sessionId, _turnStart, options) =>
+            Effect.sync(() => {
+              activeSession = sessionId;
+              observedModelSwitched.push(options?.modelSwitched);
+              return () =>
+                Effect.succeed({
+                  failure: notFound,
+                  threadDisposition: "broken" as const,
+                  promptDropped: true as const,
+                });
+            }),
+          makeRuntime: makeMockRuntime({
+            childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+            mockAgentPath: yield* bundledMockAgentPath,
+            wrapRuntime: (runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (handler) => {
+                emitUpdate = handler;
+                return runtime.handleSessionUpdate(handler);
+              },
+              prompt: () =>
+                Effect.gen(function* () {
+                  if (emitAssistantChunks.length > 0 && emitUpdate !== undefined) {
+                    for (const chunk of emitAssistantChunks) {
+                      yield* emitUpdate({
+                        sessionId: activeSession,
+                        update: {
+                          sessionUpdate: "agent_message_chunk",
+                          content: { type: "text", text: chunk },
+                        },
+                      });
+                    }
+                  }
+                  if (emitToolOnPrompt && emitUpdate !== undefined) {
+                    yield* emitUpdate({
+                      sessionId: activeSession,
+                      update: {
+                        sessionUpdate: "tool_call",
+                        toolCallId: "tool-1",
+                        title: "run shell",
+                        kind: "execute",
+                        status: "completed",
+                      },
+                    });
+                  }
+                  return { stopReason: "end_turn" as const };
+                }),
+            }),
+          }),
+        },
+      });
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-acp-prompt-dropped"),
+        modelSelection,
+        runtimePolicy,
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const runTurn = (
+        ordinal: number,
+        thread: OrchestrationV2ProviderThread,
+        selection: {
+          readonly instanceId: ProviderInstanceId;
+          readonly model: string;
+        } = modelSelection,
+      ) =>
+        Effect.gen(function* () {
+          yield* runtime.startTurn(
+            makeTurnInput({
+              threadId,
+              providerThread: thread,
+              instanceId,
+              runtimePolicy,
+              now: yield* DateTime.now,
+              ordinal,
+              modelSelection: selection,
+            }),
+          );
+          return Array.from(
+            yield* runtime.events.pipe(
+              Stream.takeUntil((event) => event.type === "turn.terminal"),
+              Stream.runCollect,
+            ),
+          );
+        });
+
+      // Pure provider error notice streamed across multiple chunks still preserves promptDropped.
+      emitAssistantChunks = [
+        "Agent execution terminated ",
+        "due to error: NOT_FOUND (code 404): Requested entity was not found.",
+      ];
+      const cleanEvents = yield* runTurn(1, providerThread);
+      const cleanTerminal = cleanEvents.at(-1);
+      if (cleanTerminal?.type !== "turn.terminal" || cleanTerminal.status !== "failed") {
+        return assert.fail("expected failed terminal for clean 404");
+      }
+      assert.equal(cleanTerminal.threadDisposition, "broken");
+      assert.equal(cleanTerminal.promptDropped, true);
+      const cleanTurnUpdate = cleanEvents.findLast(
+        (event) => event.type === "provider_turn.updated",
+      );
+      assert.equal(
+        cleanTurnUpdate?.type === "provider_turn.updated"
+          ? cleanTurnUpdate.providerTurn.promptDropped
+          : undefined,
+        true,
+      );
+
+      // Substantive assistant text that happens to start with "HTTP 404" must strip promptDropped.
+      emitAssistantChunks = [
+        "HTTP 404 means the route is missing. I checked the logs and changed the config.",
+      ];
+      const partialThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: { ...providerThread, nativeThreadRef: null },
+        forceNewNativeThread: true,
+      });
+      const partialEvents = yield* runTurn(2, partialThread);
+      const partialTerminal = partialEvents.at(-1);
+      if (partialTerminal?.type !== "turn.terminal" || partialTerminal.status !== "failed") {
+        return assert.fail("expected failed terminal for partial-reply 404");
+      }
+      assert.equal(partialTerminal.threadDisposition, "broken");
+      assert.isUndefined(partialTerminal.promptDropped);
+
+      // Once a tool call occurred, promptDropped must be stripped so the turn is never replayed.
+      emitAssistantChunks = [];
+      emitToolOnPrompt = true;
+      const freshThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+        existingProviderThread: { ...providerThread, nativeThreadRef: null },
+        forceNewNativeThread: true,
+      });
+      const toolEvents = yield* runTurn(3, freshThread);
+      const toolTerminal = toolEvents.at(-1);
+      if (toolTerminal?.type !== "turn.terminal" || toolTerminal.status !== "failed") {
+        return assert.fail("expected failed terminal for tool 404");
+      }
+      assert.equal(toolTerminal.threadDisposition, "broken");
+      assert.isUndefined(toolTerminal.promptDropped);
+
+      // Switching models on the same active session informs watchPromptOutcome.
+      emitToolOnPrompt = false;
+      yield* runTurn(4, freshThread, { instanceId, model: "composer-2" });
+      assert.deepEqual(observedModelSwitched, [undefined, undefined, undefined, true]);
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live("pairs responses to concurrent same-method requests in request order", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;

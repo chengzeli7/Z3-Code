@@ -733,4 +733,30 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
         .speechPostProcessingModelSelection,
     ).toBeNull();
   });
+
+  it("replaces and clears prompt suggestion dedicated models and thread allowlist on patch", () => {
+    const primary = createModelSelection(ProviderInstanceId.make("router"), "fast-primary");
+    const secondary = createModelSelection(ProviderInstanceId.make("router"), "fast-secondary");
+    expect(DEFAULT_SERVER_SETTINGS.promptSuggestionModelSelection).toBeNull();
+    expect(DEFAULT_SERVER_SETTINGS.promptSuggestionFallbackModelSelections).toEqual([]);
+    expect(DEFAULT_SERVER_SETTINGS.promptSuggestionFallbackThreadIds).toEqual([]);
+
+    const configured = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      promptSuggestionModelSelection: primary,
+      promptSuggestionFallbackModelSelections: [secondary],
+      promptSuggestionFallbackThreadIds: ["thread-a", "thread-b"],
+    });
+    expect(configured.promptSuggestionModelSelection).toEqual(primary);
+    expect(configured.promptSuggestionFallbackModelSelections).toEqual([secondary]);
+    expect(configured.promptSuggestionFallbackThreadIds).toEqual(["thread-a", "thread-b"]);
+
+    const cleared = applyServerSettingsPatch(configured, {
+      promptSuggestionModelSelection: null,
+      promptSuggestionFallbackModelSelections: [],
+      promptSuggestionFallbackThreadIds: [],
+    });
+    expect(cleared.promptSuggestionModelSelection).toBeNull();
+    expect(cleared.promptSuggestionFallbackModelSelections).toEqual([]);
+    expect(cleared.promptSuggestionFallbackThreadIds).toEqual([]);
+  });
 });

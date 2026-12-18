@@ -947,3 +947,593 @@ it.effect(
     );
   },
 );
+
+it.effect(
+  "retains last good HTTP quotaAccounts across failed or empty polls, updates on recovery, and never resurrects after URL change or deletion",
+  () => {
+    const routerSourceId = UsageLimitSourceId.make("router-local");
+    const makeWindow = (usedPercent: number) => ({
+      id: "daily",
+      kind: "session" as const,
+      label: `Daily ${usedPercent}%`,
+      usedPercent,
+    });
+    const makeAccounts = (usedPercent: number) => [
+      { id: "router-personal", label: "API Router", windows: [makeWindow(usedPercent)] },
+    ];
+    let mode: "ok-25" | "error" | "empty" | "ok-60" = "ok-25";
+    const client = HttpClient.make((request, url) =>
+      Effect.sync(() => {
+        if (url.pathname === "/quota-v2" || mode === "error") {
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify({ error: "router_budget_unavailable" }), { status: 502 }),
+          );
+        }
+        if (mode === "empty") {
+          return HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts: [] }));
+        }
+        const usedPercent = mode === "ok-60" ? 60 : 25;
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json({ version: 1, accounts: makeAccounts(usedPercent) }),
+        );
+      }),
+    );
+    const makeSettings = (url?: string): ServerSettingsValue => ({
+      ...DEFAULT_SERVER_SETTINGS,
+      usageLimitSources: url
+        ? {
+            [routerSourceId]: {
+              kind: "http",
+              url,
+              label: "API Router",
+              managementKey: "",
+              enabled: true,
+            },
+          }
+        : {},
+    });
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      let currentSettings = makeSettings("http://127.0.0.1:18473/quota");
+      const settingsChanges = yield* Queue.unbounded<ServerSettingsValue>();
+      const settingsPulled = yield* Queue.unbounded<void>();
+      const settingsLayer = Layer.mock(ServerSettings.ServerSettingsService)({
+        getSettings: Effect.sync(() => currentSettings),
+        subscribeChanges: Effect.succeed(
+          Stream.fromQueue(settingsChanges).pipe(
+            Stream.tap(() => Queue.offer(settingsPulled, undefined)),
+          ),
+        ),
+      });
+      const sources = yield* UsageLimitSources.make.pipe(Effect.provide(settingsLayer));
+      yield* sources.refresh;
+
+      const [initial] = yield* sources.current;
+      expect(initial).toMatchObject({
+        id: routerSourceId,
+        kind: "http",
+        endpoint: "http://127.0.0.1:18473/quota",
+        quotaAccounts: makeAccounts(25),
+      });
+      expect(initial?.error).toBeUndefined();
+      const initialCheckedAt = initial!.checkedAt;
+
+      // Failed poll retains previous quotaAccounts and checkedAt for the same endpoint.
+      mode = "error";
+      yield* TestClock.adjust("1 minute");
+      yield* sources.refresh;
+      const [afterError] = yield* sources.current;
+      expect(afterError).toMatchObject({
+        id: routerSourceId,
+        kind: "http",
+        endpoint: "http://127.0.0.1:18473/quota",
+        checkedAt: initialCheckedAt,
+        quotaAccounts: makeAccounts(25),
+        error: "Could not read the HTTP quota source.",
+      });
+
+      // Empty response also retains previous quotaAccounts without clearing the card.
+      mode = "empty";
+      yield* TestClock.adjust("1 minute");
+      yield* sources.refresh;
+      const [afterEmpty] = yield* sources.current;
+      expect(afterEmpty).toMatchObject({
+        id: routerSourceId,
+        checkedAt: initialCheckedAt,
+        quotaAccounts: makeAccounts(25),
+      });
+      expect(afterEmpty?.error).toBeUndefined();
+
+      // Recovery overwrites quotaAccounts, clears error, and advances checkedAt.
+      mode = "ok-60";
+      yield* TestClock.adjust("1 minute");
+      yield* sources.refresh;
+      const [recovered] = yield* sources.current;
+      expect(recovered).toMatchObject({
+        id: routerSourceId,
+        quotaAccounts: makeAccounts(60),
+      });
+      expect(recovered?.error).toBeUndefined();
+      expect(recovered!.checkedAt > initialCheckedAt).toBe(true);
+
+      // Changing the source URL to a failing endpoint must not resurrect old quotaAccounts.
+      currentSettings = makeSettings("http://127.0.0.1:18473/quota-v2");
+      yield* Queue.offer(settingsChanges, currentSettings);
+      yield* Queue.take(settingsPulled);
+      yield* sources.refresh;
+      const [afterUrlChange] = yield* sources.current;
+      expect(afterUrlChange).toMatchObject({
+        id: routerSourceId,
+        endpoint: "http://127.0.0.1:18473/quota-v2",
+        error: "Could not read the HTTP quota source.",
+      });
+      expect(afterUrlChange?.quotaAccounts).toBeUndefined();
+
+      // Removing the source clears it completely without resurrecting previous snapshots.
+      currentSettings = makeSettings(undefined);
+      yield* Queue.offer(settingsChanges, currentSettings);
+      yield* Queue.take(settingsPulled);
+      yield* sources.refresh;
+      expect(yield* sources.current).toEqual([]);
+
+      // Re-adding and populating a fresh reading, then deleting and re-adding the exact same ID/URL
+      // while failing must never resurrect the pre-deletion quotaAccounts.
+      mode = "ok-25";
+      currentSettings = makeSettings("http://127.0.0.1:18473/quota");
+      yield* Queue.offer(settingsChanges, currentSettings);
+      yield* Queue.take(settingsPulled);
+      yield* sources.refresh;
+      expect((yield* sources.current)[0]?.quotaAccounts).toEqual(makeAccounts(25));
+
+      currentSettings = makeSettings(undefined);
+      yield* Queue.offer(settingsChanges, currentSettings);
+      yield* Queue.take(settingsPulled);
+
+      mode = "error";
+      currentSettings = makeSettings("http://127.0.0.1:18473/quota");
+      yield* Queue.offer(settingsChanges, currentSettings);
+      yield* Queue.take(settingsPulled);
+      yield* sources.refresh;
+      const [afterDeleteReadd] = yield* sources.current;
+      expect(afterDeleteReadd).toMatchObject({
+        id: routerSourceId,
+        endpoint: "http://127.0.0.1:18473/quota",
+        error: "Could not read the HTTP quota source.",
+      });
+      expect(afterDeleteReadd?.quotaAccounts).toBeUndefined();
+    }).pipe(
+      Effect.provide([
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
+
+it.effect(
+  "preserves upstream X-Quota-Fetched-At and surfaces X-Quota-Refresh-Error without dropping quotaAccounts",
+  () => {
+    const routerSourceId = UsageLimitSourceId.make("router-headers");
+    const accounts = [
+      {
+        id: "router-personal",
+        label: "API Router",
+        windows: [{ id: "daily", kind: "session" as const, label: "Daily 20%", usedPercent: 20 }],
+      },
+    ];
+    const fetchedAt = "2026-11-13T11:30:00.000Z";
+    let refreshError = true;
+    const client = HttpClient.make((request) =>
+      Effect.sync(() =>
+        HttpClientResponse.fromWeb(
+          request,
+          new Response(JSON.stringify({ version: 1, accounts }), {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Quota-Fetched-At": fetchedAt,
+              ...(refreshError ? { "X-Quota-Refresh-Error": "1" } : {}),
+            },
+          }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const sources = yield* UsageLimitSources.make;
+      yield* sources.refresh;
+
+      const [staleWithError] = yield* sources.current;
+      expect(staleWithError).toMatchObject({
+        id: routerSourceId,
+        checkedAt: fetchedAt,
+        quotaAccounts: accounts,
+        error: "HTTP quota source refresh failed; showing cached data.",
+      });
+
+      refreshError = false;
+      yield* TestClock.adjust("2 minutes");
+      yield* sources.refresh;
+      const [healthy] = yield* sources.current;
+      expect(healthy).toMatchObject({
+        id: routerSourceId,
+        checkedAt: fetchedAt,
+        quotaAccounts: accounts,
+      });
+      expect(healthy?.error).toBeUndefined();
+    }).pipe(
+      Effect.provide([
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [routerSourceId]: {
+              kind: "http",
+              url: "http://127.0.0.1:18473/quota",
+              managementKey: "",
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
+
+it.effect(
+  "does not emit an uninitialized empty array on streamChanges before the initial startup refresh completes",
+  () => {
+    const routerSourceId = UsageLimitSourceId.make("router-cold-stream");
+    const accounts = [
+      {
+        id: "router-personal",
+        label: "API Router",
+        windows: [{ id: "daily", kind: "session" as const, label: "Daily 15%", usedPercent: 15 }],
+      },
+    ];
+    return Effect.gen(function* () {
+      const releaseStartupRead = yield* Deferred.make<void>();
+      const startupReadStarted = yield* Deferred.make<void>();
+      const client = HttpClient.make((request) =>
+        Deferred.succeed(startupReadStarted, undefined).pipe(
+          Effect.andThen(Deferred.await(releaseStartupRead)),
+          Effect.as(HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts }))),
+        ),
+      );
+      const sources = yield* UsageLimitSources.make.pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+      );
+      yield* Deferred.await(startupReadStarted);
+
+      const received: Array<ReadonlyArray<UsageLimitSourceSnapshot>> = [];
+      const firstEmission = yield* Deferred.make<ReadonlyArray<UsageLimitSourceSnapshot>>();
+      yield* sources.streamChanges.pipe(
+        Stream.runForEach((snapshot) =>
+          Effect.sync(() => {
+            received.push(snapshot);
+          }).pipe(Effect.andThen(Deferred.succeed(firstEmission, snapshot))),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.yieldNow;
+      expect(received).toEqual([]);
+
+      yield* Deferred.succeed(releaseStartupRead, undefined);
+      const settled = yield* Deferred.await(firstEmission);
+      expect(settled).toHaveLength(1);
+      expect(settled[0]?.quotaAccounts).toEqual(accounts);
+    }).pipe(
+      Effect.provide([
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [routerSourceId]: {
+              kind: "http",
+              url: "http://127.0.0.1:18473/quota",
+              managementKey: "",
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
+
+it.effect(
+  "retries only failed startup sources once and skips retry when an overlapping manual refresh already recovered them",
+  () => {
+    const failingId = UsageLimitSourceId.make("router-flaky");
+    const healthyId = UsageLimitSourceId.make("router-healthy");
+    const accounts = [
+      {
+        id: "router-personal",
+        label: "API Router",
+        windows: [{ id: "daily", kind: "session" as const, label: "Daily 10%", usedPercent: 10 }],
+      },
+    ];
+    let flakyCount = 0;
+    let healthyCount = 0;
+    let flakyShouldFail = true;
+    const client = HttpClient.make((request, url) =>
+      Effect.sync(() => {
+        if (url.pathname === "/healthy") {
+          healthyCount += 1;
+          return HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts }));
+        }
+        flakyCount += 1;
+        if (flakyShouldFail) {
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify({ error: "warming_up" }), { status: 502 }),
+          );
+        }
+        return HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts }));
+      }),
+    );
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const sources = yield* UsageLimitSources.make;
+      const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+      yield* sources.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.length > 0),
+        Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+        Effect.forkScoped,
+      );
+
+      const initial = yield* Queue.take(emissions);
+      expect(initial.find((s) => s.id === failingId)?.error).toBe(
+        "Could not read the HTTP quota source.",
+      );
+      expect(initial.find((s) => s.id === healthyId)?.quotaAccounts).toEqual(accounts);
+      expect(flakyCount).toBe(1);
+      expect(healthyCount).toBe(1);
+
+      // Startup retry only re-queries the failed source without touching the already-healthy source.
+      flakyShouldFail = false;
+      yield* TestClock.adjust("4 seconds");
+      const retried = yield* Queue.take(emissions);
+      expect(retried.find((s) => s.id === failingId)?.error).toBeUndefined();
+      expect(retried.find((s) => s.id === failingId)?.quotaAccounts).toEqual(accounts);
+      expect(flakyCount).toBe(2);
+      expect(healthyCount).toBe(1);
+
+      // No further startup retries occur after the single backoff retry.
+      yield* TestClock.adjust("20 seconds");
+      yield* Effect.yieldNow;
+      expect(flakyCount).toBe(2);
+      expect(healthyCount).toBe(1);
+    }).pipe(
+      Effect.provide([
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [failingId]: {
+              kind: "http",
+              url: "http://127.0.0.1:18473/flaky",
+              managementKey: "",
+              enabled: true,
+            },
+            [healthyId]: {
+              kind: "http",
+              url: "http://127.0.0.1:18473/healthy",
+              managementKey: "",
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
+
+it.effect(
+  "retries once after a short delay when the initial startup HTTP quota fetch fails",
+  () => {
+    const routerSourceId = UsageLimitSourceId.make("router-startup");
+    const accounts = [
+      {
+        id: "router-personal",
+        label: "API Router",
+        windows: [{ id: "daily", kind: "session" as const, label: "Daily 10%", usedPercent: 10 }],
+      },
+    ];
+    let requestCount = 0;
+    let shouldFail = true;
+    const client = HttpClient.make((request) =>
+      Effect.sync(() => {
+        requestCount += 1;
+        if (shouldFail) {
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(JSON.stringify({ error: "warming_up" }), { status: 502 }),
+          );
+        }
+        return HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts }));
+      }),
+    );
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const sources = yield* UsageLimitSources.make;
+      const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+      yield* sources.streamChanges.pipe(
+        Stream.filter((snapshot) => snapshot.length > 0),
+        Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+        Effect.forkScoped,
+      );
+
+      const initial = yield* Queue.take(emissions);
+      expect(initial[0]?.error).toBe("Could not read the HTTP quota source.");
+      expect(initial[0]?.quotaAccounts).toBeUndefined();
+      expect(requestCount).toBe(1);
+
+      shouldFail = false;
+      yield* TestClock.adjust("4 seconds");
+      const retried = yield* Queue.take(emissions);
+      expect(retried[0]?.error).toBeUndefined();
+      expect(retried[0]?.quotaAccounts).toEqual(accounts);
+      expect(requestCount).toBe(2);
+
+      // No further startup retries occur after the single backoff retry.
+      yield* TestClock.adjust("20 seconds");
+      yield* Effect.yieldNow;
+      expect(requestCount).toBe(2);
+    }).pipe(
+      Effect.provide([
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [routerSourceId]: {
+              kind: "http",
+              url: "http://127.0.0.1:18473/quota",
+              managementKey: "",
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        Layer.succeed(HttpClient.HttpClient, client),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);
+
+it.effect(
+  "skips the startup retry when an overlapping manual refresh already recovered the failed source",
+  () => {
+    const routerSourceId = UsageLimitSourceId.make("router-overlap");
+    const accounts = [
+      {
+        id: "router-personal",
+        label: "API Router",
+        windows: [{ id: "daily", kind: "session" as const, label: "Daily 18%", usedPercent: 18 }],
+      },
+    ];
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(NOW);
+      const manualStarted = yield* Deferred.make<void>();
+      const releaseManual = yield* Deferred.make<void>();
+      let requestCount = 0;
+      const client = HttpClient.make((request) =>
+        Effect.suspend(() => {
+          requestCount += 1;
+          if (requestCount === 1) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ error: "warming_up" }), { status: 502 }),
+              ),
+            );
+          }
+          if (requestCount === 2) {
+            return Deferred.succeed(manualStarted, undefined).pipe(
+              Effect.andThen(Deferred.await(releaseManual)),
+              Effect.as(
+                HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts })),
+              ),
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(request, Response.json({ version: 1, accounts })),
+          );
+        }),
+      );
+      const sources = yield* UsageLimitSources.make.pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+      );
+      const emissions = yield* Queue.unbounded<ReadonlyArray<UsageLimitSourceSnapshot>>();
+      yield* sources.streamChanges.pipe(
+        Stream.runForEach((snapshot) => Queue.offer(emissions, snapshot)),
+        Effect.forkScoped,
+      );
+
+      // Initial startup fails at t=0.
+      const initial = yield* Queue.take(emissions);
+      expect(initial[0]?.error).toBe("Could not read the HTTP quota source.");
+      expect(requestCount).toBe(1);
+
+      // Manual refresh begins at t=3s and stays in flight across the t=4s startup retry boundary.
+      yield* TestClock.adjust("3 seconds");
+      const manualFiber = yield* Effect.forkChild(sources.refresh);
+      yield* Deferred.await(manualStarted);
+      expect(requestCount).toBe(2);
+
+      // Startup retry wakes at t=4s, queues behind refreshLock while manual refresh completes.
+      yield* TestClock.adjust("2 seconds");
+      yield* Deferred.succeed(releaseManual, undefined);
+      yield* Fiber.join(manualFiber);
+
+      const recovered = yield* Queue.take(emissions);
+      expect(recovered[0]?.error).toBeUndefined();
+      expect(recovered[0]?.quotaAccounts).toEqual(accounts);
+
+      // Startup retry re-checked stateRef under refreshLock and skipped a redundant 3rd request.
+      yield* Effect.yieldNow;
+      expect(requestCount).toBe(2);
+    }).pipe(
+      Effect.provide([
+        ServerSettings.layerTest({
+          usageLimitSources: {
+            [routerSourceId]: {
+              kind: "http",
+              url: "http://127.0.0.1:18473/quota",
+              managementKey: "",
+              enabled: true,
+            },
+          },
+        }),
+        Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+          shouldRunScopeWork: () => Effect.succeed(false),
+        }),
+        Layer.succeed(SecretResolver.SecretResolver, {
+          label: (provider) => Effect.succeed(provider),
+          read: (references) => Effect.succeed(references.map(() => undefined)),
+          invalidate: () => Effect.void,
+        }),
+        NodeCrypto.layer,
+      ]),
+    );
+  },
+);

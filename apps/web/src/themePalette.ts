@@ -779,6 +779,7 @@ export function contextChipAccentWithHueOf(
 
 const CONTEXT_CHIP_CONTRAST = 5;
 const CONTEXT_CHIP_MESSAGE_VARIABLE = "--context-chip-message";
+const CONTEXT_CHIP_IMAGE_MESSAGE_VARIABLE = "--context-chip-image-message";
 const CONTEXT_CHIP_INVALID_VARIABLE = "--context-chip-invalid";
 
 function contextChipVariables(colors: ThemeColors): Readonly<Record<string, string>> {
@@ -792,9 +793,10 @@ function contextChipVariables(colors: ThemeColors): Readonly<Record<string, stri
       : canvas;
   };
   const isDark = (color: ThemeRgbColor) => themeRelativeLuminance(color) < 0.179;
-  const messageMatchesCanvas = isDark(onCanvas(colors.messageSurface)) === isDark(canvas);
+  const messageSurface = onCanvas(colors.messageSurface);
+  const messageMatchesCanvas = isDark(messageSurface) === isDark(canvas);
   const surfaces = [canvas, onCanvas(colors.surface), onCanvas(colors.surfaceRaised)];
-  if (messageMatchesCanvas) surfaces.push(onCanvas(colors.messageSurface));
+  if (messageMatchesCanvas) surfaces.push(messageSurface);
   const contrastOnSurfaces = (color: ThemeRgbColor) =>
     Math.min(...surfaces.map((surface) => themeContrastRatio(color, surface)));
   const blackContrast = contrastOnSurfaces(THEME_BLACK_FOREGROUND);
@@ -815,13 +817,35 @@ function contextChipVariables(colors: ThemeColors): Readonly<Record<string, stri
       return [[variable, themeRgbToHexColor(themeOklchToRgb(solved))]];
     }),
   );
-  if (!messageMatchesCanvas) variables[CONTEXT_CHIP_MESSAGE_VARIABLE] = colors.messageForeground;
+  if (!messageMatchesCanvas) {
+    variables[CONTEXT_CHIP_MESSAGE_VARIABLE] = colors.messageForeground;
+    const messageBlackContrast = themeContrastRatio(THEME_BLACK_FOREGROUND, messageSurface);
+    const messageWhiteContrast = themeContrastRatio(THEME_WHITE_FOREGROUND, messageSurface);
+    const messageDirection = messageBlackContrast >= messageWhiteContrast ? "darker" : "lighter";
+    const messageMinContrast = Math.min(
+      CONTEXT_CHIP_CONTRAST,
+      Math.max(messageBlackContrast, messageWhiteContrast),
+    );
+    const parsedImageAccent = parseThemeColor(CONTEXT_CHIP_ACCENTS.image);
+    if (parsedImageAccent) {
+      const solvedOnMessage = solveOklchLightness(
+        parsedImageAccent.color,
+        [messageSurface],
+        messageMinContrast,
+        messageDirection,
+      );
+      variables[CONTEXT_CHIP_IMAGE_MESSAGE_VARIABLE] = themeRgbToHexColor(
+        themeOklchToRgb(solvedOnMessage),
+      );
+    }
+  }
   return variables;
 }
 
 function applyContextChipVariables(root: HTMLElement, colors: ThemeColors): void {
   const variables = contextChipVariables(colors);
   root.style.removeProperty(CONTEXT_CHIP_MESSAGE_VARIABLE);
+  root.style.removeProperty(CONTEXT_CHIP_IMAGE_MESSAGE_VARIABLE);
   root.style.removeProperty(CONTEXT_CHIP_INVALID_VARIABLE);
   for (const [variable, value] of Object.entries(variables)) {
     root.style.setProperty(variable, value);

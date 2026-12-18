@@ -709,17 +709,16 @@ export const make = Effect.fn("RpcSessionFactory.make")(function* (
               themesEvent:
                 event.type === "environmentThemesUpdated" ? event : previous?.themesEvent,
               sourcesEvent:
-                event.type === "usageLimitSourcesUpdated"
-                  ? event
-                  : event.type === "checkStampsUpdated" &&
-                      event.payload.usageLimitSources !== undefined &&
-                      previous?.sourcesEvent !== undefined
-                    ? {
-                        version: 1 as const,
-                        type: "usageLimitSourcesUpdated" as const,
-                        payload: { sources: projection.value.config.usageLimitSources ?? [] },
-                      }
-                    : previous?.sourcesEvent,
+                event.type === "usageLimitSourcesUpdated" ||
+                (event.type === "checkStampsUpdated" &&
+                  event.payload.usageLimitSources !== undefined &&
+                  previous?.sourcesEvent !== undefined)
+                  ? {
+                      version: 1 as const,
+                      type: "usageLimitSourcesUpdated" as const,
+                      payload: { sources: projection.value.config.usageLimitSources ?? [] },
+                    }
+                  : previous?.sourcesEvent,
               pressureEvent: event.type === "hostPressureUpdated" ? event : previous?.pressureEvent,
             } satisfies ServerConfigReplayState;
             return [

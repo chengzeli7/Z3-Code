@@ -170,6 +170,44 @@ export function expandServerConfigStreamEvent(
   }
 }
 
+function hasValidHttpQuotaAccounts(
+  source: NonNullable<ServerConfig["usageLimitSources"]>[number],
+): boolean {
+  return (
+    source.quotaAccounts !== undefined &&
+    source.quotaAccounts.some((account) => account.windows.length > 0)
+  );
+}
+
+function retainHttpQuotaReadings(
+  previous: ServerConfig["usageLimitSources"],
+  next: NonNullable<ServerConfig["usageLimitSources"]>,
+): NonNullable<ServerConfig["usageLimitSources"]> {
+  if (previous === undefined || previous.length === 0) return next;
+  return next.map((source) => {
+    if (
+      source.kind !== "http" ||
+      source.endpoint === undefined ||
+      hasValidHttpQuotaAccounts(source)
+    ) {
+      return source;
+    }
+    const before = previous.find(
+      (candidate) =>
+        candidate.id === source.id &&
+        candidate.kind === "http" &&
+        candidate.endpoint === source.endpoint &&
+        hasValidHttpQuotaAccounts(candidate),
+    );
+    if (before === undefined) return source;
+    return {
+      ...source,
+      quotaAccounts: before.quotaAccounts,
+      checkedAt: before.checkedAt,
+    };
+  });
+}
+
 export function applyServerConfigProjection(
   current: Option.Option<ServerConfigProjection>,
   rawEvent: ServerConfigStreamEvent,
@@ -276,14 +314,20 @@ export function applyServerConfigProjection(
         });
       });
     case "usageLimitSourcesUpdated":
-      return Option.map(current, (projection) => ({
-        config: {
-          ...projection.config,
-          usageLimitSources: event.payload.sources.length > 0 ? event.payload.sources : undefined,
-        },
-        latestEvent: event,
-        source: "live",
-      }));
+      return Option.map(current, (projection) => {
+        const nextSources =
+          event.payload.sources.length > 0
+            ? retainHttpQuotaReadings(projection.config.usageLimitSources, event.payload.sources)
+            : undefined;
+        return {
+          config: {
+            ...projection.config,
+            usageLimitSources: nextSources,
+          },
+          latestEvent: event,
+          source: "live",
+        };
+      });
     // Callers expand compact wire events first.
     case "compactSnapshot":
     case "settingsPatched":

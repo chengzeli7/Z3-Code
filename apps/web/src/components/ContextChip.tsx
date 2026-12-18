@@ -12,7 +12,8 @@ const contextChipVariants = cva(
     variants: {
       kind: {
         neutral: "[--context-chip-accent:currentColor]",
-        image: "[--context-chip-accent:var(--context-chip-image)]",
+        image:
+          "[--context-chip-accent:var(--context-chip-image)] [--context-chip-ink:var(--context-chip-image-message-ink,var(--context-chip-accent))]",
         video: "[--context-chip-accent:var(--context-chip-video)]",
         file: "[--context-chip-accent:var(--context-chip-file)]",
         mention: "[--context-chip-accent:var(--context-chip-mention)]",
