@@ -1,7 +1,8 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
-import type { ContextMenuSource } from "@t3tools/contracts";
+import type { ContextMenuSource, ScheduledTaskId } from "@t3tools/contracts";
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { memo } from "react";
@@ -11,7 +12,11 @@ import { textDirection } from "~/textDirection";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
-import { threadIsMuted } from "../../threadMuteStore";
+import {
+  environmentBoundScheduledTaskIdsAtom,
+  environmentServerConfigsAtom,
+} from "../../state/server";
+import { resolveThreadMuteOptions, threadIsMuted } from "../../threadMuteStore";
 import { useClientSettings } from "../../hooks/useSettings";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -62,6 +67,59 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const hiddenThreadKeys = hiddenThreads.map((thread) =>
     scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
   );
+  const hiddenBoundScheduledTasksJson = useAtomValue(
+    environmentBoundScheduledTaskIdsAtom,
+    (byEnvironment) => {
+      if (hiddenThreads.length === 0) return "";
+      let hasAny = false;
+      const perIndex: Array<ReadonlyArray<ScheduledTaskId> | null> = [];
+      for (const thread of hiddenThreads) {
+        const bound = byEnvironment.get(thread.environmentId)?.get(thread.id);
+        if (bound && bound.length > 0) {
+          hasAny = true;
+          perIndex.push(bound);
+        } else {
+          perIndex.push(null);
+        }
+      }
+      return hasAny ? JSON.stringify(perIndex) : "";
+    },
+  );
+  const hiddenBoundScheduledTasks: ReadonlyArray<ReadonlyArray<ScheduledTaskId> | null> | null =
+    hiddenBoundScheduledTasksJson.length === 0 ? null : JSON.parse(hiddenBoundScheduledTasksJson);
+  const hiddenDefaultMutedMask = useAtomValue(environmentServerConfigsAtom, (configs) => {
+    if (hiddenThreads.length === 0) return "";
+    let mask = "";
+    for (let index = 0; index < hiddenThreads.length; index += 1) {
+      const thread = hiddenThreads[index]!;
+      const project =
+        group.memberProjects.find(
+          (candidate) =>
+            candidate.environmentId === thread.environmentId && candidate.id === thread.projectId,
+        ) ?? group;
+      const managerIdentity = configs.get(thread.environmentId)?.guaguaManagerIdentity ?? null;
+      if (
+        resolveThreadMuteOptions({
+          thread,
+          project,
+          managerIdentity,
+          boundScheduledTaskIds: hiddenBoundScheduledTasks?.[index] ?? undefined,
+        }).defaultMuted
+      ) {
+        mask += `${index},`;
+      }
+    }
+    return mask;
+  });
+  const defaultMutedIndices =
+    hiddenDefaultMutedMask.length === 0
+      ? null
+      : new Set(
+          hiddenDefaultMutedMask
+            .split(",")
+            .filter(Boolean)
+            .map((value) => Number(value)),
+        );
   // Subscribe only to the muted state of this folder's hidden threads so muting threads in
   // other projects never re-renders unrelated folder headers.
   const hiddenMutedMask = useClientSettings((settings) => {
@@ -70,11 +128,11 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
     for (let index = 0; index < hiddenThreadKeys.length; index += 1) {
       const thread = hiddenThreads[index]!;
       if (
-        threadIsMuted(
-          settings,
-          scopeThreadRef(thread.environmentId, thread.id),
-          thread.source.originScheduledTaskId,
-        )
+        threadIsMuted(settings, scopeThreadRef(thread.environmentId, thread.id), {
+          originScheduledTaskId: thread.source.originScheduledTaskId,
+          boundScheduledTaskIds: hiddenBoundScheduledTasks?.[index] ?? undefined,
+          defaultMuted: defaultMutedIndices?.has(index) ?? false,
+        })
       ) {
         mask += `${index},`;
       }

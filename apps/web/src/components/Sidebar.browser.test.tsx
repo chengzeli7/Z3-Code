@@ -1733,6 +1733,115 @@ it("migrates saved thread mutes and restores inherited sidebar mutes after hydra
   await expect.element(screen.getByText("Ze Dot Event Radar")).toBeVisible();
 });
 
+it("defaults agent-dispatched threads to muted in the sidebar and allows manual unmute/re-mute", async () => {
+  const settingsKey = "t3code:client-settings:v1";
+  const storage = window.localStorage;
+  const previousSettings = storage.getItem(settingsKey);
+  using stack = new DisposableStack();
+  stack.defer(() =>
+    previousSettings === null
+      ? storage.removeItem(settingsKey)
+      : storage.setItem(settingsKey, previousSettings),
+  );
+  storage.removeItem(settingsKey);
+  __resetClientSettingsPersistenceForTests();
+  await ensureClientSettingsHydrated();
+
+  const proj = project("t3code");
+  const completedRuntime = {
+    status: "completed" as const,
+    activeRunId: null,
+    providerInstanceId: ProviderInstanceId.make("codex"),
+    providerName: "codex",
+    lastError: null,
+    updatedAt: "2026-09-13T07:01:00.000Z",
+  };
+  const completedRun = {
+    runId: RunId.make("run-completed"),
+    status: "completed" as const,
+    requestedAt: "2026-09-13T07:00:00.000Z",
+    startedAt: "2026-09-13T07:00:00.000Z",
+    completedAt: "2026-09-13T07:01:00.000Z",
+    assistantMessageId: null,
+  };
+  const userThread = makeThreadFixture({
+    environmentId: proj.environmentId,
+    id: ThreadId.make("user-chat"),
+    projectId: proj.id,
+    title: "User Chat",
+    runtime: completedRuntime,
+    lastVisitedAt: "2026-09-13T07:00:00.000Z",
+    latestRun: completedRun,
+  });
+  const baseAgentThread = makeThreadFixture({
+    environmentId: proj.environmentId,
+    id: ThreadId.make("mcp:launch:agent-worker"),
+    projectId: proj.id,
+    title: "Agent Worker",
+    runtime: completedRuntime,
+    lastVisitedAt: "2026-09-13T07:00:00.000Z",
+    latestRun: completedRun,
+  });
+  const agentThread = {
+    ...baseAgentThread,
+    source: {
+      ...baseAgentThread.source,
+      createdBy: "agent" as const,
+      creationSource: "mcp" as const,
+    },
+  };
+
+  vi.mocked(useProjects).mockReturnValue([proj]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([userThread, agentThread]);
+  vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+  vi.mocked(useHandleNewThread).mockReturnValue({
+    activeDraftThread: null,
+    activeThread: null,
+    defaultProjectRef: { environmentId: proj.environmentId, projectId: proj.id },
+    defaultProjectFallbackReady: true,
+    handleNewThread: vi.fn().mockResolvedValue(null),
+    routeDraftId: null,
+    routeThreadRef: null,
+  });
+
+  await using screen = await render(
+    <SidebarProvider>
+      <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </div>
+    </SidebarProvider>,
+  );
+
+  // User thread is unmuted by default and shows unread completion ("Done").
+  await expect
+    .element(screen.getByRole("button", { name: /^User Chat, Done(?:,|$)/ }))
+    .toBeVisible();
+  expect(
+    screen.container.querySelector("[data-testid=sidebar-mute-indicator-user-chat]"),
+  ).toBeNull();
+
+  // Agent-dispatched thread is muted by default: mute indicator visible, unread suppressed.
+  const agentMuteButton = screen.getByTestId("sidebar-mute-indicator-mcp:launch:agent-worker");
+  const agentUnreadRow = screen.getByRole("button", { name: /^Agent Worker, Done(?:,|$)/ });
+  await expect.element(agentMuteButton).toBeVisible();
+  await expect.element(agentUnreadRow).not.toBeInTheDocument();
+
+  // Clicking the mute indicator unmutes the agent thread and restores unread visibility.
+  await userEvent.click(agentMuteButton);
+  await expect.element(agentMuteButton).not.toBeInTheDocument();
+  await expect.element(agentUnreadRow).toBeVisible();
+
+  // Explicit unmute persists across settings reload.
+  __resetClientSettingsPersistenceForTests();
+  await ensureClientSettingsHydrated();
+  expect(
+    isThreadMuted(
+      { environmentId: proj.environmentId, threadId: agentThread.id },
+      { thread: agentThread, project: proj },
+    ),
+  ).toBe(false);
+});
+
 describe("sidebar thread group collapse", () => {
   // regression: #51884 toggling a group in Snoozed collapsed the same group in Active above it
   it("expands a group in Snoozed without collapsing it in Active", async () => {

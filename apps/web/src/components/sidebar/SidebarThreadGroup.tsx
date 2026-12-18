@@ -1,4 +1,9 @@
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
@@ -8,7 +13,14 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import * as Schema from "effect/Schema";
 import { useLayoutEffect, useState } from "react";
+import { useClientSettings } from "../../hooks/useSettings";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { readProject } from "../../state/entities";
+import {
+  boundScheduledTaskIdsByThreadIdAtom,
+  environmentServerConfigsAtom,
+} from "../../state/server";
+import { resolveThreadMuteOptions, threadIsMuted } from "../../threadMuteStore";
 import {
   pickSnoozePreset,
   resolveSnoozePresets,
@@ -16,7 +28,7 @@ import {
   type SnoozePreset,
 } from "../Sidebar.snooze";
 import { requestCustomSnooze } from "../customSnoozeDialogStore";
-import type { ScopedProjectRef, ThreadGroup } from "@t3tools/contracts";
+import type { ScheduledTaskId, ScopedProjectRef, ThreadGroup } from "@t3tools/contracts";
 import { T, part, plural, useGT, useMessages } from "gt-react";
 import {
   AlarmClockOffIcon,
@@ -222,7 +234,88 @@ export function SidebarThreadGroup(props: {
   const sharedWake = props.outline.sharedWakeAt
     ? snoozeWakeLabel(props.outline.sharedWakeAt, { now: props.snoozeNow }, m)
     : null;
-  const dot = collapsed ? resolveSidebarFolderDot(members) : null;
+  const memberBoundScheduledTasksJson = useAtomValue(
+    boundScheduledTaskIdsByThreadIdAtom(environmentId),
+    (byThreadId) => {
+      if (!collapsed || members.length === 0) return "";
+      let hasAny = false;
+      const perIndex: Array<ReadonlyArray<ScheduledTaskId> | null> = [];
+      for (const member of members) {
+        const bound = byThreadId.get(member.id);
+        if (bound && bound.length > 0) {
+          hasAny = true;
+          perIndex.push(bound);
+        } else {
+          perIndex.push(null);
+        }
+      }
+      return hasAny ? JSON.stringify(perIndex) : "";
+    },
+  );
+  const memberBoundScheduledTasks: ReadonlyArray<ReadonlyArray<ScheduledTaskId> | null> | null =
+    memberBoundScheduledTasksJson.length === 0 ? null : JSON.parse(memberBoundScheduledTasksJson);
+  const memberDefaultMutedMask = useAtomValue(environmentServerConfigsAtom, (configs) => {
+    if (!collapsed || members.length === 0) return "";
+    let mask = "";
+    for (let index = 0; index < members.length; index += 1) {
+      const member = members[index]!;
+      const project = readProject(scopeProjectRef(member.environmentId, member.projectId));
+      const managerIdentity = configs.get(member.environmentId)?.guaguaManagerIdentity ?? null;
+      if (
+        resolveThreadMuteOptions({
+          thread: member,
+          project,
+          managerIdentity,
+          boundScheduledTaskIds: memberBoundScheduledTasks?.[index] ?? undefined,
+        }).defaultMuted
+      ) {
+        mask += `${index},`;
+      }
+    }
+    return mask;
+  });
+  const memberDefaultMutedIndices =
+    memberDefaultMutedMask.length === 0
+      ? null
+      : new Set(
+          memberDefaultMutedMask
+            .split(",")
+            .filter(Boolean)
+            .map((value) => Number(value)),
+        );
+  const memberMutedMask = useClientSettings((settings) => {
+    if (!collapsed || members.length === 0) return "";
+    let mask = "";
+    for (let index = 0; index < members.length; index += 1) {
+      const member = members[index]!;
+      if (
+        threadIsMuted(settings, scopeThreadRef(member.environmentId, member.id), {
+          originScheduledTaskId: member.source.originScheduledTaskId,
+          boundScheduledTaskIds: memberBoundScheduledTasks?.[index] ?? undefined,
+          defaultMuted: memberDefaultMutedIndices?.has(index) ?? false,
+        })
+      ) {
+        mask += `${index},`;
+      }
+    }
+    return mask;
+  });
+  const mutedMemberIndices =
+    memberMutedMask.length === 0
+      ? null
+      : new Set(
+          memberMutedMask
+            .split(",")
+            .filter(Boolean)
+            .map((value) => Number(value)),
+        );
+  const dot = collapsed
+    ? resolveSidebarFolderDot(
+        mutedMemberIndices === null
+          ? members
+          : members.filter((_, index) => !mutedMemberIndices.has(index)),
+      )
+    : null;
   const pullRequestCount = members.filter(hasVisiblePullRequest).length;
   const pullRequestLabel = `${pullRequestCount}${props.outline.partial ? "+" : ""}`;
   const { listeners, node, setNodeRef, transform, transition, isDragging } = useSortable({

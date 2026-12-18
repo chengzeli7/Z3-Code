@@ -18,7 +18,7 @@ import type {
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import type { AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -29,11 +29,16 @@ import {
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
-import { serverEnvironment } from "../state/server";
+import { indexBoundScheduledTaskIds, serverEnvironment } from "../state/server";
 import { environmentShell } from "../state/shell";
 import { resolveGuaguaThreadDisplayTitle } from "../guaguaAvatarStore";
 import { environmentThreadShells } from "../state/threads";
-import { isThreadMuted, removeMutedThread } from "../threadMuteStore";
+import {
+  isThreadMuted,
+  removeMutedThread,
+  resolveThreadMuteOptions,
+  type ResolvedThreadMuteOptions,
+} from "../threadMuteStore";
 import {
   hasDesktopNotifications,
   hasNotificationSound,
@@ -76,6 +81,7 @@ type ToastId = ReturnType<typeof toastManager.add>;
 interface WatchedEnvironment {
   unsubscribe: () => void;
   previous: Map<ThreadId, NotificationState>;
+  boundScheduledTaskIdsByThreadId: ReadonlyMap<ThreadId, ReadonlyArray<ScheduledTaskId>>;
   reconnecting: boolean;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
@@ -93,7 +99,7 @@ export function startThreadNotifications(
     {
       environmentId: EnvironmentId;
       threadId: ThreadId;
-      originScheduledTaskId: ScheduledTaskId | undefined;
+      muteOptions: ResolvedThreadMuteOptions;
       notification: Notification;
       visitedAtMs: number;
     }
@@ -104,12 +110,38 @@ export function startThreadNotifications(
   const inProjectScope = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) =>
     scopedProjectKeys === null || scopedProjectKeys.has(`${environmentId}:${thread.projectId}`);
 
+  const resolveMuteOptions = (
+    environmentId: EnvironmentId,
+    rawThread: OrchestrationV2ThreadShell,
+  ): ResolvedThreadMuteOptions => {
+    const threadProject = registry.get(
+      environmentProjects.projectAtom(scopeProjectRef(environmentId, rawThread.projectId)),
+    );
+    const managerIdentity =
+      registry.get(serverEnvironment.configValueAtom(environmentId))?.guaguaManagerIdentity ?? null;
+    const watchedEntry = watched.get(environmentId);
+    const boundScheduledTaskIds = watchedEntry
+      ? watchedEntry.boundScheduledTaskIdsByThreadId.get(rawThread.id)
+      : indexBoundScheduledTaskIds(
+          AsyncResult.getOrElse(
+            registry.get(serverEnvironment.scheduledTasksLive({ environmentId, input: {} })),
+            () => null,
+          )?.tasks,
+        ).get(rawThread.id);
+    return resolveThreadMuteOptions({
+      thread: rawThread,
+      project: threadProject,
+      managerIdentity,
+      boundScheduledTaskIds,
+    });
+  };
+
   const visitedAtMs = (thread: EnvironmentThreadShell) =>
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
   const trackNotification = (
     environmentId: EnvironmentId,
     thread: EnvironmentThreadShell,
-    originScheduledTaskId: ScheduledTaskId | undefined,
+    muteOptions: ResolvedThreadMuteOptions,
     notification: Notification,
   ) => {
     const tag = threadNotificationTag(environmentId, thread.id);
@@ -117,7 +149,7 @@ export function startThreadNotifications(
     pending.set(tag, {
       environmentId,
       threadId: thread.id,
-      originScheduledTaskId,
+      muteOptions,
       notification,
       visitedAtMs: visitedAtMs(thread),
     });
@@ -136,7 +168,7 @@ export function startThreadNotifications(
   const openToasts = new Map<
     string,
     {
-      originScheduledTaskId: ScheduledTaskId | undefined;
+      muteOptions: ResolvedThreadMuteOptions;
       ids: Array<ToastId>;
     }
   >();
@@ -147,10 +179,10 @@ export function startThreadNotifications(
     if (toasts.ids.length === 0) openToasts.delete(key);
   };
   const closeToasts = (
-    shouldClose: (key: string, originScheduledTaskId?: ScheduledTaskId) => boolean,
+    shouldClose: (key: string, muteOptions: ResolvedThreadMuteOptions) => boolean,
   ) => {
     for (const [key, toasts] of openToasts) {
-      if (!shouldClose(key, toasts.originScheduledTaskId)) continue;
+      if (!shouldClose(key, toasts.muteOptions)) continue;
       for (const toastId of toasts.ids) toastManager.close(toastId);
       openToasts.delete(key);
     }
@@ -174,20 +206,23 @@ export function startThreadNotifications(
     const live = registry.get(environmentThreadShells.anyEnvironmentHidingAtom)
       ? new Set(registry.get(environmentThreadShells.threadRefsAtom).map(threadKey))
       : null;
-    const shouldClose = (key: string, originScheduledTaskId?: ScheduledTaskId) => {
+    const shouldClose = (key: string, fallbackMuteOptions: ResolvedThreadMuteOptions) => {
       const ref = parseThreadKey(key);
       const state = watched.get(ref.environmentId)?.previous.get(ref.threadId);
+      const muteOptions = state
+        ? resolveMuteOptions(ref.environmentId, state.raw)
+        : fallbackMuteOptions;
       return (
         hidden.has(key) ||
         (live !== null && !live.has(key)) ||
-        isThreadMuted(ref, originScheduledTaskId) ||
+        isThreadMuted(ref, muteOptions) ||
         (scopedProjectKeys !== null && (!state || !inProjectScope(ref.environmentId, state.thread)))
       );
     };
     closeToasts(shouldClose);
     const count = pending.size;
     for (const [tag, entry] of pending) {
-      if (!shouldClose(threadKey(entry), entry.originScheduledTaskId)) continue;
+      if (!shouldClose(threadKey(entry), entry.muteOptions)) continue;
       entry.notification.close();
       pending.delete(tag);
     }
@@ -217,9 +252,9 @@ export function startThreadNotifications(
       resolve: m,
     });
     const threadRef = { environmentId, threadId: thread.id };
-    const originScheduledTaskId = state.raw.originScheduledTaskId;
+    const muteOptions = resolveMuteOptions(environmentId, state.raw);
     if (
-      isThreadMuted(threadRef, originScheduledTaskId) ||
+      isThreadMuted(threadRef, muteOptions) ||
       !inProjectScope(environmentId, thread) ||
       registry.get(environmentThreadShells.hiddenThreadKeysAtom).has(threadKey(threadRef))
     )
@@ -243,7 +278,7 @@ export function startThreadNotifications(
         kind,
         () =>
           hasNotificationSound(getClientSettings().notificationMode) &&
-          !isThreadMuted(threadRef, originScheduledTaskId),
+          !isThreadMuted(threadRef, resolveMuteOptions(environmentId, state.raw)),
       );
     }
     // A thread watched in its own focused window needs no toast or OS notification.
@@ -291,8 +326,10 @@ export function startThreadNotifications(
         },
       });
       const toasts = openToasts.get(toastKey);
-      if (toasts) toasts.ids.push(toastId);
-      else openToasts.set(toastKey, { originScheduledTaskId, ids: [toastId] });
+      if (toasts) {
+        toasts.muteOptions = muteOptions;
+        toasts.ids.push(toastId);
+      } else openToasts.set(toastKey, { muteOptions, ids: [toastId] });
       return;
     }
     if (
@@ -314,7 +351,7 @@ export function startThreadNotifications(
         // Windows drops clicks after a toast moves into Notification Center.
         requireInteraction: kind === "completion" && windows,
       });
-      trackNotification(environmentId, thread, originScheduledTaskId, notification);
+      trackNotification(environmentId, thread, muteOptions, notification);
       notification.addEventListener("click", () => {
         notification.close();
         if (revealThreadPopout(threadRef)) return;
@@ -414,7 +451,7 @@ export function startThreadNotifications(
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
         muted: isThreadMuted(
           { environmentId, threadId: state.thread.id },
-          state.raw.originScheduledTaskId,
+          resolveMuteOptions(environmentId, state.raw),
         ),
       });
     }
@@ -423,6 +460,7 @@ export function startThreadNotifications(
   const watchEnvironment = (environmentId: EnvironmentId): WatchedEnvironment => {
     const entry: WatchedEnvironment = {
       previous: new Map(),
+      boundScheduledTaskIdsByThreadId: new Map(),
       reconnecting: false,
       unsubscribe: () => {},
       gate: createThreadNotificationGate<ThreadId>((threadId, kind) => {
@@ -430,6 +468,16 @@ export function startThreadNotifications(
         if (state) present(environmentId, state, kind);
       }),
     };
+    const unsubscribeScheduledTasks = registry.subscribe(
+      serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
+      (result) => {
+        entry.boundScheduledTaskIdsByThreadId = indexBoundScheduledTaskIds(
+          AsyncResult.getOrElse(result, () => null)?.tasks,
+        );
+        closeHiddenPending();
+      },
+      { immediate: true },
+    );
     let threads: ReadonlyArray<OrchestrationV2ThreadShell> | null = null;
     const unsubscribeShell = registry.subscribe(
       environmentShell.stateValueAtom(environmentId),
@@ -458,10 +506,16 @@ export function startThreadNotifications(
       environmentThreadShells.delegatedUnderParentAtom,
       reobserve,
     );
+    const unsubscribeConfig = registry.subscribe(
+      serverEnvironment.configValueAtom(environmentId),
+      closeHiddenPending,
+    );
     entry.unsubscribe = () => {
+      unsubscribeScheduledTasks();
       unsubscribeShell();
       unsubscribeRequests();
       unsubscribeDelegated();
+      unsubscribeConfig();
       entry.gate.clear();
     };
     return entry;

@@ -7,7 +7,8 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
-import { readCaller } from "../../threadAccess.ts";
+import { loadCaller, readCaller } from "../../threadAccess.ts";
+import * as LaunchCompletionNoticeTracker from "../../LaunchCompletionNoticeTracker.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -194,10 +195,25 @@ const handlers = {
         return yield* service.readThread(scope, input);
       }),
     ),
-    (_input, _environmentId, read) =>
-      Effect.map(groupsHidden, (hidden) =>
-        hidden ? { ...read, thread: withoutGroup(read.thread) } : read,
-      ),
+    (input, environmentId, read) =>
+      Effect.gen(function* () {
+        yield* loadCaller().pipe(
+          Effect.flatMap(({ scope, threads }) =>
+            scope.thread === undefined
+              ? Effect.void
+              : LaunchCompletionNoticeTracker.recordLaunchTerminalRead({
+                  callerId: scope.thread.threadId,
+                  environmentId,
+                  readInput: input,
+                  read,
+                  threads,
+                }),
+          ),
+          Effect.ignoreCause({ log: true }),
+        );
+        const hidden = yield* groupsHidden;
+        return hidden ? { ...read, thread: withoutGroup(read.thread) } : read;
+      }),
   ),
   t3_thread_update: McpToolAccess.writesThreads(
     (input) => [input.threadId],

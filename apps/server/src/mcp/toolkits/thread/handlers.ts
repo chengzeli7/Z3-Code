@@ -8,12 +8,14 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
+import * as LaunchCompletionNoticeTracker from "../../LaunchCompletionNoticeTracker.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
@@ -504,9 +506,22 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       const { threads, projection, caller } = yield* readThread(input.threadId);
       const common = { commandId: yield* newCommandId(), threadId: projection.thread.id };
       if (input.action === "settle") {
-        return yield* threads
+        const result = yield* threads
           .settleThread({ ...common, byOwnAgent: caller?.id === projection.thread.id })
           .pipe(Effect.mapError(dispatchFailure));
+        if (
+          "settlesWhenTurnEnds" in result &&
+          caller?.id === projection.thread.id &&
+          caller.activeRunId !== null
+        ) {
+          const tracker = yield* LaunchCompletionNoticeTracker.LaunchCompletionNoticeTracker;
+          tracker.notePendingSettle(
+            projection.thread.id,
+            caller.activeRunId,
+            yield* Clock.currentTimeMillis,
+          );
+        }
+        return result;
       }
       let command: OrchestrationV2Command;
       switch (input.action) {
@@ -538,6 +553,10 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           command = { ...common, type: `thread.${input.action}` };
       }
       const result = yield* threads.dispatch(command).pipe(Effect.mapError(dispatchFailure));
+      if (input.action === "unsettle") {
+        const tracker = yield* LaunchCompletionNoticeTracker.LaunchCompletionNoticeTracker;
+        tracker.clearPendingSettle(projection.thread.id);
+      }
       return { sequence: result.sequence };
     }),
   ),

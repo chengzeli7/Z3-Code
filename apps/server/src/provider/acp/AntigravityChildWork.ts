@@ -1455,7 +1455,11 @@ const BACKGROUND_TASK_STARTED = /^Tool is running as a background task with task
 const BACKGROUND_TASK_DESCRIPTION = /^Task Description:\s*(.+)$/mu;
 const BACKGROUND_TASK_FINISHED = /^Task id "([^"]+)" finished with result:/u;
 const BACKGROUND_TASK_CANCELLED =
-  /^(?:Created At: .*\nCompleted At: .*\n)*Task "([^"]+)" (?:cancelled|killed)\.\s*$/u;
+  /^(?:(?:Created At|Completed At): .*\n)*Task "([^"]+)" (?:cancelled|killed)\.\s*$/u;
+const BACKGROUND_TASK_EMPTY_LIST =
+  /^(?:(?:Created At|Completed At): .*\n)*No background tasks are currently running\.\s*$/u;
+const ONE_SHOT_TIMER_DESCRIPTION = /^Timer:/iu;
+const CRON_SCHEDULE_DESCRIPTION = /^Cron:/iu;
 const BACKGROUND_TASK_DESCRIPTION_CAP = 240;
 const RUNNING_STEP_STATUSES = new Set(["RUNNING", "PENDING", "IN_PROGRESS"]);
 const isRunningStep = (step: TranscriptStep) =>
@@ -1465,25 +1469,25 @@ const recordedSince = (step: TranscriptStep, agentStartedAt: number) => {
   return createdAt !== undefined && DateTime.toEpochMillis(createdAt) >= agentStartedAt;
 };
 
-function systemMessageHeader(content: string):
-  | {
-      readonly sender: string | undefined;
-      readonly bodyStart: string;
-    }
-  | undefined {
+interface SystemMessageHeader {
+  readonly sender: string | undefined;
+  readonly priority: string | undefined;
+  readonly bodyStart: string;
+}
+
+function systemMessageHeader(content: string): SystemMessageHeader | undefined {
   const start = content.startsWith("[Message] ") ? 0 : content.indexOf("\n[Message] ") + 1;
   if (start === 0 && !content.startsWith("[Message] ")) return undefined;
   const end = content.indexOf("\n", start);
   const header = content.slice(start, end === -1 ? undefined : end);
   const contentAt = header.indexOf(" content=");
   if (contentAt === -1) return undefined;
-  const sender = header
-    .slice(0, contentAt)
-    .split(" ")
-    .find((field) => field.startsWith("sender="))
-    ?.slice("sender=".length);
+  const fields = header.slice(0, contentAt).split(" ");
+  const sender = fields.find((field) => field.startsWith("sender="))?.slice("sender=".length);
+  const priority = fields.find((field) => field.startsWith("priority="))?.slice("priority=".length);
   return {
     sender,
+    priority,
     bodyStart: header.slice(contentAt + " content=".length),
   };
 }
@@ -1493,9 +1497,7 @@ function systemMessageHeader(content: string):
  * and the task sends it itself, so the sender is the task id. The result text after it can quote
  * anything.
  */
-function finishedBackgroundTask(content: string) {
-  const parsed = systemMessageHeader(content);
-  if (parsed === undefined) return undefined;
+function finishedBackgroundTaskFromHeader(parsed: SystemMessageHeader): string | undefined {
   const taskId = BACKGROUND_TASK_FINISHED.exec(parsed.bodyStart)?.[1];
   return taskId !== undefined && taskId === parsed.sender ? taskId : undefined;
 }
@@ -1503,20 +1505,27 @@ function finishedBackgroundTask(content: string) {
 const STOP_ALL_NOTICE_PREFIX =
   "[Notice] All your subagents and background tasks have been stopped due to ";
 
-function isSystemStopAllNotice(content: string): boolean {
-  const parsed = systemMessageHeader(content);
-  if (parsed === undefined || parsed.sender !== "system") return false;
+function isSystemStopAllHeader(parsed: SystemMessageHeader): boolean {
+  if (parsed.sender !== "system") return false;
   return (
     parsed.bodyStart.startsWith(STOP_ALL_NOTICE_PREFIX) &&
     STOP_NOTICE_REASONS.some((reason) => parsed.bodyStart.includes(reason))
   );
 }
 
+type OneShotTimerCondition =
+  | { readonly kind: "any" }
+  | { readonly kind: "sender"; readonly sender: string };
+
 interface LiveTranscriptBackgroundTask {
   readonly taskId: string;
   readonly kind: "command" | "background_task";
   readonly description?: string | undefined;
   readonly createdAtMs: number;
+  readonly oneShotTimer?: boolean | undefined;
+  readonly timerCondition?: OneShotTimerCondition | undefined;
+  readonly maxIterations?: number | undefined;
+  readonly firedCount?: number | undefined;
 }
 
 const SUBAGENT_LAUNCH_TOOL_NAMES = new Set(["invoke_subagent", "swarm"]);
@@ -1526,6 +1535,96 @@ function isDaemonCommandArgs(args: unknown): boolean {
   const raw =
     (args as Record<string, unknown>).IsDaemon ?? (args as Record<string, unknown>).is_daemon;
   return raw === true || raw === "true";
+}
+
+function hasScheduleCronArg(args: unknown): boolean {
+  if (!Predicate.isObject(args)) return false;
+  return (
+    stringField(args as Record<string, unknown>, [
+      "CronExpression",
+      "cron_expression",
+      "cronExpression",
+    ]) !== undefined
+  );
+}
+
+function hasScheduleDurationArg(args: unknown): boolean {
+  if (!Predicate.isObject(args)) return false;
+  const record = args as Record<string, unknown>;
+  for (const key of ["DurationSeconds", "duration_seconds", "durationSeconds"]) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) return true;
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.length > 0) {
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed) && parsed >= 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function scheduleMaxIterations(args: unknown): number | undefined {
+  if (!Predicate.isObject(args)) return undefined;
+  const record = args as Record<string, unknown>;
+  for (const key of ["MaxIterations", "max_iterations", "maxIterations"]) {
+    const value = record[key];
+    const parsed =
+      typeof value === "number"
+        ? value
+        : typeof value === "string" && value.trim().length > 0
+          ? Number(value.trim())
+          : Number.NaN;
+    if (Number.isInteger(parsed) && parsed >= 1) return parsed;
+  }
+  return undefined;
+}
+
+function scheduleTimerCondition(args: unknown): OneShotTimerCondition | undefined {
+  if (!Predicate.isObject(args)) return undefined;
+  const raw = stringField(args as Record<string, unknown>, [
+    "TimerCondition",
+    "timer_condition",
+    "timerCondition",
+  ]);
+  if (raw === undefined) return undefined;
+  const lower = raw.toLowerCase();
+  if (lower === "never") return undefined;
+  if (lower === "any") return { kind: "any" };
+  return { kind: "sender", sender: raw };
+}
+
+function isOneShotTimerTask(
+  callName: string | undefined,
+  callArgs: unknown,
+  taskDescriptionFromContent: string | undefined,
+): boolean {
+  if (callName === "schedule") {
+    if (hasScheduleCronArg(callArgs)) return false;
+    if (hasScheduleDurationArg(callArgs)) return true;
+    return (
+      taskDescriptionFromContent !== undefined &&
+      ONE_SHOT_TIMER_DESCRIPTION.test(taskDescriptionFromContent) &&
+      !CRON_SCHEDULE_DESCRIPTION.test(taskDescriptionFromContent)
+    );
+  }
+  if (callName !== undefined) return false;
+  return (
+    taskDescriptionFromContent !== undefined &&
+    ONE_SHOT_TIMER_DESCRIPTION.test(taskDescriptionFromContent) &&
+    !CRON_SCHEDULE_DESCRIPTION.test(taskDescriptionFromContent)
+  );
+}
+
+function timerConditionMatchesMessage(
+  condition: OneShotTimerCondition,
+  sender: string | undefined,
+  priority: string | undefined,
+): boolean {
+  if (sender === undefined || sender.length === 0) return false;
+  if (condition.kind === "sender") return sender === condition.sender;
+  return !(sender === "system" && priority === LOW_PRIORITY_MESSAGE);
 }
 
 function extractBackgroundTaskDescription(content: string, callArgs: unknown): string | undefined {
@@ -1545,10 +1644,9 @@ function extractBackgroundTaskDescription(content: string, callArgs: unknown): s
 }
 
 /**
- * agy returns a backgrounded command to the model as a `RUNNING` step that names a task id,
- * and never rewrites that step. The end arrives later as a system finish notice or as the result
- * of a `manage_task` cancel/kill call. A task announced before `agentStartedAt` belonged to an
- * earlier agent process and died with it.
+ * agy records backgrounded commands and schedules as `RUNNING` steps it never rewrites. They end
+ * via a finish notice (or wake/`TimerCondition` message for one-shot timers) or `manage_task`.
+ * Tasks announced before `agentStartedAt` died with the earlier agent process.
  */
 function createLiveBackgroundTaskCollector(
   agentStartedAt: number,
@@ -1584,11 +1682,38 @@ function createLiveBackgroundTaskCollector(
           : [];
       resultIndex = 0;
       if (step.type === "SYSTEM_MESSAGE" && step.content !== undefined) {
-        if (isSystemStopAllNotice(step.content)) {
+        const header = systemMessageHeader(step.content);
+        if (header === undefined) return;
+        if (isSystemStopAllHeader(header)) {
           live.clear();
-        } else {
-          const finished = finishedBackgroundTask(step.content);
-          if (finished !== undefined) live.delete(finished);
+          return;
+        }
+        const finished = finishedBackgroundTaskFromHeader(header);
+        if (finished !== undefined) {
+          live.delete(finished);
+        }
+        if (header.sender !== undefined) {
+          const senderTask = live.get(header.sender);
+          if (senderTask !== undefined) {
+            if (senderTask.oneShotTimer) {
+              live.delete(header.sender);
+            } else if (senderTask.maxIterations !== undefined) {
+              const nextFiredCount = (senderTask.firedCount ?? 0) + 1;
+              if (nextFiredCount >= senderTask.maxIterations) {
+                live.delete(header.sender);
+              } else {
+                live.set(header.sender, { ...senderTask, firedCount: nextFiredCount });
+              }
+            }
+          }
+          for (const [taskId, task] of live) {
+            if (
+              task.timerCondition !== undefined &&
+              timerConditionMatchesMessage(task.timerCondition, header.sender, header.priority)
+            ) {
+              live.delete(taskId);
+            }
+          }
         }
       }
       return;
@@ -1601,7 +1726,16 @@ function createLiveBackgroundTaskCollector(
     const callName = call?.name.trim().toLowerCase();
     if (callName === "manage_task") {
       const cancelled = BACKGROUND_TASK_CANCELLED.exec(content)?.[1];
-      if (cancelled !== undefined) live.delete(cancelled);
+      if (cancelled !== undefined) {
+        live.delete(cancelled);
+        return;
+      }
+      const action = Predicate.isObject(call?.args)
+        ? stringField(call.args as Record<string, unknown>, ["Action", "action"])?.toLowerCase()
+        : undefined;
+      if ((action === undefined || action === "list") && BACKGROUND_TASK_EMPTY_LIST.test(content)) {
+        live.clear();
+      }
       return;
     }
     if (!isRunningStep(step)) return;
@@ -1615,12 +1749,20 @@ function createLiveBackgroundTaskCollector(
     if (callName !== undefined && SUBAGENT_LAUNCH_TOOL_NAMES.has(callName)) return;
     const isCommand = callName !== undefined && EXECUTE_TOOL_NAMES.has(callName);
     if (!includeDaemons && isCommand && isDaemonCommandArgs(call?.args)) return;
+    const rawContentDescription = BACKGROUND_TASK_DESCRIPTION.exec(content)?.[1]?.trim();
     const description = extractBackgroundTaskDescription(content, call?.args);
+    const oneShotTimer = isOneShotTimerTask(callName, call?.args, rawContentDescription);
+    const timerCondition = oneShotTimer ? scheduleTimerCondition(call?.args) : undefined;
+    const maxIterations =
+      callName === "schedule" && !oneShotTimer ? scheduleMaxIterations(call?.args) : undefined;
     live.set(taskId, {
       taskId,
       kind: isCommand ? "command" : "background_task",
       ...(description === undefined ? {} : { description }),
       createdAtMs,
+      ...(oneShotTimer ? { oneShotTimer: true } : {}),
+      ...(timerCondition === undefined ? {} : { timerCondition }),
+      ...(maxIterations === undefined ? {} : { maxIterations }),
     });
   };
 
@@ -2369,9 +2511,9 @@ export const readAntigravityLiveBackgroundTasks = Effect.fn("readAntigravityLive
       const live = collector.live;
       if (live.size === 0) return [];
 
-      // Reconcile against inbox notices so a finish or stop-all message clears immediately
-      // even before agy appends it to transcript.jsonl. Transient unreadable inbox fails as
-      // `undefined` so the watcher retries without dropping active tasks.
+      // Reconcile against inbox notices so a finish, one-shot timer wake, or stop-all message
+      // clears immediately even before agy appends it to transcript.jsonl. Transient unreadable
+      // inbox fails as `undefined` so the watcher retries without dropping active tasks.
       let stoppedAt: number | undefined;
       await forEachInboxMessage(profileRoot, input.sessionId, (message) => {
         if (isStopNotice(message) && (message.content ?? "").startsWith(STOP_ALL_NOTICE_PREFIX)) {
@@ -2381,17 +2523,32 @@ export const readAntigravityLiveBackgroundTasks = Effect.fn("readAntigravityLive
           }
           return;
         }
-        if (
-          message.sender !== undefined &&
-          live.has(message.sender) &&
-          message.content !== undefined
-        ) {
-          const task = live.get(message.sender)!;
+        const sender = message.sender;
+        if (sender === undefined || sender.length === 0) return;
+        const senderTask = live.get(sender);
+        if (senderTask !== undefined) {
           const msgAt = messageTime(message, Number.POSITIVE_INFINITY);
-          if (msgAt < task.createdAtMs) return;
-          const finishedId = BACKGROUND_TASK_FINISHED.exec(message.content.trim())?.[1];
-          if (finishedId === message.sender) {
-            live.delete(message.sender);
+          if (msgAt >= senderTask.createdAtMs) {
+            if (senderTask.oneShotTimer) {
+              live.delete(sender);
+            } else if (message.content !== undefined) {
+              const finishedId = BACKGROUND_TASK_FINISHED.exec(message.content.trim())?.[1];
+              if (finishedId === sender) {
+                live.delete(sender);
+              }
+            }
+          }
+        }
+        const datedMsgAt = messageTime(message, Number.NaN);
+        if (Number.isNaN(datedMsgAt)) return;
+        const msgSecond = Math.floor(datedMsgAt / 1000) * 1000;
+        for (const [taskId, task] of live) {
+          if (
+            task.timerCondition !== undefined &&
+            msgSecond > task.createdAtMs &&
+            timerConditionMatchesMessage(task.timerCondition, sender, message.priority)
+          ) {
+            live.delete(taskId);
           }
         }
       });

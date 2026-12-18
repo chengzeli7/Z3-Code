@@ -10,6 +10,7 @@ import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 export function longThreadHandoffBannerItem(
   input: {
     readonly state: LongThreadHandoffState;
+    readonly showOfferBanner?: boolean;
     readonly summarizeDisabled: boolean;
     readonly continueDisabled: boolean;
     readonly onSummarize: () => void;
@@ -53,6 +54,10 @@ export function longThreadHandoffBannerItem(
       onDismiss: () => input.onDismissReady(state.runId),
     };
   }
+
+  // Hide the automatic passive turn-count offer banner above the composer by default.
+  // Manual handoff stays available via Command Palette and keyboard shortcuts.
+  if (input.showOfferBanner !== true) return null;
 
   return {
     id: "long-thread-handoff",
