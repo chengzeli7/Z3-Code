@@ -999,6 +999,10 @@ describe("Feishu focus mode", () => {
     ]) {
       expect(outcome(result).outcome).toBe("blocked");
     }
+    const sent = { action: "sent", verified: true, messageVersion: 12 };
+    expect(outcome({ ...sent, askName: "q" }).receiptKind).toBe("feishu_sent");
+    expect(outcome({ ...sent, askName: "decide-1" }).receiptKind).not.toBe("feishu_sent");
+    expect(outcome({ ...sent, askName: null }).receiptKind).not.toBe("feishu_sent");
     for (const status of ["running", "waiting", "stopped", "cancelled", "skipped"] as const) {
       expect(outcome({ action: "sent", verified: true }, status).receiptKind).not.toBe(
         "feishu_sent",
@@ -1043,6 +1047,50 @@ describe("Feishu focus mode", () => {
       "feishu-send",
     ]);
     expect(focused.otherNeedsCount).toBe(1);
+  });
+
+  it("keeps a failed poller offline across restarts until a cycle succeeds", () => {
+    const poller = (
+      runId: string,
+      offset: number,
+      status: WorkflowRun["status"],
+      detail: string | null,
+    ) => {
+      const at = new Date(NOW_MS - offset).toISOString();
+      return makeRun({
+        runId,
+        workflow: "guagua-feishu",
+        status,
+        detail,
+        startedAt: at,
+        updatedAt: at,
+        endedAt: status === "running" ? null : at,
+      });
+    };
+    const state = (...runs: WorkflowRun[]) =>
+      readFeishuRadarStatus({ workflows: [], questions: [], runs }, NOW_MS).state;
+    const starting = poller("starting", 0, "running", null);
+    const previousSuccess = poller("old", 120000, "skipped", "radar cycles=10 ok=8");
+    const other = {
+      ...starting,
+      runId: "other",
+      workflow: "other",
+      status: "completed" as const,
+      endedAt: starting.startedAt,
+    };
+    for (const failure of [
+      poller("failed", 60000, "skipped", "radar ok=0 cycles=12"),
+      poller("failed", 60000, "stopped", "network error"),
+      poller("failed", 60000, "completed", "errored"),
+      poller("failed", 60000, "completed", "failed"),
+    ]) {
+      expect(state(starting, other, failure, previousSuccess)).toBe("unknown");
+      expect(state(previousSuccess, failure, other, starting)).toBe("unknown");
+      expect(state(failure, { ...starting, detail: "radar cycles=3 ok=1" })).toBe("live");
+      expect(
+        state(failure, poller("recovered", 20000, "skipped", "radar cycles=4 ok=2"), starting),
+      ).toBe("live");
+    }
   });
 
   it("reports the radar poller state from its latest run", () => {

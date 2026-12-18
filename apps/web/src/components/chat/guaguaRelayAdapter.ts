@@ -1,4 +1,8 @@
-import type { GuaguaExecutionOutcome, GuaguaTrackedSubmission } from "../../backgroundRelayStore";
+import type {
+  GuaguaExecutionOutcome,
+  GuaguaTrackedSubmission,
+  GuaguaExecutionReceipt,
+} from "../../backgroundRelayStore";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import { msg } from "gt-react";
@@ -1311,6 +1315,42 @@ const NORMAL_STOP_DETAIL_RE =
   /暂不|忽略|已知晓|已读|already decided|self already replied|deferred|dismiss|skipped|shadow/i;
 const BLOCKED_DETAIL_RE = /拦截|未通过|失败|中止|拒绝|blocked|rejected|invalid|error|ambiguous/i;
 
+function feishuDecisionRound(name: string): number {
+  return Number(/^decide-(\d+)$/.exec(name)?.[1]);
+}
+
+/** A single topic can ask again after a stale send. Only its last decision owns the receipt. */
+export function supersededFeishuSubmissionKeys(
+  pending: ReadonlyArray<GuaguaTrackedSubmission>,
+  questions: ReadonlyArray<WorkflowQuestion>,
+  receipts: ReadonlyArray<GuaguaExecutionReceipt>,
+  runsById: ReadonlyMap<string, WorkflowRun>,
+): ReadonlySet<string> {
+  const latest = new Map<string, number>();
+  const observe = (runId: string, name: string) => {
+    const round = feishuDecisionRound(name);
+    if (round > (latest.get(runId) ?? -1)) latest.set(runId, round);
+  };
+  for (const q of questions) observe(q.runId, q.name);
+  for (const item of pending) observe(item.runId, item.questionName);
+  for (const receipt of receipts) {
+    if (receipt.questionName) observe(receipt.runId, receipt.questionName);
+  }
+
+  const superseded = new Set<string>();
+  for (const item of pending) {
+    if (item.cardKind !== "feishu") continue;
+    const askName = asRecord(runsById.get(item.runId)?.result)?.askName;
+    if (
+      (typeof askName === "string" && askName !== item.questionName) ||
+      feishuDecisionRound(item.questionName) < (latest.get(item.runId) ?? -1)
+    ) {
+      superseded.add(item.key);
+    }
+  }
+  return superseded;
+}
+
 /**
  * Classifies a completed or vanished workflow answer into a clear human-readable execution result
  * once `workflowsLive` observes the run finish or close the answered question.
@@ -1363,7 +1403,12 @@ export function resolveGuaguaExecutionOutcome(input: {
       return { outcome: "shadow", receiptKind: "feishu_shadow", hasAlertHint: false };
     }
     const result = asRecord(run?.result);
-    if (run?.status === "completed" && result?.action === "sent" && result.verified === true) {
+    if (
+      run?.status === "completed" &&
+      result?.action === "sent" &&
+      result.verified === true &&
+      (result.askName === undefined || result.askName === submission.questionName)
+    ) {
       return { outcome: "done", receiptKind: "feishu_sent", hasAlertHint: false };
     }
     const blocked =
@@ -1814,15 +1859,33 @@ const FEISHU_POLLER_WORKFLOW = "guagua-feishu";
 // The poller starts every 60 s and runs ~50 s of radar cycles; allow one missed start.
 export const FEISHU_RADAR_FRESH_MS = 150_000;
 
+function radarEvidence(run: WorkflowRun): "success" | "failure" | "none" {
+  const detail = run.detail ?? "";
+  if (/^(?:stopped|cancelled|failed|errored)$/i.test(run.status)) return "failure";
+  if (/^radar\b/i.test(detail)) {
+    const cycles = Number(/\bcycles=(\d+)\b/i.exec(detail)?.[1]);
+    const ok = Number(/\bok=(\d+)\b/i.exec(detail)?.[1]);
+    return cycles > 0 && ok > 0 ? "success" : "failure";
+  }
+  return /\b(?:failed|errored|error)\b/i.test(detail) ? "failure" : "none";
+}
+
 /** Live state of the `guagua-feishu` radar poller, read from its most recent run. */
 export function readFeishuRadarStatus(
   snapshot: WorkflowRunsSnapshot | null | undefined,
   nowMs: number = Date.now(),
 ): GuaguaFeishuRadarStatus {
   let latest: WorkflowRun | null = null;
+  let lastFinished: WorkflowRun | null = null;
   for (const run of snapshot?.runs ?? []) {
     if (run.workflow !== FEISHU_POLLER_WORKFLOW) continue;
     if (latest === null || compareCodePoint(run.startedAt, latest.startedAt) > 0) latest = run;
+    if (
+      (run.endedAt !== null || !isActiveRunStatus(run.status)) &&
+      (!lastFinished || compareCodePoint(run.startedAt, lastFinished.startedAt) > 0)
+    ) {
+      lastFinished = run;
+    }
   }
   if (latest === null) return { state: "unknown", checkedAt: null };
   const checkedAt = [latest.startedAt, latest.updatedAt, latest.endedAt].reduce<string>(
@@ -1839,14 +1902,14 @@ export function readFeishuRadarStatus(
   if (/^off-(?:hours|day)\b/i.test(detail) || /quiet night/i.test(detail)) {
     return { state: "sleeping", checkedAt };
   }
-  if (/^radar\b/i.test(detail)) {
-    const cycles = Number(/\bcycles=(\d+)\b/i.exec(detail)?.[1]);
-    const ok = Number(/\bok=(\d+)\b/i.exec(detail)?.[1]);
-    if (!(cycles > 0 && ok > 0)) return { state: "unknown", checkedAt };
-    if (latest.status === "skipped" || latest.status === "completed")
-      return { state: "live", checkedAt };
-  }
-  if (latest.status === "running") {
+  const evidence = radarEvidence(latest);
+  if (evidence === "success") return { state: "live", checkedAt };
+  // A new start alone cannot demonstrate recovery after a failed poll.
+  if (
+    latest.status === "running" &&
+    evidence === "none" &&
+    (!lastFinished || radarEvidence(lastFinished) !== "failure")
+  ) {
     return { state: "live", checkedAt };
   }
   return { state: "unknown", checkedAt };

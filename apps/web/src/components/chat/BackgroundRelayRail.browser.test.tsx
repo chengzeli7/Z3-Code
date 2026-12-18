@@ -1881,6 +1881,110 @@ describe("BackgroundRelayRail", () => {
     },
   );
 
+  it.each(["open", "terminal", "legacy"])(
+    "retires superseded Feishu decisions on %s snapshots",
+    async (phase) => {
+      using _reset = resetGuaguaStore();
+      const at = "2026-12-08T02:00:00.000Z";
+      const run = {
+        runId: "topic",
+        workflow: "guagua-feishu-topic",
+        version: 7,
+        title: "reply",
+        status: "running",
+        detail: null,
+        result: null,
+        pauses: 0,
+        retired: false,
+        resumesAt: null,
+        parentRunId: null,
+        parentStep: null,
+        startedAt: at,
+        updatedAt: at,
+        endedAt: null,
+      } as const;
+      const show = (snapshot: WorkflowRunsSnapshot) => (
+        <BackgroundRelayRail
+          environmentId={ENV_ID}
+          snapshot={snapshot}
+          timestampFormat="24-hour"
+          focus="feishu"
+          mode="inline"
+          collapsed={false}
+          canAnswer
+          onToggleCollapsed={vi.fn()}
+          onAnswerQuestion={vi.fn()}
+          onBringToChat={vi.fn()}
+          onOpenThread={vi.fn()}
+        />
+      );
+      const track = (name: string) =>
+        useGuaguaRailStore.getState().trackSubmission(ENV_ID, {
+          key: "topic:" + name,
+          runId: "topic",
+          questionName: name,
+          code: "F1",
+          cardKind: "feishu",
+          title: name,
+          choice: "发稳妥版",
+          shadowMode: false,
+          instantDismiss: false,
+          submittedAt: at,
+        });
+      const store = () => useGuaguaRailStore.getState();
+      track("decide-2");
+      const sent = { action: "sent", verified: true };
+      const terminal: WorkflowRunsSnapshot = {
+        workflows: [],
+        questions: [],
+        runs: [
+          {
+            ...run,
+            status: "completed",
+            endedAt: at,
+            result:
+              phase === "legacy" ? sent : { ...sent, askName: "decide-10", messageVersion: 42 },
+          },
+        ],
+      };
+      if (phase === "open") {
+        await using screen = await render(
+          show({
+            workflows: [],
+            runs: [run],
+            questions: [
+              {
+                runId: "topic",
+                name: "decide-10",
+                askedAt: at,
+                thread: null,
+                request: { title: "new", choices: ["发稳妥版"] },
+              },
+            ],
+          }),
+        );
+        expect(store().pendingByEnv[ENV_ID]).toEqual([]);
+        expect(store().recentReceiptsByEnv[ENV_ID] ?? []).toEqual([]);
+        expect(screen.container.querySelector("[data-guagua-execution-banner]")).toBeNull();
+        return;
+      }
+      track("decide-10");
+      await using screen = await render(show(terminal));
+      expect(store().pendingByEnv[ENV_ID]).toEqual([]);
+      expect(store().recentReceiptsByEnv[ENV_ID]?.map((receipt) => receipt.title)).toEqual([
+        "decide-10",
+      ]);
+      expect(
+        screen.container.querySelector('[data-guagua-execution-banner="done"]')?.textContent,
+      ).toContain("decide-10");
+      await act(() => track("decide-2"));
+      expect(store().pendingByEnv[ENV_ID]).toEqual([]);
+      expect(store().recentReceiptsByEnv[ENV_ID]?.map((receipt) => receipt.title)).toEqual([
+        "decide-10",
+      ]);
+    },
+  );
+
   it("expires a silent radar without a new snapshot", async () => {
     using _reset = resetGuaguaStore();
     const at = "2026-12-08T02:00:00.000Z";
@@ -1924,6 +2028,10 @@ describe("BackgroundRelayRail", () => {
       />,
     );
     expect(screen.container.querySelector('[data-feishu-radar-state="live"]')).not.toBeNull();
+    const empty = screen.container.querySelector("[data-feishu-focus-empty]")?.textContent;
+    expect(empty).toContain("frequent chats");
+    expect(empty).toContain("watched groups");
+    expect(empty).toContain("30-second");
     await act(async () => {
       await vi.advanceTimersByTimeAsync(150000);
     });

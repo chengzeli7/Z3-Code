@@ -23544,5 +23544,5 @@
   "345db563707e1e82": "Watched group",
   "88e1ff6312d29daf": "Feishu",
   "4c231d15f550250e": "Off hours. The radar watches @me and direct messages on weekdays 10:00–21:00.",
-  "838a171bad3b6a40": "No Feishu messages waiting. New @me or direct messages show up here within seconds."
+  "30c6e430f70ed394": "No Feishu messages waiting. @mentions, direct messages in frequent chats, and messages in watched groups usually appear within seconds. First-time messages from new contacts use a 30-second sync cycle."
 }

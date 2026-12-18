@@ -58,6 +58,7 @@ import {
   countGuaguaActionableNeeds,
   FEISHU_RADAR_FRESH_MS,
   isFeishuSending,
+  supersededFeishuSubmissionKeys,
   focusGuaguaRelayModelOnFeishu,
   readFeishuRadarStatus,
   summarizeGuaguaRelaySnapshot,
@@ -2119,7 +2120,14 @@ export function BackgroundRelayRail(props: {
       readonly receipt: GuaguaExecutionReceipt;
     }> = [];
 
+    const superseded = supersededFeishuSubmissionKeys(
+      pendingSubmissions,
+      snapshot.questions,
+      recentReceipts,
+      runsById,
+    );
     for (const submission of pendingSubmissions) {
+      if (superseded.has(submission.key)) continue;
       const run = runsById.get(submission.runId);
       const isTerminalRun =
         run !== undefined &&
@@ -2142,6 +2150,7 @@ export function BackgroundRelayRail(props: {
         receipt: {
           id: `${submission.key}:${submission.submittedAt}`,
           runId: submission.runId,
+          questionName: submission.questionName,
           code: submission.code,
           title: submission.title,
           outcome: resolved.outcome,
@@ -2152,8 +2161,7 @@ export function BackgroundRelayRail(props: {
       });
     }
 
-    if (completed.length === 0) return;
-    completeSubmissions(environmentId, completed);
+    completeSubmissions(environmentId, completed, superseded);
   }, [
     completeSubmissions,
     environmentId,
@@ -2161,6 +2169,7 @@ export function BackgroundRelayRail(props: {
     m,
     model.counts.alerts,
     pendingSubmissions,
+    recentReceipts,
     snapshot,
   ]);
 
@@ -2361,6 +2370,7 @@ export function BackgroundRelayRail(props: {
       const receipt: GuaguaExecutionReceipt = {
         id: `${key}:${submittedAt}`,
         runId: input.runId,
+        questionName: input.name,
         code: context.code,
         title: context.title,
         outcome: resolved.outcome,
@@ -2690,8 +2700,9 @@ export function BackgroundRelayRail(props: {
                       <T>No Feishu messages waiting.</T>
                     ) : (
                       <T>
-                        No Feishu messages waiting. New @me or direct messages show up here within
-                        seconds.
+                        No Feishu messages waiting. @mentions, direct messages in frequent chats,
+                        and messages in watched groups usually appear within seconds. First-time
+                        messages from new contacts use a 30-second sync cycle.
                       </T>
                     )}
                   </div>
