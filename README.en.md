@@ -58,13 +58,20 @@ Juggling multiple AI coding agents all day creates more friction from context-sw
 - **All quota sources in one screen**: Codex, Antigravity (Gemini, Claude, GPT), and custom HTTP quota endpoints or routers appear together under Usage → Limits.
 - **Calm, glanceable bars**: Subtle dark-mode gradients distinguish providers and model families with remaining percentages, reset countdowns, and compact progress indicators in the sidebar.
 
-### 5. Persistent Per-Thread & Scheduled Mute, Light Footprint
+### 5. Ordered Model Fallbacks & In-Run Recovery
 
-- **Persistent Do-Not-Disturb**: Mute individual threads and scheduled tasks independently; mute settings persist across restarts and newly created scheduled task runs without disruptive popups.
-- **Resource-conscious by design**: Idle tabs and terminals wind down automatically to stay light on memory and battery; noisy update badges stay hidden and custom chat avatars are supported.
-- **Optional workflow activity rail (hidden by default)**: Completely invisible with zero background overhead on standard workspaces; surfaces only when you opt in to local coordinator workflows on a pinned thread, with explicit confirmation gates for external actions.
+- **Ordered fallback model list**: Configure a prioritized fallback list per project; when a model hits quota exhaustion, insufficient credit, sustained unavailability, or provider startup failures, Z3 Code automatically routes to the next available model with cooldown tracking and timeline switch notices.
+- **Automatic in-run handoff**: Enable **Resume automatically during a task** and **Allow fallback for manually selected models** to continue the same run seamlessly after recoverable errors instead of restarting by hand.
+- **Per-run model choices preserved**: Explicit per-turn model picks take precedence without overwriting project defaults, with one-click switch-back once the primary model recovers.
 
-### 6. Safe Multi-Device Config Import from Git
+### 6. Quiet Background Runs, Feishu Reply Rail & Light Footprint
+
+- **Persistent Do-Not-Disturb & quiet background threads**: Mute individual threads and scheduled tasks independently across restarts; background threads are muted by default and completed one-shot timers clean up automatically.
+- **Deep-link quote cards & runtime resilience**: Opening deep links stages structured quote cards directly in the composer; includes aggregated thinking status and automatic recovery for critical runtime errors.
+- **Resource-conscious by design**: Idle tabs and terminals wind down automatically to stay light on memory and battery; noisy update badges stay hidden, with custom assistant display names and chat avatars.
+- **Optional Feishu reply rail (hidden by default)**: Completely invisible with zero background overhead on standard workspaces; surfaces only when you opt in to local coordinator workflows on a pinned thread, focusing on pending Feishu replies with a streamlined header/empty-state/footer layout, verified delivery receipts, radar failure tracking, and explicit confirmation gates before external actions.
+
+### 7. Safe Multi-Device Config Import from Git
 
 - **Read-only preview before applying**: Under **Settings → General → Configuration**, paste a Git repository URL or local folder path to preview safe whitelisted display, notification/mute, and workbench preferences (plus `manifest.json` role metadata) before applying selected fields.
 - **Never auto-executes scripts**: Any scripts detected in the repository are flagged with an explicit safety warning for manual review and are never executed automatically.
@@ -143,14 +150,14 @@ node apps/server/dist/bin.mjs connect status --base-dir "$HOME/.z3-code"
 <details>
 <summary><strong>Tracking upstream T3 Code releases</strong></summary>
 
-Currently synced to upstream [`v0.1.15`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.15). Run the watcher script for a read-only check of new stable releases and overlapping custom files:
+Currently synced to upstream [`v0.1.16`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.16). Run the watcher script for a read-only check of new stable releases and overlapping custom files:
 
 ```sh
 # Read-only release check (no external notifications)
 node scripts/zecode/upstream-watch.mjs --dry-run
 
 # Create an isolated worktree branch for a stable upstream tag
-node scripts/zecode/upstream-sync.mjs --tag v0.1.16
+node scripts/zecode/upstream-sync.mjs --tag v0.1.17
 ```
 
 See [`.zecode/UPSTREAM.md`](./.zecode/UPSTREAM.md) for the full sync workflow.
@@ -174,5 +181,5 @@ See [`.zecode/UPSTREAM.md`](./.zecode/UPSTREAM.md) for the full sync workflow.
 ---
 
 <div align="center">
-  <sub>Unofficial fork based on <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.15 (<a href="./LICENSE">MIT License</a>) · Not affiliated with T3 Tools, Inc.</sub>
+  <sub>Unofficial fork based on <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.16 (<a href="./LICENSE">MIT License</a>) · Not affiliated with T3 Tools, Inc.</sub>
 </div>
