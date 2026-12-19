@@ -8,7 +8,7 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadShell,
@@ -18,7 +18,7 @@ import type {
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import { AsyncResult, type AtomRegistry } from "effect/reactivity";
+import { Atom, AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -32,7 +32,10 @@ import { environmentSummaries } from "../state/presentation";
 import { indexBoundScheduledTaskIds, serverEnvironment } from "../state/server";
 import { environmentShell } from "../state/shell";
 import { resolveGuaguaThreadDisplayTitle } from "../guaguaAvatarStore";
-import { environmentThreadShells } from "../state/threads";
+import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
+import { dockUnreadCount, useUnreadStore } from "../unreadStore";
+import { managerResults, observeCards } from "./managerUnread";
+import { environmentThreadDetails, environmentThreadShells } from "../state/threads";
 import {
   isThreadMuted,
   removeMutedThread,
@@ -83,6 +86,8 @@ interface WatchedEnvironment {
   previous: Map<ThreadId, NotificationState>;
   boundScheduledTaskIdsByThreadId: ReadonlyMap<ThreadId, ReadonlyArray<ScheduledTaskId>>;
   reconnecting: boolean;
+  managerId?: ThreadId;
+  stopManager?: () => void;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
@@ -94,7 +99,7 @@ export function startThreadNotifications(
   registry: AtomRegistry.AtomRegistry,
   router: AnyRouter,
 ): () => void {
-  const pending = new Map<
+  const desktopNotifications = new Map<
     string,
     {
       environmentId: EnvironmentId;
@@ -136,6 +141,93 @@ export function startThreadNotifications(
     });
   };
 
+  // OS presentation is disposable. Reading and muting control the badge independently.
+  const ordinary = new Map<string, number>();
+  let lastBadge = -1;
+  const refreshBadge = () => {
+    const managers = new Set<string>();
+    for (const [environmentId, entry] of watched) {
+      const threadId = entry.managerId;
+      const state = threadId && entry.previous.get(threadId);
+      if (!threadId || !state || state.thread.archivedAt || state.raw.deletedAt) continue;
+      const ref = { environmentId, threadId };
+      if (!isThreadMuted(ref, resolveMuteOptions(environmentId, state.raw)))
+        managers.add(scopedThreadKey(ref));
+    }
+    const count =
+      ordinary.size + dockUnreadCount(useUnreadStore.getState().tasks, (key) => managers.has(key));
+    if (count !== lastBadge) {
+      lastBadge = count;
+      setNotificationBadge(count);
+    }
+  };
+  const stopUnread = useUnreadStore.subscribe(refreshBadge);
+  const startedAt = Date.now();
+  const syncManager = (environmentId: EnvironmentId, entry: WatchedEnvironment) => {
+    const identity = registry.get(
+      serverEnvironment.configValueAtom(environmentId),
+    )?.guaguaManagerIdentity;
+    const manager = (
+      identity?.threadId
+        ? [entry.previous.get(identity.threadId)]
+        : Array.from(entry.previous.values())
+    ).find(
+      (state) =>
+        state?.thread.pinnedAt &&
+        isGuaguaManagerThread({
+          thread: state.thread,
+          managerIdentity: identity,
+          project: registry.get(
+            environmentProjects.projectAtom(scopeProjectRef(environmentId, state.thread.projectId)),
+          ),
+        }),
+    );
+    if (entry.managerId === manager?.thread.id) return;
+    entry.stopManager?.();
+    delete entry.stopManager;
+    delete entry.managerId;
+    if (!manager) return;
+    const threadId = manager.thread.id;
+    entry.managerId = threadId;
+    const ref = { environmentId, threadId };
+    ordinary.delete(threadKey(ref));
+    const key = scopedThreadKey(ref);
+    const muted = () =>
+      isThreadMuted(
+        ref,
+        resolveMuteOptions(environmentId, entry.previous.get(threadId)?.raw ?? manager.raw),
+      );
+    // Keep only the manager's structural stream mounted. Token deltas do not
+    // invalidate it, and cached history must never manufacture new arrivals.
+    const detail = Atom.make((get) =>
+      get(environmentThreadDetails.statusAtom(ref)) === "live"
+        ? (get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null)
+        : null,
+    );
+    const stopDetails = registry.subscribe(
+      detail,
+      (projection) => {
+        if (!projection) return;
+        const visited = entry.previous.get(threadId)?.thread.lastVisitedAt;
+        const since = visited ? Date.parse(visited) : startedAt;
+        const tasks = managerResults(key, projection, since, muted());
+        useUnreadStore.getState().observe(tasks, { threadKey: key, source: "messages" });
+      },
+      { immediate: true },
+    );
+    const stopCards = registry.subscribe(
+      serverEnvironment.workflowsLive({ environmentId, input: {} }),
+      (result) => {
+        if (AsyncResult.isSuccess(result)) observeCards(key, result.value, muted());
+      },
+      { immediate: true },
+    );
+    entry.stopManager = () => {
+      stopDetails();
+      stopCards();
+    };
+  };
+
   const visitedAtMs = (thread: EnvironmentThreadShell) =>
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
   const trackNotification = (
@@ -145,24 +237,22 @@ export function startThreadNotifications(
     notification: Notification,
   ) => {
     const tag = threadNotificationTag(environmentId, thread.id);
-    pending.get(tag)?.notification.close();
-    pending.set(tag, {
+    desktopNotifications.get(tag)?.notification.close();
+    desktopNotifications.set(tag, {
       environmentId,
       threadId: thread.id,
       muteOptions,
       notification,
       visitedAtMs: visitedAtMs(thread),
     });
-    setNotificationBadge(pending.size);
   };
   // Visits are only recorded while a window is focused, so a later visit means another client read it.
   const closeVisitedPending = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) => {
     const tag = threadNotificationTag(environmentId, thread.id);
-    const entry = pending.get(tag);
+    const entry = desktopNotifications.get(tag);
     if (entry === undefined || !(visitedAtMs(thread) > entry.visitedAtMs)) return;
     entry.notification.close();
-    pending.delete(tag);
-    setNotificationBadge(pending.size);
+    desktopNotifications.delete(tag);
   };
   // Toast ids by thread key, so hiding or opening a thread, or removing its environment, closes them.
   const openToasts = new Map<
@@ -201,7 +291,20 @@ export function startThreadNotifications(
   // A notification shown before the tag filter turned on must not stay on screen. While hiding,
   // one whose thread left the live list (archived) cannot be judged, so it closes too.
   const closeHiddenPending = () => {
-    if (pending.size === 0 && openToasts.size === 0) return;
+    for (const key of ordinary.keys()) {
+      const ref = parseThreadKey(key);
+      const state = watched.get(ref.environmentId)?.previous.get(ref.threadId);
+      if (
+        !state ||
+        state.thread.archivedAt ||
+        !inProjectScope(ref.environmentId, state.thread) ||
+        isThreadMuted(ref, resolveMuteOptions(ref.environmentId, state.raw)) ||
+        registry.get(environmentThreadShells.hiddenThreadKeysAtom).has(key)
+      )
+        ordinary.delete(key);
+    }
+    refreshBadge();
+    if (desktopNotifications.size === 0 && openToasts.size === 0) return;
     const hidden = registry.get(environmentThreadShells.hiddenThreadKeysAtom);
     const live = registry.get(environmentThreadShells.anyEnvironmentHidingAtom)
       ? new Set(registry.get(environmentThreadShells.threadRefsAtom).map(threadKey))
@@ -220,18 +323,15 @@ export function startThreadNotifications(
       );
     };
     closeToasts(shouldClose);
-    const count = pending.size;
-    for (const [tag, entry] of pending) {
+    for (const [tag, entry] of desktopNotifications) {
       if (!shouldClose(threadKey(entry), entry.muteOptions)) continue;
       entry.notification.close();
-      pending.delete(tag);
+      desktopNotifications.delete(tag);
     }
-    if (count !== pending.size) setNotificationBadge(pending.size);
   };
-  const clearPending = () => {
-    for (const { notification } of pending.values()) notification.close();
-    pending.clear();
-    setNotificationBadge(0);
+  const closeDesktopNotifications = () => {
+    for (const { notification } of desktopNotifications.values()) notification.close();
+    desktopNotifications.clear();
   };
 
   const present = (
@@ -259,6 +359,18 @@ export function startThreadNotifications(
       registry.get(environmentThreadShells.hiddenThreadKeysAtom).has(threadKey(threadRef))
     )
       return;
+    const manager = watched.get(environmentId)?.managerId === thread.id;
+    if (
+      !manager &&
+      !state.backgroundWake &&
+      !muteOptions.originScheduledTaskId &&
+      !muteOptions.boundScheduledTaskIds?.length &&
+      !state.raw.lineage.parentThreadId &&
+      !state.raw.workflowRun
+    ) {
+      ordinary.set(threadKey(threadRef), visitedAtMs(thread));
+      refreshBadge();
+    }
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
     const title =
@@ -284,6 +396,7 @@ export function startThreadNotifications(
     // A thread watched in its own focused window needs no toast or OS notification.
     if (isThreadPopoutFocused(threadRef)) return;
     if (
+      !manager &&
       inAppNotificationsEnabled &&
       document.visibilityState === "visible" &&
       document.hasFocus() &&
@@ -438,9 +551,13 @@ export function startThreadNotifications(
       next.set(thread.id, state);
       changed.push([prior, state]);
       closeVisitedPending(environmentId, thread);
+      const key = threadKey({ environmentId, threadId: thread.id });
+      if (visitedAtMs(thread) > (ordinary.get(key) ?? Infinity)) ordinary.delete(key);
     }
     entry.reconnecting = false;
     entry.previous = next;
+    syncManager(environmentId, entry);
+    refreshBadge();
     entry.gate.retain(new Set(next.keys()));
     const now = Date.now();
     for (const [prior, state] of changed) {
@@ -508,9 +625,13 @@ export function startThreadNotifications(
     );
     const unsubscribeConfig = registry.subscribe(
       serverEnvironment.configValueAtom(environmentId),
-      closeHiddenPending,
+      () => {
+        syncManager(environmentId, entry);
+        closeHiddenPending();
+      },
     );
     entry.unsubscribe = () => {
+      entry.stopManager?.();
       unsubscribeScheduledTasks();
       unsubscribeShell();
       unsubscribeRequests();
@@ -525,7 +646,7 @@ export function startThreadNotifications(
     const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
     const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
     if (!enabled) closeToasts(() => true);
-    const environmentIds = enabled ? registry.get(environmentSummaries.environmentIdsAtom) : [];
+    const environmentIds = registry.get(environmentSummaries.environmentIdsAtom);
     const activeIds = new Set(environmentIds);
     for (const [environmentId, entry] of watched) {
       if (activeIds.has(environmentId)) continue;
@@ -535,18 +656,17 @@ export function startThreadNotifications(
     for (const environmentId of environmentIds) {
       if (!watched.has(environmentId)) watched.set(environmentId, watchEnvironment(environmentId));
     }
+    closeHiddenPending();
   };
 
   const pruneRemovedEnvironments = () => {
     const activeIds = new Set(registry.get(environmentSummaries.environmentIdsAtom));
     closeToasts((key) => !activeIds.has(parseThreadKey(key).environmentId));
-    const count = pending.size;
-    for (const [tag, entry] of pending) {
+    for (const [tag, entry] of desktopNotifications) {
       if (activeIds.has(entry.environmentId)) continue;
       entry.notification.close();
-      pending.delete(tag);
+      desktopNotifications.delete(tag);
     }
-    if (count !== pending.size) setNotificationBadge(pending.size);
   };
 
   // Listeners that only exist for some notification modes, rebuilt when the mode changes.
@@ -557,15 +677,16 @@ export function startThreadNotifications(
     if (nextMode === appliedMode) return;
     appliedMode = nextMode;
     stopModeListeners();
-    clearPending();
+    closeDesktopNotifications();
     const stops: Array<() => void> = [];
     if (hasDesktopNotifications(nextMode)) {
-      const unsubscribeBadgeClear = window.desktopBridge?.onNotificationBadgeClear(clearPending);
-      window.addEventListener("focus", clearPending);
+      const unsubscribeBadgeClear =
+        window.desktopBridge?.onNotificationBadgeClear(closeDesktopNotifications);
+      window.addEventListener("focus", closeDesktopNotifications);
       stops.push(() => {
         unsubscribeBadgeClear?.();
-        window.removeEventListener("focus", clearPending);
-        clearPending();
+        window.removeEventListener("focus", closeDesktopNotifications);
+        closeDesktopNotifications();
       });
     }
     if (hasNotificationSound(nextMode)) {
@@ -630,6 +751,7 @@ export function startThreadNotifications(
   onSettings();
 
   return () => {
+    stopUnread();
     unsubscribeSettings();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();

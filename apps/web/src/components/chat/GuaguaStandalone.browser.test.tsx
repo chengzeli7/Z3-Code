@@ -8,7 +8,8 @@ import {
   GUAGUA_AVATAR_STORAGE_KEY,
   useGuaguaAvatarStore,
 } from "../../guaguaAvatarStore";
-import { render } from "../../../test/render";
+import { useUnreadStore } from "../../unreadStore";
+import { act, render } from "../../../test/render";
 import { SidebarGuaguaEntry } from "../sidebar/SidebarGuaguaEntry";
 import { AssistantTurnAvatar } from "./ChatAvatar";
 import { BackgroundRelayRail } from "./BackgroundRelayRail";
@@ -37,7 +38,7 @@ function resetAvatarStore(): Disposable {
 }
 
 describe("Guagua standalone console UI", () => {
-  it("does not badge an ordinary unread manager reply without a Feishu decision", async () => {
+  it("uses individual unread entries instead of shell timestamps or decision status", async () => {
     const thread = {
       id: GUAGUA_THREAD_ID,
       environmentId: ENV_ID,
@@ -49,6 +50,25 @@ describe("Guagua standalone console UI", () => {
     );
     expect(screen.container.querySelector("[data-guagua-sidebar-entry]")).not.toBeNull();
     expect(screen.container.querySelector("[data-guagua-unread-badge]")).toBeNull();
+    const threadKey = `${ENV_ID}:${GUAGUA_THREAD_ID}`;
+    await act(async () =>
+      useUnreadStore.getState().observe([
+        {
+          threadKey,
+          id: "card",
+          title: "Decision",
+          at: 1,
+          active: false,
+          card: "feishu",
+          unread: true,
+        },
+      ]),
+    );
+    expect(screen.container.querySelector("[data-guagua-unread-badge]")?.textContent).toBe("1");
+    await act(async () => useUnreadStore.getState().read(threadKey, "card"));
+    expect(screen.container.querySelector("[data-guagua-unread-badge]")).toBeNull();
+    expect(useUnreadStore.getState().tasks[0]?.card).toBe("feishu");
+    useUnreadStore.setState({ tasks: [] });
   });
 
   it("renders a minimalist standalone sidebar entry that reflects custom display name", async () => {

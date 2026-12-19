@@ -1,4 +1,5 @@
-import { useAtomMount } from "@effect/atom-react";
+import { useContext } from "react";
+import { RegistryContext } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
@@ -7,14 +8,10 @@ import { type ScopedThreadRef } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../../connection/catalog";
-import { useThreadHtmlPreviewTheme } from "../../hooks/useHtmlRenderTheme";
-import { getDocumentActivity, subscribeDocumentActivity } from "../../lib/documentActivity";
-import { useOwnerWindow } from "../../lib/ownerWindow";
+import { observeReadEnd } from "./readDwell";
+import { useUnreadStore } from "../../unreadStore";
 import { useUiStateStore } from "../../uiStateStore";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
-
-// A thread pop-out is viewed through its own window, so each window has its own tracker.
-const threadVisitTrackers = new WeakMap<Window, ReturnType<typeof createThreadVisitTracker>>();
 
 // A scheduled wake can take effect without a newer server update, so the
 // tracker is told when one does and can clear Woke at once.
@@ -37,33 +34,79 @@ const wakeAwareVisitShell = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`web-thread-visit-shell:${key}`));
 });
 
-function threadVisitTrackerFor(view: Window) {
-  const existing = threadVisitTrackers.get(view);
-  if (existing) return existing;
-  const isViewed = () => {
-    const activity = getDocumentActivity(view);
-    return activity.visible && activity.focused;
-  };
-  const tracker = createThreadVisitTracker({
-    threadShellAtom: (ref) => wakeAwareVisitShell(threadKey(ref)),
-    sessionGenerationAtom: environmentCatalog.sessionGenerationAtom,
-    visit: threadEnvironment.visit,
-    markLocalVisit: (ref, visitedAt) =>
-      useUiStateStore.getState().markThreadVisited(scopedThreadKey(ref), visitedAt),
-    viewingAtom: Atom.make((get) => {
-      get.addFinalizer(subscribeDocumentActivity(() => get.setSelf(isViewed()), view));
-      return isViewed();
-    }).pipe(Atom.withLabel("document-viewed")),
-  });
-  threadVisitTrackers.set(view, tracker);
-  return tracker;
-}
-
-// The visit watermark is the one part of the chat view that follows the
-// shell's updatedAt, which ticks while a run streams. The tracker subscribes to
-// it outside React, so ChatView keeps reading the quiet shell.
-export function ThreadVisitWatermark(props: { readonly threadRef: ScopedThreadRef }) {
-  useAtomMount(threadVisitTrackerFor(useOwnerWindow())(props.threadRef));
-  useThreadHtmlPreviewTheme(props.threadRef);
-  return null;
+// Publish only the snapshot whose end was actually seen. A subsequent shell
+// update must qualify again, even if the window never lost focus.
+export function ThreadVisitWatermark({
+  threadRef,
+  runId,
+  messageId,
+  bottomInset,
+}: {
+  readonly threadRef: ScopedThreadRef;
+  readonly messageId?: string;
+  readonly bottomInset?: number;
+  readonly runId?: string | null;
+}) {
+  const registry = useContext(RegistryContext);
+  const key = scopedThreadKey(threadRef);
+  const blocked = useUnreadStore((state) =>
+    state.tasks.some(
+      (task) =>
+        task.threadKey === key && task.unread && task.messageId && task.messageId !== messageId,
+    ),
+  );
+  return (
+    <span
+      aria-hidden="true"
+      data-thread-visit-end=""
+      className="block h-px w-full -mt-px"
+      ref={(node) => {
+        if (!node || blocked) return;
+        const source = wakeAwareVisitShell(threadKey(threadRef));
+        const seen = Atom.make<Atom.Type<typeof source>>(null);
+        const tracker = createThreadVisitTracker({
+          threadShellAtom: () => seen,
+          sessionGenerationAtom: environmentCatalog.sessionGenerationAtom,
+          visit: threadEnvironment.visit,
+          markLocalVisit: (ref, visitedAt) =>
+            useUiStateStore.getState().markThreadVisited(scopedThreadKey(ref), visitedAt),
+        });
+        const unmount = registry.mount(tracker(threadRef));
+        let stop: (() => void) | undefined;
+        const unsubscribe = registry.subscribe(
+          source,
+          (shell) => {
+            stop?.();
+            if (!shell || (runId !== undefined && (shell.latestRun?.runId ?? null) !== runId))
+              return;
+            stop = observeReadEnd(
+              node,
+              () => {
+                const state = useUnreadStore.getState();
+                const current =
+                  messageId &&
+                  state.tasks.find(
+                    (task) => task.threadKey === key && task.messageId === messageId && task.unread,
+                  );
+                if (current) state.read(key, current.id);
+                if (
+                  !useUnreadStore
+                    .getState()
+                    .tasks.some((task) => task.threadKey === key && task.messageId && task.unread)
+                )
+                  registry.set(seen, shell);
+              },
+              bottomInset,
+            );
+          },
+          { immediate: true },
+        );
+        return () => {
+          stop?.();
+          unsubscribe();
+          unmount();
+        };
+      }}
+    />
+  );
 }

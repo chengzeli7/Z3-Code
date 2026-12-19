@@ -94,7 +94,7 @@ export function observeAssistantCitationCommentSource({
 }
 
 export interface AssistantCitationRequest {
-  citation: AssistantCitation;
+  citation: AssistantCitation | Pick<AssistantCitation, "environmentId" | "threadId" | "messageId">;
   key: string;
 }
 
@@ -176,7 +176,8 @@ function observeAssistantCitationSource({
     const state = list.getState();
     const index = state.indexByKey(itemKey);
     if (index === undefined || !(state.sizeAtIndex(index) > 0)) return;
-    const range = resolveAssistantCitationRange(root, request.citation);
+    const range =
+      "text" in request.citation ? resolveAssistantCitationRange(root, request.citation) : null;
     const rect = (range ?? root).getBoundingClientRect();
     if (rect.height <= 0 || scrollNode.clientHeight <= 0) {
       clear();
@@ -194,24 +195,26 @@ function observeAssistantCitationSource({
       );
       if (Math.abs(offset - state.scroll) > 1) {
         scrolling = true;
-        void list.scrollToOffset({ offset, animated: !reducedMotion }).then(
-          () => {
-            scrolling = false;
-            if (!stopped && !activation.dismissed) schedule();
-          },
-          () => {
-            scrolling = false;
-            if (stopped || activation.dismissed) return;
-            activation.dismissed = true;
-            clear();
-            request.onComplete();
-            toastManager.add({
-              type: "warning",
-              title: m(msg("Could not open the cited response")),
-              description: m(msg("Click the citation to try again.")),
-            });
-          },
-        );
+        void list
+          .scrollToOffset({ offset, animated: "text" in request.citation && !reducedMotion })
+          .then(
+            () => {
+              scrolling = false;
+              if (!stopped && !activation.dismissed) schedule();
+            },
+            () => {
+              scrolling = false;
+              if (stopped || activation.dismissed) return;
+              activation.dismissed = true;
+              clear();
+              request.onComplete();
+              toastManager.add({
+                type: "warning",
+                title: m(msg("Could not open the cited response")),
+                description: m(msg("Click the citation to try again.")),
+              });
+            },
+          );
         return;
       }
       if (rect.bottom <= scrollRect.top || rect.top >= scrollRect.bottom) return;
@@ -224,6 +227,13 @@ function observeAssistantCitationSource({
         !(active.isContentEditable || active.matches("input, textarea, select"))
       ) {
         root.focus({ preventScroll: true });
+      }
+      if (!("text" in request.citation)) {
+        root.animate([{ backgroundColor: "var(--accent)" }, { backgroundColor: "transparent" }], {
+          duration: reducedMotion ? 0 : 1400,
+        });
+        finishHighlight();
+        return;
       }
       if (!range) {
         toastManager.add({

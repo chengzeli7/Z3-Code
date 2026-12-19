@@ -1981,7 +1981,9 @@ export function focusGuaguaRelayModelOnFeishu(
   readonly sending: ReadonlyArray<GuaguaWorkingRunItem>;
   readonly otherNeedsCount: number;
 } {
-  const needs = model.needs.filter((item) => item.kind === "feishu");
+  const needs = model.needs.filter(
+    (item) => item.kind === "feishu" || (showTasks && item.kind === "pr"),
+  );
   const topics = model.working.filter(
     (item): item is GuaguaWorkingRunItem =>
       item.kind === "workflow-run" && item.workflowKind === "feishu",

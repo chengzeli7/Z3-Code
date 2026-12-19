@@ -63,6 +63,11 @@ vi.mock(import("../state/threads"), async (original) => {
   const actual = await original();
   return {
     ...actual,
+    environmentThreadDetails: {
+      ...actual.environmentThreadDetails,
+      statusAtom: (() => liveAtom) as never,
+      quietThreadAtom: (() => detailAtom) as never,
+    },
     environmentThreadShells: {
       ...actual.environmentThreadShells,
       pendingSubagentRequestsAtom: (() => noRequestsAtom) as never,
@@ -98,6 +103,7 @@ vi.mock(import("../state/server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: ((id: string) => serverConfigAtom(id)) as never,
+      workflowsLive: (() => workflowAtom) as never,
       scheduledTasksLive: (({ environmentId }: { readonly environmentId: string }) =>
         scheduledTasksAtom(environmentId)) as never,
     },
@@ -133,12 +139,57 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   setNotificationBadge: state.badge,
 }));
 
+import { buildGuaguaCardContextRecord } from "./chat/guaguaCardQuote";
+import { useUnreadStore } from "../unreadStore";
 import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 import { setScheduledTaskMuted, setThreadMuted } from "../threadMuteStore";
 import { __setClientSettingsForTests } from "../hooks/useSettings";
 import { ensureLocalApi } from "../localApi";
 
+const liveAtom = Atom.make("live");
+const detailAtom = Atom.make<unknown>(null);
+const workflowAtom = Atom.make<unknown>(AsyncResult.initial());
+function results(...ids: string[]) {
+  const now = DateTime.makeUnsafe("2099-01-01T00:00:00.000Z");
+  const runs = ids.map((id) => ({
+    id,
+    userMessageId: "u" + id,
+    status: "completed",
+    completedAt: now,
+  }));
+  const messages = ids.flatMap((id) => [
+    {
+      id: "u" + id,
+      text: "Task " + id,
+      context:
+        id === "atoll" || id === "feishu"
+          ? {
+              records: [
+                buildGuaguaCardContextRecord({
+                  runId: id,
+                  questionName: id === "atoll" ? "atoll-todo:T161" : "decide",
+                  title: id,
+                  code: id,
+                }),
+              ],
+            }
+          : undefined,
+      scheduledTaskId: id === "patrol" ? "timer" : undefined,
+      senderThreadId: id === "child" ? "child" : undefined,
+    },
+    { id: "a" + id, text: "Done", streaming: id === "stream" },
+  ]);
+  const visibleTurnItems = ids.map((id) => ({
+    item: {
+      type: "assistant_message",
+      phase: id === "intermediate" ? "commentary" : "final_answer",
+      messageId: "a" + id,
+      runId: id,
+    },
+  }));
+  registry.set(detailAtom, { projection: { runs, messages, visibleTurnItems, subagents: [] } });
+}
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const serverConfigAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
@@ -300,6 +351,7 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 // starting the service.
 function setup() {
   vi.clearAllMocks();
+  useUnreadStore.setState({ tasks: [] });
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   const stack = new AsyncDisposableStack();
   stack.use(vi.spyOn(ensureLocalApi().persistence, "setClientSettings").mockResolvedValue());
@@ -353,7 +405,7 @@ function setup() {
 }
 
 it.each(["hasPendingApprovals"] as const)(
-  "badges %s and clears when notifications are disabled",
+  "keeps %s unread while closing disabled notifications",
   async (flag) => {
     await using app = setup();
     app.start();
@@ -367,7 +419,7 @@ it.each(["hasPendingApprovals"] as const)(
     });
     state.mode = "sound";
     app.changeSettings();
-    expect(state.badge).toHaveBeenLastCalledWith(0);
+    expect(state.badge).toHaveBeenLastCalledWith(1);
     expect(notification.close).toHaveBeenCalled();
   },
 );
@@ -650,7 +702,7 @@ it("keeps new threads from a muted task quiet and resumes alerts after unmuting"
 
   expect(TestNotification.sent).toHaveLength(1);
   expect(state.sound).toHaveBeenCalledTimes(2);
-  expect(state.badge).toHaveBeenLastCalledWith(1);
+  expect(state.badge).toHaveBeenLastCalledWith(0);
 });
 
 it("follows this tab's project filter without replaying suppressed alerts", async () => {
@@ -774,6 +826,7 @@ it("defaults agent-dispatched and scheduled-task threads to muted while alerting
   );
   expect(TestNotification.sent).toHaveLength(1);
   expect(state.sound).toHaveBeenCalledTimes(1);
+  results("manager-1");
   expect(state.badge).toHaveBeenLastCalledWith(1);
 
   // User-created chat alerts normally too.
@@ -942,6 +995,7 @@ it("silences system/server workflow threads, mcp:* threads, and historically bou
   );
   expect(TestNotification.sent).toHaveLength(1);
   expect(state.sound).toHaveBeenCalledTimes(1);
+  results("manager-1");
   expect(state.badge).toHaveBeenLastCalledWith(1);
 
   // Regular user-created chat completes -> plays sound and sends notification normally!
@@ -993,9 +1047,62 @@ it("silences system/server workflow threads, mcp:* threads, and historically bou
   );
   expect(TestNotification.sent).toHaveLength(3);
   expect(state.sound).toHaveBeenCalledTimes(3);
-  expect(state.badge).toHaveBeenLastCalledWith(3);
+  expect(state.badge).toHaveBeenLastCalledWith(2);
 
   await setScheduledTaskMuted(envId, boundTaskId, true);
   expect(TestNotification.sent[2]?.close).toHaveBeenCalledTimes(1);
   expect(state.badge).toHaveBeenLastCalledWith(2);
+});
+
+it("counts final manager results and decisions while notifications are off and another thread is open", async () => {
+  await using app = setup();
+  state.mode = "off";
+  TestNotification.permission = "denied";
+  const manager = {
+    id: "manager",
+    title: "总管",
+    projectId: "z3-dot",
+    pinnedAt: "2026-09-13T07:00:00.000Z",
+  };
+  state.shells.set("one", shell(manager, thread));
+  app.start();
+  app.openThread("one", "thread");
+  results("one", "two", "three", "stream", "intermediate", "patrol", "child");
+  expect(state.badge).toHaveBeenLastCalledWith(3);
+  const question = (kind: string) => ({
+    runId: kind,
+    name: "decide",
+    askedAt: "2026-12-01T00:00:00Z",
+    request: { title: kind, choices: ["OK"], data: { guaguaCardKind: kind } },
+  });
+  const cards = (...kinds: string[]) =>
+    registry.set(
+      workflowAtom,
+      AsyncResult.success({ runs: [], questions: kinds.map(question), workflows: [] }),
+    );
+  cards("feishu");
+  expect(state.badge).toHaveBeenLastCalledWith(4);
+  focused = true;
+  window.dispatchEvent(new Event("focus"));
+  app.openThread("one", "manager");
+  results("one", "two", "three");
+  cards("feishu");
+  expect(state.badge).toHaveBeenLastCalledWith(4);
+  results("one", "two", "three", "feishu");
+  expect(state.badge).toHaveBeenLastCalledWith(4);
+  cards("feishu", "pr");
+  expect(state.badge).toHaveBeenLastCalledWith(5);
+  useUnreadStore.getState().read("one:manager", "pr:decide");
+  cards("feishu", "pr");
+  expect(state.badge).toHaveBeenLastCalledWith(4);
+  expect(TestNotification.sent).toHaveLength(0);
+  results("one", "two", "three", "feishu", "atoll");
+  expect(useUnreadStore.getState().tasks.find((item) => item.id === "T161")?.messageId).toBe(
+    "aatoll",
+  );
+  await setThreadMuted(
+    { environmentId: EnvironmentId.make("one"), threadId: ThreadId.make("manager") },
+    true,
+  );
+  expect(state.badge).toHaveBeenLastCalledWith(0);
 });
