@@ -58,18 +58,20 @@ Juggling multiple AI coding agents all day creates more friction from context-sw
 - **All quota sources in one screen**: Codex, Antigravity (Gemini, Claude, GPT), and custom HTTP quota endpoints or routers appear together under Usage → Limits.
 - **Calm, glanceable bars**: Subtle dark-mode gradients distinguish providers and model families with remaining percentages, reset countdowns, and compact progress indicators in the sidebar.
 
-### 5. Ordered Model Fallbacks & In-Run Recovery
+### 5. Ordered Model Fallbacks, Multi-Thread Wakeup & In-Run Recovery
 
 - **Ordered fallback model list**: Configure a prioritized fallback list per project; when a model hits quota exhaustion, insufficient credit, sustained unavailability, or provider startup failures, Z3 Code automatically routes to the next available model with cooldown tracking and timeline switch notices.
 - **Automatic in-run handoff**: Enable **Resume automatically during a task** and **Allow fallback for manually selected models** to continue the same run seamlessly after recoverable errors instead of restarting by hand.
 - **Per-run model choices preserved**: Explicit per-turn model picks take precedence without overwriting project defaults, with one-click switch-back once the primary model recovers.
+- **Automatic follow-up wakeup in multi-thread orchestration**: `t3_thread_send` supports `notifyOnCompletion` and automatic caller-ownership inheritance for the same caller, waking callers when follow-up runs finish with deduplication, queue/steer boundary guards, and backward-compatible cross-machine forwarding.
 
-### 6. Quiet Background Runs, Feishu Reply Rail & Light Footprint
+### 6. Accurate Unread Tracking, Task Pills & Feishu Reply Rail
 
 - **Persistent Do-Not-Disturb & quiet background threads**: Mute individual threads and scheduled tasks independently across restarts; background threads are muted by default and completed one-shot timers clean up automatically.
-- **Deep-link quote cards & runtime resilience**: Opening deep links stages structured quote cards directly in the composer; includes aggregated thinking status and automatic recovery for critical runtime errors.
-- **Resource-conscious by design**: Idle tabs and terminals wind down automatically to stay light on memory and battery; noisy update badges stay hidden, with custom assistant display names and chat avatars.
-- **Optional Feishu reply rail (hidden by default)**: Completely invisible with zero background overhead on standard workspaces; surfaces only when you opt in to local coordinator workflows on a pinned thread, focusing on pending Feishu replies with a streamlined header/empty-state/footer layout, verified delivery receipts, radar failure tracking, and explicit confirmation gates before external actions.
+- **macOS Dock unread badge & scroll-to-read clearing**: Drops unconditional clear-on-focus in favor of per-result unread counting (with `99+` cap and mute filtering), clearing only after the end-of-thread sentinel stays continuously visible for 800ms.
+- **Compact top task pill bar**: Surfaces up to 5 pending tasks at the top of chat (plus `+N` overflow, zero layout footprint when empty), with one-click cross-history jump highlighting and manual archive.
+- **Optional Feishu reply rail (hidden by default)**: Completely invisible with zero background overhead on standard workspaces; surfaces only when you opt in to local coordinator workflows on a pinned thread, offering cross-DM/group thread aggregation with independent per-source replies, empty-state handoff to pending manager task results, automatic collapse to a 36px strip when both lists are empty with auto-expand on incoming items, preview draft protection, verified delivery receipts, radar failure tracking, and explicit confirmation gates before external actions.
+- **Deep-link quote cards & light footprint**: Opening deep links stages structured quote cards directly in the composer; idle tabs and terminals wind down automatically to stay light on memory and battery, noisy update badges stay hidden, custom assistant display names and chat avatars are supported, and aggregated thinking status pairs with automatic recovery for critical runtime errors.
 
 ### 7. Safe Multi-Device Config Import from Git
 
