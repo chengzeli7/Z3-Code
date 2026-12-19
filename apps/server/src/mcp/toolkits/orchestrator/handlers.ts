@@ -7,6 +7,7 @@ import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
+import { registerCompletionNotice } from "../../completionNotice.ts";
 import { loadCaller, readCaller } from "../../threadAccess.ts";
 import * as LaunchCompletionNoticeTracker from "../../LaunchCompletionNoticeTracker.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -231,7 +232,13 @@ const handlers = {
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-          return yield* service.sendToThread(scope, input);
+          const sent = yield* service.sendToThread(scope, input);
+          yield* registerCompletionNotice({
+            kind: "send",
+            ...sent,
+            notifyOnCompletion: input.notifyOnCompletion,
+          });
+          return sent;
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
@@ -239,7 +246,12 @@ const handlers = {
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
-        return yield* remote.followUp(scope, environmentId, input, sent);
+        const result = yield* remote.followUp(scope, environmentId, input, sent);
+        yield* registerCompletionNotice(
+          { kind: "send", ...result, notifyOnCompletion: input.notifyOnCompletion },
+          environmentId,
+        );
+        return result;
       }),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>

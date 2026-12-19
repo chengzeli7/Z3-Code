@@ -648,6 +648,12 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   threadId: ThreadId,
   message: OrchestratorMcpPrompt,
   mode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
+  notifyOnCompletion: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Wake once for this run. Defaults to your launch preference. False mutes this run.",
+    }),
+  ),
   freshContext: Schema.optional(
     Schema.Boolean.annotate({
       description:
@@ -672,6 +678,8 @@ export const OrchestratorMcpThreadSendResult = Schema.Struct({
   taskId: Schema.optional(NodeId),
   status: OrchestrationV2RunStatus,
   delivery: Schema.Literals(["started", "queued", "steered", "restarted"]),
+  /** Lets a linked caller identify its own delegate without a second round trip. */
+  delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
   /** With `steered`: whether the provider has read the message yet. */
   read: Schema.optional(Schema.Boolean),
 });

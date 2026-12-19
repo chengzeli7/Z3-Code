@@ -4250,6 +4250,8 @@ const make = Effect.gen(function* () {
                   ),
           ),
         );
+      const owner = target.thread.delegatedFrom;
+      const sender = scope.client?.senderThread;
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),
@@ -4258,6 +4260,11 @@ const make = Effect.gen(function* () {
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,
+        ...(owner != null &&
+        sender?.environmentId === owner.environmentId &&
+        sender.threadId === owner.threadId
+          ? { delegatedFrom: owner }
+          : {}),
         ...(result.read === undefined ? {} : { read: result.read }),
       } satisfies OrchestratorMcpThreadSendResult;
     }),

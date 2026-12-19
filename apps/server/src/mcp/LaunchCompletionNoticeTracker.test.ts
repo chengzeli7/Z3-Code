@@ -173,3 +173,44 @@ it.effect("tracks terminal reads, dispatched notices, and pending settles with T
     expect(tracker.hasPendingSettle(childId, runId, 3_500)).toBe(false);
   }).pipe(Effect.provide(LaunchCompletionNoticeTracker.layer)),
 );
+
+it.effect("claims a merged run once per caller and expires the deduplication window", () =>
+  Effect.gen(function* () {
+    const tracker = yield* LaunchCompletionNoticeTracker.LaunchCompletionNoticeTracker;
+    const caller = ThreadId.make("thread:parent");
+    const other = ThreadId.make("thread:other");
+    const target = LaunchCompletionNoticeTracker.launchTargetKey(
+      undefined,
+      ThreadId.make("thread:child"),
+    );
+    const active = RunId.make("run:active");
+    const queued = RunId.make("run:queued");
+    expect(tracker.watchRun(caller, target, active, 0, true)).toBe(true);
+    expect(tracker.watchRun(caller, target, queued, 0, true)).toBe(true);
+    expect(tracker.claimNotice(caller, target, queued, active, 1)).toBe(true);
+    expect(tracker.claimNotice(caller, target, active, active, 1)).toBe(false);
+    expect(tracker.watchRun(other, target, active, 1, true)).toBe(true);
+    expect(tracker.claimNotice(other, target, active, active, 1)).toBe(true);
+    expect(tracker.watchRun(caller, target, active, 2, true)).toBe(false);
+    const expired = LaunchCompletionNoticeTracker.LAUNCH_NOTICE_TRACKER_TTL_MS + 2;
+    expect(tracker.watchRun(caller, target, active, expired, true)).toBe(true);
+  }).pipe(Effect.provide(LaunchCompletionNoticeTracker.layer)),
+);
+
+it.effect("releases unfinished waits and honors a muted restart continuation", () =>
+  Effect.gen(function* () {
+    const tracker = yield* LaunchCompletionNoticeTracker.LaunchCompletionNoticeTracker;
+    const caller = ThreadId.make("thread:parent");
+    const target = LaunchCompletionNoticeTracker.launchTargetKey(
+      undefined,
+      ThreadId.make("thread:child"),
+    );
+    const run = RunId.make("run:original");
+    const restart = RunId.make("run:restart");
+    expect(tracker.watchRun(caller, target, run, 0, true)).toBe(true);
+    tracker.endWait(caller, target, run);
+    expect(tracker.watchRun(caller, target, run, 1, true)).toBe(true);
+    expect(tracker.watchRun(caller, target, restart, 2, false)).toBe(false);
+    expect(tracker.claimNotice(caller, target, run, restart, 3)).toBe(false);
+  }).pipe(Effect.provide(LaunchCompletionNoticeTracker.layer)),
+);

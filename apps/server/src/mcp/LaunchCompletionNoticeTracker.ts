@@ -20,13 +20,7 @@ export const LAUNCH_NOTICE_TRACKER_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_ENTRIES = 1024;
 
 export function isTerminalLaunchStatus(status: OrchestratorMcpThreadStatus): boolean {
-  return (
-    status === "completed" ||
-    status === "failed" ||
-    status === "interrupted" ||
-    status === "cancelled" ||
-    status === "rolled_back"
-  );
+  return status === "completed" || status === "failed" || shouldSuppressLaunchNoticeStatus(status);
 }
 
 /**
@@ -41,7 +35,7 @@ export function launchTargetKey(
   environmentId: EnvironmentId | undefined,
   threadId: ThreadId,
 ): string {
-  return `${environmentId ?? "here"}:${threadId}`;
+  return `${environmentId ?? ""}\0${threadId}`;
 }
 
 function hasHoldingBackgroundWork(read: OrchestratorMcpThreadReadResult): boolean {
@@ -87,6 +81,9 @@ interface DispatchedNoticeEntry {
 }
 
 const makeTracker = () => {
+  // A launch preference outlives its first wait. Keep only the most recent owners.
+  const owners = new Map<string, ThreadId>();
+  const watches = new Map<string, { recordedAt: number; state: "waiting" | "muted" | "claimed" }>();
   const terminalReads = new Map<string, number>();
   const dispatchedNotices = new Map<string, Array<DispatchedNoticeEntry>>();
   const pendingSettles = new Map<
@@ -98,6 +95,9 @@ const makeTracker = () => {
     `${callerId}\0${targetKey}\0${runId}`;
 
   const prune = (nowMs: number) => {
+    for (const [key, watch] of watches) {
+      if (nowMs - watch.recordedAt > LAUNCH_NOTICE_TRACKER_TTL_MS) watches.delete(key);
+    }
     for (const [key, recordedAt] of terminalReads) {
       if (nowMs - recordedAt > LAUNCH_NOTICE_TRACKER_TTL_MS) terminalReads.delete(key);
     }
@@ -127,6 +127,53 @@ const makeTracker = () => {
   };
 
   return {
+    rememberOwner: (targetKey: string, callerId: ThreadId) =>
+      setBounded(owners, targetKey, callerId),
+    isOwner: (targetKey: string, callerId: ThreadId) => owners.get(targetKey) === callerId,
+    watchRun: (
+      callerId: ThreadId,
+      targetKey: string,
+      runId: RunId,
+      nowMs: number,
+      enabled: boolean,
+    ) => {
+      prune(nowMs);
+      const key = readKey(callerId, targetKey, runId);
+      if (terminalReads.has(key) || dispatchedNotices.has(key)) return false;
+      // An earlier wait may follow a restart into this run even without a direct watch.
+      if (!enabled) {
+        setBounded(watches, key, { recordedAt: nowMs, state: "muted" });
+        return false;
+      }
+      if (watches.has(key)) return false;
+      setBounded(watches, key, { recordedAt: nowMs, state: "waiting" });
+      return true;
+    },
+    endWait: (callerId: ThreadId, targetKey: string, runId: RunId) => {
+      const key = readKey(callerId, targetKey, runId);
+      if (watches.get(key)?.state === "waiting") watches.delete(key);
+    },
+    claimNotice: (
+      callerId: ThreadId,
+      targetKey: string,
+      runId: RunId,
+      finalRunId: RunId,
+      nowMs: number,
+    ) => {
+      const watch = watches.get(readKey(callerId, targetKey, runId));
+      const key = readKey(callerId, targetKey, finalRunId);
+      const final = watches.get(key);
+      if (
+        watch?.state !== "waiting" ||
+        (final !== undefined && final.state !== "waiting") ||
+        terminalReads.has(key) ||
+        dispatchedNotices.has(key)
+      )
+        return false;
+      // A queued message can be steered into an already watched run.
+      setBounded(watches, key, { recordedAt: nowMs, state: "claimed" });
+      return true;
+    },
     noteTerminalRead: (
       callerId: ThreadId,
       targetKey: string,
@@ -213,6 +260,11 @@ const makeTracker = () => {
 export type LaunchCompletionNoticeTrackerShape = ReturnType<typeof makeTracker>;
 
 const noopTracker: LaunchCompletionNoticeTrackerShape = {
+  rememberOwner: () => {},
+  isOwner: () => false,
+  watchRun: (_caller, _target, _run, _now, enabled) => enabled,
+  endWait: () => {},
+  claimNotice: () => true,
   noteTerminalRead: () => {},
   hasReadTerminalRun: () => false,
   noteDispatchedNotice: () => {},
@@ -223,7 +275,7 @@ const noopTracker: LaunchCompletionNoticeTrackerShape = {
 };
 
 /**
- * In-memory deduplication state shared across MCP toolkits for `t3_thread_launch(..., notifyOnCompletion: true)`.
+ * In-memory deduplication state shared by launch, send, read, and organize tools.
  * Remembers nothing without `layer`.
  */
 export const LaunchCompletionNoticeTracker = Context.Reference<LaunchCompletionNoticeTrackerShape>(

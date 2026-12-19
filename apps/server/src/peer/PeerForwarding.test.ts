@@ -16,6 +16,8 @@ import {
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as LaunchCompletionNoticeTracker from "../mcp/LaunchCompletionNoticeTracker.ts";
 import * as Layer from "effect/Layer";
 import * as HandoffTestkit from "./handoff/ThreadHandoff.testkit.ts";
 import * as Option from "effect/Option";
@@ -303,6 +305,7 @@ const mcpClient = McpSchema.McpServerClient.of({
  */
 const makeLaptop = Effect.gen(function* () {
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+  const notice = yield* Deferred.make<ThreadId>();
   const layerHere = Layer.mergeAll(
     McpHttpServer.layerOrchestratorToolkit,
     McpHttpServer.layerProjectRegistration,
@@ -310,6 +313,7 @@ const makeLaptop = Effect.gen(function* () {
   ).pipe(
     Layer.provide(DocumentText.layer.pipe(Layer.provideMerge(NodeServices.layer))),
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+    Layer.provide(LaunchCompletionNoticeTracker.layer),
     Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
     Layer.provide(Layer.mock(ThreadLaunch.ThreadLaunchService)({})),
     Layer.provide(
@@ -328,6 +332,17 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provide(NodeCrypto.layer),
     Layer.provideMerge(
       Layer.mock(ThreadManagement.ThreadManagementService)({
+        getThreadRecords: () => Effect.succeed({ messages: [] } as never),
+        dispatch: (command) =>
+          Effect.gen(function* () {
+            if (
+              command.type === "message.dispatch" &&
+              command.notification?.outcome === "completed"
+            ) {
+              yield* Deferred.succeed(notice, command.threadId);
+            }
+            return { sequence: 1, storedEvents: [] };
+          }),
         getThreadShell: (threadId) =>
           Effect.succeed(
             threadId === ThreadId.make("thread:laptop-from-desk")
@@ -413,7 +428,7 @@ const makeLaptop = Effect.gen(function* () {
       }),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
-  return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient };
+  return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient, notice };
 });
 
 const failureOf = (result: McpSchema.CallToolResult) => {
@@ -843,6 +858,32 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
         expect(failureOf(relayed), name).toMatchObject({ code: "capability_denied" });
       }
       expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a forwarded send waits on the peer once and wakes only the local caller", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const linkSession = yield* Ref.make("");
+      const b = yield* serveBox(seen, linkSession);
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b, "auto");
+      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+      const send = a.call("thread:laptop-full", "t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        message: "Report back.",
+        clientRequestId: "send-with-notice",
+        notifyOnCompletion: true,
+      });
+      expect((yield* send).isError).toBe(false);
+      expect(yield* Deferred.await(a.notice)).toBe("thread:laptop-full");
+      expect((yield* send).isError).toBe(false);
+      expect((yield* Ref.get(seen)).waits).toMatchObject([
+        { threadId: boxThread, runId: boxRun, untilDelegatedWorkSettled: true },
+      ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
