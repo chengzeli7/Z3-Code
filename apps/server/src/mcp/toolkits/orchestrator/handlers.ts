@@ -1,5 +1,6 @@
 import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import { OrchestratorToolkit } from "./tools.ts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
@@ -232,25 +233,30 @@ const handlers = {
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const sentAt = yield* Clock.currentTimeMillis;
           const sent = yield* service.sendToThread(scope, input);
           yield* registerCompletionNotice({
             kind: "send",
             ...sent,
+            sentAt,
             notifyOnCompletion: input.notifyOnCompletion,
           });
           return sent;
         }),
     ),
     // There the thread's parent is here, so only this side can make a follow-up a task.
-    (input, environmentId, sent) =>
+    (input, environmentId, sent, sentAt) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const remote = yield* RemoteDelegation.RemoteDelegation;
         const result = yield* remote.followUp(scope, environmentId, input, sent);
-        yield* registerCompletionNotice(
-          { kind: "send", ...result, notifyOnCompletion: input.notifyOnCompletion },
-          environmentId,
-        );
+        // Only a task bound here delivers to this caller. A peer's task ID belongs there.
+        if (result.taskId === sent.taskId) {
+          yield* registerCompletionNotice(
+            { kind: "send", ...result, sentAt, notifyOnCompletion: input.notifyOnCompletion },
+            environmentId,
+          );
+        }
         return result;
       }),
   ),

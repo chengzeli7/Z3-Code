@@ -27,11 +27,12 @@ const childSentMessageToCaller = Effect.fn("mcp.childSentMessageToCaller")(funct
   readonly callerId: ThreadId;
   readonly childThreadId: ThreadId;
   readonly environmentId: EnvironmentId | undefined;
-  readonly runRequestedAt: DateTime.Utc | undefined;
+  readonly replySince: () => number;
 }) {
   const { messages } = yield* input.threads
     .getThreadRecords(input.callerId, ["messages"], { messageRoles: ["user"] })
     .pipe(Effect.catchCause(() => Effect.succeed({ messages: [] as const })));
+  const since = input.replySince();
   return messages.some((message) => {
     if (message.notification !== undefined) return false;
     const fromChild =
@@ -40,10 +41,7 @@ const childSentMessageToCaller = Effect.fn("mcp.childSentMessageToCaller")(funct
         : message.linkedSender?.environmentId === input.environmentId &&
           message.linkedSender?.threadId === input.childThreadId;
     if (!fromChild) return false;
-    return (
-      input.runRequestedAt === undefined ||
-      !DateTime.isLessThan(message.createdAt, input.runRequestedAt)
-    );
+    return DateTime.toEpochMillis(message.createdAt) >= since;
   });
 });
 
@@ -57,6 +55,7 @@ type NoticeTarget =
     }
   | (OrchestratorMcpThreadSendResult & {
       readonly kind: "send";
+      readonly sentAt: number;
       readonly notifyOnCompletion: boolean | undefined;
     });
 
@@ -82,9 +81,10 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
     const runId = target.runId;
     if (runId == null) return;
     const nowMs = yield* Clock.currentTimeMillis;
-    const enabled = target.kind === "launch" || target.notifyOnCompletion !== false;
-    if (!tracker.watchRun(callerId, targetKey, runId, nowMs, enabled)) return;
-    yield* notifyWhenRunEnds(target, callerId, runId, environmentId, nowMs).pipe(
+    const send = target.kind === "send" ? target : undefined;
+    if (!tracker.watchRun(callerId, targetKey, runId, nowMs, send?.notifyOnCompletion, send))
+      return;
+    yield* notifyWhenRunEnds(target, callerId, runId, environmentId).pipe(
       Effect.ensuring(Effect.sync(() => tracker.endWait(callerId, targetKey, runId))),
       Effect.ignoreCause({ log: true }),
       Effect.forkDetach,
@@ -99,41 +99,71 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
   callerId: ThreadId,
   runId: RunId,
   environmentId: EnvironmentId | undefined,
-  registeredAt: number,
 ) {
   const { scope, threads } = yield* loadCaller();
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
   const tracker = yield* LaunchCompletionNoticeTracker.LaunchCompletionNoticeTracker;
   const { threadId, link } = target;
   const wait = { threadId, runId };
+  const targetKey = LaunchCompletionNoticeTracker.launchTargetKey(environmentId, threadId);
   let projectId: ProjectId | undefined;
+  let queuedBehindDelegate = false;
   if (target.kind === "launch") {
     projectId = target.projectId;
   } else if (environmentId === undefined) {
     const child = yield* threads.getThreadShell(threadId);
     if (child === null || child.deletedAt !== null) return;
-    // A sibling's send can also create a task, but only the parent gets its delivery.
     if (
       child.lineage.relationshipToParent === "subagent" &&
-      child.lineage.parentThreadId === callerId &&
-      (target.taskId !== undefined || target.delivery === "steered")
-    )
-      return;
-    projectId = child.projectId;
-  } else {
-    // Remote follow-ups are recorded on the caller. A steer can join an existing task.
-    if (target.taskId !== undefined) return;
-    if (target.delegatedFrom !== undefined && target.delivery === "steered") {
-      const { subagents } = yield* threads.getThreadRecords(callerId, ["subagents"]);
+      child.lineage.parentThreadId === callerId
+    ) {
+      // The initial task owns untagged runs until it has a result, including a restart.
+      if (target.taskId !== undefined) return;
+      const { subagents } = yield* threads.getThreadRecords(callerId, ["subagents"], {
+        subagentChildThreadIds: [threadId],
+      });
       if (
         subagents.some(
-          ({ remoteChild }) =>
-            remoteChild?.environmentId === environmentId &&
-            remoteChild.threadId === threadId &&
-            remoteChild.runId === runId,
+          (task) =>
+            task.origin === "app_owned" &&
+            task.childThreadId === threadId &&
+            task.completionDelivery?.state !== "disposed" &&
+            (task.result === null ||
+              (task.completedAt != null &&
+                DateTime.toEpochMillis(task.completedAt) >= target.sentAt)),
         )
       )
         return;
+    }
+    projectId = child.projectId;
+  } else if (
+    target.delegatedFrom !== undefined ||
+    (target.delivery !== "started" && !tracker.isOwner(targetKey, callerId))
+  ) {
+    // A remote task follows continuations, which need not share its original run ID.
+    const { subagents } = yield* threads.getThreadRecords(callerId, ["subagents"]);
+    for (const task of subagents) {
+      const remote = task.remoteChild;
+      if (
+        remote?.environmentId !== environmentId ||
+        remote.threadId !== threadId ||
+        task.completionDelivery?.state === "disposed"
+      )
+        continue;
+      if (remote.runId === runId) return;
+      if (
+        task.result !== null &&
+        (task.completedAt == null || DateTime.toEpochMillis(task.completedAt) < target.sentAt)
+      )
+        continue;
+      if (
+        target.delivery === "steered" ||
+        target.delivery === "restarted" ||
+        remote.runId === undefined
+      )
+        return;
+      // A queued send may run independently or be moved into the active delegate.
+      queuedBehindDelegate = target.delivery === "queued";
     }
   }
   const waited =
@@ -153,7 +183,9 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
                 : {
                     status: runOutcome(run),
                     finalRunId: run.id,
-                    requestedAt: result.run?.requestedAt ?? run.requestedAt,
+                    startedAt: DateTime.toEpochMillis(
+                      result.run?.startedAt ?? result.run?.requestedAt ?? run.requestedAt,
+                    ),
                   };
             }),
           )
@@ -175,8 +207,13 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
                 Option.match({
                   onNone: () => undefined,
                   onSome: (result) => ({
-                    requestedAt:
-                      target.kind === "send" ? DateTime.makeUnsafe(registeredAt) : undefined,
+                    startedAt:
+                      target.kind === "send" &&
+                      target.delivery === "queued" &&
+                      result.startedAt != null
+                        ? DateTime.toEpochMillis(DateTime.makeUnsafe(result.startedAt))
+                        : 0,
+                    answeredBy: result.runId,
                     status: result.resultRun?.status ?? result.status,
                     finalRunId: result.resultRun?.runId ?? result.runId ?? runId,
                   }),
@@ -186,7 +223,9 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
   if (waited === undefined || (waited.status !== "completed" && waited.status !== "failed")) {
     return;
   }
+  if (queuedBehindDelegate && "answeredBy" in waited && waited.answeredBy !== runId) return;
   const { status, finalRunId } = waited;
+  let startedAt = waited.startedAt;
   // An archived or deleted caller is not woken; loadCaller refuses a deleted one.
   const { caller } = yield* loadCaller();
   if (caller === undefined || caller.archivedAt !== null) return;
@@ -206,17 +245,21 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
       return;
     }
   } else if (Option.isSome(forwarding)) {
+    const needStart = target.kind === "send" && target.delivery === "queued" && startedAt === 0;
     const remoteChild = yield* forwarding.value
       .readThread(scope, environmentId, {
         threadId,
         limit: 1,
-        runLimit: 0,
+        runLimit: needStart ? 10 : 0,
       })
       .pipe(Effect.catchCause(() => Effect.undefined));
     if (remoteChild?.thread.archived === true || remoteChild?.thread.settled === true) return;
+    if (needStart) {
+      const start = remoteChild?.recentRuns.find((run) => run.runId === runId)?.startedAt;
+      if (start != null) startedAt = DateTime.toEpochMillis(DateTime.makeUnsafe(start));
+    }
   }
 
-  const targetKey = LaunchCompletionNoticeTracker.launchTargetKey(environmentId, threadId);
   if (tracker.hasReadTerminalRun(callerId, targetKey, finalRunId, nowMs)) return;
 
   if (
@@ -226,7 +269,13 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
       callerId,
       childThreadId: threadId,
       environmentId,
-      runRequestedAt: waited.requestedAt,
+      replySince: () =>
+        Math.max(
+          startedAt,
+          tracker.latestSendAt(callerId, targetKey, runId) ??
+            (target.kind === "send" ? target.sentAt : 0),
+          tracker.latestSendAt(callerId, targetKey, finalRunId) ?? 0,
+        ),
     }))
   ) {
     return;

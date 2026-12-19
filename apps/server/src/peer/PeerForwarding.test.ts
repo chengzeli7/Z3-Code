@@ -99,7 +99,7 @@ const boxThreads = (seen: Ref.Ref<Seen>, linkSession: Ref.Ref<string>) => {
       status,
       modelSelection: base.modelSelection,
       requestedAt: base.createdAt,
-      startedAt: null,
+      startedAt: base.createdAt,
       completedAt: null,
     }) as unknown as OrchestrationV2Run;
   const shellOf = (threadId: ThreadId): Effect.Effect<OrchestrationV2ThreadShell | null> =>
@@ -611,6 +611,17 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
         timedOut: false,
       });
       expect((yield* Ref.get(seen)).waits.map(({ timeoutMs }) => timeoutMs)).toEqual([45_000]);
+
+      const settled = yield* a.call("thread:laptop-full", "t3_thread_wait", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        runId: boxRun,
+        untilDelegatedWorkSettled: true,
+      });
+      expect(settled.structuredContent).toMatchObject({
+        runId: boxRun,
+        startedAt: expect.any(String),
+      });
 
       const send = (caller: string, clientRequestId: string) =>
         a.call(caller, "t3_thread_send", {
