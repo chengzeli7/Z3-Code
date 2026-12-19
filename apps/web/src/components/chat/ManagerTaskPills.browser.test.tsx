@@ -159,3 +159,34 @@ it("waits for a long reply's actual end above the composer and persists the read
   expect(window.localStorage.getItem("t3code:manager-unread:v1")).toContain('"unread":false');
   useUnreadStore.setState({ tasks: [] });
 });
+
+it("shows a fresh unread dot for a completed dismissed task and a read decision's answer", async () => {
+  const state = useUnreadStore.getState();
+  const active = { ...task("1"), active: true, unread: false };
+  const decision = {
+    threadKey,
+    id: "2",
+    title: "Decision",
+    at: 2,
+    card: "pr" as const,
+    active: false,
+    unread: true,
+  };
+  useUnreadStore.setState({ tasks: [active, decision] });
+  state.read(threadKey, decision.id);
+  try {
+    await using screen = await render(<ManagerTaskPills threadKey={threadKey} onOpen={vi.fn()} />);
+    const dots = () => screen.container.querySelectorAll("[data-task-unread]");
+    const dismiss = screen.container.querySelectorAll<HTMLButtonElement>(
+      '[data-task-id="1"] button',
+    )[1]!;
+    await act(async () => dismiss.click());
+    expect(screen.container.querySelector('[data-task-id="1"]')).toBeNull();
+    expect(dots()).toHaveLength(0);
+    await act(async () => state.observe([task("1"), task("2")]));
+    expect(dots()).toHaveLength(2);
+    expect(dockUnreadCount(useUnreadStore.getState().tasks, () => true)).toBe(2);
+  } finally {
+    useUnreadStore.setState({ tasks: [] });
+  }
+});

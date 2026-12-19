@@ -1,9 +1,10 @@
-import { EnvironmentId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
-import { fakeTimers, render, stubGlobal } from "../../../test/render";
+import { useUnreadStore } from "../../unreadStore";
+import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 
 const mocks = vi.hoisted(() => ({
@@ -51,21 +52,9 @@ function visitedThreadIds() {
   );
 }
 
-it("does not mark a run that finishes in a background window as seen", async () => {
-  mocks.visitRun.mockReset();
-  mocks.visitRun.mockReturnValue(Effect.void);
-  const threadC: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("c") };
-  setShell(threadC, "2026-01-02T00:00:00.000Z");
-  let focused = true;
-  let visibility: DocumentVisibilityState = "visible";
-  using _focus = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
-  using _visibility = vi
-    .spyOn(document, "visibilityState", "get")
-    .mockImplementation(() => visibility);
-  using _timers = fakeTimers();
-  vi.setSystemTime(NOW);
+function stubVisitObserver() {
   let intersect = (_visible: boolean) => {};
-  using _observer = stubGlobal(
+  const observer = stubGlobal(
     "IntersectionObserver",
     class {
       constructor(readonly callback: IntersectionObserverCallback) {}
@@ -88,6 +77,24 @@ it("does not mark a run that finishes in a background window as seen", async () 
       disconnect() {}
     },
   );
+  return { ...observer, intersect: (visible: boolean) => intersect(visible) };
+}
+
+it("does not mark a run that finishes in a background window as seen", async () => {
+  mocks.visitRun.mockReset();
+  mocks.visitRun.mockReturnValue(Effect.void);
+  const threadC: ScopedThreadRef = { environmentId: ENVIRONMENT, threadId: ThreadId.make("c") };
+  setShell(threadC, "2026-01-02T00:00:00.000Z");
+  let focused = true;
+  let visibility: DocumentVisibilityState = "visible";
+  using _focus = vi.spyOn(document, "hasFocus").mockImplementation(() => focused);
+  using _visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockImplementation(() => visibility);
+  using _timers = fakeTimers();
+  vi.setSystemTime(NOW);
+  using observer = stubVisitObserver();
+  const { intersect } = observer;
 
   await using _screen = await render(
     <AppAtomRegistryProvider>
@@ -140,4 +147,43 @@ it("does not mark a run that finishes in a background window as seen", async () 
   expect(visitedThreadIds()).toEqual(["c"]);
   vi.advanceTimersByTime(1);
   expect(visitedThreadIds()).toEqual(["c", "c"]);
+});
+
+it("unblocks the visit after dismissal even with a legacy archived unread result", async () => {
+  mocks.visitRun.mockReset();
+  mocks.visitRun.mockReturnValue(Effect.void);
+  using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  using _timers = fakeTimers();
+  using observer = stubVisitObserver();
+  const ref = { environmentId: ENVIRONMENT, threadId: ThreadId.make("dismissed") };
+  const threadKey = shellKey(ref);
+  setShell(ref, "2026-01-02T00:00:00.000Z");
+  const task = {
+    threadKey,
+    id: "earlier",
+    messageId: MessageId.make("earlier"),
+    title: "Earlier",
+    at: 1,
+    unread: true,
+    active: false,
+  };
+  useUnreadStore.setState({ tasks: [task, { ...task, id: "legacy", archived: true }] });
+  try {
+    await using _screen = await render(
+      <AppAtomRegistryProvider>
+        <ThreadVisitWatermark threadRef={ref} messageId="last" />
+      </AppAtomRegistryProvider>,
+    );
+    observer.intersect(true);
+    vi.advanceTimersByTime(800);
+    expect(visitedThreadIds()).toEqual([]);
+    await act(async () => useUnreadStore.getState().archive(threadKey, task.id));
+    observer.intersect(true);
+    vi.advanceTimersByTime(799);
+    expect(visitedThreadIds()).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(visitedThreadIds()).toEqual(["dismissed"]);
+  } finally {
+    useUnreadStore.setState({ tasks: [] });
+  }
 });
