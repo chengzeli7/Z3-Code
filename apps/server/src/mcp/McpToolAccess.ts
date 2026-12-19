@@ -7,6 +7,7 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -74,6 +75,7 @@ type Forwarded<P, A, E, R> = (
   params: P,
   environmentId: EnvironmentId,
   result: A,
+  forwardedAt: number,
 ) => Effect.Effect<A, E, R>;
 let forwardedOf: <Handler>(
   declaration: Declaration<Handler>,
@@ -492,11 +494,15 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
+        // The peer can send a reply back before this call returns.
+        const forwardedAt = yield* Clock.currentTimeMillis;
         const result = yield* forwarding.value.call(scope, tool, target, {
           ...params,
           environmentId,
         });
-        return forwarded === undefined ? result : yield* forwarded(params, target, result);
+        return forwarded === undefined
+          ? result
+          : yield* forwarded(params, target, result, forwardedAt);
       });
   }
   // The MCP result of a declared failure is its message, so its code is noted here for analytics.

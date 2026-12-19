@@ -4321,6 +4321,11 @@ const make = Effect.gen(function* () {
         runId: result.run?.id ?? null,
         status,
         timedOut: result.timedOut,
+        ...(scope.client?.linked === true &&
+        input.untilDelegatedWorkSettled &&
+        result.run?.startedAt != null
+          ? { startedAt: DateTime.formatIso(result.run.startedAt) }
+          : {}),
         ...(wakesCaller ? { next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT } : {}),
         ...(result.resultRun === undefined
           ? {}

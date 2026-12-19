@@ -80,10 +80,22 @@ interface DispatchedNoticeEntry {
   readonly recordedAt: number;
 }
 
+interface SendReceipt {
+  readonly messageId: MessageId;
+  readonly sentAt: number;
+}
+
+interface RunWatch {
+  readonly recordedAt: number;
+  readonly state: "waiting" | "muted" | "claimed";
+  readonly inFlight: boolean;
+  readonly latestSend?: SendReceipt | undefined;
+}
+
 const makeTracker = () => {
   // A launch preference outlives its first wait. Keep only the most recent owners.
   const owners = new Map<string, ThreadId>();
-  const watches = new Map<string, { recordedAt: number; state: "waiting" | "muted" | "claimed" }>();
+  const watches = new Map<string, RunWatch>();
   const terminalReads = new Map<string, number>();
   const dispatchedNotices = new Map<string, Array<DispatchedNoticeEntry>>();
   const pendingSettles = new Map<
@@ -135,23 +147,36 @@ const makeTracker = () => {
       targetKey: string,
       runId: RunId,
       nowMs: number,
-      enabled: boolean,
+      enabled: boolean | undefined,
+      send?: SendReceipt,
     ) => {
       prune(nowMs);
       const key = readKey(callerId, targetKey, runId);
-      if (terminalReads.has(key) || dispatchedNotices.has(key)) return false;
-      // An earlier wait may follow a restart into this run even without a direct watch.
-      if (!enabled) {
-        setBounded(watches, key, { recordedAt: nowMs, state: "muted" });
+      const current = watches.get(key);
+      if (current?.state === "claimed" || terminalReads.has(key) || dispatchedNotices.has(key))
         return false;
-      }
-      if (watches.has(key)) return false;
-      setBounded(watches, key, { recordedAt: nowMs, state: "waiting" });
-      return true;
+      // A retry is not a new reply boundary. A later steer updates even a launch's live wait.
+      const latestSend =
+        send !== undefined && send.messageId !== current?.latestSend?.messageId
+          ? { messageId: send.messageId, sentAt: send.sentAt }
+          : current?.latestSend;
+      const muted = enabled === false || (enabled === undefined && current?.state === "muted");
+      const start = !muted && !current?.inFlight;
+      setBounded(watches, key, {
+        recordedAt: start ? nowMs : (current?.recordedAt ?? nowMs),
+        state: muted ? "muted" : "waiting",
+        inFlight: start || current?.inFlight === true,
+        latestSend,
+      });
+      return start;
     },
+    latestSendAt: (callerId: ThreadId, targetKey: string, runId: RunId) =>
+      watches.get(readKey(callerId, targetKey, runId))?.latestSend?.sentAt,
     endWait: (callerId: ThreadId, targetKey: string, runId: RunId) => {
       const key = readKey(callerId, targetKey, runId);
-      if (watches.get(key)?.state === "waiting") watches.delete(key);
+      const watch = watches.get(key);
+      if (watch?.state === "waiting") watches.delete(key);
+      if (watch?.state === "muted") watches.set(key, { ...watch, inFlight: false });
     },
     claimNotice: (
       callerId: ThreadId,
@@ -171,7 +196,7 @@ const makeTracker = () => {
       )
         return false;
       // A queued message can be steered into an already watched run.
-      setBounded(watches, key, { recordedAt: nowMs, state: "claimed" });
+      setBounded(watches, key, { recordedAt: nowMs, state: "claimed", inFlight: false });
       return true;
     },
     noteTerminalRead: (
@@ -262,7 +287,8 @@ export type LaunchCompletionNoticeTrackerShape = ReturnType<typeof makeTracker>;
 const noopTracker: LaunchCompletionNoticeTrackerShape = {
   rememberOwner: () => {},
   isOwner: () => false,
-  watchRun: (_caller, _target, _run, _now, enabled) => enabled,
+  watchRun: (_caller, _target, _run, _now, enabled) => enabled !== false,
+  latestSendAt: () => undefined,
   endWait: () => {},
   claimNotice: () => true,
   noteTerminalRead: () => {},

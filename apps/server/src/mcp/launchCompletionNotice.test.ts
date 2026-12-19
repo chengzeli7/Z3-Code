@@ -24,6 +24,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
@@ -185,6 +186,7 @@ const makeReadResult = (
 
 const createHarness = Effect.fn("test.launchNoticeHarness")(function* (
   options: {
+    readonly remoteSendDelayMs?: number;
     readonly initialCallerMessages?: ReadonlyArray<OrchestrationV2ConversationMessage>;
     readonly remoteEnvId?: EnvironmentId;
     readonly remoteChildState?: { readonly archived?: boolean; readonly settled?: boolean };
@@ -205,6 +207,11 @@ const createHarness = Effect.fn("test.launchNoticeHarness")(function* (
   const waitEntered = yield* Deferred.make<void>();
   let childRunId = RunId.make("run:child-1");
   const waits: Array<RunId> = [];
+  const tasks: Array<{
+    childThreadId?: ThreadId;
+    remoteChild?: { environmentId: EnvironmentId; threadId: ThreadId; runId?: RunId };
+    result: string | null;
+  }> = [];
   let sent: OrchestratorMcpThreadSendResult;
   const startRound = (
     threadId: ThreadId,
@@ -213,9 +220,11 @@ const createHarness = Effect.fn("test.launchNoticeHarness")(function* (
     metadata: Pick<OrchestratorMcpThreadSendResult, "delegatedFrom" | "taskId"> = {},
   ) =>
     Effect.gen(function* () {
-      childRunId = runId;
-      waitGate = yield* Deferred.make<ThreadManagement.ThreadManagementWaitResult>();
-      remoteWaitGate = yield* Deferred.make<OrchestratorMcpThreadWaitResult>();
+      if (childRunId !== runId) {
+        childRunId = runId;
+        waitGate = yield* Deferred.make<ThreadManagement.ThreadManagementWaitResult>();
+        remoteWaitGate = yield* Deferred.make<OrchestratorMcpThreadWaitResult>();
+      }
       sent = {
         threadId,
         runId,
@@ -293,6 +302,11 @@ const createHarness = Effect.fn("test.launchNoticeHarness")(function* (
         }),
       getThreadRecords: (threadId: ThreadId, fields: ReadonlyArray<string>) =>
         Effect.succeed({
+          ...(fields.includes("subagents")
+            ? {
+                subagents: tasks.map((task) => ({ ...task, threadId, origin: "app_owned" })),
+              }
+            : {}),
           ...(fields.includes("messages")
             ? { messages: threadId === CALLER_THREAD_ID ? [...callerMessages] : [] }
             : {}),
@@ -420,7 +434,10 @@ const createHarness = Effect.fn("test.launchNoticeHarness")(function* (
             status: "running",
           });
         }
-        if (tool.name === "t3_thread_send") return Effect.succeed(sent);
+        if (tool.name === "t3_thread_send")
+          return options.remoteSendDelayMs === undefined
+            ? Effect.succeed(sent)
+            : TestClock.adjust(options.remoteSendDelayMs).pipe(Effect.as(sent));
         if (tool.name === "t3_thread_read") {
           const { threadId } = params as { readonly threadId: ThreadId };
           return readThreadImpl(threadId, environmentId);
@@ -576,6 +593,7 @@ const createHarness = Effect.fn("test.launchNoticeHarness")(function* (
   const finishChild = (
     status: OrchestrationV2Run["status"],
     shellPatch: Partial<OrchestrationV2ThreadShell> = {},
+    runPatch: Partial<OrchestrationV2Run> = {},
   ) =>
     Effect.gen(function* () {
       const threadId = launchedChildId!;
@@ -583,20 +601,25 @@ const createHarness = Effect.fn("test.launchNoticeHarness")(function* (
       shells.set(threadId, { ...existing, activeRunId: null, ...shellPatch });
       yield* Deferred.succeed(waitGate, {
         threadId,
-        run: makeRun(threadId, childRunId, status),
+        run: makeRun(threadId, childRunId, status, runPatch),
         timedOut: false,
       });
       yield* settleDetached;
     });
 
-  const finishRemoteChild = (status: OrchestrationV2Run["status"]) =>
+  const finishRemoteChild = (
+    status: OrchestrationV2Run["status"],
+    answeredBy = childRunId,
+    startedAt?: string,
+  ) =>
     Effect.gen(function* () {
       const threadId = launchedChildId!;
       const existing = shells.get(threadId)!;
       shells.set(threadId, { ...existing, activeRunId: null });
       yield* Deferred.succeed(remoteWaitGate, {
         threadId,
-        runId: childRunId,
+        runId: answeredBy,
+        startedAt,
         status,
         timedOut: false,
       });
@@ -617,6 +640,7 @@ const createHarness = Effect.fn("test.launchNoticeHarness")(function* (
     startRound,
     send,
     waits,
+    tasks,
     shells,
     callerMessages,
     callerRuns,
@@ -1015,5 +1039,169 @@ it.effect("matches both fields of delegatedFrom without a remembered launch", ()
     yield* h.finishRemoteChild("failed");
     expect(h.waits).toEqual([runId]);
     expect(h.launchNotices()).toHaveLength(1);
+  }),
+);
+
+it.effect("explicit true re-enables a muted run without forking another waiter", () =>
+  Effect.gen(function* () {
+    for (const initiallyWatching of [true, false]) {
+      const h = yield* createHarness();
+      const child = yield* h.launchChild();
+      yield* h.finishChild("completed");
+      const active = RunId.make("run:active");
+      yield* h.startRound(child.threadId, active, "steered");
+      if (initiallyWatching) yield* h.send({ mode: "steer" });
+      yield* h.send({ mode: "steer", notifyOnCompletion: false });
+      yield* h.send({ mode: "steer" });
+      expect(h.waits.length).toBe(initiallyWatching ? 2 : 1);
+      yield* h.send({ mode: "steer", notifyOnCompletion: true });
+      yield* h.finishChild("completed");
+      expect(h.waits).toEqual([child.runId, active]);
+      expect(h.launchNotices()).toHaveLength(2);
+    }
+  }),
+);
+
+it.effect("a live local delegation owns its untagged restart and queue", () =>
+  Effect.gen(function* () {
+    const h = yield* createHarness();
+    const child = yield* h.launchChild(undefined, false);
+    h.shells.set(child.threadId, {
+      ...h.shells.get(child.threadId)!,
+      lineage: {
+        rootThreadId: CALLER_THREAD_ID,
+        parentThreadId: CALLER_THREAD_ID,
+        relationshipToParent: "subagent",
+      },
+    });
+    h.tasks.push({ childThreadId: child.threadId, result: null });
+    for (const delivery of ["restarted", "queued"] as const) {
+      yield* h.startRound(child.threadId, RunId.make("run:" + delivery), delivery);
+      yield* h.send({ notifyOnCompletion: true });
+      yield* h.finishChild("completed");
+    }
+    expect(h.launchNotices()).toHaveLength(0);
+  }),
+);
+
+it.effect("a peer task ID alone cannot suppress the local caller's explicit notice", () =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("env:peer");
+    const h = yield* createHarness();
+    const child = yield* h.launchChild(environmentId, false);
+    yield* h.startRound(child.threadId, RunId.make("run:grandchild"), "started", {
+      taskId: NodeId.make("task:there"),
+    });
+    yield* h.send({ environmentId, notifyOnCompletion: true });
+    yield* h.finishRemoteChild("completed");
+    expect(h.launchNotices().map((n) => n.threadId)).toEqual([CALLER_THREAD_ID]);
+  }),
+);
+
+it.effect("remote delegation owns restarts, steers and queued sends moved to its run", () =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("env:peer");
+    const h = yield* createHarness();
+    const child = yield* h.launchChild(environmentId, false);
+    const delegatedFrom = {
+      environmentId: EnvironmentId.make("environment"),
+      threadId: CALLER_THREAD_ID,
+      title: "Parent",
+    };
+    h.tasks.push({
+      remoteChild: { environmentId, threadId: child.threadId, runId: child.runId },
+      result: null,
+    });
+    for (const delivery of ["restarted", "steered", "queued"] as const) {
+      yield* h.startRound(child.threadId, RunId.make("run:" + delivery), delivery, {
+        delegatedFrom,
+      });
+      yield* h.send({ environmentId });
+      yield* h.finishRemoteChild("completed", delivery === "queued" ? child.runId : undefined);
+    }
+    expect(h.launchNotices()).toHaveLength(0);
+    yield* h.startRound(child.threadId, RunId.make("run:separate"), "queued", { delegatedFrom });
+    yield* h.send({ environmentId, notifyOnCompletion: true });
+    yield* h.finishRemoteChild("completed");
+    expect(h.launchNotices()).toHaveLength(1);
+  }),
+);
+
+it.effect("old progress before a steer cannot suppress the launch wait already in flight", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(DateTime.toEpochMillis(BASE_TIME));
+    const h = yield* createHarness();
+    const child = yield* h.launchChild();
+    yield* h.startRound(child.threadId, child.runId, "steered");
+    h.callerMessages.push(
+      makeUserMessage(CALLER_THREAD_ID, MessageId.make("msg:old"), {
+        senderThreadId: child.threadId,
+      }),
+    );
+    yield* TestClock.setTime(DateTime.toEpochMillis(BASE_TIME) + 6000);
+    yield* h.send({ mode: "steer", notifyOnCompletion: true });
+    yield* h.finishChild("completed");
+    expect(h.waits).toEqual([child.runId]);
+    expect(h.launchNotices()).toHaveLength(1);
+  }),
+);
+
+it.effect("an earlier run's progress while queued does not count as this run's reply", () =>
+  Effect.gen(function* () {
+    const h = yield* createHarness();
+    const child = yield* h.launchChild(undefined, false);
+    yield* h.startRound(child.threadId, RunId.make("run:queued"), "queued");
+    yield* h.send({ mode: "queue", notifyOnCompletion: true });
+    h.callerMessages.push(
+      makeUserMessage(CALLER_THREAD_ID, MessageId.make("msg:prior"), {
+        senderThreadId: child.threadId,
+      }),
+    );
+    yield* h.finishChild("completed", {}, { startedAt: DateTime.add(BASE_TIME, { seconds: 10 }) });
+    expect(h.launchNotices()).toHaveLength(1);
+  }),
+);
+
+it.effect("a linked receipt during the send round trip suppresses the completion", () =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("env:peer");
+    const h = yield* createHarness({ remoteSendDelayMs: 10000 });
+    const child = yield* h.launchChild(environmentId, false);
+    yield* h.startRound(child.threadId, RunId.make("run:fast"));
+    yield* TestClock.setTime(DateTime.toEpochMillis(BASE_TIME));
+    yield* h.send({ environmentId, notifyOnCompletion: true });
+    h.callerMessages.push(
+      makeUserMessage(CALLER_THREAD_ID, MessageId.make("msg:fast"), {
+        linkedSender: { environmentId, threadId: child.threadId, title: "Peer" },
+      }),
+    );
+    yield* h.finishRemoteChild("completed");
+    expect(h.waits).toHaveLength(1);
+    expect(h.launchNotices()).toHaveLength(0);
+  }),
+);
+
+it.effect("a linked queued run ignores prior progress and accepts a reply after starting", () =>
+  Effect.gen(function* () {
+    const environmentId = EnvironmentId.make("env:peer");
+    const h = yield* createHarness();
+    const child = yield* h.launchChild(environmentId, false);
+    yield* TestClock.setTime(DateTime.toEpochMillis(BASE_TIME));
+    h.callerMessages.push(
+      makeUserMessage(CALLER_THREAD_ID, MessageId.make("msg:progress"), {
+        linkedSender: { environmentId, threadId: child.threadId, title: "Peer" },
+      }),
+    );
+    for (const seconds of [10, 2]) {
+      const runId = RunId.make("run:queued-" + seconds);
+      yield* h.startRound(child.threadId, runId, "queued");
+      yield* h.send({ environmentId, mode: "queue", notifyOnCompletion: true });
+      yield* h.finishRemoteChild(
+        "completed",
+        runId,
+        DateTime.formatIso(DateTime.add(BASE_TIME, { seconds })),
+      );
+      expect(h.launchNotices()).toHaveLength(1);
+    }
   }),
 );
