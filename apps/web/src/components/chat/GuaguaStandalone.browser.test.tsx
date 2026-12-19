@@ -11,6 +11,7 @@ import {
 import { render } from "../../../test/render";
 import { SidebarGuaguaEntry } from "../sidebar/SidebarGuaguaEntry";
 import { AssistantTurnAvatar } from "./ChatAvatar";
+import { BackgroundRelayRail } from "./BackgroundRelayRail";
 import { ChatCanvasContext } from "./ChatCanvasContext";
 import { ChatHeader } from "./ChatHeader";
 import { GuaguaDetailsPopover } from "./GuaguaDetailsPopover";
@@ -457,6 +458,95 @@ describe("Guagua standalone console UI", () => {
     expect(badges.map((el) => el.dataset.guaguaModelBrand)).toEqual(["gemini", "openai", "claude"]);
     // Normal thread assistant turn has no Guagua corner badge.
     expect(screen.container.querySelectorAll('[data-guagua-avatar="true"]').length).toBe(3);
+  });
+
+  it("reserves details height only for an expanded nonempty manager inbox", async () => {
+    const anchorRef = createRef<Element>();
+    const handle = PopoverCreateHandle();
+    const at = "2026-12-08T02:00:00.000Z";
+    const show = (collapsed: boolean, runId?: string) => (
+      <ChatCanvasContext
+        value={{
+          container: { width: 1400, height: 900 },
+          lane: { padding: 16, minChatWidth: 480 },
+          layout: {
+            chat: { left: 16, width: 800, insetStart: 0, insetEnd: 0 },
+            htmlPreview: { left: 16, width: 800 },
+            frame: null,
+            overlapsChat: false,
+            overlapsDetailsCard: false,
+          },
+          previewKey: null,
+          preferredDetailsCard: { x: 1068, width: 320, right: 12, y: 16, height: 800 },
+          detailsCardPlacement: { x: 1068, width: 320, right: 12, y: 16, height: 800 },
+          detailsCardTopInset: 0,
+          measureDetailsCard: () => {},
+        }}
+      >
+        <BackgroundRelayRail
+          environmentId={ENV_ID}
+          timestampFormat="24-hour"
+          focus="inbox"
+          mode="inline"
+          collapsed={collapsed}
+          canAnswer
+          onToggleCollapsed={vi.fn()}
+          onAnswerQuestion={vi.fn()}
+          onBringToChat={vi.fn()}
+          onOpenThread={vi.fn()}
+          snapshot={{
+            workflows: [],
+            questions: [],
+            runs: runId
+              ? [
+                  {
+                    runId,
+                    workflow: "guagua-feishu-topic",
+                    version: 8,
+                    title: "Reply",
+                    status: "running",
+                    detail: null,
+                    result: null,
+                    pauses: 0,
+                    retired: false,
+                    resumesAt: null,
+                    parentRunId: null,
+                    parentStep: null,
+                    startedAt: at,
+                    updatedAt: at,
+                    endedAt: null,
+                    tags: ["feishu:stage:drafting"],
+                  },
+                ]
+              : [],
+          }}
+          renderLayout={(belowCard, belowCardExpanded) => (
+            <ThreadDetailsCard
+              threadRef={{ environmentId: ENV_ID, threadId: GUAGUA_THREAD_ID }}
+              anchor={anchorRef}
+              handle={handle}
+              contentKey="manager-inbox"
+              belowCard={belowCard}
+              belowCardExpanded={belowCardExpanded}
+            >
+              {() => <div>Details</div>}
+            </ThreadDetailsCard>
+          )}
+        />
+      </ChatCanvasContext>
+    );
+    await using screen = await render(show(false));
+    const height = () =>
+      screen.container.querySelector<HTMLElement>("[data-thread-details-card]")?.style.maxHeight;
+    expect(height()).toBe("800px");
+    await screen.rerender(show(false, "first"));
+    expect(height()).toBe("352px");
+    await screen.rerender(show(true, "first"));
+    expect(height()).toBe("800px");
+    await screen.rerender(show(true, "second"));
+    expect(height()).toBe("352px");
+    await screen.rerender(show(true));
+    expect(height()).toBe("800px");
   });
 
   it("places aboveCard (background activity) above the thread details card in the right rail", async () => {

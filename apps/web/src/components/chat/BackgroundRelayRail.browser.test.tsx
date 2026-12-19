@@ -2129,3 +2129,295 @@ describe("BackgroundRelayRail", () => {
     expect(root.querySelector("[data-feishu-focus-other]")).toBeNull();
   });
 });
+
+describe("manager inbox", () => {
+  function inbox(
+    model: GuaguaRelayViewModel,
+    answer: (input: GuaguaAnswerInput) => Promise<boolean> = vi.fn(),
+  ) {
+    return (
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        focus="inbox"
+        mode="inline"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={answer}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />
+    );
+  }
+
+  it("collapses to 36px, opens manually and follows new tasks and messages", async () => {
+    using _reset = resetGuaguaStore();
+    const base = makeViewModel();
+    const empty = {
+      ...base,
+      needs: [],
+      working: [],
+      counts: { ...base.counts, unlistedOpenQuestions: 0 },
+    };
+    await using screen = await render(inbox(empty), { locale: "zh" });
+    const compact = () =>
+      screen.container.querySelector<HTMLButtonElement>("[data-feishu-compact]");
+    expect(compact()?.getBoundingClientRect().width).toBe(36);
+    await userEvent.click(compact()!);
+    expect(screen.container.textContent).toContain("飞书已清空");
+    await userEvent.click(screen.getByRole("button", { name: "收起后台动态" }));
+    expect(compact()).not.toBeNull();
+    await screen.rerender(inbox({ ...empty, working: base.working }));
+    expect(compact()).toBeNull();
+    expect(screen.container.textContent).toContain("飞书已清空");
+    expect(screen.container.textContent).toContain("排查繁体文案回归");
+    await screen.rerender(inbox(empty));
+    expect(compact()).not.toBeNull();
+    await screen.rerender(inbox({ ...base, counts: empty.counts }));
+    expect(compact()).toBeNull();
+    expect(screen.container.textContent).not.toContain("排查繁体文案回归");
+    expect(screen.container.querySelector('[data-guagua-primary-action="F1"]')).not.toBeNull();
+  });
+
+  it("never applies edits to a newer message within the same question", async () => {
+    using _reset = resetGuaguaStore();
+    const base = makeViewModel();
+    const card = base.needs[0];
+    if (card?.kind !== "feishu") throw new Error("Missing fixture");
+    const show = (messageVersion: number) =>
+      inbox({
+        ...base,
+        needs: [
+          { ...card, chatId: "group", messageVersion, steadyDraft: "reply " + messageVersion },
+        ],
+        counts: { ...base.counts, unlistedOpenQuestions: 0 },
+      });
+    await using screen = await render(show(1));
+    const draft = () =>
+      screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')!;
+    await userEvent.type(draft(), " old");
+    expect(draft().value).toContain("old");
+    await screen.rerender(show(2));
+    expect(draft().value).toBe("reply 2");
+  });
+
+  function draftFixture(messageVersion = 4) {
+    const base = makeViewModel();
+    const card = base.needs[0];
+    if (card?.kind !== "feishu") throw new Error("Missing fixture");
+    const group = {
+      ...card,
+      messageVersion,
+      clusterKey: "shared",
+      chatId: "team",
+      topicKey: "feishu:team:root",
+    };
+    const dm = {
+      ...card,
+      clusterKey: "shared",
+      runId: "r-dm",
+      key: "r-dm:decide-1",
+      questionName: "decide-1",
+      code: "F2",
+      chatId: "dm",
+      topicKey: "feishu:dm:p2p",
+      targetLabel: "Private",
+      quote: "private-body",
+      steadyDraft: "private-draft",
+    };
+    const model = {
+      ...base,
+      needs: [group, dm],
+      working: [],
+      counts: { ...base.counts, unlistedOpenQuestions: 0 },
+    };
+    const preview: GuaguaRelayViewModel = {
+      ...model,
+      needs: [dm],
+      working: [
+        {
+          kind: "workflow-run",
+          runId: group.runId,
+          workflow: group.workflow,
+          key: "preview",
+          workflowKind: "feishu",
+          code: "R1",
+          title: "Team",
+          subtitle: null,
+          detail: "drafting",
+          stepKind: "running",
+          statusTone: "info",
+          shadowMode: false,
+          status: "running",
+          updatedAt: group.askedAt,
+          subjectUrl: null,
+          feishuPreview: {
+            stage: "drafting",
+            kind: "at_me",
+            senderName: "Sam",
+            chatName: "Team",
+            messageAt: group.askedAt,
+            quote: "new-body",
+            messageVersion: group.messageVersion,
+            questionName: group.questionName,
+            topicKey: group.topicKey,
+            chatId: group.chatId,
+            clusterKey: group.clusterKey,
+          },
+        },
+      ],
+    };
+    return { group, dm, model, preview };
+  }
+
+  it("clears only the selected revision when two version numbers share a prefix", async () => {
+    using _reset = resetGuaguaStore();
+    const show = (version: number) => inbox(draftFixture(version).preview);
+    await using screen = await render(show(40));
+    const area = () =>
+      screen.container.querySelector<HTMLTextAreaElement>("[data-guagua-feishu-preview] textarea")!;
+    await userEvent.type(area(), "keep");
+    await screen.rerender(show(4));
+    await userEvent.type(area(), "remove");
+    await userEvent.clear(area());
+    await screen.rerender(show(40));
+    expect(area().value).toBe("keep");
+  });
+
+  it("clearing a preview restores the incoming steady reply and its send choice", async () => {
+    using _reset = resetGuaguaStore();
+    const { group, model, preview } = draftFixture();
+    const answer = vi.fn(async (_input: GuaguaAnswerInput) => true);
+    await using screen = await render(inbox(preview, answer));
+    const root = screen.container;
+    const area = root.querySelector<HTMLTextAreaElement>("[data-guagua-feishu-preview] textarea")!;
+    await userEvent.type(area, "temporary");
+    await userEvent.clear(area);
+    expect(useGuaguaRailStore.getState().draftsByKey).toEqual({});
+    await screen.rerender(inbox(model, answer));
+    expect(root.querySelector<HTMLTextAreaElement>('[data-chat-id="team"] textarea')?.value).toBe(
+      group.steadyDraft,
+    );
+    const send = root.querySelector<HTMLButtonElement>(
+      '[data-chat-id="team"] [data-guagua-primary-action]',
+    )!;
+    expect(send.disabled).toBe(false);
+    await userEvent.click(send);
+    expect(answer).toHaveBeenCalledWith({
+      runId: group.runId,
+      name: group.questionName,
+      choice: group.steadyChoiceValue,
+    });
+  });
+
+  it("keeps the inbox open for decisions outside the recent run window", async () => {
+    using _reset = resetGuaguaStore();
+    const base = makeViewModel();
+    await using screen = await render(inbox({ ...base, needs: [], working: [] }));
+    expect(screen.container.querySelector("[data-feishu-compact]")).toBeNull();
+    expect(screen.container.querySelector("[data-guagua-unlisted-notice]")).not.toBeNull();
+  });
+
+  it("counts task decisions on the collapsed live inbox when Feishu is clear", async () => {
+    using _reset = resetGuaguaStore();
+    const at = "2026-12-08T02:00:00.000Z";
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        {
+          runId: "task",
+          workflow: "guagua-handoff",
+          version: 1,
+          title: "Task",
+          status: "waiting",
+          detail: null,
+          result: null,
+          pauses: 0,
+          retired: false,
+          resumesAt: null,
+          parentRunId: null,
+          parentStep: null,
+          startedAt: at,
+          updatedAt: at,
+          endedAt: null,
+        },
+      ],
+      questions: [
+        {
+          runId: "task",
+          name: "ack",
+          askedAt: at,
+          thread: null,
+          request: { title: "Task", choices: ["已读收起"] },
+        },
+      ],
+    };
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        snapshot={snapshot}
+        timestampFormat="24-hour"
+        focus="inbox"
+        mode="inline"
+        collapsed
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={vi.fn()}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+    expect(screen.container.querySelector("[data-background-relay-count-pill]")?.textContent).toBe(
+      "1",
+    );
+  });
+
+  it("keeps edits across enrichment and regrouping and submits each source independently", async () => {
+    using _reset = resetGuaguaStore();
+    const { group, dm, model, preview } = draftFixture();
+    const answer = vi.fn(async (_input: GuaguaAnswerInput) => true);
+    await using screen = await render(inbox(preview, answer));
+    const root = screen.container;
+    const groups = () => root.querySelectorAll("[data-feishu-group]");
+    expect(groups()).toHaveLength(1);
+    expect(root.textContent).toContain("new-body");
+    expect(root.textContent).toContain("Drafting reply");
+    const area = root.querySelector<HTMLTextAreaElement>("[data-guagua-feishu-preview] textarea")!;
+    await userEvent.type(area, "my edit");
+    await screen.rerender(inbox(model, answer));
+    expect(root.querySelector("[data-guagua-feishu-preview]")).toBeNull();
+    expect(root.textContent).toContain("Related messages");
+    await userEvent.click(screen.getByRole("button", { name: "Unlink message" }).first());
+    expect(groups()).toHaveLength(2);
+    const select = root.querySelector("select")!;
+    await act(async () => {
+      select.selectedIndex = 1;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(groups()).toHaveLength(1);
+    expect(root.querySelector<HTMLTextAreaElement>('[data-chat-id="team"] textarea')?.value).toBe(
+      "my edit",
+    );
+    await userEvent.click(
+      root.querySelector<HTMLButtonElement>(
+        '[data-topic-key="feishu:team:root"] [data-guagua-primary-action]',
+      )!,
+    );
+    expect(answer).toHaveBeenNthCalledWith(1, {
+      runId: group.runId,
+      name: group.questionName,
+      choice: "edit_send",
+      reason: "my edit",
+    });
+    await userEvent.click(
+      root.querySelector<HTMLButtonElement>('[data-chat-id="dm"] [data-guagua-primary-action]')!,
+    );
+    expect(answer).toHaveBeenNthCalledWith(2, {
+      runId: dm.runId,
+      name: dm.questionName,
+      choice: "发稳妥版",
+    });
+  });
+});

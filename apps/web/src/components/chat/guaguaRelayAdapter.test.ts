@@ -1222,3 +1222,89 @@ describe("Feishu focus mode", () => {
     ).toBe("unknown");
   });
 });
+
+describe("manager inbox", () => {
+  it("hides a superseded question immediately but keeps other topics and the new preview", () => {
+    const topic = "feishu:chat:root";
+    const workflow = "guagua-feishu-topic";
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: [
+        makeRun({ runId: "old", workflow }),
+        makeRun({ runId: "other", workflow }),
+        makeRun({
+          runId: "new",
+          workflow,
+          status: "running",
+          tags: [
+            "feishu:stage:drafting",
+            "feishu:topic:" + topic,
+            "feishu:chatId:chat",
+            "feishu:version:2",
+            "feishu:cluster:group",
+            "feishu:question:decide-1",
+          ],
+        }),
+      ],
+      questions: ["old", "other"].map((runId) =>
+        makeQuestion({
+          runId,
+          name: "decide-0",
+          request: {
+            title: "reply",
+            choices: ["edit_send"],
+            data: {
+              guaguaCardKind: "feishu",
+              messageVersion: 1,
+              chatId: "chat",
+              topicKey: runId === "old" ? topic : "feishu:chat:other",
+              clusterKey: "group",
+            },
+          },
+        }),
+      ),
+    };
+    const model = adaptGuaguaRelayModel({ snapshot });
+    expect(summarizeGuaguaRelaySnapshot(snapshot).pendingFeishuCount).toBe(1);
+    expect(model.needs).toMatchObject([
+      { runId: "other", chatId: "chat", topicKey: "feishu:chat:other", clusterKey: "group" },
+    ]);
+    expect(model.working).toMatchObject([
+      {
+        runId: "new",
+        feishuPreview: {
+          messageVersion: 2,
+          topicKey: topic,
+          clusterKey: "group",
+          questionName: "decide-1",
+        },
+      },
+    ]);
+  });
+
+  it("shows only outstanding direct results without changing the decision count", () => {
+    const child = {
+      ...makeChildThread({ id: ThreadId.make("direct"), title: "Task" }),
+      lineage: { parentThreadId: MAIN_THREAD_ID },
+    };
+    const full = adaptGuaguaRelayModel({
+      snapshot: null,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      threads: [
+        child,
+        { ...child, id: ThreadId.make("archived"), archivedAt: "2026-12-08T11:50:00Z" },
+        { ...child, id: ThreadId.make("settled"), settledAt: "2026-12-08T11:50:00Z" },
+        {
+          ...child,
+          id: ThreadId.make("other"),
+          lineage: { parentThreadId: ThreadId.make("elsewhere") },
+        },
+      ],
+    });
+    expect(full.counts.needs).toBe(0);
+    expect(focusGuaguaRelayModelOnFeishu(full, true).model.working).toMatchObject([
+      { threadId: child.id, completed: true },
+    ]);
+  });
+});
