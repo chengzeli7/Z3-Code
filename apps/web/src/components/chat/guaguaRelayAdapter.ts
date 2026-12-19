@@ -52,7 +52,14 @@ interface GuaguaQuestionCardBase {
   readonly links: ReadonlyArray<GuaguaQuestionLink>;
 }
 
-export interface GuaguaFeishuCard extends GuaguaQuestionCardBase {
+interface FeishuRoute {
+  readonly clusterKey?: string | null;
+  readonly topicKey?: string | null;
+  readonly chatId?: string | null;
+  readonly messageVersion?: number | null;
+}
+
+export interface GuaguaFeishuCard extends GuaguaQuestionCardBase, FeishuRoute {
   readonly kind: "feishu";
   readonly targetLabel: string | null;
   readonly senderName: string;
@@ -154,6 +161,7 @@ interface GuaguaWorkingRunItem {
 }
 
 interface GuaguaWorkingThreadItem {
+  readonly completed?: boolean;
   readonly kind: "child-thread";
   readonly key: string;
   readonly code: string;
@@ -206,6 +214,7 @@ interface GuaguaRelayCounts {
 }
 
 export interface GuaguaRelayViewModel {
+  readonly results?: ReadonlyArray<GuaguaWorkingThreadItem>;
   readonly needs: ReadonlyArray<GuaguaNeedsItem>;
   readonly working: ReadonlyArray<GuaguaWorkingItem>;
   readonly briefs: ReadonlyArray<GuaguaSummaryCard>;
@@ -221,6 +230,7 @@ export interface GuaguaChildThreadCandidate {
   readonly delegatedFrom: unknown;
   readonly workflowRun: unknown;
   readonly lineage: {
+    readonly parentThreadId?: ThreadId | null | undefined;
     readonly sideChat?: boolean | undefined;
     readonly workflowStep?: boolean | undefined;
   };
@@ -321,10 +331,27 @@ function filterActiveSnapshotQuestions(
   readonly questions: ReadonlyArray<WorkflowQuestion>;
   readonly unlistedCount: number;
 } {
+  const revisions = new Map<string, number>();
+  for (const run of runsById.values()) {
+    if (run.workflow !== "guagua-feishu-topic" || !isRunActiveForWorkingTab(run)) continue;
+    const preview = readFeishuPreviewTags(run.tags);
+    if (preview?.topicKey && preview.messageVersion) {
+      revisions.set(
+        preview.topicKey,
+        Math.max(revisions.get(preview.topicKey) ?? 0, preview.messageVersion),
+      );
+    }
+  }
   const active: WorkflowQuestion[] = [];
   let unlistedCount = 0;
   for (const question of snapshot.questions) {
     const run = runsById.get(question.runId);
+    if (revisions.size > 0) {
+      const data = asRecord(asRecord(question.request)?.data);
+      const topic = readString(data, "topicKey") ?? readFeishuPreviewTags(run?.tags)?.topicKey;
+      const version = readNumber(data, "messageVersion");
+      if (topic && version !== null && version < (revisions.get(topic) ?? 0)) continue;
+    }
     if (run !== undefined) {
       if (!isActiveRunStatus(run.status) || run.endedAt !== null) continue;
       active.push(question);
@@ -1498,7 +1525,7 @@ export function adaptGuaguaRelayModel(input: {
       compareCodePoint(left.name, right.name),
   );
 
-  const openRunIds = new Set<string>();
+  const openRunIds = new Set(snapshot?.questions.map((question) => question.runId));
   const { coveredHandoffCutoffByThreadId } =
     input.snapshotSummary ?? summarizeGuaguaRelaySnapshot(snapshot);
 
@@ -1513,7 +1540,6 @@ export function adaptGuaguaRelayModel(input: {
   const alerts: GuaguaSummaryCard[] = [];
 
   for (const question of orderedQuestions) {
-    openRunIds.add(question.runId);
     const run = runsById.get(question.runId);
     const view = readWorkflowQuestion(question);
     const data = asRecord(asRecord(question.request)?.data);
@@ -1546,6 +1572,11 @@ export function adaptGuaguaRelayModel(input: {
         ...base,
         kind: "feishu",
         code: nextCode("F"),
+        topicKey:
+          readString(data, "topicKey") ?? readFeishuPreviewTags(run?.tags)?.topicKey ?? null,
+        clusterKey: readString(data, "clusterKey"),
+        chatId: readString(data, "chatId"),
+        messageVersion: readNumber(data, "messageVersion"),
         targetLabel: readString(data, "targetLabel"),
         senderName: readString(data, "senderName") ?? "",
         quote: compactGuaguaQuoteText(readString(data, "quote") ?? ""),
@@ -1736,13 +1767,21 @@ export function adaptGuaguaRelayModel(input: {
   // Scoped pure-frontend fallback: same environment, active child threads in "working", and ONLY
   // genuinely stuck/failed/awaiting-approval threads in "needs" (completed threads never clutter).
   const threads = input.threads ?? [];
+  const results: GuaguaWorkingThreadItem[] = [];
   let orphanNeedsCount = 0;
   for (const thread of threads) {
     if (!isAgentCreatedChildThread(thread, input.environmentId, input.activeThreadId)) continue;
     const hasPendingRequest = thread.hasPendingApprovals || thread.hasPendingUserInput;
 
-    if (isThreadActivelyRunning(thread) && !hasPendingRequest) {
-      working.push({
+    const completed =
+      thread.source.status === "completed" &&
+      !isThreadActivelyRunning(thread) &&
+      !!input.activeThreadId &&
+      thread.lineage.parentThreadId === input.activeThreadId &&
+      !coveredHandoffCutoffByThreadId.has(thread.id);
+    if ((completed || isThreadActivelyRunning(thread)) && !hasPendingRequest) {
+      (completed ? results : working).push({
+        ...(completed ? { completed: true } : {}),
         kind: "child-thread",
         key: `thread-working:${thread.id}`,
         code: nextCode("R"),
@@ -1782,6 +1821,7 @@ export function adaptGuaguaRelayModel(input: {
 
   const briefCount = briefs.length + alerts.length;
   return {
+    ...(results.length ? { results } : {}),
     needs,
     working,
     briefs,
@@ -1801,7 +1841,8 @@ export function adaptGuaguaRelayModel(input: {
 
 // Feishu focus mode: the right rail shows only Feishu @me / DM reply work.
 
-export interface GuaguaFeishuPreview {
+export interface GuaguaFeishuPreview extends FeishuRoute {
+  readonly questionName?: string | null;
   readonly stage: "drafting" | "asking" | "sending" | null;
   readonly kind: "at_me" | "p2p_dm" | "group_watch" | null;
   readonly senderName: string | null;
@@ -1838,6 +1879,11 @@ export function readFeishuPreviewTags(
   if (!stageRaw && !senderName && !quote) return null;
   const atMs = Number(fields.get("at"));
   return {
+    topicKey: fields.get("topic") ?? null,
+    clusterKey: fields.get("cluster") ?? null,
+    chatId: fields.get("chatId") ?? null,
+    messageVersion: Number(fields.get("version")) || null,
+    questionName: fields.get("question") ?? null,
     stage:
       stageRaw === "drafting" || stageRaw === "asking" || stageRaw === "sending" ? stageRaw : null,
     kind: kindRaw === "at_me" || kindRaw === "p2p_dm" || kindRaw === "group_watch" ? kindRaw : null,
@@ -1927,7 +1973,11 @@ export function isFeishuSending(item: GuaguaWorkingItem): boolean {
   );
 }
 
-export function focusGuaguaRelayModelOnFeishu(model: GuaguaRelayViewModel): {
+export function focusGuaguaRelayModelOnFeishu(
+  model: GuaguaRelayViewModel,
+  showTasks = false,
+): {
+  readonly clear: boolean;
   readonly model: GuaguaRelayViewModel;
   readonly sending: ReadonlyArray<GuaguaWorkingRunItem>;
   readonly otherNeedsCount: number;
@@ -1942,6 +1992,20 @@ export function focusGuaguaRelayModelOnFeishu(model: GuaguaRelayViewModel): {
   const alerts = model.alerts.filter(
     (item) => item.component === "feishu-send" || item.component === "feishu-readback",
   );
+  const clear = !needs.length && !topics.length && !alerts.length;
+  const taskNeeds =
+    showTasks && clear
+      ? model.needs.filter((item) => item.kind === "handoff" || item.kind === "orphan-child")
+      : [];
+  const taskRuns =
+    showTasks && clear
+      ? [
+          ...model.working.filter(
+            (item) => item.kind === "child-thread" || item.workflowKind === "handoff",
+          ),
+          ...(model.results ?? []),
+        ]
+      : [];
   const otherNeedsCount =
     model.needs.length -
     needs.length +
@@ -1952,22 +2016,42 @@ export function focusGuaguaRelayModelOnFeishu(model: GuaguaRelayViewModel): {
     alerts.length;
   return {
     sending,
+    clear,
     model: {
-      needs,
-      working,
+      needs: [...needs, ...taskNeeds],
+      working: [...working, ...taskRuns],
       briefs: [],
       alerts,
       counts: {
-        needs: needs.length,
-        workflowNeeds: needs.length,
-        orphanNeeds: 0,
-        working: working.length,
+        needs: needs.length + taskNeeds.length,
+        workflowNeeds: needs.length + taskNeeds.filter((item) => item.kind === "handoff").length,
+        orphanNeeds: taskNeeds.filter((item) => item.kind === "orphan-child").length,
+        working: working.length + taskRuns.length,
         brief: alerts.length,
         alerts: alerts.length,
         unlistedOpenQuestions: model.counts.unlistedOpenQuestions,
-        total: needs.length + working.length + alerts.length,
+        total: needs.length + working.length + alerts.length + taskNeeds.length + taskRuns.length,
       },
     },
     otherNeedsCount,
   };
+}
+
+export type FeishuSource = GuaguaFeishuCard | GuaguaWorkingRunItem;
+
+export function groupFeishuSources(
+  sources: ReadonlyArray<FeishuSource>,
+  overrides: ReadonlyMap<string, string>,
+) {
+  const groups = new Map<string, FeishuSource[]>();
+  for (const source of sources) {
+    const route = source.kind === "feishu" ? source : source.feishuPreview;
+    const key =
+      overrides.get(source.runId) ??
+      (route?.clusterKey ? "cluster:" + route.clusterKey : "run:" + source.runId);
+    const group = groups.get(key) ?? [];
+    group.push(source);
+    groups.set(key, group);
+  }
+  return groups;
 }

@@ -58,6 +58,8 @@ import {
   isFeishuSending,
   supersededFeishuSubmissionKeys,
   focusGuaguaRelayModelOnFeishu,
+  groupFeishuSources,
+  type FeishuSource,
   summarizeGuaguaRelaySnapshot,
   resolveGuaguaExecutionOutcome,
   validateFeishuEditDraft,
@@ -353,6 +355,16 @@ function CardHeaderRow(props: {
   );
 }
 
+function feishuDraftKey(
+  input: Parameters<typeof guaguaDraftKey>[0],
+  version: number | null | undefined,
+) {
+  // Keep a delimiter after the revision so prefix deletion cannot match a longer number.
+  return guaguaDraftKey(
+    version == null ? input : { ...input, questionName: input.questionName + ":v" + version },
+  );
+}
+
 function FeishuDecisionCard(props: {
   readonly environmentId: EnvironmentId;
   readonly card: GuaguaFeishuCard;
@@ -370,12 +382,15 @@ function FeishuDecisionCard(props: {
   const [busy, setBusy] = useState(false);
   const [showFull, setShowFull] = useState(!hasStructuredDraft && Boolean(card.body));
 
-  const draftKey = guaguaDraftKey({
-    environmentId,
-    runId: card.runId,
-    questionName: card.questionName,
-    tone: variant,
-  });
+  const draftKey = feishuDraftKey(
+    {
+      environmentId,
+      runId: card.runId,
+      questionName: card.questionName,
+      tone: variant,
+    },
+    card.chatId ? card.messageVersion : null,
+  );
   const persistedDraft = useGuaguaRailStore((state) => state.draftsByKey[draftKey]);
   const setStoredDraft = useGuaguaRailStore((state) => state.setDraft);
   const clearDraftsForQuestion = useGuaguaRailStore((state) => state.clearDraftsForQuestion);
@@ -473,6 +488,8 @@ function FeishuDecisionCard(props: {
     <article
       data-guagua-card={card.code}
       data-guagua-kind="feishu"
+      data-chat-id={card.chatId}
+      data-topic-key={card.topicKey}
       data-guagua-leaving={props.leaving ? "true" : "false"}
       className="flex min-w-0 flex-col gap-2 overflow-x-hidden rounded-xl border border-border/80 bg-background/90 p-2.5"
     >
@@ -1296,6 +1313,8 @@ function feishuSourceLabel(
  * run's preview tags, so it shows up seconds after the colleague hits send, before any model call.
  */
 function FeishuPreviewCard(props: {
+  readonly environmentId: EnvironmentId;
+  readonly canAnswer: boolean;
   readonly item: Extract<GuaguaWorkingItem, { readonly kind: "workflow-run" }>;
   readonly timestampFormat: TimestampFormat;
   readonly canCancelWorkflow: boolean;
@@ -1305,6 +1324,18 @@ function FeishuPreviewCard(props: {
   const gt = useGT();
   const { item } = props;
   const preview = item.feishuPreview ?? null;
+  const draftKey = preview?.questionName
+    ? feishuDraftKey(
+        {
+          environmentId: props.environmentId,
+          runId: item.runId,
+          questionName: preview.questionName,
+          tone: "steady",
+        },
+        preview.chatId ? preview.messageVersion : null,
+      )
+    : null;
+  const text = useGuaguaRailStore((state) => (draftKey ? state.draftsByKey[draftKey] : undefined));
   const sender = preview?.senderName ?? null;
   const where = preview?.chatName ?? null;
   const heading = sender
@@ -1316,6 +1347,8 @@ function FeishuPreviewCard(props: {
     <article
       data-guagua-working={item.code}
       data-guagua-feishu-preview={preview?.stage ?? "drafting"}
+      data-chat-id={preview?.chatId}
+      data-topic-key={preview?.topicKey}
       className="flex min-w-0 flex-col gap-1.5 overflow-x-hidden rounded-xl border border-info/30 bg-info/5 p-2.5"
     >
       <CardHeaderRow
@@ -1334,14 +1367,24 @@ function FeishuPreviewCard(props: {
           {preview.quote}
         </blockquote>
       ) : null}
+      {draftKey && props.canAnswer ? (
+        <textarea
+          aria-label={gt`Feishu reply draft`}
+          rows={2}
+          className="min-h-14 w-full resize-y rounded-lg border border-border/80 bg-card px-2 py-1.5 text-xs leading-relaxed focus-visible:border-ring"
+          value={text ?? ""}
+          onChange={(event) => {
+            const store = useGuaguaRailStore.getState();
+            const value = event.target.value;
+            if (value === "") store.clearDraftsForQuestion(draftKey);
+            else store.setDraft(draftKey, value);
+          }}
+        />
+      ) : null}
       <div className="flex items-center justify-between gap-2 pt-0.5">
-        <div className="flex min-w-0 items-center gap-1.5 text-2xs text-muted-foreground">
-          <span aria-hidden="true" className="relative inline-flex size-1.5 shrink-0">
-            <span className="absolute inline-flex size-full animate-ping rounded-full bg-info/60 motion-reduce:animate-none" />
-            <span className="relative inline-flex size-1.5 rounded-full bg-info" />
-          </span>
-          <span className="min-w-0 truncate">{formatWorkingStatusLabel(gt, item)}</span>
-        </div>
+        <span role="status" className="min-w-0 truncate text-2xs text-muted-foreground">
+          {formatWorkingStatusLabel(gt, item)}
+        </span>
         {props.canCancelWorkflow && props.onCancelWorkflowRun !== undefined ? (
           <Button
             type="button"
@@ -1413,7 +1456,9 @@ function WorkingCard(props: {
           />
           <span className="min-w-0 truncate">
             {item.kind === "child-thread"
-              ? gt`Working in background…`
+              ? item.completed
+                ? gt`Completed`
+                : gt`Working in background…`
               : formatWorkingStatusLabel(gt, item)}
           </span>
         </div>
@@ -1854,8 +1899,10 @@ export function BackgroundRelayRail(props: {
   /** Optional pre-built model for isolated component tests. */
   readonly model?: GuaguaRelayViewModel;
   readonly timestampFormat: TimestampFormat;
-  /** "feishu" narrows the rail to Feishu @me / DM reply work only. Defaults to everything. */
-  readonly focus?: "all" | "feishu";
+  /** The manager inbox falls back to task results when Feishu is clear. */
+  readonly focus?: "all" | "feishu" | "inbox";
+  /** Give the host the rail and its height budget in the same render. */
+  readonly renderLayout?: (rail: ReactNode, expanded: boolean) => ReactNode;
   readonly mode: "inline" | "popover";
   readonly collapsed: boolean;
   readonly canAnswer: boolean;
@@ -1887,7 +1934,7 @@ export function BackgroundRelayRail(props: {
   const [settledKeys, setSettledKeys] = useState<ReadonlySet<string>>(() => new Set());
   const exitTimersRef = useRef<Map<string, GuaguaExitTimerPair>>(new Map());
 
-  const isCollapsed = props.mode === "inline" && props.collapsed;
+  const requestedCollapse = props.mode === "inline" && props.collapsed;
   const threadShells = useQuietThreadShells({ enabled: props.model === undefined });
   const dismissedOrphans = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
   const dismissOrphan = useGuaguaRailStore((state) => state.dismissOrphan);
@@ -1905,11 +1952,15 @@ export function BackgroundRelayRail(props: {
   const completeSubmissions = useGuaguaRailStore((state) => state.completeSubmissions);
   const clearBannerReceipt = useGuaguaRailStore((state) => state.clearBannerReceipt);
 
-  const feishuFocus = props.focus === "feishu";
+  const inbox = props.focus === "inbox";
+  const feishuFocus = inbox || props.focus === "feishu";
+  const [expandedEmpty, setExpandedEmpty] = useState(false);
+  const splitSequence = useRef(0);
+  const [links, setLinks] = useState<ReadonlyMap<string, string>>(() => new Map());
   const fullModel: GuaguaRelayViewModel =
     props.model !== undefined
       ? props.model
-      : isCollapsed
+      : requestedCollapse && !inbox
         ? EMPTY_VIEW_MODEL
         : adaptGuaguaRelayModel({
             snapshot,
@@ -1921,12 +1972,32 @@ export function BackgroundRelayRail(props: {
             dismissedOrphans,
             resolve: m,
           });
-  const focused = feishuFocus ? focusGuaguaRelayModelOnFeishu(fullModel) : null;
+  const focused = feishuFocus ? focusGuaguaRelayModelOnFeishu(fullModel, inbox) : null;
   const model: GuaguaRelayViewModel = focused?.model ?? fullModel;
+
+  // A manual collapse applies to the items already on screen, never to new arrivals.
+  const [collapsedItems, setCollapsedItems] = useState<ReadonlySet<string> | null>(null);
+  const currentItems =
+    inbox && requestedCollapse
+      ? [
+          ...model.needs.map((item) => item.key),
+          ...model.working.map((item) =>
+            item.kind === "child-thread"
+              ? item.key + ":" + item.updatedAt
+              : item.key + ":" + (item.feishuPreview?.messageVersion ?? ""),
+          ),
+          ...model.alerts.map((item) => item.key),
+        ]
+      : [];
+  if (!requestedCollapse && collapsedItems) setCollapsedItems(null);
+  if (requestedCollapse && inbox && !collapsedItems) setCollapsedItems(new Set(currentItems));
+  const isCollapsed =
+    requestedCollapse &&
+    (!inbox || !collapsedItems || currentItems.every((key) => collapsedItems.has(key)));
 
   // Unified actionable needs count matching sidebar badge, topbar pill, and "Needs decision" tab.
   const headerBadgeCount =
-    props.model !== undefined
+    inbox || props.model !== undefined
       ? model.counts.needs
       : isCollapsed
         ? feishuFocus
@@ -2448,6 +2519,138 @@ export function BackgroundRelayRail(props: {
     );
   };
 
+  const empty =
+    inbox &&
+    (props.model !== undefined || snapshot != null) &&
+    mode === "inline" &&
+    focused?.clear &&
+    model.counts.unlistedOpenQuestions === 0 &&
+    !visibleNeeds.length &&
+    !visibleWorking.length &&
+    !visibleAlerts.length &&
+    !latestPending &&
+    !bannerReceipt;
+  if (expandedEmpty && !empty) setExpandedEmpty(false);
+
+  const renderRail = (rail: ReactNode) =>
+    props.renderLayout ? props.renderLayout(rail, !empty && !isCollapsed) : rail;
+
+  if (empty && !expandedEmpty) {
+    return renderRail(
+      <button
+        type="button"
+        data-background-relay-rail="true"
+        data-background-relay-collapsed="true"
+        data-feishu-compact="true"
+        aria-label={gt`Expand background activity`}
+        aria-expanded={false}
+        aria-description={gt`Feishu inbox clear`}
+        className="pointer-events-auto flex h-24 shrink-0 cursor-pointer flex-col items-center justify-center gap-2 self-end rounded-xl border border-border bg-popover text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        style={{ width: 36 }}
+        onClick={() => {
+          setExpandedEmpty(true);
+          if (requestedCollapse) props.onToggleCollapsed();
+        }}
+      >
+        <MessagesSquareIcon aria-hidden="true" className="size-4" />
+        <ChevronDownIcon aria-hidden="true" className="size-3 rotate-90" />
+      </button>,
+    );
+  }
+
+  const sources: FeishuSource[] = [];
+  if (feishuFocus) {
+    for (const { item } of visibleNeeds) if (item.kind === "feishu") sources.push(item);
+    for (const item of visibleWorking)
+      if (item.kind === "workflow-run" && item.workflowKind === "feishu") sources.push(item);
+  }
+  const groups = groupFeishuSources(sources, links);
+  const exits = new Map(visibleNeeds.map((entry) => [entry.item.key, entry.exitPhase]));
+  const activeSources = new Set(sources.map((item) => item.runId));
+  if (Array.from(links.keys()).some((id) => !activeSources.has(id))) {
+    setLinks(new Map(Array.from(links).filter(([id]) => activeSources.has(id))));
+  }
+  const sourceLabel = (item: FeishuSource) =>
+    item.kind === "feishu"
+      ? (item.targetLabel ?? item.title)
+      : (item.feishuPreview?.chatName ?? item.feishuPreview?.senderName ?? item.title);
+  const renderGroup = ([key, members]: [string, FeishuSource[]]) => (
+    <div key={key} data-feishu-group={key} className="flex min-w-0 shrink-0 flex-col gap-1.5">
+      {members.length > 1 ? (
+        <div className="flex min-w-0 flex-col gap-1 px-1 text-2xs text-muted-foreground">
+          <strong className="font-medium text-foreground">
+            <T>Related messages</T>
+          </strong>
+          {members.map((item) => (
+            <p key={item.runId} className="line-clamp-2 [overflow-wrap:anywhere]">
+              <span className="font-medium">{sourceLabel(item)}</span>
+              {" · "}
+              {item.kind === "feishu" ? item.quote || item.summary : item.feishuPreview?.quote}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {members.map((item) => (
+        <div key={item.runId} className="flex min-w-0 flex-col gap-1">
+          {sources.length > 1 ? (
+            <div className="flex min-w-0 items-center justify-between gap-1 px-1 text-3xs text-muted-foreground">
+              <span className="truncate">
+                {item.code} · {sourceLabel(item)}
+              </span>
+              {groups.size > 1 ? (
+                <select
+                  aria-label={gt`Link message`}
+                  className="max-w-28 shrink-0 cursor-pointer truncate rounded bg-transparent py-1 hover:text-foreground"
+                  value=""
+                  onChange={(event) => setLinks(new Map(links).set(item.runId, event.target.value))}
+                >
+                  <option value="" disabled>{gt`Link message`}</option>
+                  {Array.from(groups, ([id, group]) =>
+                    id === key || !group[0] ? null : (
+                      <option key={id} value={id}>
+                        {group[0].code} · {sourceLabel(group[0])}
+                      </option>
+                    ),
+                  )}
+                </select>
+              ) : null}
+              {members.length > 1 ? (
+                <Button
+                  type="button"
+                  size="micro"
+                  variant="ghost-muted"
+                  onClick={() =>
+                    setLinks(new Map(links).set(item.runId, "split:" + ++splitSequence.current))
+                  }
+                >
+                  <T>Unlink message</T>
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          {item.kind === "feishu" ? (
+            renderNeedsItem({
+              item,
+              exitPhase: exits.get(item.key) ?? null,
+            })
+          ) : (
+            <FeishuPreviewCard
+              item={item}
+              environmentId={environmentId}
+              canAnswer={props.canAnswer}
+              timestampFormat={props.timestampFormat}
+              canCancelWorkflow={props.canCancelWorkflow ?? props.canAnswer}
+              cancelling={cancellingRunIds.has(item.runId)}
+              {...(props.onCancelWorkflowRun !== undefined
+                ? { onCancelWorkflowRun: handleCancelWorkingRun }
+                : {})}
+            />
+          )}
+        </div>
+      ))}
+    </div>
+  );
+
   const card = (
     <section
       aria-label={gt`Background activity rail`}
@@ -2479,7 +2682,13 @@ export function BackgroundRelayRail(props: {
             <InboxIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
           )}
           <span className="truncate text-xs font-medium text-foreground">
-            {feishuFocus ? <T>Feishu</T> : <T>Background activity</T>}
+            {inbox && focused?.clear ? (
+              <T>Feishu inbox clear</T>
+            ) : feishuFocus ? (
+              <T>Feishu</T>
+            ) : (
+              <T>Background activity</T>
+            )}
           </span>
           <span
             data-background-relay-count-pill="true"
@@ -2514,7 +2723,12 @@ export function BackgroundRelayRail(props: {
               aria-label={
                 isCollapsed ? gt`Expand background activity` : gt`Collapse background activity`
               }
-              onClick={props.onToggleCollapsed}
+              onClick={() => {
+                if (empty) setExpandedEmpty(false);
+                else if (requestedCollapse && !isCollapsed)
+                  setCollapsedItems(new Set(currentItems));
+                else props.onToggleCollapsed();
+              }}
             >
               <ChevronDownIcon
                 aria-hidden="true"
@@ -2641,37 +2855,28 @@ export function BackgroundRelayRail(props: {
                     </span>
                   </div>
                 ))}
-                {visibleNeeds.length === 0 &&
-                visibleWorking.length === 0 &&
-                !focused?.sending.length &&
-                !visibleAlerts.length ? (
+                {!inbox && focused?.clear ? (
                   <div
                     data-feishu-focus-empty="true"
                     className="px-3 py-6 text-center text-2xs leading-relaxed text-muted-foreground"
                   >
                     <T>No pending Feishu messages</T>
                   </div>
-                ) : (
-                  <>
-                    {visibleNeeds.length > 0 ? (
-                      <div className="flex flex-col">{visibleNeeds.map(renderNeedsItem)}</div>
-                    ) : null}
-                    {visibleWorking.map((item) =>
-                      item.kind === "workflow-run" ? (
-                        <FeishuPreviewCard
-                          key={item.key}
-                          item={item}
-                          timestampFormat={props.timestampFormat}
-                          canCancelWorkflow={props.canCancelWorkflow ?? props.canAnswer}
-                          cancelling={cancellingRunIds.has(item.runId)}
-                          {...(props.onCancelWorkflowRun !== undefined
-                            ? { onCancelWorkflowRun: handleCancelWorkingRun }
-                            : {})}
-                        />
-                      ) : null,
-                    )}
-                  </>
-                )}
+                ) : null}
+                {Array.from(groups, renderGroup)}
+                {visibleNeeds.filter((entry) => entry.item.kind !== "feishu").map(renderNeedsItem)}
+                {visibleWorking
+                  .filter((item) => item.kind === "child-thread" || item.workflowKind !== "feishu")
+                  .map((item) => (
+                    <WorkingCard
+                      key={item.key}
+                      item={item}
+                      timestampFormat={props.timestampFormat}
+                      canCancelWorkflow={false}
+                      cancelling={false}
+                      onOpenThread={props.onOpenThread}
+                    />
+                  ))}
               </>
             ) : tab === "needs" ? (
               visibleNeeds.length === 0 ? (
@@ -2862,5 +3067,5 @@ export function BackgroundRelayRail(props: {
     );
   }
 
-  return card;
+  return renderRail(card);
 }
