@@ -1295,6 +1295,46 @@ const CITATION_REQUEST = {
 } satisfies NonNullable<TimelineProps["citationRequest"]>;
 
 describe("MessagesTimeline citations", () => {
+  it.each(["assistant", "user"] as const)(
+    "locates and highlights a task's %s message by id",
+    async (role) => {
+      const { environmentId, threadId, messageId } = CITATION_REQUEST.citation;
+      const entries = [
+        message("task target", { role }, "cited"),
+        ...Array.from({ length: 35 }, (_, i) => message("later " + i, {}, String(i))),
+      ];
+      const routeThreadKey = environmentId + ":" + threadId + "-" + role;
+      await using screen = await renderElement(
+        <CitationFollowTimeline
+          entries={entries}
+          routeThreadKey={routeThreadKey}
+          citationRequest={null}
+        />,
+      );
+      const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+      await vi.waitFor(() => {
+        expect(viewport.scrollTop).toBeGreaterThan(300);
+        expect(
+          viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight,
+        ).toBeLessThanOrEqual(2);
+      });
+      await screen.rerender(
+        <CitationFollowTimeline
+          entries={entries}
+          routeThreadKey={routeThreadKey}
+          citationRequest={{ key: "jump", citation: { environmentId, threadId, messageId } }}
+        />,
+      );
+      await vi.waitFor(() => {
+        const target = screen.container.querySelector('[data-assistant-citation-source="cited"]');
+        expect(target?.contains(document.activeElement)).toBe(true);
+        expect(target?.getAnimations().length).toBeGreaterThan(0);
+        const rect = target!.getBoundingClientRect();
+        expect(rect.top).toBeGreaterThanOrEqual(viewport.getBoundingClientRect().top - 1);
+        expect(rect.bottom).toBeLessThanOrEqual(viewport.getBoundingClientRect().bottom + 1);
+      });
+    },
+  );
   it("moves focus to the cited response so screen readers follow it", async () => {
     await using _screen = await renderTimeline(
       [

@@ -95,7 +95,9 @@ import {
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import type { ShortcutMatchContext } from "~/keybindings";
-import { type AssistantCitationRequest } from "./AssistantCitationSource";
+import { UnreadEnd } from "./UnreadEnd";
+import { ThreadVisitWatermark } from "./ThreadVisitWatermark";
+import { AssistantCitationSource, type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
@@ -700,7 +702,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? timelineEntries.find(
           (entry) =>
             (entry.kind === "message" &&
-              entry.message.role === "assistant" &&
+              (entry.message.role === "assistant" || !("text" in citationRequest.citation)) &&
               entry.message.id === citationRequest.citation.messageId) ||
             ((entry.kind === "sent-message" || entry.kind === "proposed-plan") &&
               entry.id === citationRequest.citation.messageId),
@@ -953,6 +955,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     phase: citationRequest
       ? resolveCitationPhase({
           history: citationHistory,
+          taskJump: !("text" in citationRequest.citation),
           messageId: citationRequest.citation.messageId,
           entries: timelineEntries,
           rows,
@@ -1739,7 +1742,41 @@ const ConversationTimeline = memo(function ConversationTimeline({
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
+            {item.kind === "message" &&
+            item.message.role === "user" &&
+            readyCitationRequest &&
+            !("text" in readyCitationRequest.citation) &&
+            readyCitationRequest.citation.messageId === item.message.id ? (
+              <AssistantCitationSource
+                messageId={item.message.id}
+                itemKey={item.id}
+                request={readyCitationRequest}
+                listRef={listRef}
+              >
+                <TimelineRowContent row={item} />
+              </AssistantCitationSource>
+            ) : (
+              <TimelineRowContent row={item} />
+            )}
+            {item.kind === "message" && !item.message.streaming && (
+              <>
+                {hideBackgroundRelayTurns && item.message.role === "assistant" && (
+                  <UnreadEnd
+                    bottomInset={contentInsetEndAdjustment}
+                    threadKey={routeThreadKey}
+                    messageId={item.message.id}
+                  />
+                )}
+                {item.id === lastMessageRow?.id && citationThreadRef && !detailBehindShell && (
+                  <ThreadVisitWatermark
+                    bottomInset={contentInsetEndAdjustment}
+                    threadRef={citationThreadRef}
+                    runId={item.message.runId}
+                    messageId={item.message.id}
+                  />
+                )}
+              </>
+            )}
           </AudioPreviewUnmountContext>
         </div>
       </div>

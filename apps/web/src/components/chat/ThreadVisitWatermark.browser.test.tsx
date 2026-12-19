@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 
-import { fakeTimers, render } from "../../../test/render";
+import { fakeTimers, render, stubGlobal } from "../../../test/render";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 
 const mocks = vi.hoisted(() => ({
@@ -64,12 +64,45 @@ it("does not mark a run that finishes in a background window as seen", async () 
     .mockImplementation(() => visibility);
   using _timers = fakeTimers();
   vi.setSystemTime(NOW);
+  let intersect = (_visible: boolean) => {};
+  using _observer = stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(readonly callback: IntersectionObserverCallback) {}
+      observe(target: Element) {
+        intersect = (visible) =>
+          this.callback(
+            [
+              {
+                target,
+                isIntersecting: visible,
+                intersectionRatio: Number(visible),
+              } as IntersectionObserverEntry,
+            ],
+            this as unknown as IntersectionObserver,
+          );
+      }
+      takeRecords() {
+        return [];
+      }
+      disconnect() {}
+    },
+  );
 
   await using _screen = await render(
     <AppAtomRegistryProvider>
       <ThreadVisitWatermark threadRef={threadC} />
     </AppAtomRegistryProvider>,
   );
+  expect(visitedThreadIds()).toEqual([]);
+  intersect(true);
+  vi.advanceTimersByTime(799);
+  expect(visitedThreadIds()).toEqual([]);
+  intersect(false);
+  vi.advanceTimersByTime(800);
+  expect(visitedThreadIds()).toEqual([]);
+  intersect(true);
+  vi.advanceTimersByTime(800);
   expect(visitedThreadIds()).toEqual(["c"]);
 
   // The user switches to another app while the run is still working.
@@ -95,5 +128,16 @@ it("does not mark a run that finishes in a background window as seen", async () 
   document.dispatchEvent(new Event("visibilitychange"));
   window.dispatchEvent(new Event("focus"));
 
+  vi.advanceTimersByTime(1000);
+  expect(visitedThreadIds()).toEqual(["c"]);
+  intersect(true);
+  vi.advanceTimersByTime(799);
+  focused = false;
+  window.dispatchEvent(new Event("blur"));
+  focused = true;
+  window.dispatchEvent(new Event("focus"));
+  vi.advanceTimersByTime(799);
+  expect(visitedThreadIds()).toEqual(["c"]);
+  vi.advanceTimersByTime(1);
   expect(visitedThreadIds()).toEqual(["c", "c"]);
 });

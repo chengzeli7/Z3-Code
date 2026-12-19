@@ -19,9 +19,11 @@ const STATUS_LABEL = {
 export function ThreadDetailsTasks({
   plan,
   compact,
+  taskId,
 }: {
   readonly plan: TaskListPlan;
   readonly compact: boolean;
+  readonly taskId?: string | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -44,6 +46,7 @@ export function ThreadDetailsTasks({
   if (compact) {
     return (
       <ThreadDetailsSection
+        data-task-id={taskId ?? plan.runId}
         headingId="thread-details-tasks-heading"
         title={gt`Tasks`}
         showHeading={false}
@@ -62,6 +65,7 @@ export function ThreadDetailsTasks({
 
   return (
     <ThreadDetailsSection
+      data-task-id={taskId ?? plan.runId}
       headingId="thread-details-tasks-heading"
       title={gt`Tasks`}
       actions={

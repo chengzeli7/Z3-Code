@@ -5,6 +5,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 
 const native = vi.hoisted(() => ({
   setBadgeCount: vi.fn(),
+  setBadge: vi.fn(),
+  getTitle: vi.fn(() => "Workspace"),
+  setTitle: vi.fn(),
   setOverlayIcon: vi.fn(),
   isDestroyed: vi.fn(() => false),
   getFocusedWindow: vi.fn(() => null as object | null),
@@ -15,6 +18,7 @@ const native = vi.hoisted(() => ({
 }));
 vi.mock("electron", () => ({
   app: {
+    dock: { setBadge: native.setBadge },
     setBadgeCount: native.setBadgeCount,
     on: (event: string, listener: () => void) => native.listeners.set(event, listener),
     removeListener: (event: string) => native.listeners.delete(event),
@@ -42,7 +46,7 @@ beforeEach(() => {
   native.listeners.clear();
 });
 
-it.effect("validates IPC and clears on native focus, quit, and disposal", () =>
+it.effect("validates IPC and preserves counts across focus and clears on quit and disposal", () =>
   Effect.gen(function* () {
     const handlers = new Map<string, DesktopIpc.DesktopIpcHandleListener>();
     yield* Effect.scoped(
@@ -62,22 +66,31 @@ it.effect("validates IPC and clears on native focus, quit, and disposal", () =>
         expect(native.setBadgeCount).not.toHaveBeenCalled();
         yield* Effect.promise(() => Promise.resolve(handler(event, badge)));
         expect(native.setBadgeCount).toHaveBeenLastCalledWith(2);
-        native.listeners.get("browser-window-focus")!();
-        expect(native.setBadgeCount).toHaveBeenLastCalledWith(0);
-        expect(native.webContents.send).toHaveBeenCalledWith("desktop:set-notification-badge");
+        native.listeners.get("browser-window-focus")?.();
+        expect(native.setBadgeCount).toHaveBeenLastCalledWith(2);
+        expect(native.setBadge).toHaveBeenLastCalledWith("2");
         native.getFocusedWindow.mockReturnValue({});
-        yield* Effect.promise(() => Promise.resolve(handler(event, badge)));
-        expect(native.setBadgeCount).toHaveBeenLastCalledWith(0);
-        expect(native.webContents.send).toHaveBeenCalledTimes(2);
-        yield* Effect.promise(() => Promise.resolve(handler(event, { count: 0, image: null })));
-        expect(native.webContents.send).toHaveBeenCalledTimes(2);
+        const send = (count: number) =>
+          Effect.promise(() => Promise.resolve(handler(event, { count, image: null })));
+        yield* send(100);
+        expect(native.setBadgeCount).toHaveBeenLastCalledWith(100);
+        expect(native.setBadge).toHaveBeenLastCalledWith("99+");
+        native.setBadge.mockImplementationOnce(() => {
+          throw new Error("Dock unavailable");
+        });
+        yield* send(99);
+        expect(native.setTitle).toHaveBeenLastCalledWith("(99) Workspace");
+        native.getTitle.mockReturnValue("(99) Workspace");
+        yield* send(0);
+        expect(native.setBadge).toHaveBeenLastCalledWith("");
+        expect(native.setTitle).toHaveBeenLastCalledWith("Workspace");
         native.getFocusedWindow.mockReturnValue(null);
         yield* Effect.promise(() => Promise.resolve(handler(event, badge)));
         native.listeners.get("before-quit")!();
         expect(native.setBadgeCount).toHaveBeenLastCalledWith(0);
       }),
     ).pipe(
-      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Platform, "darwin"),
       Effect.provide([
         ElectronApp.layer,
         DesktopIpc.layerTest({

@@ -52,10 +52,10 @@ export function setNotificationBadge(count: number) {
       context.arc(32, 32, 28, 0, Math.PI * 2);
       context.fill();
       context.fillStyle = "white";
-      context.font = `600 ${count > 9 ? 30 : 40}px "Segoe UI", sans-serif`;
+      context.font = `600 ${count > 99 ? 23 : count > 9 ? 30 : 40}px "Segoe UI", sans-serif`;
       context.textAlign = "center";
       context.textBaseline = "middle";
-      context.fillText(count > 9 ? "9+" : String(count), 32, 34);
+      context.fillText(count > 99 ? "99+" : String(count), 32, 34);
       image = canvas.toDataURL("image/png");
     }
   }

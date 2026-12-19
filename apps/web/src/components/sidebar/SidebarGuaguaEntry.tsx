@@ -4,13 +4,12 @@ import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2Pe
 import { memo } from "react";
 
 import { useGuaguaAvatarStore, useGuaguaDisplayName } from "~/guaguaAvatarStore";
-import { useEnvironmentQuery } from "~/state/query";
-import { serverEnvironment } from "~/state/server";
+import { dockUnreadCount, useUnreadStore } from "~/unreadStore";
+import { useIsThreadMuted } from "~/threadMuteStore";
 import { useUiStateStore } from "~/uiStateStore";
 import { cn } from "~/lib/utils";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { GuaguaAvatar } from "../chat/GuaguaAvatar";
-import { summarizeGuaguaRelaySnapshot } from "../chat/guaguaRelayAdapter";
 import { guaguaSidebarThreadKey } from "./guaguaSidebar.logic";
 
 function UnreadPill({ count }: { readonly count: number }) {
@@ -36,13 +35,12 @@ const SidebarGuaguaLiveUnreadBadge = memo(function SidebarGuaguaLiveUnreadBadge(
 }: {
   readonly thread: EnvironmentThreadShell;
 }) {
-  const workflowsLive = useEnvironmentQuery(
-    serverEnvironment.workflowsLive({ environmentId: thread.environmentId, input: {} }),
+  const key = guaguaSidebarThreadKey(thread);
+  const muted = useIsThreadMuted({ environmentId: thread.environmentId, threadId: thread.id });
+  const count = useUnreadStore((state) =>
+    dockUnreadCount(state.tasks, (threadKey) => key === threadKey),
   );
-  // The sidebar badge tracks Feishu reply work only, matching the right rail.
-  const pendingDecisions = summarizeGuaguaRelaySnapshot(workflowsLive.data).pendingFeishuCount ?? 0;
-
-  return <UnreadPill count={pendingDecisions} />;
+  return <UnreadPill count={muted ? 0 : count} />;
 });
 
 /**
