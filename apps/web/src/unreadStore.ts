@@ -39,14 +39,18 @@ function mergeTasks(
     const key = JSON.stringify([item.threadKey, item.id]);
     const old = map.get(key);
     if (old && item.messageId && old.messageId && old.at > item.at) continue;
+    // Read and dismissal apply to one answer, not the decision or task that produced it.
+    const newResult =
+      !item.active && Boolean(item.messageId) && (old?.active || item.messageId !== old?.messageId);
     const next = {
       ...old,
       ...item,
       title: item.title.slice(0, 100),
       at: Math.max(old?.at ?? 0, item.at),
       active: item.card && old?.messageId ? old.active : item.active,
-      unread: old && !old.active ? old.unread : item.unread,
+      unread: !newResult && old && !old.active ? old.unread : item.unread,
     };
+    if (newResult) delete next.archived;
     if (
       old &&
       old.title === next.title &&
@@ -97,7 +101,9 @@ export const useUnreadStore = create<UnreadState>()(
       archive: (threadKey, id) =>
         set((state) => ({
           tasks: state.tasks.map((task) =>
-            task.threadKey === threadKey && task.id === id ? { ...task, archived: true } : task,
+            task.threadKey === threadKey && task.id === id
+              ? { ...task, archived: true, unread: false }
+              : task,
           ),
         })),
     }),
@@ -111,5 +117,8 @@ export const useUnreadStore = create<UnreadState>()(
 );
 
 export function dockUnreadCount(tasks: readonly ManagerTask[], enabled: (key: string) => boolean) {
-  return tasks.reduce((count, task) => count + Number(task.unread && enabled(task.threadKey)), 0);
+  return tasks.reduce(
+    (count, task) => count + Number(!task.archived && task.unread && enabled(task.threadKey)),
+    0,
+  );
 }

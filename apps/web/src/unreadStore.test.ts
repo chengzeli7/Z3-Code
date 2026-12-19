@@ -58,3 +58,43 @@ it("promotes active work once and isolates scopes, cancellation, muting and pagi
   expect(useUnreadStore.getState().tasks).toHaveLength(2);
   expect(dockUnreadCount(useUnreadStore.getState().tasks, () => false)).toBe(0);
 });
+
+it("clears archived unread results from the Dock, including legacy archived snapshots", () => {
+  const state = useUnreadStore.getState();
+  state.observe([result, { ...result, id: "other" }]);
+  expect(count()).toBe(2);
+  state.archive(threadKey, result.id);
+  expect(count()).toBe(1);
+  expect(useUnreadStore.getState().tasks[0]).toMatchObject({ archived: true, unread: false });
+  expect(dockUnreadCount([{ ...result, archived: true }], () => true)).toBe(0);
+});
+
+it("restores dismissed active work on completion even when the message id stays the same", () => {
+  const state = useUnreadStore.getState();
+  const active = { ...result, active: true, unread: false, at: 1 };
+  state.observe([active]);
+  state.archive(threadKey, active.id);
+  state.observe([active]);
+  expect(useUnreadStore.getState().tasks[0]?.archived).toBe(true);
+  state.observe([result]);
+  expect(useUnreadStore.getState().tasks[0]?.archived).toBeUndefined();
+  expect(count()).toBe(1);
+});
+
+it("counts a new answer to a read decision once per message and honors muted updates", () => {
+  const state = useUnreadStore.getState();
+  state.observe([card]);
+  state.read(threadKey, card.id);
+  state.observe([result, card]);
+  expect(count()).toBe(1);
+  state.read(threadKey, result.id);
+  state.observe([result]);
+  expect(count()).toBe(0);
+  state.archive(threadKey, result.id);
+  const updated = { ...result, messageId: MessageId.make("updated"), at: 3 };
+  state.observe([updated, result]);
+  expect(useUnreadStore.getState().tasks[0]?.archived).toBeUndefined();
+  expect(count()).toBe(1);
+  state.observe([{ ...result, messageId: MessageId.make("muted"), at: 4, unread: false }]);
+  expect(count()).toBe(0);
+});

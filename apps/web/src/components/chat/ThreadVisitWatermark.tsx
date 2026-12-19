@@ -9,7 +9,7 @@ import { Atom } from "effect/reactivity";
 
 import { environmentCatalog } from "../../connection/catalog";
 import { observeReadEnd } from "./readDwell";
-import { useUnreadStore } from "../../unreadStore";
+import { type ManagerTask, useUnreadStore } from "../../unreadStore";
 import { useUiStateStore } from "../../uiStateStore";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 
@@ -34,6 +34,10 @@ const wakeAwareVisitShell = Atom.family((key: string) => {
   }).pipe(Atom.withLabel(`web-thread-visit-shell:${key}`));
 });
 
+function isUnreadResult(task: ManagerTask, key: string) {
+  return task.threadKey === key && !task.archived && task.unread && Boolean(task.messageId);
+}
+
 // Publish only the snapshot whose end was actually seen. A subsequent shell
 // update must qualify again, even if the window never lost focus.
 export function ThreadVisitWatermark({
@@ -50,10 +54,7 @@ export function ThreadVisitWatermark({
   const registry = useContext(RegistryContext);
   const key = scopedThreadKey(threadRef);
   const blocked = useUnreadStore((state) =>
-    state.tasks.some(
-      (task) =>
-        task.threadKey === key && task.unread && task.messageId && task.messageId !== messageId,
-    ),
+    state.tasks.some((task) => isUnreadResult(task, key) && task.messageId !== messageId),
   );
   return (
     <span
@@ -86,14 +87,10 @@ export function ThreadVisitWatermark({
                 const current =
                   messageId &&
                   state.tasks.find(
-                    (task) => task.threadKey === key && task.messageId === messageId && task.unread,
+                    (task) => isUnreadResult(task, key) && task.messageId === messageId,
                   );
                 if (current) state.read(key, current.id);
-                if (
-                  !useUnreadStore
-                    .getState()
-                    .tasks.some((task) => task.threadKey === key && task.messageId && task.unread)
-                )
+                if (!useUnreadStore.getState().tasks.some((task) => isUnreadResult(task, key)))
                   registry.set(seen, shell);
               },
               bottomInset,
