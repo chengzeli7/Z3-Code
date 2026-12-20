@@ -11,7 +11,8 @@ import type {
   ConnectionHop,
   SupervisorConnectionState,
 } from "./model.ts";
-import { mFallback, msg } from "gt-i18n";
+import { presentConnectionState } from "./presentation.ts";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 export type ConnectionHopResult = "ok" | "failed" | "unchecked";
@@ -25,6 +26,7 @@ export interface ConnectionDiagnosisHop {
 export interface ConnectionDiagnosis {
   /** Names the part that failed, e.g. "Mac mini's tunnel is offline". */
   readonly headline: string;
+  readonly retryAttempt: number | null;
   readonly hops: ReadonlyArray<ConnectionDiagnosisHop>;
   readonly steps: ReadonlyArray<string>;
   readonly facts: ReadonlyArray<readonly [label: string, value: string]>;
@@ -119,11 +121,11 @@ function headline(
     case "session_revoked":
       return resolve(msg`This device's access to ${{ host }} was revoked`);
     case "missing_credential":
-      return resolve(msg`T3 Code on ${{ host }} did not receive this device's sign-in`);
+      return resolve(msg`Z3 Code on ${{ host }} did not receive this device's sign-in`);
     case "dpop_proof_rejected":
       return located.hop === "relay"
         ? resolve(msg("T3 Connect rejected this device's sign-in proof"))
-        : resolve(msg`T3 Code on ${{ host }} rejected this device's sign-in proof`);
+        : resolve(msg`Z3 Code on ${{ host }} rejected this device's sign-in proof`);
     case "not_linked":
       return resolve(msg`${{ host }} is not linked to your T3 Connect account`);
     case "relay_error":
@@ -331,7 +333,7 @@ function steps(
         ? [
             relayPath
               ? resolve(
-                  msg`T3 Code on ${{ host }} did not accept this device's sign-in. Retry, or sign out of T3 Connect and sign in again.`,
+                  msg`Z3 Code on ${{ host }} did not accept this device's sign-in. Retry, or sign out of T3 Connect and sign in again.`,
                 )
               : resolve(
                   msg`This device's sign-in to ${{ host }} expired or was revoked. Pair it again with a new pairing link from ${{ host }}.`,
@@ -428,7 +430,7 @@ function hopLabel(hop: ConnectionHop, host: string, resolve: M): string {
  */
 export function presentConnectionDiagnosis(
   input: ConnectionDiagnosisInput,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): ConnectionDiagnosis | null {
   const located = locate(input);
   if (located === null) return null;
@@ -484,6 +486,8 @@ export function presentConnectionDiagnosis(
 
   return {
     headline: headline(host, located, failure, resolve),
+    retryAttempt:
+      presentConnectionState(input.state).phase === "reconnecting" ? input.state.attempt : null,
     hops,
     steps: steps(host, located, failure, relayPath, resolve),
     facts,

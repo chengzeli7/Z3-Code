@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m as resolveMessage } from "~/i18n/messages";
+
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
@@ -97,77 +97,79 @@ export function ProjectFaviconPickerDialog(props: {
 
   return (
     <CommandDialog open={props.open} onOpenChange={props.onOpenChange}>
-      <CommandDialogPopup
-        aria-label={gt`Choose project icon`}
-        className="overflow-hidden"
-        onBackdropPointerDown={() => props.onOpenChange(false)}
-      >
-        <CommandPaletteContent
+      {props.open ? (
+        <CommandDialogPopup
           aria-label={gt`Choose project icon`}
-          autoHighlight="always"
-          escapeLabel={gt`Close`}
-          footerActionLabel={gt`Select icon`}
-          footerTrailing={
-            pickExternal ? (
-              <CommandFooterAction
-                disabled={isPickingExternal}
-                onClick={() => {
-                  setIsPickingExternal(true);
-                  void pickExternal()
-                    .then((path) => {
-                      if (!path) return;
-                      props.onOpenChange(false);
-                      onSelect(path);
-                    })
-                    .catch((error: unknown) => {
-                      toastManager.add({
-                        type: "error",
-                        title: gt`Could not open image picker`,
-                        description:
-                          error instanceof Error
-                            ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-                            : gt`An error occurred.`,
-                      });
-                    })
-                    .finally(() => setIsPickingExternal(false));
-                }}
-              >
-                {gt`Open in ${{ fileManager: fileManagerName }}`}
-              </CommandFooterAction>
-            ) : null
-          }
-          inputProps={{ placeholder: gt`Search image files…` }}
-          mode="none"
-          items={items.map((item) => item.value)}
-          onItemHighlighted={(value) => {
-            setHighlightedItemValue(typeof value === "string" ? value : null);
-          }}
-          onValueChange={(value) => {
-            setHighlightedItemValue(null);
-            setQuery(value);
-          }}
-          panelSize="tall-list"
-          testId="project-favicon-picker"
-          value={query}
+          className="overflow-hidden"
+          onBackdropPointerDown={() => props.onOpenChange(false)}
         >
-          <CommandPaletteResults
-            groups={
-              items.length > 0
-                ? [{ value: "project-favicon-files", label: props.projectName, items }]
-                : []
+          <CommandPaletteContent
+            aria-label={gt`Choose project icon`}
+            autoHighlight="always"
+            escapeLabel={gt`Close`}
+            footerActionLabel={gt`Select icon`}
+            footerTrailing={
+              pickExternal ? (
+                <CommandFooterAction
+                  disabled={isPickingExternal}
+                  onClick={() => {
+                    setIsPickingExternal(true);
+                    void pickExternal()
+                      .then((path) => {
+                        if (!path) return;
+                        props.onOpenChange(false);
+                        onSelect(path);
+                      })
+                      .catch((error: unknown) => {
+                        toastManager.add({
+                          type: "error",
+                          title: gt`Could not open image picker`,
+                          description:
+                            error instanceof Error
+                              ? (thrownErrorMessage(error, m) ?? error.message)
+                              : gt`An error occurred.`,
+                        });
+                      })
+                      .finally(() => setIsPickingExternal(false));
+                  }}
+                >
+                  {gt`Open in ${{ fileManager: fileManagerName }}`}
+                </CommandFooterAction>
+              ) : null
             }
-            highlightedItemValue={activeItemValue}
-            isActionsOnly={false}
-            keybindings={keybindings}
-            onExecuteItem={(item) => {
-              if (item.kind !== "action" || result.isPending) return;
-              props.onOpenChange(false);
-              void item.run();
+            inputProps={{ placeholder: gt`Search image files…` }}
+            mode="none"
+            items={items.map((item) => item.value)}
+            onItemHighlighted={(value) => {
+              setHighlightedItemValue(typeof value === "string" ? value : null);
             }}
-            emptyStateMessage={emptyMessage(query, result.error, result.isPending, m)}
-          />
-        </CommandPaletteContent>
-      </CommandDialogPopup>
+            onValueChange={(value) => {
+              setHighlightedItemValue(null);
+              setQuery(value);
+            }}
+            panelSize="tall-list"
+            testId="project-favicon-picker"
+            value={query}
+          >
+            <CommandPaletteResults
+              groups={
+                items.length > 0
+                  ? [{ value: "project-favicon-files", label: props.projectName, items }]
+                  : []
+              }
+              highlightedItemValue={activeItemValue}
+              isActionsOnly={false}
+              keybindings={keybindings}
+              onExecuteItem={(item) => {
+                if (item.kind !== "action" || result.isPending) return;
+                props.onOpenChange(false);
+                void item.run();
+              }}
+              emptyStateMessage={emptyMessage(query, result.error, result.isPending, m)}
+            />
+          </CommandPaletteContent>
+        </CommandDialogPopup>
+      ) : null}
     </CommandDialog>
   );
 }

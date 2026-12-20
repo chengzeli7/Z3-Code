@@ -1,6 +1,21 @@
 import { heldPullRequestListEntriesAtom } from "@t3tools/client-runtime/state/pull-requests";
+import {
+  type EnvironmentPullRequestEntry,
+  type MergedPullRequestList,
+  comparePullRequestsByRecency,
+  rememberPullRequestHosts,
+  resetPullRequestHosts,
+  type PullRequestHostRead,
+} from "@t3tools/client-runtime/pull-request-list-merge";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import {
+  pullRequestAuthenticationSettingsProvider,
+  sourceControlClients,
+} from "@t3tools/client-runtime/source-control-clients";
+import {
+  applyPullRequestFilterChange,
+  pullRequestMenuFilters,
+} from "@t3tools/client-runtime/pull-request-query";
 import { parsePullRequestReference } from "@t3tools/client-runtime/pull-request-link-input";
 import { parsePullRequestAnchor } from "@t3tools/shared/pullRequestAnchor";
 import { Spinner } from "~/components/ui/spinner";
@@ -8,6 +23,8 @@ import type { PullRequestSpeedActionResult } from "~/components/pullRequest/Pull
 import { usePullRequestCloseBatch } from "~/components/pullRequest/usePullRequestActions";
 import { SidebarPointerSensor } from "~/components/Sidebar.pointer";
 import { resolveSidebarSweepKeys } from "~/components/Sidebar.logic";
+import { sortProjectsByGroupOrder } from "@t3tools/client-runtime/state/project-grouping";
+import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import type {
   EnvironmentId,
   ProjectId,
@@ -20,12 +37,14 @@ import type {
   PullRequestSummary,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
-import { useNavigate, useSearch } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import { ArrowDownUpIcon, LayersIcon, Plug2Icon } from "lucide-react";
+import { T, useGT, useMessages } from "gt-react";
 
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type ComponentProps } from "react";
 
 import {
+  collectPullRequestListFacets,
   narrowPullRequestsToFilters,
   mergePullRequestDiffStats,
   pullRequestDiffStatKey,
@@ -35,8 +54,6 @@ import {
   pullRequestStatsRefreshBatches,
   pullRequestStatsRequestBatches,
   retainVisiblePullRequestStatsBatches,
-  type EnvironmentPullRequestEntry,
-  type MergedPullRequestList,
   type PullRequestDiffStats,
   type PullRequestStatsBatch,
   type PullRequestStatsPolicy,
@@ -46,17 +63,32 @@ import {
   pullRequestOverrideAfterAction,
   reusePullRequestEntries,
   settlePullRequestOverrides,
-  comparePullRequestsByRecency,
   largestPullRequestReadCount,
   samePullRequestListCursors,
 } from "./pullRequestList.logic";
 import {
-  normalizePullRequestListState,
-  type PullRequestListSort,
+  pullRequestListPreferences,
+  type PullRequestListPreferencePatch,
   writePullRequestListPreferences,
 } from "./pullRequestListPreferences";
+import { SavedViewsMenu } from "../SavedViewsMenu";
+import { PULL_REQUEST_SAVED_VIEWS, pullRequestSavedViewPatch } from "./pullRequestSavedViews";
+import { environmentMachineIcon } from "../EnvironmentMachineIcon";
 import { PullRequestDetailPanel } from "./PullRequestDetailPanel";
-import { PullRequestSearchInput, pullRequestProjectKey } from "./PullRequestListFilters";
+import {
+  PullRequestFiltersMenu,
+  PullRequestSearchInput,
+  pullRequestHostLabel,
+  pullRequestProjectKey,
+  type PullRequestFilterOption,
+} from "./PullRequestListFilters";
+import { PullRequestCompactFilterMenu } from "./PullRequestCompactFilterMenu";
+import {
+  INVOLVEMENT_TABS,
+  resolveFilterOptions,
+  SORT_OPTIONS,
+  STATE_TABS,
+} from "./pullRequestListOptions";
 import { PullRequestsColumn } from "./PullRequestsColumn";
 import { PullRequestListGroups } from "./PullRequestListGroups";
 import { pullRequestPanelReference } from "./usePullRequestDetail";
@@ -96,8 +128,10 @@ import {
   type PullRequestSurface,
   type RightPanelSurface,
 } from "~/rightPanelStore";
+import { useSidebarProjectGroups } from "~/hooks/useSidebarProjectGroups";
 import {
   pullRequestEnvironment,
+  withObservedMergeability,
   usePullRequestHostList,
   usePullRequestListStats,
   restoredPullRequestList,
@@ -110,11 +144,7 @@ import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { pullRequestLinkPanelTarget } from "~/lib/openPullRequestLink";
-import {
-  rememberPullRequestHosts,
-  resetPullRequestHosts,
-  type PullRequestHostRead,
-} from "./pullRequestProjectAssignment.logic";
+import { getSourceControlPresentationForKind } from "~/sourceControlPresentation";
 
 import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "../chat/composerFocusRedirect";
 
@@ -167,7 +197,8 @@ function usePendingListEntries(
           reader = heldPullRequestListEntriesAtom(entry.environmentId, input, [entry]);
           readers.set(key, reader);
         }
-        return AsyncResult.getOrElse(get(reader), () => []);
+        const [row] = AsyncResult.getOrElse(get(reader), () => []);
+        return row === undefined ? [] : [withObservedMergeability(get, entry.environmentId, row)];
       }),
     ),
   );
@@ -175,24 +206,11 @@ function usePendingListEntries(
 
 export function PullRequestsPage() {
   const gt = useGT();
+  const resolve = useMessages();
   const search = useSearch({ from: "/_chat/pull-requests" });
-  const state = normalizePullRequestListState(search.state);
-  const involvement: PullRequestInvolvement = "all";
-  const sort: PullRequestListSort = "ready";
-  const scopedSearch: PullRequestsSearch = {
-    involvement,
-    state,
-    ...(search.q ? { q: search.q } : {}),
-    ...(search.selectedUrl ? { selectedUrl: search.selectedUrl } : {}),
-    ...(search.repository ? { repository: search.repository } : {}),
-    ...(search.number ? { number: search.number } : {}),
-    ...(search.selectedProjectId ? { selectedProjectId: search.selectedProjectId } : {}),
-    ...(search.selectedHost ? { selectedHost: search.selectedHost } : {}),
-    ...(search.selectedEnvironmentId
-      ? { selectedEnvironmentId: search.selectedEnvironmentId }
-      : {}),
-  };
-  const statsPolicy = "eager" as PullRequestStatsPolicy;
+  const sort = search.sort ?? "ready";
+  const statsPolicy: PullRequestStatsPolicy =
+    sort === "ready" || sort === "largest" || sort === "smallest" ? "eager" : "visible";
   const navigate = useNavigate({ from: "/pull-requests" });
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -201,6 +219,7 @@ export function PullRequestsPage() {
   );
   const {
     capableEnvironments,
+    scopedEnvironmentId,
     environmentKey,
     capabilityKnown,
     pullRequestsSupported,
@@ -208,6 +227,7 @@ export function PullRequestsPage() {
     environmentLabels,
     scopedProjectId,
     scopedProject,
+    scopedProjects,
     selectedProject,
     queryEnvironmentIds,
     environmentQueries,
@@ -216,7 +236,7 @@ export function PullRequestsPage() {
     linkedSelection,
     expectedHosts,
     projectsKnown,
-  } = usePullRequestScope(scopedSearch, hostReads);
+  } = usePullRequestScope(search, hostReads);
   const rightPanelRef = capableEnvironments.length === 0 ? null : PULL_REQUESTS_PANEL_REF;
   const readActiveCopyTarget = useActiveCopyReferenceReader({
     panelRef: rightPanelRef,
@@ -267,16 +287,25 @@ export function PullRequestsPage() {
       search: (previous: PullRequestsSearch): PullRequestsSearch => {
         const next = { ...previous, ...patch };
         return {
-          involvement: "all",
-          state: normalizePullRequestListState(next.state),
+          involvement: next.involvement ?? previous.involvement,
+          state: next.state ?? previous.state,
+          ...(next.sort && next.sort !== "ready" ? { sort: next.sort } : {}),
           ...(next.repository ? { repository: next.repository } : {}),
           ...(next.number ? { number: next.number } : {}),
+          ...(next.projectId ? { projectId: next.projectId } : {}),
+          ...(next.environmentId ? { environmentId: next.environmentId } : {}),
+          ...(next.host ? { host: next.host } : {}),
           ...(next.selectedHost ? { selectedHost: next.selectedHost } : {}),
           ...(next.selectedProjectId ? { selectedProjectId: next.selectedProjectId } : {}),
           ...(next.selectedEnvironmentId
             ? { selectedEnvironmentId: next.selectedEnvironmentId }
             : {}),
           ...(next.q ? { q: next.q } : {}),
+          ...(next.draft ? { draft: next.draft } : {}),
+          ...(next.review ? { review: next.review } : {}),
+          ...(next.checks ? { checks: next.checks } : {}),
+          ...(next.author ? { author: next.author } : {}),
+          ...(next.labels && next.labels.length > 0 ? { labels: next.labels } : {}),
         };
       },
       replace: true,
@@ -289,35 +318,39 @@ export function PullRequestsPage() {
     selectedEnvironmentId: undefined,
     selectedHost: undefined,
   };
-  const updateListScope = (patch: { state?: PullRequestListState; q?: string | undefined }) => {
-    const nextState = normalizePullRequestListState(patch.state ?? state);
-    writePullRequestListPreferences({ involvement: "all", state: nextState });
-    updateSearch({
-      involvement: "all",
-      state: nextState,
-      ...("q" in patch ? { q: patch.q } : {}),
+  const updateListScope = (patch: PullRequestListPreferencePatch) => {
+    const currentPreferences = pullRequestListPreferences({
+      ...search,
+      ...patch,
+      involvement: patch.involvement ?? search.involvement,
+      state: patch.state ?? search.state,
     });
+    writePullRequestListPreferences(currentPreferences);
+    updateSearch(patch);
   };
 
   const typedQuery = (search.q ?? "").trim();
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const {
     sentQuery,
     submitQuery,
     querySettled,
     typedParsed,
     sentParsed,
+    menuFilters,
+    menuFiltered,
     filters,
     hasFilters,
     localFilters,
     hasLocalFilters,
-  } = usePullRequestQueryFilters(scopedSearch, typedQuery);
+  } = usePullRequestQueryFilters(search, typedQuery);
   const turnRefreshes = usePullRequestTurnRefreshes([
     ...new Set(environmentQueries.map(({ environmentId }) => environmentId)),
   ]);
   const turnRefreshToken = turnRefreshes
     .map(([environmentId, revision]) => `${environmentId}:${revision}`)
     .join("|");
-  const scopeKey = `${environmentKey}:${assignmentKey}:${state}:${involvement}`;
+  const scopeKey = `${environmentKey}:${assignmentKey}:${search.state}:${search.involvement}:${scopedProjectId ?? ""}:${search.host ?? ""}:${search.draft ?? ""}:${search.review ?? ""}:${search.checks ?? ""}:${search.author ?? ""}:${search.labels?.join("\u0000") ?? ""}`;
   const filterKey = `${scopeKey}:${sentQuery}`;
   const statsScope: PullRequestStatsScope = { key: filterKey, policy: statsPolicy };
   const [page, setPage] = useState<{
@@ -368,10 +401,12 @@ export function PullRequestsPage() {
         {
           environmentId,
           input: {
-            state,
-            involvement,
+            state: search.state,
+            involvement: search.involvement,
             limit: pageSize,
+            ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
             ...(projectIds ? { projectIds } : {}),
+            ...(search.host ? { host: search.host } : {}),
             ...(hasFilters ? { filters } : {}),
             ...(sentParsed.text ? { query: sentParsed.text } : {}),
             ...(cursors === undefined ? {} : { cursors }),
@@ -396,10 +431,13 @@ export function PullRequestsPage() {
     queries.map(({ environmentId, projectIds }) => ({
       environmentId,
       input: {
-        state,
-        involvement,
+        state: search.state,
+        involvement: search.involvement,
         limit: PAGE_SIZE,
+        ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
         ...(projectIds ? { projectIds } : {}),
+        ...(search.host ? { host: search.host } : {}),
+        ...(menuFiltered ? { filters: menuFilters } : {}),
       } satisfies PullRequestListInput,
     }));
   const baselineTargets = baselineTargetsFor(environmentQueries);
@@ -410,7 +448,30 @@ export function PullRequestsPage() {
   );
   if (observedHosts !== hostReads) setHostReads(observedHosts);
   const baselineEmpty = pullRequestListAnsweredEmpty(baselineQuery);
-  const partitionsWanted = typedQuery.length === 0;
+  const facetTargets = (() => {
+    if (!filtersOpen) return NO_LIST_TARGETS;
+    return environmentQueries.map(({ environmentId, projectIds }) => ({
+      environmentId,
+      input: {
+        state: "all",
+        involvement: search.involvement,
+        limit: PAGE_SIZE,
+        ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
+        ...(projectIds ? { projectIds } : {}),
+        ...(search.host ? { host: search.host } : {}),
+      } satisfies PullRequestListInput,
+    }));
+  })();
+  const facetQuery = usePullRequestHostList(facetTargets);
+  const filterOptionScope = environmentQueries.map(({ environmentId, projectIds }) => ({
+    environmentId,
+    input: {
+      ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
+      ...(projectIds ? { projectIds } : {}),
+      ...(search.host ? { host: search.host } : {}),
+    },
+  }));
+  const partitionsWanted = search.involvement === "all" && typedQuery.length === 0;
   const partitionTargets = (() => {
     // The main list goes first. Besides putting the visible rows on screen sooner, it proves
     // which repositories the host search indexes, so an empty partition does not trigger the
@@ -422,14 +483,17 @@ export function PullRequestsPage() {
     ) {
       return { authored: NO_LIST_TARGETS, reviewing: NO_LIST_TARGETS };
     }
-    const targetsFor = (partitionInvolvement: PullRequestInvolvement) =>
+    const targetsFor = (involvement: PullRequestInvolvement) =>
       environmentQueries.map(({ environmentId, projectIds }) => ({
         environmentId,
         input: {
-          state,
-          involvement: partitionInvolvement,
+          state: search.state,
+          involvement,
           limit: PAGE_SIZE,
+          ...(scopedProjectId ? { projectId: scopedProjectId } : {}),
           ...(projectIds ? { projectIds } : {}),
+          ...(search.host ? { host: search.host } : {}),
+          ...(menuFiltered ? { filters: menuFilters } : {}),
         } satisfies PullRequestListInput,
       }));
     return { authored: targetsFor("authored"), reviewing: targetsFor("reviewing") };
@@ -563,9 +627,9 @@ export function PullRequestsPage() {
       return null;
     }
     const entries = narrowPullRequestsToFilters(loaded.data.entries, {
-      state,
-      projectId: undefined,
-      host: undefined,
+      state: search.state,
+      projectId: scopedProjectId,
+      host: search.host,
     });
     return entries.length === 0 ? null : { ...loaded.data, entries };
   })();
@@ -686,7 +750,12 @@ export function PullRequestsPage() {
   const refreshList = (includeRelated = false, actedEnvironmentId?: EnvironmentId) => {
     const related = (
       includeRelated
-        ? [...baselineTargets, ...partitionTargets.authored, ...partitionTargets.reviewing]
+        ? [
+            ...baselineTargets,
+            ...facetTargets,
+            ...partitionTargets.authored,
+            ...partitionTargets.reviewing,
+          ]
         : []
     ).filter(
       ({ environmentId }) =>
@@ -714,9 +783,17 @@ export function PullRequestsPage() {
   );
 
   const viewers = baselineQuery.data?.viewers ?? listData?.viewers ?? EMPTY_VIEWERS;
+  const listErrors = baselineQuery.data?.errors ?? listData?.errors ?? [];
+  const facets = collectPullRequestListFacets(
+    [
+      ...(facetQuery.data?.entries ?? []),
+      ...(baselineQuery.data?.entries ?? listData?.entries ?? []),
+    ],
+    search.state,
+  );
 
   const heldEntries = ordered?.key === filterKey ? ordered.entries : (listData?.entries ?? []);
-  const overlayInput = { state, filters };
+  const overlayInput = { state: search.state, filters };
   const shownEntries = usePendingListEntries(overlayInput, heldEntries);
   const shownBaseline = usePendingListEntries(
     overlayInput,
@@ -748,7 +825,7 @@ export function PullRequestsPage() {
         : undefined,
     providers: baselineQuery.data?.providers ?? listData?.providers ?? [],
     viewers,
-    involvement,
+    involvement: search.involvement,
     localFilters,
     hasLocalFilters,
     text: typedParsed.text,
@@ -973,19 +1050,19 @@ export function PullRequestsPage() {
     answered,
     allHostsAnswered:
       !sentCursors && !activeQuery.isPending && !activeQuery.error && activeQuery.data !== null,
-    host: undefined,
+    host: search.host,
     hostScopeKey: `${environmentKey}:${scopedProject ? pullRequestProjectKey(scopedProject) : (scopedProjectId ?? "")}`,
     expectedHosts,
     groups,
     statsByRow,
     overrides,
-    state,
+    state: search.state,
     localFilters,
     hasLocalFilters,
     viewers,
     sort,
     text: typedParsed.text,
-    involvement,
+    involvement: search.involvement,
   });
   const showProvider = hostEntries.length > 1;
   const [closeSweepKeys, setCloseSweepKeys] = useState<ReadonlySet<string>>(() => new Set());
@@ -1169,6 +1246,16 @@ export function PullRequestsPage() {
     selectSurfaceInUrl(selectedPullRequestSurface);
   };
 
+  const unavailableProjects = new Map(
+    listErrors.map(
+      (error) =>
+        [
+          pullRequestProjectKey({ id: error.projectId, environmentId: error.environmentId }),
+          error.message,
+        ] as const,
+    ),
+  );
+
   const prefetchEntry = usePullRequestIntentPrefetch((entry) =>
     listedPullRequestsBySurface.has(pullRequestListEntryId(entry)),
   );
@@ -1190,7 +1277,7 @@ export function PullRequestsPage() {
     if (reference === null || rightPanelRef === null) return false;
     const target = pullRequestLinkPanelTarget({
       url: reference,
-      environmentId: scopedProject?.environmentId,
+      environmentId: scopedEnvironmentId ?? undefined,
       projectId: scopedProjectId,
       primaryEnvironmentId,
       lendHostProject: true,
@@ -1208,7 +1295,7 @@ export function PullRequestsPage() {
       url: reference,
       ...(parsePullRequestAnchor(reference) === null ? {} : { revealUrl: reference }),
     });
-    writePullRequestListPreferences({ involvement: "all", state });
+    writePullRequestListPreferences(pullRequestListPreferences({ ...search, q: undefined }));
     updateSearch({
       q: undefined,
       repository: selection.repository,
@@ -1224,7 +1311,7 @@ export function PullRequestsPage() {
     <PullRequestSearchInput
       value={search.q ?? ""}
       label={gt`Search pull requests`}
-      placeholder={gt`Search pull requests`}
+      placeholder={gt`Search pull requests, or label:bug`}
       busy={typedQuery.length > 0 && (!querySettled || showingCarried)}
       onChange={(query) => updateListScope({ q: query || undefined })}
       onSubmit={(query) => openPullRequestReference(query) || submitQuery(query)}
@@ -1270,6 +1357,9 @@ export function PullRequestsPage() {
   const listError = listQuery.error
     ? `${environmentLabels.get(listQuery.error.environmentId) || gt`Environment`}: ${listQuery.error.message}`
     : null;
+  const settingsEnvironmentId = pullRequestAuthenticationSettingsProvider(listQuery.error?.failure)
+    ? listQuery.error?.environmentId
+    : undefined;
   const carriedToNothing =
     shownCount === 0 &&
     typedQuery.length === 0 &&
@@ -1288,6 +1378,7 @@ export function PullRequestsPage() {
       ) : listError && shownCount === 0 ? (
         <PullRequestsUnavailableState
           error={listError}
+          {...(settingsEnvironmentId === undefined ? {} : { settingsEnvironmentId })}
           refreshing={listQuery.isPending}
           onRetry={listQuery.retry}
         />
@@ -1299,7 +1390,13 @@ export function PullRequestsPage() {
           refreshing={refreshing}
           onRefresh={() => void refreshFromHost()}
           query={typedQuery}
-          filtered={state === "merged"}
+          filtered={
+            menuFiltered ||
+            search.state !== "open" ||
+            search.involvement !== "all" ||
+            scopedProjectId !== undefined ||
+            search.host !== undefined
+          }
           searching={typedQuery.length > 0 && (!querySettled || showingCarried)}
           canLoadMore={listData?.truncated === true && (canContinue || pageSize < MAX_PAGE_SIZE)}
           loadingMore={loadingMore}
@@ -1309,6 +1406,7 @@ export function PullRequestsPage() {
       ) : (
         <PullRequestListGroups
           groups={displayGroups}
+          environmentLabels={capableEnvironments.length > 1 ? environmentLabels : null}
           query={typedParsed.text}
           selected={selected}
           showProvider={showProvider}
@@ -1326,9 +1424,22 @@ export function PullRequestsPage() {
       {listError && shownCount > 0 ? (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs">
           <span>{gt`${{ error: listError }} Showing the last pull requests loaded.`}</span>
-          <Button size="xs" variant="outline" onClick={listQuery.retry}>
-            <T>Retry</T>
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            {settingsEnvironmentId ? (
+              <Button
+                size="xs"
+                variant="outline"
+                render={
+                  <Link to="/settings/source-control" search={{ machine: settingsEnvironmentId }} />
+                }
+              >
+                {gt`Open settings`}
+              </Button>
+            ) : null}
+            <Button size="xs" variant="outline" onClick={listQuery.retry}>
+              <T>Retry</T>
+            </Button>
+          </div>
         </div>
       ) : null}
       {listData?.truncated && entries.length > 0 ? (
@@ -1356,13 +1467,103 @@ export function PullRequestsPage() {
       ) : null}
     </>
   );
+  const hostMenuOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
+    { value: "", label: gt({ context: "all hosts" })`All`, Icon: Plug2Icon },
+    ...hostEntries.map((entry) => {
+      const summary = "configured" in entry ? entry : undefined;
+      return {
+        value: entry.host,
+        label: pullRequestHostLabel(hostEntries, entry),
+        Icon: getSourceControlPresentationForKind(entry.kind).Icon,
+        ...(summary === undefined || summary.configured
+          ? {}
+          : { unavailable: summary.detail ?? gt`This host could not be read.` }),
+      };
+    }),
+  ];
+  const serverMenuOptions: ReadonlyArray<PullRequestFilterOption<string>> = [
+    { value: "", label: gt`All servers`, Icon: LayersIcon },
+    ...capableEnvironments.map((environment) => ({
+      value: environment.environmentId,
+      label: environment.label,
+      Icon: environmentMachineIcon(resolveEnvironmentMachineKind(environment.serverConfig)),
+    })),
+  ];
+  const sortMenu = (
+    <PullRequestCompactFilterMenu
+      label={gt`Sort pull requests`}
+      triggerIcon={<ArrowDownUpIcon aria-hidden className="size-4" />}
+      triggerLabel={gt({ context: "verb, sort a list" })`Sort`}
+      outlined
+      value={sort}
+      options={resolveFilterOptions(SORT_OPTIONS, resolve)}
+      onChange={(next) => updateListScope({ sort: next })}
+    />
+  );
+  const filtersMenu = (
+    <PullRequestFiltersMenuInSidebarOrder
+      onOpenChange={setFiltersOpen}
+      state={search.state}
+      stateOptions={resolveFilterOptions(STATE_TABS, resolve)}
+      onState={(state) => updateListScope({ state })}
+      involvement={search.involvement}
+      involvementOptions={resolveFilterOptions(INVOLVEMENT_TABS, resolve)}
+      onInvolvement={(involvement) => updateListScope({ involvement })}
+      filters={pullRequestMenuFilters(typedParsed.filters, menuFilters)}
+      onFilters={(value) => {
+        const { query, filters: next } = applyPullRequestFilterChange(
+          typedQuery,
+          menuFilters,
+          value,
+        );
+        updateListScope({
+          ...(query === typedQuery ? {} : { q: query || undefined }),
+          draft: next.draft,
+          review: next.review,
+          checks: next.checks,
+          author: next.author,
+          labels: next.labels?.flatMap((group) => group),
+        });
+      }}
+      authorOptions={facets.authors}
+      labelOptions={facets.labels}
+      optionScope={filterOptionScope}
+      host={search.host}
+      hostOptions={hostMenuOptions}
+      onHost={(host) => updateListScope({ host })}
+      server={scopedEnvironmentId ?? undefined}
+      serverOptions={serverMenuOptions}
+      onServer={(server) => updateListScope({ environmentId: server, projectId: undefined })}
+      projects={scopedProjects}
+      projectId={scopedProjectId}
+      projectEnvironmentId={scopedProject?.environmentId}
+      unavailable={unavailableProjects}
+      onProject={(projectId, environmentId) =>
+        updateListScope(environmentId === undefined ? { projectId } : { projectId, environmentId })
+      }
+    />
+  );
   const columnProps = {
     refreshing,
     onRefresh: () => void refreshFromHost(),
     searchValue: search.q ?? "",
-    state,
-    onState: (nextState: PullRequestListState) => updateListScope({ state: nextState }),
+    involvement: search.involvement,
+    state: search.state,
+    host: search.host,
+    hostMenuOptions,
+    onInvolvement: (involvement: PullRequestInvolvement) => updateListScope({ involvement }),
+    onState: (state: PullRequestListState) => updateListScope({ state }),
+    onHost: (host: string | undefined) => updateListScope({ host }),
     searchInput,
+    sortMenu,
+    filtersMenu,
+    savedViewsMenu: (
+      <SavedViewsMenu
+        kind={PULL_REQUEST_SAVED_VIEWS}
+        preferences={search}
+        onApply={(preferences) => updateListScope(pullRequestSavedViewPatch(preferences))}
+      />
+    ),
     rightPanelControl: !pullRequestsSupported ? null : (
       <span
         aria-hidden
@@ -1620,4 +1821,12 @@ export function PullRequestsPage() {
       </div>
     </SidebarInset>
   );
+}
+
+function PullRequestFiltersMenuInSidebarOrder(
+  props: ComponentProps<typeof PullRequestFiltersMenu>,
+) {
+  const sidebarProjectGroups = useSidebarProjectGroups();
+  const projects = sortProjectsByGroupOrder(props.projects, sidebarProjectGroups);
+  return <PullRequestFiltersMenu {...props} projects={projects} />;
 }

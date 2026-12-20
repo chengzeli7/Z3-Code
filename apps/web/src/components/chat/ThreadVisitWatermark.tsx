@@ -1,3 +1,4 @@
+import { threadOpens } from "~/state/threadOpens";
 import { useContext } from "react";
 import { RegistryContext } from "@effect/atom-react";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
@@ -66,6 +67,7 @@ export function ThreadVisitWatermark({
         const source = wakeAwareVisitShell(threadKey(threadRef));
         const seen = Atom.make<Atom.Type<typeof source>>(null);
         const tracker = createThreadVisitTracker({
+          threadOpens,
           threadShellAtom: () => seen,
           sessionGenerationAtom: environmentCatalog.sessionGenerationAtom,
           visit: threadEnvironment.visit,

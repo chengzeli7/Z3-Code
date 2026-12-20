@@ -5,9 +5,10 @@ import * as Schema from "effect/Schema";
 import packageJson from "../../package.json" with { type: "json" };
 import {
   BUILD_MIGRATION_HEAD,
+  recordedMigrations,
   inspectDatabaseMigrationState,
 } from "../persistence/databaseMigrationHead.ts";
-import { migrationManifest } from "../persistence/Migrations.ts";
+import { migrationManifest, checkMigrationHistory } from "../persistence/Migrations.ts";
 import { planZ3Migrations } from "../persistence/z3MigrationPlan.ts";
 import type * as ProcessRunner from "../processRunner.ts";
 import {
@@ -17,6 +18,7 @@ import {
   PinnedRuntimePreflightBlockedError,
 } from "./pinnedRuntime.ts";
 import {
+  compareExactServiceVersions,
   isSupportedLauncherProtocol,
   SERVICE_LAUNCHER_PROTOCOL,
   type SupportedLauncherProtocol,
@@ -61,6 +63,9 @@ export function runServicePreflight(input: {
     };
   }
 
+  const recorded = recordedMigrations(input.databasePath);
+  if (recorded && "message" in recorded)
+    return { status: "blocked", version, reason: recorded.message };
   const state = inspectDatabaseMigrationState(input.databasePath);
   if (state === null) {
     return {
@@ -93,6 +98,10 @@ export function runServicePreflight(input: {
     };
   }
 
+  const { reason } = checkMigrationHistory(
+    plan.adopt.length ? plan.normalizedHistory : (recorded ?? state.history),
+  );
+  if (reason) return { status: "blocked", version, reason };
   return { status: "ready", version, launcherProtocol };
 }
 
@@ -128,8 +137,15 @@ export const runStagedServicePreflight = Effect.fn("cloud.service_preflight.run_
     readonly runtime: PinnedRuntimePaths;
     readonly targetVersion: string;
     readonly databasePath: string;
-    readonly launcherProtocol: SupportedLauncherProtocol;
+    readonly launcherProtocol?: SupportedLauncherProtocol;
   }) {
+    // Local installs bring their own launcher. Older builds may predate protocol 4,
+    // but every stable release since 0.0.43 accepts 3.
+    const launcherProtocol =
+      input.launcherProtocol ??
+      (compareExactServiceVersions(input.targetVersion, packageJson.version) < 0
+        ? 3
+        : SERVICE_LAUNCHER_PROTOCOL);
     const step = "running the staged service preflight";
     const command = pinnedRuntimeCommand(input.runtime);
     const result = yield* input.runner
@@ -141,7 +157,7 @@ export const runStagedServicePreflight = Effect.fn("cloud.service_preflight.run_
           "--database-path",
           input.databasePath,
           "--launcher-protocol",
-          String(input.launcherProtocol),
+          String(launcherProtocol),
         ],
         timeout: PREFLIGHT_TIMEOUT,
       })
@@ -160,7 +176,7 @@ export const runStagedServicePreflight = Effect.fn("cloud.service_preflight.run_
           new PinnedRuntimeInstallError({ step: "decoding the staged service preflight", cause }),
       ),
     );
-    const preflight = decodeServicePreflightResult(parsed, input.launcherProtocol);
+    const preflight = decodeServicePreflightResult(parsed, launcherProtocol);
     if (preflight === undefined || preflight.version !== input.targetVersion) {
       return yield* new PinnedRuntimeInstallError({
         step: "verifying the staged service preflight",

@@ -25,13 +25,13 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
+import { ClaudeProviderCapabilities } from "./Adapters/ClaudeAdapter.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import { RuntimeRecoveryStore, makeTaskRecoveryKey } from "./RuntimeRecoveryStore.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 
 const driver = ProviderDriverKind.make("claudeAgent");
 
@@ -85,16 +85,16 @@ it.effect.each([
       slashCommands: [],
       skills: [],
     }));
-    const turns: ProviderAdapter.ProviderAdapterV2TurnInput[] = [];
+    const turns: ProviderAdapter.ProviderAdapterTurnInput[] = [];
     let interruptDuringOpen: Effect.Effect<void> = Effect.void;
     let checkParent: Effect.Effect<void> = Effect.void;
     const adapter = ({
       instanceId,
       model,
-    }: typeof source): ProviderAdapter.ProviderAdapterV2["Service"] => ({
+    }: typeof source): ProviderAdapter.ProviderAdapter["Service"] => ({
       instanceId,
       driver,
-      getCapabilities: () => Effect.succeed(ClaudeProviderCapabilitiesV2),
+      getCapabilities: () => Effect.succeed(ClaudeProviderCapabilities),
       planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
       openSession: (session) =>
         Effect.gen(function* () {
@@ -107,7 +107,7 @@ it.effect.each([
               cause: { status: 402, message: "Payment required" },
             });
           const now = yield* DateTime.now;
-          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+          const events = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
           return {
             instanceId,
             driver,
@@ -119,7 +119,7 @@ it.effect.each([
               status: "ready",
               cwd,
               model,
-              capabilities: ClaudeProviderCapabilitiesV2,
+              capabilities: ClaudeProviderCapabilities,
               createdAt: now,
               updatedAt: now,
               lastError: null,

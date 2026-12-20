@@ -147,7 +147,7 @@ function differentMachineError(label: string) {
   });
 }
 
-export const preparePairingRegistration = Effect.fn(
+const preparePairingRegistration = Effect.fn(
   "clientRuntime.connection.onboarding.preparePairingRegistration",
 )(function* (input: PairingConnectionInput) {
   const target = yield* resolvePairingTarget(input);
@@ -304,7 +304,7 @@ const pairDirectlyConnection = Effect.fn("clientRuntime.connection.onboarding.pa
       }
       if (!supportsDirectPairing(prepared.descriptor)) {
         return yield* directPairingError(
-          msg("Update T3 Code on this environment to pair directly."),
+          msg("Update Z3 Code on this environment to pair directly."),
         );
       }
       return yield* executeConnectedEnvironmentHttpRequest({

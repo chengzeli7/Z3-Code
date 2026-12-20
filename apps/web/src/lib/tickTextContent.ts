@@ -1,4 +1,14 @@
-import { secondTick } from "@t3tools/client-runtime/clock";
+import { type ClockStore, durationClock, secondTick } from "@t3tools/client-runtime/clock";
+import { formatLiveDuration } from "@t3tools/shared/orchestrationTimingCopy";
+import type { MessageResolver } from "~/i18n/messages";
+
+export function tickLiveDuration(startedAtMs: number, resolve: MessageResolver) {
+  return tickTextContent(
+    (nowMs) => formatLiveDuration(nowMs - startedAtMs, resolve),
+    true,
+    durationClock(startedAtMs),
+  );
+}
 
 /**
  * Ref callback that writes `format(Date.now())` into a node and, while `live`,
@@ -6,11 +16,15 @@ import { secondTick } from "@t3tools/client-runtime/clock";
  * so a ticking label never re-renders the timeline or composer around it, and
  * pause ticking while the page is hidden in the background.
  */
-export function tickTextContent(format: (nowMs: number) => string, live: boolean) {
+export function tickTextContent(
+  format: (nowMs: number) => string,
+  live: boolean,
+  clock?: ClockStore<number>,
+) {
   return (node: HTMLElement | null) => {
     if (!node) return;
     const write = () => {
-      const text = format(Date.now());
+      const text = format(clock?.getSnapshot() ?? Date.now());
       if (node.textContent !== text) node.textContent = text;
     };
     write();

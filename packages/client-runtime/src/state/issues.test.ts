@@ -142,10 +142,10 @@ describe("createMergedIssueListAtoms", () => {
       lists.set(key, atom);
       return atom;
     };
-    const listings = createMergedIssueListAtoms(
-      { list, refreshList: (registry, target) => registry.refresh(list(target)) },
-      String,
-    );
+    const listings = createMergedIssueListAtoms({
+      list,
+      refreshList: (registry, target) => registry.refresh(list(target)),
+    });
     const registry = AtomRegistry.make();
     const written = EnvironmentId.make("written");
     const other = EnvironmentId.make("other");
@@ -171,13 +171,10 @@ describe("createMergedIssueListAtoms", () => {
     const fastAtom = Atom.make<AsyncResult.AsyncResult<IssueListResult>>(
       AsyncResult.success(answer),
     );
-    const listings = createMergedIssueListAtoms(
-      {
-        list: (target) => (target.environmentId === slowEnv ? slowAtom : fastAtom),
-        refreshList: () => {},
-      },
-      String,
-    );
+    const listings = createMergedIssueListAtoms({
+      list: (target) => (target.environmentId === slowEnv ? slowAtom : fastAtom),
+      refreshList: () => {},
+    });
     const registry = AtomRegistry.make();
     const slowTarget: IssueListTarget = { environmentId: slowEnv, input: { state: "open" } };
     const fastTarget: IssueListTarget = { environmentId: fastEnv, input: { state: "open" } };

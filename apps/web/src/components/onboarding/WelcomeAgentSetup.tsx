@@ -13,14 +13,12 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
-import { Link } from "@tanstack/react-router";
 import { vendorCliInstallCommand } from "@t3tools/shared/vendorCliInstall";
 import type { Atom } from "effect/reactivity";
-import { msg, T, useGT, useMessages } from "gt-react";
+import { type M, msg, T, useGT, useMessages } from "gt-react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { m } from "~/i18n/messages";
 import { isWebUrl } from "../../browser/webUrl";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { ensureLocalApi } from "../../localApi";
@@ -39,7 +37,6 @@ import {
   type WelcomeSetupStep,
 } from "../../onboarding/welcomeSetup.logic";
 import { isFirstClassAgentDriver, welcomeAgentState } from "../../onboarding/welcomePage.logic";
-import { resolveOnboardingProviderReadiness } from "../../onboarding/providerReadinessSummary.logic";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -133,42 +130,7 @@ export function ReadyMark() {
   );
 }
 
-export function NeedsSignInMark() {
-  return (
-    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-warning-foreground">
-      <span aria-hidden className="size-1.5 rounded-full bg-warning" />
-      <T context="agent status">Installed · Sign in required</T>
-    </span>
-  );
-}
-
-export function NotInstalledMark() {
-  return (
-    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-      <span aria-hidden className="size-1.5 rounded-full bg-muted-foreground/45" />
-      <T context="agent status">Not installed</T>
-    </span>
-  );
-}
-
-function CopyCommandInlineAction({
-  command,
-  label,
-}: {
-  readonly command: string;
-  readonly label: string;
-}) {
-  const gt = useGT();
-  const { copyToClipboard, isCopied } = useCopyToClipboard({ timeout: 1500 });
-  return (
-    <InlineButton tone="muted" onClick={() => copyToClipboard(command, undefined)}>
-      {isCopied ? <CheckIcon className="size-3" /> : <CopyIcon className="size-3" />}
-      {isCopied ? gt`Copied` : label}
-    </InlineButton>
-  );
-}
-
-function commandFailureMessage(result: AtomCommandResult<unknown, unknown>) {
+function commandFailureMessage(result: AtomCommandResult<unknown, unknown>, m: M) {
   if (result._tag === "Success" || isAtomCommandInterrupted(result)) return null;
   const cause = squashAtomCommandFailure(result);
   return cause instanceof Error ? (thrownErrorMessage(cause, m) ?? cause.message) : null;
@@ -194,6 +156,7 @@ export function useWelcomeSetup({
   readonly finished: (instanceId: ProviderInstanceId) => boolean;
   readonly onCancel: (instanceId: ProviderInstanceId) => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const startInstall = useAtomCommand(serverEnvironment.startProviderInstall, QUIET);
   const cancelInstall = useAtomCommand(serverEnvironment.cancelProviderInstall, QUIET);
@@ -325,7 +288,7 @@ export function useWelcomeSetup({
     if (signal.aborted) return false;
     if (result._tag !== "Success") {
       if (!isAtomCommandInterrupted(result)) {
-        const message = commandFailureMessage(result) ?? gt`Could not install.`;
+        const message = commandFailureMessage(result, m) ?? gt`Could not install.`;
         setInstallErrors((current) => withEntry(current, instanceId, message));
       }
       return false;
@@ -440,7 +403,7 @@ export function useWelcomeSetup({
     }
     if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
     const message =
-      commandFailureMessage(result) ??
+      commandFailureMessage(result, m) ??
       gt`Could not start sign-in to ${{ agent: agentName(provider) }}.`;
     setSignInErrors((current) => withEntry(current, instanceId, message));
   };
@@ -461,7 +424,7 @@ export function useWelcomeSetup({
     const result = await cancelAuth({ environmentId, input: { instanceId, flowId: state.flowId } });
     return result._tag === "Success" || isAtomCommandInterrupted(result)
       ? null
-      : (commandFailureMessage(result) ?? gt`Could not sign in. Try again.`);
+      : (commandFailureMessage(result, m) ?? gt`Could not sign in. Try again.`);
   };
 
   // Resolves true once nothing runs in the app and the agent is still open; a failure shows on the row.
@@ -565,7 +528,6 @@ export function SetupAgentRow({
   platform,
   setup,
   onOpenTerminal,
-  onStartChat,
   settingsLink,
 }: {
   readonly environmentId: EnvironmentId;
@@ -583,7 +545,6 @@ export function SetupAgentRow({
   readonly platform: Platform;
   readonly setup: WelcomeSetup;
   readonly onOpenTerminal: () => void;
-  readonly onStartChat?: () => void;
   readonly settingsLink: (label: string) => ReactNode;
 }) {
   const gt = useGT();
@@ -603,7 +564,6 @@ export function SetupAgentRow({
   const auth = authQuery.data;
   const name = agentName(provider);
   const state = welcomeAgentState(provider, settings);
-  const readiness = resolveOnboardingProviderReadiness(provider, settings, platform);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts the server's sign-in flow when its step becomes current, so the vendor's link is ready before the user presses Open
   useEffect(() => {
@@ -618,25 +578,9 @@ export function SetupAgentRow({
       phase === "signIn" || phase === "terminalSignIn"
         ? gt`Installed · up next`
         : gt({ context: "agent setup status" })`Up next`;
-    const providerSettingsLink = (
-      <InlineButton
-        tone="muted"
-        render={
-          <Link
-            to="/settings/providers"
-            search={{ environmentId, instanceId: provider.instanceId }}
-          />
-        }
-      >
-        <T>Provider settings</T>
-      </InlineButton>
-    );
     const detail =
       state === "ready" ? (
-        <span className="inline-flex flex-wrap items-center gap-1.5">
-          <ReadyMark />
-          {provider.auth.label ? <span>· {provider.auth.label}</span> : null}
-        </span>
+        provider.auth.label
       ) : installing ? (
         <InstallProgressText install={install} />
       ) : phase === "done" ? (
@@ -648,49 +592,12 @@ export function SetupAgentRow({
         gt`Checking…`
       ) : waiting ? (
         installedLine
-      ) : readiness.tone === "signIn" ? (
-        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <NeedsSignInMark />
-          {readiness.loginCommand !== null ? (
-            <>
-              <span aria-hidden>·</span>
-              <CopyCommandInlineAction
-                command={readiness.loginCommand}
-                label={gt`Copy login command`}
-              />
-            </>
-          ) : null}
-          <span aria-hidden>·</span>
-          {providerSettingsLink}
-        </span>
-      ) : readiness.tone === "install" ? (
-        <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          <NotInstalledMark />
-          {readiness.installCommand !== null ? (
-            <>
-              <span aria-hidden>·</span>
-              <CopyCommandInlineAction
-                command={readiness.installCommand}
-                label={gt`Copy install command`}
-              />
-            </>
-          ) : null}
-        </span>
       ) : (
         gt`Not set up`
       );
     const trailing =
       state === "ready" ? (
-        onStartChat ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            aria-label={gt`Start chatting with ${{ agent: name }}`}
-            onClick={onStartChat}
-          >
-            <T>Start chatting</T>
-          </Button>
-        ) : null
+        <ReadyMark />
       ) : waiting ? null : phase === "done" ? (
         settingsLink(
           provider.installed && provider.compatibilityAdvisory?.status === "broken"
@@ -925,6 +832,7 @@ function StepBody({
   readonly setup: WelcomeSetup;
   readonly onOpenTerminal: () => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const instanceId = provider.instanceId;
   const name = agentName(provider);
@@ -949,7 +857,7 @@ function StepBody({
     setPending(false);
     if (result._tag === "Success") return true;
     if (!isAtomCommandInterrupted(result)) {
-      setError(commandFailureMessage(result) ?? gt`Could not sign in. Try again.`);
+      setError(commandFailureMessage(result, m) ?? gt`Could not sign in. Try again.`);
     }
     return false;
   };
@@ -1501,6 +1409,24 @@ function OtherWaysToSignIn({
           <T>Use a terminal</T>
         </Button>
       ) : null}
+    </span>
+  );
+}
+
+export function NeedsSignInMark() {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-warning-foreground">
+      <span aria-hidden className="size-1.5 rounded-full bg-warning" />
+      <T context="agent status">Installed · Sign in required</T>
+    </span>
+  );
+}
+
+export function NotInstalledMark() {
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+      <span aria-hidden className="size-1.5 rounded-full bg-muted-foreground/45" />
+      <T context="agent status">Not installed</T>
     </span>
   );
 }

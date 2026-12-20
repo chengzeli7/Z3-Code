@@ -2,6 +2,7 @@ import {
   isOrchestrationV2WorkActive,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  orchestrationV2SubagentDisplayStatus,
   type OrchestrationV2ThreadShell,
   type RunId,
   type ThreadId,
@@ -151,7 +152,7 @@ export function deriveThreadRelationshipGraph(input: {
           child?.activityRunStatus ??
           (child?.latestRunId != null && !isOrchestrationV2WorkActive(subagent.status)
             ? child.status
-            : subagent.status),
+            : orchestrationV2SubagentDisplayStatus(subagent)),
       });
     }
     for (const transfer of input.projection.contextTransfers) {
@@ -160,7 +161,9 @@ export function deriveThreadRelationshipGraph(input: {
         sourceThreadId: transfer.sourceThreadId,
         targetThreadId: transfer.targetThreadId,
         kind: "transfer",
-        status: transfer.status,
+        // A fork's transfer stays pending until the fork's first turn starts, so the fork is idle, not queued.
+        status:
+          transfer.type === "fork" && transfer.status === "pending" ? "idle" : transfer.status,
       });
     }
   }

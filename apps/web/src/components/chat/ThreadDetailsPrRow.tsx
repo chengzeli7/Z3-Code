@@ -504,6 +504,7 @@ export function ThreadDetailsPrRow({
                   <PullRequestChangeBreakdownRows
                     environmentId={environmentId}
                     reference={reference}
+                    formatCount={(value) => value.toLocaleString()}
                     className="pl-5 text-foreground/75"
                   />
                 ) : null}

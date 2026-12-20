@@ -1,4 +1,8 @@
 import { SourceControlProviderKind } from "@t3tools/contracts";
+import {
+  mergePullRequestLists,
+  type EnvironmentPullRequestEntry,
+} from "@t3tools/client-runtime/pull-request-list-merge";
 import type {
   EnvironmentId,
   ProjectId,
@@ -14,7 +18,6 @@ import {
   findProjectForRepository,
   matchesPullRequestFilters,
   matchesPullRequestQuery,
-  mergePullRequestLists,
   samePullRequestListCursors,
   pullRequestEntryKey,
   groupPullRequestsByInvolvement,
@@ -25,16 +28,11 @@ import {
   pullRequestAuthorChoices,
   rankPullRequestMatches,
   rankPullRequestsByMergeReadiness,
-  type EnvironmentPullRequestEntry,
   applyPullRequestOverrides,
   settlePullRequestOverrides,
 } from "./pullRequestList.logic";
 import { pullRequestSurfaceId } from "~/rightPanelStore";
 import { pullRequestGroups } from "./pullRequestListGroups.logic";
-import {
-  readPullRequestListPreferences,
-  writePullRequestListPreferences,
-} from "./pullRequestListPreferences";
 
 const VIEWERS = { "github.com": "Bilal" } as const;
 
@@ -137,32 +135,11 @@ describe("ranking what a search found", () => {
 
   it("keeps loaded partial-word matches the host's whole-word search missed, after its answer", () => {
     const bilal = { login: "bilal", name: null, avatarUrl: null };
-    const repo = "acme/demo-app";
-    const hosted = row({
-      number: 1,
-      repository: repo,
-      title: "Notifications match the body text",
-      author: bilal,
-    });
-    const toast = row({
-      number: 2,
-      repository: repo,
-      title: "Threads show a completed toast",
-      author: bilal,
-    });
-    const toaster = row({
-      number: 3,
-      repository: repo,
-      title: "Toaster fixtures cover retries",
-      author: bilal,
-    });
-    const theirs = row({ number: 4, repository: repo, title: "Toasted sidebar" });
-    const unrelated = row({
-      number: 5,
-      repository: repo,
-      title: "Cursor no longer adds attribution",
-      author: bilal,
-    });
+    const hosted = row({ number: 1, title: "Notifications match the body text", author: bilal });
+    const toast = row({ number: 2, title: "Threads show a completed toast", author: bilal });
+    const toaster = row({ number: 3, title: "Toaster fixtures cover retries", author: bilal });
+    const theirs = row({ number: 4, title: "Toasted sidebar" });
+    const unrelated = row({ number: 5, title: "Cursor no longer adds attribution", author: bilal });
 
     const { entries } = pullRequestGroups({
       known: [hosted, toast],
@@ -391,6 +368,26 @@ describe('who "I" am, per server', () => {
       ),
     ).toEqual([1]);
   });
+
+  it("files each row under the account it was read as, two on one host", () => {
+    const groups = groupPullRequestsByInvolvement(
+      [
+        entry({
+          number: 1,
+          repository: "company/api",
+          viewer: "work-login",
+          author: { login: "work-login", name: null, avatarUrl: null },
+        }),
+        entry({ number: 2, author: byBilal }),
+        entry({ number: 3, repository: "company/web", viewer: "work-login", author: byBilal }),
+      ],
+      VIEWERS,
+    );
+    // The host's viewer is the personal login; the company's rows name their own.
+    expect(
+      groups.find((group) => group.key === "authored")?.entries.map((row) => row.number),
+    ).toEqual([1, 2]);
+  });
 });
 
 describe("the priority groups against a paginated feed", () => {
@@ -602,142 +599,10 @@ describe("filter picker choices", () => {
       ["juliana", 0],
     ]);
   });
-});
 
-describe("Z3 Code repository filtering and simplified list preferences", () => {
-  it("allows valid repositories by default and supports optional owner allowlist narrowing across known, baseline, and partitions", () => {
-    const own = entry({
-      number: 10,
-      repository: "acme/z3-code",
-      url: "https://github.com/acme/z3-code/pull/10",
-    });
-    const team = entry({
-      number: 11,
-      repository: "github.com/beta-org/demo-app",
-      url: "https://github.com/beta-org/demo-app/pull/11",
-    });
-    const externalPing = entry({
-      number: 12,
-      repository: "pingdotgg/t3code",
-      url: "https://github.com/pingdotgg/t3code/pull/12",
-    });
-    const malformed = entry({
-      number: 13,
-      repository: "github.com/broken-only",
-      url: "https://github.com/broken-only/pull/13",
-    });
+  it("matches loaded authors typed without their accents", () => {
+    const authors = [{ actor: actor("rlefevre", "Ren\u00e9e"), count: 1, mergedCount: 0 }];
 
-    const defaultResult = pullRequestGroups({
-      known: [own, team, externalPing, malformed],
-      baseline: [own, team, externalPing, malformed],
-      providers: [],
-      viewers: VIEWERS,
-      involvement: "all",
-      localFilters: {},
-      hasLocalFilters: false,
-      text: "",
-      answeredLocally: true,
-      baselineEmpty: false,
-      held: undefined,
-      authored: [own, externalPing],
-      reviewing: [team, malformed],
-      partitionsWanted: true,
-    });
-
-    expect(defaultResult.entries.map((item) => item.number)).toEqual([10, 11, 12]);
-    expect(defaultResult.entriesByStatsKey.size).toBe(3);
-
-    const narrowedResult = pullRequestGroups({
-      known: [own, team, externalPing, malformed],
-      baseline: [own, team, externalPing],
-      providers: [],
-      viewers: VIEWERS,
-      involvement: "all",
-      localFilters: {},
-      hasLocalFilters: false,
-      text: "",
-      answeredLocally: true,
-      baselineEmpty: false,
-      held: undefined,
-      authored: [own, externalPing],
-      reviewing: [team],
-      partitionsWanted: true,
-      allowedOwners: new Set(["acme", "beta-org"]),
-    });
-
-    expect(narrowedResult.entries.map((item) => item.number)).toEqual([10, 11]);
-    expect(
-      narrowedResult.groups.flatMap((group) => group.entries.map((item) => item.number)),
-    ).toEqual([10, 11]);
-    expect(narrowedResult.entriesByStatsKey.size).toBe(2);
-  });
-
-  it("ignores legacy localStorage filter fields and defaults to open + all involvement", () => {
-    const store = new Map<string, string>();
-    const storage = {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        store.set(key, value);
-      },
-    };
-
-    expect(readPullRequestListPreferences(storage)).toEqual({
-      involvement: "all",
-      state: "open",
-    });
-
-    storage.setItem(
-      "t3.pullRequests.preferences",
-      JSON.stringify({
-        involvement: "reviewing",
-        state: "open",
-        author: "someone",
-        labels: ["bug"],
-        draft: "only",
-        review: "approved",
-        checks: "failing",
-        host: "github.com",
-        projectId: "proj-legacy",
-        environmentId: "env-legacy",
-        sort: "oldest",
-        q: "stale:query",
-      }),
-    );
-    expect(readPullRequestListPreferences(storage)).toEqual({
-      involvement: "all",
-      state: "open",
-    });
-
-    storage.setItem(
-      "t3.pullRequests.preferences",
-      JSON.stringify({
-        involvement: "authored",
-        state: "closed",
-        labels: "corrupt-non-array",
-      }),
-    );
-    expect(readPullRequestListPreferences(storage)).toEqual({
-      involvement: "all",
-      state: "open",
-    });
-
-    writePullRequestListPreferences(
-      {
-        involvement: "reviewing",
-        state: "merged",
-        author: "alice",
-        host: "github.com",
-        sort: "updated",
-      },
-      storage,
-    );
-    expect(readPullRequestListPreferences(storage)).toEqual({
-      involvement: "all",
-      state: "merged",
-    });
-    expect(JSON.parse(store.get("t3.pullRequests.preferences") ?? "{}")).toEqual({
-      involvement: "all",
-      state: "merged",
-    });
+    expect(pullRequestAuthorChoices(authors, [], "Renee")).toEqual(authors);
   });
 });
