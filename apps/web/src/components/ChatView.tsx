@@ -12,7 +12,7 @@ import {
 } from "./chat/runtimeModeConfig";
 import { workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
-import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { draftModelDeadlines, resolveDraftModel } from "./draftModelRouting";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
 import { usePasteToFocusComposer } from "./chat/usePasteToFocusComposer";
@@ -543,7 +543,6 @@ const EMPTY_RUNS: ThreadStructure["runs"] = [];
 const EMPTY_AUTO_UPDATE_ENVIRONMENTS: ReadonlyArray<EnvironmentPresentation> = [];
 const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
 const EMPTY_THREAD_CONTEXTS: ReadonlyArray<ThreadContextRecord> = [];
-const EMPTY_DEADLINES: ReadonlyArray<number> = [];
 
 const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
 
@@ -1081,34 +1080,20 @@ export default function ChatView(props: ChatViewProps) {
     ? (draftDefaultModelSelection ??
       resolveProjectDefaultProviderModelSelection(draftProviders, settings, draftThread.projectId))
     : null;
-  const draftFallbackResetDeadlines = (() => {
-    if (!draftThread || !draftResolvedDefaultSelection || !settings.fallbackModelSelection) {
-      return EMPTY_DEADLINES;
-    }
-    const deadlines: number[] = [];
-    for (const instanceId of [
-      draftResolvedDefaultSelection.instanceId,
-      settings.fallbackModelSelection.instanceId,
-    ]) {
-      const provider = draftProviders.find((entry) => entry.instanceId === instanceId);
-      for (const window of provider?.usageLimits?.windows ?? []) {
-        if ((window.usedPercent ?? 0) < 100 || !window.resetsAt) continue;
-        const resetsAtMs = Date.parse(window.resetsAt);
-        if (Number.isFinite(resetsAtMs)) deadlines.push(resetsAtMs);
-      }
-    }
-    return deadlines;
-  })();
-  const draftModelNowMs = useNowAfterDeadlines(draftFallbackResetDeadlines);
-  const draftModelResolution = draftThread
-    ? resolveNewThreadModelSelection({
+  const draftRouting = draftThread
+    ? {
         defaultSelection: draftResolvedDefaultSelection,
-        fallbackSelection: settings.fallbackModelSelection,
         providers: draftProviders,
         settings,
         projectId: draftThread.projectId,
-        now: draftModelNowMs,
-      })
+        selected: composerSelectedModelSelection,
+        explicit: composerModelSelectionExplicit,
+        restored: keepDraftModel,
+      }
+    : null;
+  const draftModelNowMs = useNowAfterDeadlines(draftModelDeadlines(draftRouting));
+  const draftModelResolution = draftRouting
+    ? resolveDraftModel(draftRouting, draftModelNowMs)
     : null;
   const draftFallback = draftModelResolution?.fallback ? draftModelResolution : null;
   const localDraftThread = draftThread

@@ -2837,6 +2837,10 @@ describe("linked timeline resources", () => {
     });
     expect(rows.find((row) => row.kind === "thinking")).toMatchObject({
       label: "Waiting on 2 subagents",
+      subagentWait: {
+        totalCount: 2,
+        subagents: [{ item: { id: "local" } }, { item: { id: "follow-up-1" } }],
+      },
     });
     expect(rows.find((row) => row.kind === "working")).toMatchObject({
       agents: { running: 2 },

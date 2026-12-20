@@ -1,3 +1,8 @@
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import {
+  makeProviderThread,
+  providerThreadUpdatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import { NodeHttpServer } from "@effect/platform-node";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -12,7 +17,9 @@ import {
   type OrchestrationV2Run,
   ProjectId,
   ProviderInstanceId,
+  ProviderDriverKind,
   ProviderTurnId,
+  ProviderThreadId,
   RunId,
   type SourceControlCloneRepositoryInput,
   ThreadId,
@@ -20,6 +27,7 @@ import {
 } from "@t3tools/contracts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import { expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -95,7 +103,7 @@ const makeRun = (threadId: ThreadId, status: OrchestrationV2Run["status"]): Orch
   activeAttemptId: null,
   status,
   requestedAt: DateTime.makeUnsafe(0),
-  startedAt: null,
+  startedAt: DateTime.makeUnsafe(0),
   completedAt: null,
   checkpointId: null,
   contextHandoffId: null,
@@ -111,7 +119,16 @@ const layerOrchestrationCore = (name: string) => {
   );
   const layerOrchestrator = ProviderReplayHarness.layerWithRegistry(
     { name },
-    ProviderAdapterRegistry.layerFromAdapters([]),
+    ProviderAdapterRegistry.layerSingle(
+      McpToolkitSupport.makeScriptedProviderAdapter({
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: ProviderDriverKind.make("codex"),
+        model: "gpt-5.4",
+        cwd: process.cwd(),
+        capabilities: CodexProviderCapabilities,
+        turns: [],
+      }),
+    ),
     {
       databaseLayer: layerDatabase,
       runEffectWorker: false,
@@ -507,6 +524,7 @@ const seedLaptopThreads = Layer.effectDiscard(
     yield* eventSink.write({
       events: shells.flatMap((shell, index): ReadonlyArray<OrchestrationV2DomainEvent> => {
         const runId = RunId.make(`run:laptop:${index}`);
+        const providerThreadId = ProviderThreadId.make(`provider:laptop:${index}`);
         return [
           {
             id: EventId.make(`seed:laptop:thread:${index}`),
@@ -515,13 +533,17 @@ const seedLaptopThreads = Layer.effectDiscard(
             occurredAt: DateTime.makeUnsafe(0),
             payload: idleThreadProjection(shell).thread,
           },
+          providerThreadUpdatedEvent(
+            `seed:laptop:provider:${index}`,
+            makeProviderThread(shell.id, providerThreadId, DateTime.makeUnsafe(0)),
+          ),
           {
             id: EventId.make(`seed:laptop:run:${index}`),
             type: "run.created",
             threadId: shell.id,
             runId,
             occurredAt: DateTime.makeUnsafe(0),
-            payload: { ...makeRun(shell.id, "running"), id: runId },
+            payload: { ...makeRun(shell.id, "running"), id: runId, providerThreadId },
           },
         ];
       }),
@@ -535,6 +557,25 @@ const seedLaptopThreads = Layer.effectDiscard(
  */
 const makeLaptop = Effect.gen(function* () {
   const linking = yield* layerLinkingEnvironment(laptop).pipe(Layer.build);
+  const notice = yield* Deferred.make<ThreadId>();
+  const observed = Layer.effect(
+    ThreadManagement.ThreadManagementService,
+    Effect.map(ThreadManagement.ThreadManagementService, (service) =>
+      ThreadManagement.ThreadManagementService.of({
+        ...service,
+        dispatch: (command) =>
+          service
+            .dispatch(command)
+            .pipe(
+              Effect.tap(() =>
+                command.type === "message.dispatch" && command.notification?.outcome === "completed"
+                  ? Deferred.succeed(notice, command.threadId)
+                  : Effect.void,
+              ),
+            ),
+      }),
+    ),
+  );
   const layerLaptopCore = layerOrchestrationCore("peer-forwarding-laptop").pipe(
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
@@ -547,6 +588,7 @@ const makeLaptop = Effect.gen(function* () {
     Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
     Layer.provide(layerNamedProjectsRoot),
     Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
+    Layer.provide(observed),
     Layer.provide(seedLaptopThreads),
     Layer.provide(FetchHttpClient.layer),
     Layer.provide(Layer.succeedContext(linking)),
@@ -601,7 +643,7 @@ const makeLaptop = Effect.gen(function* () {
       }),
       Effect.provideService(McpSchema.McpServerClient, mcpClient),
     );
-  return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient };
+  return { links: Context.get(linking, PeerLinks.PeerLinks), call, callAsClient, notice };
 });
 
 const setupLinked = (access: AuthMcpClientAccess = "auto") =>
@@ -789,6 +831,17 @@ it.effect("keeps a forwarded wait short and its retries scoped to the caller", (
         timedOut: false,
       });
       expect((yield* Ref.get(seen)).waits.map(({ timeoutMs }) => timeoutMs)).toEqual([45_000]);
+
+      const settled = yield* a.call("thread:laptop-full", "t3_thread_wait", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        runId: boxRun,
+        untilDelegatedWorkSettled: true,
+      });
+      expect(settled.structuredContent).toMatchObject({
+        runId: boxRun,
+        startedAt: expect.any(String),
+      });
 
       const send = (caller: string, clientRequestId: string) =>
         a.call(caller, "t3_thread_send", {
@@ -1018,6 +1071,32 @@ it.effect("refuses what a linked environment cannot take before anything leaves"
         expect(failureOf(relayed), name).toMatchObject({ code: "capability_denied" });
       }
       expect(yield* Ref.get(b.bearers)).toEqual([]);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.live("a forwarded send waits on the peer once and wakes only the local caller", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const seen = yield* Ref.make<Seen>(nothingSeen);
+      const linkSession = yield* Ref.make("");
+      const b = yield* serveBox(seen, linkSession);
+      const a = yield* makeLaptop;
+      yield* linkTo(a.links, b, "auto");
+      yield* Ref.set(linkSession, (yield* b.linkedSessions)[0]!.sessionId);
+      const send = a.call("thread:laptop-full", "t3_thread_send", {
+        environmentId: box.environmentId,
+        threadId: boxThread,
+        message: "Report back.",
+        clientRequestId: "send-with-notice",
+        notifyOnCompletion: true,
+      });
+      expect((yield* send).isError).toBe(false);
+      expect(yield* Deferred.await(a.notice)).toBe("thread:laptop-full");
+      expect((yield* send).isError).toBe(false);
+      expect((yield* Ref.get(seen)).waits).toMatchObject([
+        { threadId: boxThread, runId: boxRun, untilDelegatedWorkSettled: true },
+      ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

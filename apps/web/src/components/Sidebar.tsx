@@ -3589,7 +3589,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   settlement: configLoaded,
                   snooze: configLoaded,
                   pinning: configLoaded,
-                  titleRegeneration: configLoaded,
+                  titleRegeneration: configLoaded && !isGuaguaManager,
                 },
                 snoozePresets,
                 confirmsDelete: confirmThreadDelete,

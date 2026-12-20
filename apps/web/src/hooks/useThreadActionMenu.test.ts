@@ -1,6 +1,8 @@
 import {
   AuthOrchestrationOperateScope,
   EnvironmentId,
+  DEFAULT_CLIENT_SETTINGS,
+  type ClientSettings,
   ThreadId,
   type ContextMenuItem,
 } from "@t3tools/contracts";
@@ -19,6 +21,9 @@ function deferred<T>() {
 
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
+  settings: {} as ClientSettings,
+  manager: false,
+  bound: false,
   effects: [] as string[],
   latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
   completed: deferred<void>(),
@@ -69,6 +74,7 @@ vi.mock("../state/entities", () => ({
     environmentId: "secondary",
     projectId: "project",
     title: "Thread",
+    pinnedAt: state.manager ? "2026-12-20T00:00:00Z" : null,
     branch: "main",
     worktreePath: null,
     lineage: { relationshipToParent: null },
@@ -136,7 +142,28 @@ vi.mock("./useCopyToClipboard", () => ({
 vi.mock("./useHandleNewThread", () => ({
   useNewThreadHandler: () => async () => recordEffect("draft"),
 }));
+vi.mock("../state/server", () => ({
+  boundScheduledTaskIdsByThreadIdAtom: () => "tasks",
+  serverEnvironment: { configValueAtom: () => "config" },
+}));
+vi.mock("../rpc/atomRegistry", () => ({
+  appAtomRegistry: {
+    get: (key: string) =>
+      key === "tasks"
+        ? new Map(state.bound ? [["thread", ["job"]]] : [])
+        : {
+            guaguaManagerIdentity: state.manager
+              ? { threadId: "thread", projectId: "project" }
+              : null,
+          },
+  },
+}));
 vi.mock("./useSettings", () => ({
+  getClientSettings: () => state.settings,
+  persistClientSettingsUpdate: async (update: (s: ClientSettings) => ClientSettings) => {
+    state.settings = update(state.settings);
+    recordEffect("mute-change");
+  },
   useClientSettings: (select: (settings: unknown) => unknown) =>
     select({
       confirmThreadDelete: true,
@@ -188,6 +215,9 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
+  state.settings = DEFAULT_CLIENT_SETTINGS;
+  state.manager = false;
+  state.bound = false;
   state.latestRun = null;
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
@@ -259,5 +289,39 @@ describe("thread menu snooze", () => {
     createMenu().openMenu(position);
     await state.completed.promise;
     expect(state.effects).toEqual(["snoozeThread"]);
+  });
+});
+
+describe("useThreadActionMenu controls", () => {
+  it("applies mute and unmute from the palette runner and refreshes the action", async () => {
+    const menu = createMenu();
+    expect(menu.readMenu()?.items.some((item) => item.id === "mute")).toBe(true);
+    await menu.readMenu()!.run("mute");
+    expect(menu.readMenu()?.items.some((item) => item.id === "unmute")).toBe(true);
+    await menu.readMenu()!.run("unmute");
+    expect(menu.readMenu()?.items.some((item) => item.id === "mute")).toBe(true);
+    expect(state.effects).toEqual(["mute-change", "mute-change"]);
+  });
+  it("unmutes a historically bound scheduled task from the native menu", async () => {
+    state.bound = true;
+    state.show.mockResolvedValue("unmute");
+    const menu = createMenu();
+    expect(menu.readMenu()?.items.find((item) => item.id === "unmute")?.label).toMatch(
+      /scheduled task/,
+    );
+    menu.openMenu(position);
+    await state.completed.promise;
+    expect(state.settings.mutedScheduledTaskKeys).toHaveLength(1);
+    expect(menu.readMenu()?.items.some((item) => item.id === "mute")).toBe(true);
+  });
+  it("hides regeneration for the manager and rejects a stale action", async () => {
+    state.granted.add("secondary");
+    const menu = createMenu();
+    expect(menu.readMenu()?.items.some((item) => item.id === "regenerate-title")).toBe(true);
+    state.manager = true;
+    const guarded = menu.readMenu()!;
+    expect(guarded.items.some((item) => item.id === "regenerate-title")).toBe(false);
+    await guarded.run("regenerate-title");
+    expect(state.effects).toEqual([]);
   });
 });

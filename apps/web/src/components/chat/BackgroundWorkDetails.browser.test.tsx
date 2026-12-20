@@ -97,6 +97,9 @@ it("offers to open a subagent running in a linked environment", async () => {
       }
     />,
   );
+  const activeLine = screen.container.querySelector('[data-thread-now-active="true"]');
+  expect(activeLine?.classList.contains("text-info-foreground")).toBe(true);
+  expect(activeLine?.querySelector(".bg-info")).not.toBeNull();
   await screen.getByRole("button", { name: "Details", exact: true }).click();
   const details = page.getByRole("region", { name: "Background work" });
   await expect.element(details.getByRole("heading", { name: "Subagents" })).toBeVisible();
@@ -158,6 +161,7 @@ it("offers Details for a task the line already shows only when the line is cut o
   );
   await using screen = await render(view(600));
   await expect.element(page.getByText("Waiting · sleep 600 && echo done")).toBeVisible();
+  expect(screen.container.querySelector('[data-thread-now-active="true"] .bg-info')).not.toBeNull();
   await expect.element(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
   await expect
     .element(page.getByRole("button", { name: "Details", exact: true }))

@@ -1,3 +1,12 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import * as ThreadManagement from "./ThreadManagementService.ts";
+import {
+  RuntimeRecoveryStore,
+  makeDiskBackedRuntimeRecoveryStore,
+  makeTaskRecoveryKey,
+} from "./RuntimeRecoveryStore.ts";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
@@ -7,6 +16,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2DomainEvent,
@@ -446,5 +456,143 @@ describe("limitRecoveryCommand arming", () => {
           );
         }).pipe(Effect.provide(layerTest));
       }),
+  );
+});
+
+describe("UsageLimitRecoveryWorker runtime recovery guard", () => {
+  it.effect(
+    "blocks scheduled tasks and in-progress external writes on the shared disk-backed store while allowing clean threads",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(nowMs);
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dir = yield* fs.makeTempDirectoryScoped();
+        const storageDir = path.join(dir, "usage-limit-rr");
+        const diskStore = yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
+
+        const scheduledThreadId = ThreadId.make("thread:limit-scheduled");
+        const scheduledRunId = RunId.make("run:limit-scheduled");
+        const writeThreadId = ThreadId.make("thread:limit-write");
+        const writeRunId = RunId.make("run:limit-write");
+        const cleanThreadId = ThreadId.make("thread:limit-clean");
+        const cleanRunId = RunId.make("run:limit-clean");
+
+        // Pre-persist an in_progress external write on disk for writeThreadId.
+        yield* diskStore.persistExternalWrites(makeTaskRecoveryKey(writeThreadId, writeRunId), [
+          {
+            itemId: "item-push-limit",
+            kind: "git_remote_write",
+            summary: "op=git:push ref=abc123456789",
+            state: "in_progress",
+            updatedAt: "2026-10-19T11:00:00.000Z",
+          },
+        ]);
+
+        const makeArmedCandidate = (
+          id: ThreadId,
+          runId: RunId,
+        ): ProjectionStore.ProjectionLimitRecoveryCandidate & { latestRunModel: string } => {
+          const base = failedThread(6 * HOUR_MS, HOUR_MS);
+          return {
+            ...base,
+            latestRunModel: "test-model",
+            id,
+            latestRunId: runId,
+            limitRecovery: {
+              runId,
+              resetAt: base.usageLimitResetAt!,
+              autoResume: true,
+              snooze: false,
+            },
+          };
+        };
+
+        const dispatched: Array<ThreadId> = [];
+        const disarmed: Array<ThreadId> = [];
+        const base = McpToolkitSupport.makeMcpTestBaseLayer({
+          name: "recovery-write-guard",
+          prefix: "limit-guard-",
+          settings: { autoResumeLimitedThreads: true, snoozeLimitedThreads: false },
+        });
+        const overrides = Layer.mergeAll(
+          Layer.succeed(RuntimeRecoveryStore, diskStore),
+          Layer.effect(
+            ProjectionStore.ProjectionStoreV2,
+            Effect.map(ProjectionStore.ProjectionStoreV2, (store) =>
+              ProjectionStore.ProjectionStoreV2.of({
+                ...store,
+                getLimitRecoveryCandidates: () =>
+                  Effect.succeed([
+                    makeArmedCandidate(scheduledThreadId, scheduledRunId),
+                    makeArmedCandidate(writeThreadId, writeRunId),
+                    makeArmedCandidate(cleanThreadId, cleanRunId),
+                  ]),
+                getThreadRecords: (threadId: ThreadId) => {
+                  const runId =
+                    threadId === scheduledThreadId
+                      ? scheduledRunId
+                      : threadId === writeThreadId
+                        ? writeRunId
+                        : cleanRunId;
+                  const msgId = MessageId.make(`msg:${threadId}`);
+                  return Effect.succeed({
+                    runs: [{ id: runId, userMessageId: msgId }],
+                    messages: [
+                      {
+                        id: msgId,
+                        ...(threadId === scheduledThreadId
+                          ? { scheduledTaskId: ScheduledTaskId.make("sched-1") }
+                          : {}),
+                      },
+                    ],
+                    turnItems: [],
+                  } as never);
+                },
+              }),
+            ),
+          ),
+          Layer.effect(
+            ThreadManagement.ThreadManagementService,
+            Effect.map(ThreadManagement.ThreadManagementService, (service) =>
+              ThreadManagement.ThreadManagementService.of({
+                ...service,
+                dispatch: (cmd) =>
+                  Effect.sync(() => {
+                    if (cmd.type === "message.dispatch") dispatched.push(cmd.threadId);
+                    return { sequence: 1, storedEvents: [] };
+                  }),
+              }),
+            ),
+          ),
+          Layer.effect(
+            Orchestrator.OrchestratorV2,
+            Effect.map(Orchestrator.OrchestratorV2, (service) =>
+              Orchestrator.OrchestratorV2.of({
+                ...service,
+                autoArmLimitRecovery: (input) =>
+                  Effect.sync(() => {
+                    if (!input.limitRecovery.autoResume) disarmed.push(input.threadId);
+                    return { sequence: 1, storedEvents: [] };
+                  }),
+              }),
+            ),
+          ),
+          Layer.succeed(Scheduler.Scheduler, {
+            register: (_name, work) => work.pipe(Effect.orDie, Effect.asVoid),
+          }),
+        ).pipe(Layer.provideMerge(base));
+        yield* Layer.build(UsageLimitRecoveryWorker.layer.pipe(Layer.provide(overrides)));
+        // Only cleanThreadId is allowed to dispatch; scheduled and in_progress write threads are blocked and disarmed.
+        assert.deepEqual(dispatched, [cleanThreadId]);
+        assert.deepEqual(disarmed.toSorted(), [scheduledThreadId, writeThreadId].toSorted());
+        // Shared disk store must reflect the committed auto-continuation on cleanThreadId.
+        const reloaded = yield* makeDiskBackedRuntimeRecoveryStore(storageDir);
+        const cleanBudget = yield* reloaded.getBudget(
+          makeTaskRecoveryKey(cleanThreadId, cleanRunId),
+        );
+        assert.equal(cleanBudget.autoContinuations, 1);
+        assert.equal(cleanBudget.totalRecoveryRequests, 1);
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

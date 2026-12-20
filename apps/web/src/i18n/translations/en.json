@@ -10840,6 +10840,7 @@
     ["scriptName"],
     ". Show setup progress."
   ],
+  "4cd183885608cc4c": "Interrupt thinking",
   "ff6edf13509031be": "Setting up worktree…",
   "eb06160a98c4dd18": [
     "Working for ",
@@ -10858,6 +10859,8 @@
     }
   ],
   "e9b38212eb281365": "Compacting…",
+  "6146b5c9f21d6a69": "Taking a while",
+  "4fcc7241ab90d2cd": "Interrupt",
   "a78b9776c0784943": "Agent",
   "58d130323d1dea57": "Reasoning",
   "0492d000917ad57f": "Your prompt contains \"ultrathink\" in the text. Remove it to change this option.",

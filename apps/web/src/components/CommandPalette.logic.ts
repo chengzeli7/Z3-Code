@@ -545,12 +545,8 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
         threadRef: { environmentId: thread.environmentId, threadId: thread.id },
         searchTerms,
         threadSearch: threadSearchSubject(
-          {
-            ...thread,
-            title: displayTitle,
-            latestUserMessageAt: thread.latestUserMessageAt ?? null,
-            opens: thread.opens ?? null,
-          },
+          // Keep the original shell as the search cache key for ordinary threads.
+          displayTitle === thread.title ? thread : { ...thread, title: displayTitle },
           searchableProjectTitle,
           input.environmentLabelOf?.(thread),
         ),

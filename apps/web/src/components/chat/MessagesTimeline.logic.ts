@@ -2977,6 +2977,7 @@ export function deriveMessagesTimelineRows(
           }
         } else if (
           visibleGroupedEntries.length === 1 &&
+          !allReasoningEntries &&
           (workLogEntryIsToolLike(visibleGroupedEntries[0]!) ||
             visibleGroupedEntries[0]!.itemType === "notification")
         ) {
@@ -3767,6 +3768,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === bw.createdAt &&
         a.compacting === bw.compacting &&
+        a.runId === bw.runId &&
+        a.showAssistantAvatar === bw.showAssistantAvatar &&
         shallow(a.agents, bw.agents)
       );
     }

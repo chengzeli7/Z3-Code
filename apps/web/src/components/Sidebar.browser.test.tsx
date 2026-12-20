@@ -67,7 +67,9 @@ import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
-import { isThreadMuted, setScheduledTaskMuted } from "../threadMuteStore";
+import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+import { SidebarProjectFolderHeader } from "./sidebar/SidebarProjectFolderHeader";
+import { isThreadMuted, setScheduledTaskMuted, setThreadMuted } from "../threadMuteStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
@@ -1998,6 +2000,120 @@ it("defaults agent-dispatched threads to muted in the sidebar and allows manual 
 });
 
 describe("sidebar thread group collapse", () => {
+  it("keeps muted work out of both collapsed indicators until a manual unmute", async () => {
+    using stack = new DisposableStack();
+    const storageKey = "t3code:sidebar:collapsed-groups";
+    const saved = localStorage.getItem(storageKey);
+    stack.defer(() =>
+      saved === null
+        ? localStorage.removeItem(storageKey)
+        : localStorage.setItem(storageKey, saved),
+    );
+    localStorage.removeItem(storageKey);
+    const proj = project("muted-work");
+    const group = { id: "background", name: "Background" };
+    const members = ["mcp:launch:demo", "workflow:demo", "scheduled"].map((id) => {
+      const thread = makeThreadFixture({
+        environmentId: proj.environmentId,
+        id: ThreadId.make(id),
+        projectId: proj.id,
+        title: id,
+        group,
+        runtime: {
+          status: "completed",
+          activeRunId: null,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: "codex",
+          lastError: null,
+          updatedAt: "2026-09-13T07:01:00.000Z",
+        },
+        lastVisitedAt: "2026-09-13T07:00:00.000Z",
+        latestRun: {
+          runId: RunId.make(id),
+          status: "completed",
+          requestedAt: "2026-09-13T07:00:00.000Z",
+          startedAt: "2026-09-13T07:00:00.000Z",
+          completedAt: "2026-09-13T07:01:00.000Z",
+          assistantMessageId: null,
+        },
+      });
+      return id === "scheduled"
+        ? {
+            ...thread,
+            source: { ...thread.source, originScheduledTaskId: ScheduledTaskId.make("demo") },
+          }
+        : thread;
+    });
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          proj.environmentId,
+          { environment: { environmentId: proj.environmentId } } as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    vi.mocked(useQuietThreadShells).mockReturnValue(members);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: scopeProjectRef(proj.environmentId, proj.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    const [folder] = buildSidebarProjectSnapshots({
+      projects: [proj],
+      primaryEnvironmentId: proj.environmentId,
+      settings: selectProjectGroupingSettings(DEFAULT_CLIENT_SETTINGS),
+      resolveEnvironmentLabel: () => null,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-64 min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          <SharedTooltipProvider>
+            <SidebarProjectFolderHeader
+              group={folder!}
+              collapsed
+              hiddenThreads={members}
+              onDragProject={undefined}
+              draggedProject={undefined}
+              onDropProject={vi.fn()}
+              onToggle={vi.fn()}
+              onNewThread={vi.fn()}
+              onContextMenu={vi.fn()}
+            />
+          </SharedTooltipProvider>
+        </div>
+      </SidebarProvider>,
+    );
+    const heading = screen.container.querySelector<HTMLButtonElement>(
+      'button[data-sidebar-row="group:active:background"]',
+    )!;
+    const header = screen.container.querySelector<HTMLButtonElement>(
+      "button[data-project-folder]",
+    )!;
+    expect(heading, screen.container.textContent ?? "").not.toBeNull();
+    await userEvent.click(heading);
+    await expect.element(heading).toHaveAttribute("aria-expanded", "false");
+    expect(heading.textContent).not.toMatch(/Done/i);
+    expect(header.textContent).not.toMatch(/Done/i);
+    const thread = members[0]!;
+    const ref = scopeThreadRef(thread.environmentId, thread.id);
+    try {
+      await setThreadMuted(ref, false, { thread });
+      await expect.element(heading).toMatchTextContent(/Done/i);
+      await expect.element(header).toMatchTextContent(/Done/i);
+    } finally {
+      await setThreadMuted(ref, true, { thread });
+    }
+    await expect.element(heading).not.toMatchTextContent(/Done/i);
+    await expect.element(header).not.toMatchTextContent(/Done/i);
+  });
+
   // regression: #51884 toggling a group in Snoozed collapsed the same group in Active above it
   it("expands a group in Snoozed without collapsing it in Active", async () => {
     using stack = new DisposableStack();

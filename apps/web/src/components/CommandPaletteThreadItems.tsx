@@ -1,3 +1,4 @@
+import { resolveGuaguaThreadDisplayTitle, useGuaguaAvatarStore } from "~/guaguaAvatarStore";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindStore";
 import {
@@ -159,9 +160,25 @@ function useThreadActionItems(input: {
     providerEntryByEnvironmentAndInstanceIdAtom,
   );
   const { projectByKey, projectIconFallbacksByKey } = useProjectLookups();
+  const guaguaCustomName = useGuaguaAvatarStore((state) => state.customName);
+  const managerIdentityByEnvironmentId = new Map(
+    environments.flatMap((environment) =>
+      environment.serverConfig?.guaguaManagerIdentity
+        ? [[environment.environmentId, environment.serverConfig.guaguaManagerIdentity] as const]
+        : [],
+    ),
+  );
   return buildThreadActionItems(
     {
       threads,
+      displayTitleOf: (thread) =>
+        resolveGuaguaThreadDisplayTitle({
+          project: projectByKey.get(`${thread.environmentId}:${thread.projectId}`),
+          thread,
+          managerIdentity: managerIdentityByEnvironmentId.get(thread.environmentId) ?? null,
+          customName: guaguaCustomName,
+          resolve: messages,
+        }),
       ...(environments.length > 1
         ? {
             environmentLabelOf: (thread: (typeof threads)[number]) =>

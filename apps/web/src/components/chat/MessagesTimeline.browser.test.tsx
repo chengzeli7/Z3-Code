@@ -1,3 +1,4 @@
+import { useGuaguaAvatarStore } from "~/guaguaAvatarStore";
 import { AudioPreview } from "../files/AudioPreview";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { RegistryContext } from "@effect/atom-react";
@@ -35,7 +36,8 @@ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { environmentThreadDetails } from "../../state/threads";
+import { useUiStateStore } from "../../uiStateStore";
+import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
@@ -46,7 +48,7 @@ import { PortalContainerContext } from "../ui/portal-container";
 import { ScrollToEndButton } from "./TimelineOverlays";
 import { useTimelineFollow } from "./useTimelineFollow";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
-import { makeStreamingTimelineFixture } from "../../test-fixtures";
+import { makeStreamingTimelineFixture, makeThreadFixture } from "../../test-fixtures";
 import {
   type PendingApproval,
   deriveTimelineEntriesFromVisibleTurnItems,
@@ -385,6 +387,8 @@ describe("MessagesTimeline work rows", () => {
     await vi.waitFor(() => {
       expect(screen.container.textContent).toContain("Still working.");
       expect(viewport.scrollTop).toBeGreaterThan(0);
+      // The initial estimated height can also briefly report zero distance.
+      expect(props.listRef.current!.getState().isFollowingEnd).toBe(true);
       expect(distance()).toBeLessThanOrEqual(1);
     });
     const shortfalls: number[] = [];
@@ -507,7 +511,8 @@ describe("MessagesTimeline work rows", () => {
         ]}
       />,
     );
-    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    // Expanding the heading and appending a response can queue two smooth scrolls.
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2), { timeout: 2500 });
   });
 
   it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {
@@ -2900,5 +2905,525 @@ it("restores timeline minimap interactivity after mouse release in a thread pop-
   });
   await vi.waitFor(() => {
     expect(rail.className).toContain("pointer-events-auto");
+  });
+});
+
+describe("composer bottom mask and floating scroll-to-end button", () => {
+  it("applies a bottom scroll mask matching the composer inset so messages do not bleed under the composer", async () => {
+    setup();
+    const props = baseProps();
+    const entries = [
+      message("Prompt", {}, "mask-user-1"),
+      message("Reply ending with check-compile.js.", { role: "assistant" }, "mask-assistant-1"),
+    ];
+    await using screen = await renderElement(
+      <div style={{ height: 480, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="mask-thread-1"
+          timelineEntries={entries}
+          contentInsetEndAdjustment={148}
+          topFadeEnabled
+        />
+      </div>,
+    );
+
+    const wrapper = screen.container.querySelector<HTMLElement>(
+      "[data-composer-bottom-mask='true']",
+    );
+    expect(wrapper).not.toBeNull();
+    expect(wrapper?.style.getPropertyValue("--chat-timeline-bottom-inset")).toBe("148px");
+
+    const scroller = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+    expect(scroller).not.toBeNull();
+    expect(scroller?.classList.contains("timeline-scroll-fade-both")).toBe(true);
+    const maskImage = getComputedStyle(scroller!).maskImage;
+    expect(maskImage).toContain("linear-gradient");
+
+    await screen.rerender(
+      <div style={{ height: 480, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="mask-thread-1"
+          timelineEntries={entries}
+          contentInsetEndAdjustment={148}
+          topFadeEnabled={false}
+        />
+      </div>,
+    );
+    expect(scroller?.classList.contains("timeline-scroll-fade-bottom")).toBe(true);
+    expect(scroller?.classList.contains("timeline-scroll-fade-both")).toBe(false);
+
+    await screen.rerender(
+      <div style={{ height: 480, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="mask-thread-1"
+          timelineEntries={entries}
+          contentInsetEndAdjustment={0}
+          topFadeEnabled={false}
+        />
+      </div>,
+    );
+    expect(screen.container.querySelector("[data-composer-bottom-mask='true']")).toBeNull();
+    expect(scroller?.classList.contains("timeline-scroll-fade-bottom")).toBe(false);
+  });
+
+  it("renders ScrollToEndButton with an opaque elevated floating pill surface, border, and shadow", async () => {
+    setup();
+    const root = document.documentElement;
+    const prevClassName = root.className;
+    onTestFinished(() => {
+      root.className = prevClassName;
+    });
+
+    await using screen = await renderElement(
+      <div className="relative h-40 w-80 bg-background">
+        <ScrollToEndButton bottom={16} summary="2 new" onScrollToEnd={vi.fn()} />
+      </div>,
+    );
+
+    const button = screen.container.querySelector<HTMLButtonElement>("[data-scroll-to-end='true']");
+    expect(button).not.toBeNull();
+    expect(button?.className).toContain("surface-floating");
+    expect(button?.className).toContain("rounded-full");
+
+    for (const dark of [false, true]) {
+      root.classList.toggle("dark", dark);
+      const style = getComputedStyle(button!);
+      expect(style.boxShadow).not.toBe("none");
+      expect(style.borderTopWidth).toBe("1px");
+      expect(style.backdropFilter).toContain("blur");
+      expect(style.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    }
+  });
+});
+
+describe("P0 thinking status row and subagent aggregation", () => {
+  const runId = RunId.make("run-p0-browser");
+  const threadId = ThreadId.make("thread-p0-browser");
+
+  it("renders robot-icon subagent wait aggregation in Chinese and expands child details on click", async () => {
+    setup();
+    vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(
+      Atom.make({ projection: { subagents: [] } }) as never,
+    );
+    const makeChild = (id: string, title: string, status: "completed" | "running") => ({
+      id,
+      kind: "event" as const,
+      createdAt: "2026-12-16T06:50:02Z",
+      projectedItem: {
+        position: 0,
+        visibility: "local" as const,
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make(`item:${id}`),
+        item: {
+          id: TurnItemId.make(`item:${id}`),
+          threadId,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status,
+          title,
+          startedAt: DateTime.makeUnsafe("2026-12-16T06:50:02Z"),
+          completedAt: status === "completed" ? DateTime.makeUnsafe("2026-12-16T06:50:12Z") : null,
+          updatedAt: DateTime.makeUnsafe("2026-12-16T06:50:12Z"),
+          type: "subagent" as const,
+          subagentId: NodeId.make(id),
+          origin: "app_owned" as const,
+          driver: ProviderDriverKind.make("antigravity"),
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          childThreadId: null,
+          prompt: title,
+          result: null,
+        },
+      },
+    });
+
+    await using screen = await render(
+      <div style={{ height: 420, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...baseProps()}
+          isWorking
+          runningRunId={runId}
+          latestRun={{
+            runId,
+            status: "running",
+            startedAt: "2026-12-16T06:50:00Z",
+            completedAt: null,
+          }}
+          activeTurnStartedAt="2026-12-16T06:50:00Z"
+          timelineEntries={[
+            makeChild("child-done", "检查事件流", "completed"),
+            makeChild("child-live", "分析前端渲染", "running"),
+          ]}
+        />
+      </div>,
+      { locale: "zh" },
+    );
+
+    const trigger = screen.container.querySelector<HTMLButtonElement>(
+      "[data-subagent-wait-row] button",
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger?.textContent).toContain("等待 2 个子代理 · 1/2 完成");
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.container.querySelector("[data-subagent-wait-row] .rounded-lg")).toBeNull();
+
+    await userEvent.click(trigger!);
+    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
+    const detailPanel = screen.container.querySelector("[data-subagent-wait-row] .rounded-lg");
+    expect(detailPanel?.textContent).toContain("检查事件流");
+    expect(detailPanel?.textContent).toContain("分析前端渲染");
+  });
+
+  it("shows elapsed hint after 20s stall and interrupt action after 120s, pausing ticks while hidden", async () => {
+    setup();
+    using _timers = fakeTimers({ now: new Date("2026-12-16T06:50:00Z") });
+    const previousVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    onTestFinished(() => {
+      if (previousVisibility) {
+        Object.defineProperty(document, "visibilityState", previousVisibility);
+      } else {
+        delete (document as { visibilityState?: unknown }).visibilityState;
+      }
+    });
+    const onInterrupt = vi.fn();
+
+    await using screen = await render(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...baseProps()}
+          isWorking
+          canOperateThread
+          onInterrupt={onInterrupt}
+          runningRunId={runId}
+          latestRun={{
+            runId,
+            status: "running",
+            startedAt: "2026-12-16T06:50:00Z",
+            completedAt: null,
+          }}
+          activeTurnStartedAt="2026-12-16T06:50:00Z"
+          timelineEntries={[]}
+        />
+      </div>,
+      { locale: "zh" },
+    );
+
+    expect(screen.container.textContent).toContain("正在思考");
+    expect(screen.container.textContent).not.toContain("仍在思考");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(25_000);
+    });
+    expect(screen.container.textContent).toContain("仍在思考 · 25 秒");
+    expect(screen.container.querySelector('button[aria-label="中断当前思考"]')).toBeNull();
+
+    // Hide the document: elapsed text stays paused while in background.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "hidden",
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(15_000);
+    });
+    expect(screen.container.textContent).toContain("仍在思考 · 25 秒");
+
+    // Return to foreground past 120s: timer catches up and offers interrupt action.
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(85_000);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(screen.container.textContent).toContain("仍在思考 · 2 分 5 秒");
+    const interruptBtn = screen.container.querySelector<HTMLButtonElement>(
+      'button[aria-label="中断当前思考"]',
+    );
+    expect(interruptBtn).not.toBeNull();
+    expect(interruptBtn?.textContent).toContain("可中断");
+
+    await userEvent.click(interruptBtn!);
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-collapses reasoning into elapsed summary on first reply text unless manually expanded", async () => {
+    setup();
+    const thoughtEntry = {
+      id: "reason-auto",
+      kind: "work" as const,
+      createdAt: "2026-12-16T06:50:00Z",
+      entry: {
+        id: "reason-auto",
+        runId,
+        createdAt: "2026-12-16T06:50:00Z",
+        label: "Thought",
+        tone: "thinking" as const,
+        itemType: "reasoning" as const,
+        detail: "Checking reasoning collapse behavior in browser.",
+        toolLifecycleStatus: "completed" as const,
+        projectedItem: {
+          position: 0,
+          visibility: "local" as const,
+          sourceThreadId: threadId,
+          sourceItemId: TurnItemId.make("reason-auto"),
+          item: {
+            id: TurnItemId.make("reason-auto"),
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed" as const,
+            title: null,
+            startedAt: DateTime.makeUnsafe("2026-12-16T06:50:00Z"),
+            completedAt: DateTime.makeUnsafe("2026-12-16T06:50:38Z"),
+            updatedAt: DateTime.makeUnsafe("2026-12-16T06:50:38Z"),
+            type: "reasoning" as const,
+            text: "Checking reasoning collapse behavior in browser.",
+            streaming: false,
+          },
+        },
+      },
+    };
+    const replyEntry = {
+      id: "reply-first",
+      kind: "message" as const,
+      createdAt: "2026-12-16T06:50:38Z",
+      message: {
+        id: MessageId.make("reply-first"),
+        role: "assistant" as const,
+        text: "正文首字到达",
+        runId,
+        createdAt: "2026-12-16T06:50:38Z",
+        updatedAt: "2026-12-16T06:50:39Z",
+        streaming: true,
+      },
+    };
+
+    const props = {
+      ...baseProps(),
+      routeThreadKey: "p0-auto-collapse-thread",
+      isWorking: true,
+      runningRunId: runId,
+      latestRun: {
+        runId,
+        status: "running" as const,
+        startedAt: "2026-12-16T06:50:00Z",
+        completedAt: null,
+      },
+      activeTurnStartedAt: "2026-12-16T06:50:00Z",
+    };
+
+    // Case 1: without manual expand -> auto-collapses to "已思考 38s".
+    await using screenAuto = await render(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline {...props} timelineEntries={[thoughtEntry]} />
+      </div>,
+      { locale: "zh" },
+    );
+    await screenAuto.rerender(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline {...props} timelineEntries={[thoughtEntry, replyEntry]} />
+      </div>,
+    );
+    const collapsedToggle = screenAuto.container.querySelector<HTMLButtonElement>(
+      '[data-timeline-row-kind="work-toggle"] button',
+    );
+    expect(collapsedToggle).not.toBeNull();
+    expect(collapsedToggle?.textContent).toContain("已思考 38 秒");
+    expect(collapsedToggle?.getAttribute("aria-expanded")).toBe("false");
+
+    // Case 2: user manually expanded before reply arrives -> stays expanded.
+    await using screenManual = await render(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="p0-manual-expand-thread"
+          timelineEntries={[thoughtEntry]}
+        />
+      </div>,
+      { locale: "zh" },
+    );
+    const liveButton = screenManual.container.querySelector<HTMLButtonElement>(
+      '[data-timeline-row-kind="work-live"] button',
+    );
+    expect(liveButton).not.toBeNull();
+    await userEvent.click(liveButton!);
+    await screenManual.rerender(
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          routeThreadKey="p0-manual-expand-thread"
+          timelineEntries={[thoughtEntry, replyEntry]}
+        />
+      </div>,
+    );
+    const keptOpenToggle = screenManual.container.querySelector<HTMLButtonElement>(
+      '[data-timeline-row-kind="work-toggle"] button',
+    );
+    expect(keptOpenToggle?.textContent).toContain("已思考 38 秒");
+    expect(keptOpenToggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(screenManual.container.textContent).toContain(
+      "Checking reasoning collapse behavior in browser.",
+    );
+  });
+});
+
+it.each([true, false])(
+  "visits the visible end when the latest turn has no visible row (relay filtering: %s)",
+  async (hideBackgroundRelayTurns) => {
+    using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const runId = RunId.make("visible");
+    const latestRun = {
+      runId: RunId.make("background"),
+      requestedAt: CREATED_AT,
+      assistantMessageId: null,
+      status: "completed" as const,
+      startedAt: CREATED_AT,
+      completedAt: CREATED_AT,
+    };
+    const props = {
+      ...baseProps(),
+      latestRun: hideBackgroundRelayTurns ? { ...latestRun, runId } : latestRun,
+      shellRunId: latestRun.runId,
+      hideBackgroundRelayTurns,
+    };
+    const shell = Atom.make(
+      makeThreadFixture({
+        environmentId: ENVIRONMENT_ID,
+        id: ThreadId.make(props.routeThreadKey.split(":")[1]!),
+        updatedAt: CREATED_AT,
+        latestRun,
+      }),
+    );
+    using _shell = vi.spyOn(environmentThreadShells, "threadShellAtom").mockReturnValue(shell);
+    const entries = [
+      message("Visible prompt", { runId }, "prompt"),
+      message("Visible answer\n\n".repeat(30), { role: "assistant", runId }, "answer"),
+    ];
+    if (hideBackgroundRelayTurns) {
+      entries.push(
+        message(
+          "Hidden relay",
+          {
+            runId: latestRun.runId,
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("child"),
+          },
+          "relay",
+        ),
+      );
+    }
+    const timeline = (behind: boolean) => (
+      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline {...props} timelineEntries={entries} detailBehindShell={behind} />
+      </div>
+    );
+    const { threadLastVisitedAtById } = useUiStateStore.getState();
+    onTestFinished(() => useUiStateStore.setState({ threadLastVisitedAtById }));
+    await using screen = await render(timeline(true));
+    const visitedAt = () =>
+      useUiStateStore.getState().threadLastVisitedAtById[props.routeThreadKey];
+    expect(screen.container.querySelector("[data-thread-visit-end]")).toBeNull();
+    await screen.rerender(timeline(false));
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector("[data-thread-visit-end]")).not.toBeNull(),
+    );
+    expect(screen.container.textContent).toContain("Visible answer");
+    expect(screen.container.textContent).not.toContain("Hidden relay");
+    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    await vi.waitFor(() => expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight));
+    viewport.scrollTop = viewport.scrollHeight;
+    expect(visitedAt()).toBeUndefined();
+    await vi.waitFor(() => expect(visitedAt()).toBe(CREATED_AT), { timeout: 2500 });
+  },
+);
+
+describe("timeline avatar ownership", () => {
+  it.each([
+    ["codex", "gpt-5.4", "openai"],
+    ["claudeAgent", "claude-opus", "claude"],
+    ["antigravity", "gemini-4-neon", "gemini"],
+  ] as const)("renders one user and one %s avatar per group", async (driver, model, brand) => {
+    setup();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
+    onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
+    const runId = RunId.make("avatar-run");
+    const instanceId = ProviderInstanceId.make(driver);
+    await using screen = await renderElement(
+      <div style={{ height: 480 }}>
+        <MessagesTimeline
+          {...baseProps()}
+          runs={[
+            {
+              id: runId,
+              ordinal: 1,
+              providerInstanceId: instanceId,
+              modelSelection: { instanceId, model },
+            },
+          ]}
+          timelineEntries={[
+            message("Question", { runId }, "user-a"),
+            message("Addition", { runId }, "user-b"),
+            message("First", { role: "assistant", runId }, "assistant-a"),
+            message("Second", { role: "assistant", runId }, "assistant-b"),
+          ]}
+        />
+      </div>,
+    );
+    await vi.waitFor(() =>
+      expect(screen.container.querySelectorAll('[data-chat-avatar="user"]')).toHaveLength(1),
+    );
+    const assistants = screen.container.querySelectorAll('[data-chat-avatar="assistant"]');
+    expect(assistants).toHaveLength(1);
+    expect(assistants[0]?.getAttribute("data-chat-avatar-brand")).toBe(brand);
+  });
+
+  it("uses the manager GIF and custom author name only in the manager timeline", async () => {
+    setup();
+    const previous = useGuaguaAvatarStore.getState();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
+    useGuaguaAvatarStore.setState({ customName: "Marsk" });
+    onTestFinished(() => {
+      useGuaguaAvatarStore.setState(previous, true);
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    });
+    const props = baseProps();
+    const timeline = (manager: boolean) => (
+      <div style={{ height: 420 }}>
+        <MessagesTimeline
+          {...props}
+          hideBackgroundRelayTurns={manager}
+          timelineEntries={[message("Reply", { role: "assistant" }, "assistant-manager")]}
+        />
+      </div>
+    );
+    await using screen = await renderElement(timeline(true));
+    await vi.waitFor(() =>
+      expect(
+        screen.container
+          .querySelector('[data-chat-avatar="assistant"] [data-guagua-avatar] img')
+          ?.getAttribute("src"),
+      ).toMatch(/gif/),
+    );
+    expect(screen.container.textContent).toContain("Marsk");
+    await screen.rerender(timeline(false));
+    await vi.waitFor(() =>
+      expect(screen.container.querySelector("[data-guagua-avatar]")).toBeNull(),
+    );
+    expect(screen.container.textContent).toContain("Z3 Code");
   });
 });

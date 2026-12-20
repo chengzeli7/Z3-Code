@@ -1,3 +1,4 @@
+import { observeVisibleAnimation } from "~/lib/visibleAnimation";
 import { CircleAlertIcon, RefreshCwIcon } from "lucide-react";
 import {
   createContext,
@@ -39,6 +40,7 @@ export interface ThreadNowItem {
   readonly description?: ReactNode;
   readonly actions?: ReactNode;
   readonly details?: ReactNode;
+  readonly active?: boolean;
 }
 
 /** Matches ThreadStatusLine, so every line at the end of the timeline reads as one family. */
@@ -75,8 +77,14 @@ function ThreadNowLine({
       <div className="mx-auto w-full max-w-(--chat-content-max-width)">
         <div
           role={announce ? "alert" : undefined}
-          className={cn(lineClassName, "items-baseline", open && item.details && "pb-0.5")}
+          className={cn(
+            lineClassName,
+            "items-baseline",
+            item.active && "text-info-foreground",
+            open && item.details && "pb-0.5",
+          )}
           data-thread-now-line="true"
+          data-thread-now-active={item.active || undefined}
         >
           <span
             aria-hidden
@@ -84,7 +92,14 @@ function ThreadNowLine({
           >
             {item.icon}
           </span>
-          <span ref={textRef} className="min-w-0 truncate">
+          {item.active ? (
+            <span
+              ref={observeVisibleAnimation}
+              aria-hidden
+              className="size-1.5 shrink-0 self-center rounded-full bg-info motion-safe:visible-animate-status-pulse"
+            />
+          ) : null}
+          <span ref={textRef} className={cn("min-w-0 truncate", item.active && "font-medium")}>
             {item.title}
             {item.description ? (
               <>

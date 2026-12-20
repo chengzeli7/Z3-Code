@@ -1,3 +1,4 @@
+import { resolveGuaguaThreadDisplayTitle, useGuaguaAvatarStore } from "~/guaguaAvatarStore";
 import { useAtomValue } from "@effect/atom-react";
 import { scopedProjectKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
@@ -20,11 +21,11 @@ import {
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { CheckIcon, MessageSquareIcon } from "lucide-react";
-import { T, useGT, Var } from "gt-react";
+import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 
 import { useProjects } from "~/state/entities";
-import { useConnectedEnvironmentIds, useEnvironment } from "~/state/environments";
+import { useConnectedEnvironmentIds, useEnvironment, useEnvironments } from "~/state/environments";
 import { useThreadSearch } from "~/state/queries";
 import { environmentThreadShells } from "~/state/threads";
 import { textDirection } from "~/textDirection";
@@ -90,6 +91,8 @@ const threadLinkPickerThreadsAtomFamily = Atom.family((environmentId: Environmen
             thread.id === other.id &&
             thread.projectId === other.projectId &&
             thread.title === other.title &&
+            thread.pinnedAt === other.pinnedAt &&
+            thread.source === other.source &&
             (thread.environmentId !== environmentId ||
               (sameThreadIssues(thread.issues, other.issues) &&
                 sameThreadPullRequests(thread.pullRequests, other.pullRequests)))
@@ -121,17 +124,30 @@ export function ThreadLinkPicker({
   // Mounts older settled threads matching the query, which shells may leave out.
   const localSearch = useThreadSearch([environmentId], query, { titlesOnly: true });
   const otherSearch = useThreadSearch(otherEnvironmentIds, query, { titlesOnly: true });
-  const projectNames = new Map(
+  const messages = useMessages();
+  const { environments } = useEnvironments();
+  const guaguaCustomName = useGuaguaAvatarStore((state) => state.customName);
+  const projectByKey = new Map(
     projects.map((project) => [
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)),
-      project.title,
+      project,
     ]),
   );
-  const projectNameFor = (thread: EnvironmentThreadShell) =>
-    projectNames.get(scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId)));
+  const projectFor = (thread: EnvironmentThreadShell) =>
+    projectByKey.get(scopedProjectKey(scopeProjectRef(thread.environmentId, thread.projectId)));
+  const displayTitleFor = (thread: EnvironmentThreadShell) =>
+    resolveGuaguaThreadDisplayTitle({
+      project: projectFor(thread),
+      thread,
+      managerIdentity:
+        environments.find((env) => env.environmentId === thread.environmentId)?.serverConfig
+          ?.guaguaManagerIdentity ?? null,
+      customName: guaguaCustomName,
+      resolve: messages,
+    });
   const matches = threadLinkMatcher(query);
   const { candidates, matchesElsewhere } = threadLinkCandidates(threads, environmentId, (thread) =>
-    matches(`${thread.title} ${projectNameFor(thread) ?? ""}`),
+    matches(`${displayTitleFor(thread)} ${thread.title} ${projectFor(thread)?.title ?? ""}`),
   );
   const notice = threadLinkPickerNotice({
     localPending: localSearch.isPending,
@@ -168,7 +184,8 @@ export function ThreadLinkPicker({
         ) : (
           candidates.map((thread) => {
             const linked = isLinked(thread);
-            const projectName = projectNameFor(thread);
+            const projectName = projectFor(thread)?.title;
+            const displayTitle = displayTitleFor(thread);
             return (
               <CommandItem
                 key={thread.id}
@@ -179,8 +196,8 @@ export function ThreadLinkPicker({
                 <PickerRowContent
                   icon={<MessageSquareIcon aria-hidden className="size-4 shrink-0" />}
                   title={
-                    <span className="truncate" dir={textDirection(thread.title)}>
-                      {thread.title || gt`Untitled thread`}
+                    <span className="truncate" dir={textDirection(displayTitle)}>
+                      {displayTitle || gt`Untitled thread`}
                     </span>
                   }
                   description={

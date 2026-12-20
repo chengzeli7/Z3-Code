@@ -1,3 +1,6 @@
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { boundScheduledTaskIdsByThreadIdAtom, serverEnvironment } from "../state/server";
+import { threadMenuControls } from "./threadMenuControls";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -137,12 +140,29 @@ export function useThreadActionMenu(input: {
     if (!thread) return null;
     const now = new Date();
     const configLoaded = readEnvironmentServerConfigLoaded(threadRef.environmentId);
+    const controls = threadMenuControls(
+      threadRef,
+      {
+        thread,
+        project: readProjects().find(
+          (project) =>
+            project.id === thread.projectId && project.environmentId === thread.environmentId,
+        ),
+        managerIdentity: appAtomRegistry.get(
+          serverEnvironment.configValueAtom(thread.environmentId),
+        )?.guaguaManagerIdentity,
+        boundScheduledTaskIds: appAtomRegistry
+          .get(boundScheduledTaskIdsByThreadIdAtom(thread.environmentId))
+          .get(thread.id),
+      },
+      configLoaded,
+    );
     const supports = {
       settlement: configLoaded,
       autoSettleOptOut: readEnvironmentSupportsAutoSettleOptOut(threadRef.environmentId),
       snooze: configLoaded,
       pinning: configLoaded,
-      titleRegeneration: configLoaded,
+      titleRegeneration: controls.canRegenerateTitle,
     };
     const isRegeneratingTitle = thread.titleRegeneration != null;
     const snoozePresets = resolveSnoozePresets(now, timestampFormat, threadRef.environmentId, m);
@@ -165,6 +185,8 @@ export function useThreadActionMenu(input: {
         autoSettleEnabled: thread.autoSettleDisabledAt == null,
         isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
         canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
+        isMuted: controls.isMuted,
+        isScheduledTaskThread: controls.isScheduledTaskThread,
         isRegeneratingTitle,
         isRunning: !threadRuntimeCanArchive(thread.runtime),
         hasCompletedRun: canMarkLatestRunUnread(thread.latestRun, thread.source),
@@ -183,6 +205,7 @@ export function useThreadActionMenu(input: {
       m,
     );
     const run = async (action: ThreadActionMenuId) => {
+      if (action === "mute" || action === "unmute") return controls.changeMute(action);
       const api = readLocalApi();
       if (!api) return;
       if (
@@ -320,7 +343,7 @@ export function useThreadActionMenu(input: {
           onStartRename?.();
           return;
         case "regenerate-title": {
-          if (isRegeneratingTitle) return;
+          if (isRegeneratingTitle || !controls.canRegenerateTitle) return;
           const toast = titleRegenerationToast(
             [
               await regenerateThreadTitle({

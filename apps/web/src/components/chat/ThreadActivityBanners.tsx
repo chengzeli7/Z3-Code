@@ -307,6 +307,7 @@ function backgroundWorkNowItem(
   const startedAtMs = only?.startedAtMs ?? null;
   return {
     id: `${forUser ? "user-action" : "background-work"}:${input.threadId}`,
+    active: !forUser && presentation.waiting,
     icon: forUser ? (
       <UserExclamationIcon className="text-info-foreground" />
     ) : rows.every(isCommand) ? (

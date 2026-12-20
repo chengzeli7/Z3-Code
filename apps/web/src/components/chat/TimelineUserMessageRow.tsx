@@ -1,3 +1,4 @@
+import { UserTurnAvatar } from "./ChatAvatar";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { copySnapshot as copySnapshotToClipboard } from "./copySnapshot";
 import { InlineAudioPreview } from "../files/InlineAudioPreview";
@@ -1135,9 +1136,12 @@ function UserTimelineRow({
     ) : null;
   return (
     <div
-      className="group @container flex flex-col items-end gap-1"
+      className="group @container relative flex flex-col items-end gap-1"
       data-user-message-attribution={folded ? "agent" : undefined}
     >
+      {ctx.chatAvatars && userMessage.attribution === null && !row.groupedWithPrevious ? (
+        <UserTurnAvatar config={ctx.chatAvatars} />
+      ) : null}
       {userMessage.attribution === "t3code" ? (
         <p
           className="me-1 text-2xs text-muted-foreground/70"

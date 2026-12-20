@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../test/render";
+import { useGuaguaAvatarStore } from "../guaguaAvatarStore";
 import { openCommandPalette } from "../commandPaletteBus";
 import { useCommandPaletteStore } from "../commandPaletteStore";
 import { LAST_USED_PROJECT_STORAGE_KEY } from "../hooks/useHandleNewThread";
@@ -201,6 +202,29 @@ describe("CommandPalette open intents", () => {
     element.setSelectionRange(0, 0);
     await userEvent.keyboard("{Shift>}{End}{/Shift}");
     expect([element.selectionStart, element.selectionEnd]).toEqual([0, 4]);
+  });
+
+  it("finds the pinned manager by its custom display name", async () => {
+    const project = makeProject("Z3 Dot");
+    const previous = useGuaguaAvatarStore.getState().customName;
+    using cleanup = new DisposableStack();
+    cleanup.defer(() => useGuaguaAvatarStore.getState().setCustomName(previous));
+    useGuaguaAvatarStore.getState().setCustomName("Marsk");
+    setup({
+      projects: [project],
+      threads: [
+        makeThreadFixture({
+          id: ThreadId.make("manager"),
+          environmentId: project.environmentId,
+          projectId: project.id,
+          title: "总管",
+          pinnedAt: "2026-03-01T00:00:00.000Z",
+        }),
+      ],
+    });
+    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+    openCommandPalette({ query: "Marsk" });
+    await expect.element(page.getByRole("option", { name: /Marsk/ })).toBeVisible();
   });
 
   it("shows the environment label on scratch threads without a project", async () => {
