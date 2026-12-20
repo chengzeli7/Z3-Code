@@ -1,4 +1,4 @@
-import { getCurrentMessages, mFallback, type M, type Msg } from "gt-react";
+import { mSource, type M, type Msg } from "gt-react";
 
 import { DEFAULT_LOCALE } from "./locales";
 
@@ -55,4 +55,8 @@ export function getActiveLocale(): string {
  * text set outside React is set again in a GT `onCurrentMessagesChange()` listener.
  * English when no I18nProvider is mounted, which is also all a unit test without one gets.
  */
-export const m = ((message, values) => (getCurrentMessages() ?? mFallback)(message, values)) as M;
+let activeMessages: M = mSource;
+export function setActiveMessages(messages: M): void {
+  activeMessages = messages;
+}
+export const m = ((message, values) => activeMessages(message, values)) as M;

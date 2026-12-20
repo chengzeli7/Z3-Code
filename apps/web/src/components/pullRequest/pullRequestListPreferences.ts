@@ -43,10 +43,6 @@ const DEFAULT_PULL_REQUEST_LIST_PREFERENCES = {
   state: "open",
 } as const satisfies PullRequestListPreferences;
 
-export function normalizePullRequestListState(state: unknown): PullRequestListState {
-  return state === "merged" || state === "all" ? state : "open";
-}
-
 const TEXT_MAX = 200;
 const LABELS_MAX = 10;
 const BoundedPreference = Schema.String.check(Schema.isMaxLength(TEXT_MAX));
@@ -77,6 +73,9 @@ export const PullRequestListPreferencesSchema = Schema.Struct({
   sort: Schema.optional(PullRequestListSort),
 });
 
+const decodePullRequestListPreferences = Schema.decodeUnknownOption(
+  PullRequestListPreferencesSchema,
+);
 const PULL_REQUEST_LIST_PREFERENCES_STORAGE_KEY = "t3.pullRequests.preferences";
 type PreferenceStorage = Pick<Storage, "getItem" | "setItem">;
 
@@ -115,15 +114,10 @@ export function readPullRequestListPreferences(
       PULL_REQUEST_LIST_PREFERENCES_STORAGE_KEY,
     );
     if (!raw) return DEFAULT_PULL_REQUEST_LIST_PREFERENCES;
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return DEFAULT_PULL_REQUEST_LIST_PREFERENCES;
-    }
-    const state = normalizePullRequestListState((parsed as Record<string, unknown>).state);
-    return {
-      involvement: "all",
-      state,
-    };
+    const decoded = decodePullRequestListPreferences(JSON.parse(raw));
+    return decoded._tag === "Some"
+      ? pullRequestListPreferences(decoded.value)
+      : DEFAULT_PULL_REQUEST_LIST_PREFERENCES;
   } catch {
     return DEFAULT_PULL_REQUEST_LIST_PREFERENCES;
   }
@@ -136,10 +130,7 @@ export function writePullRequestListPreferences(
   try {
     resolvePreferenceStorage(storage)?.setItem(
       PULL_REQUEST_LIST_PREFERENCES_STORAGE_KEY,
-      JSON.stringify({
-        involvement: "all",
-        state: normalizePullRequestListState(preferences.state),
-      }),
+      JSON.stringify(pullRequestListPreferences(preferences)),
     );
   } catch {}
 }

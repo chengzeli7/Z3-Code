@@ -1,3 +1,4 @@
+import * as Context from "effect/Context";
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
 import {
   classifyProviderFailure,
@@ -96,3 +97,8 @@ export class ModelCooldowns {
 }
 
 export const modelCooldowns = new ModelCooldowns();
+
+export class RuntimeModelCooldowns extends Context.Reference<ModelCooldowns>(
+  "t3/orchestration-v2/RuntimeModelCooldowns",
+  { defaultValue: () => modelCooldowns },
+) {}

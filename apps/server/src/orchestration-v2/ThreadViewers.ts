@@ -11,6 +11,7 @@ export class ThreadViewers extends Context.Service<
   {
     /** Counts a client viewing `threadId` until the enclosing scope closes. */
     readonly view: (threadId: string) => Effect.Effect<void, never, Scope.Scope>;
+    readonly whenViewed: (threadId: string) => Effect.Effect<void>;
     readonly isViewed: (threadId: string) => boolean;
     /**
      * Epoch millis since nobody has viewed `threadId`, or null while someone does.
@@ -27,6 +28,7 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const startedAt = yield* Clock.currentTimeMillis;
     const viewers = new Map<string, number>();
+    const waiting = new Map<string, Set<() => void>>();
     const leftAt = new Map<string, number>();
     const previewThemes = new Map<string, Set<HtmlPreviewTheme>>();
     return ThreadViewers.of({
@@ -34,6 +36,11 @@ export const layer = Layer.effect(
         yield* Effect.acquireRelease(
           Effect.sync(() => {
             viewers.set(threadId, (viewers.get(threadId) ?? 0) + 1);
+            const listeners = waiting.get(threadId);
+            if (listeners) {
+              waiting.delete(threadId);
+              for (const wake of listeners) wake();
+            }
           }),
           () =>
             Clock.currentTimeMillis.pipe(
@@ -46,6 +53,20 @@ export const layer = Layer.effect(
             ),
         );
       }),
+      whenViewed: Effect.fn("ThreadViewers.whenViewed")((threadId) =>
+        Effect.callback<void>((resume) => {
+          if (viewers.has(threadId)) return resume(Effect.void);
+          const listeners = waiting.get(threadId) ?? new Set<() => void>();
+          waiting.set(threadId, listeners);
+          const wake = () => resume(Effect.void);
+          listeners.add(wake);
+          return Effect.sync(() => {
+            listeners.delete(wake);
+            if (listeners.size === 0 && waiting.get(threadId) === listeners)
+              waiting.delete(threadId);
+          });
+        }),
+      ),
       isViewed: (threadId) => viewers.has(threadId),
       unviewedSince: (threadId) =>
         viewers.has(threadId) ? null : (leftAt.get(threadId) ?? startedAt),

@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
@@ -11,8 +12,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProcessRunner from "../processRunner.ts";
 import * as RepositoryIdentityResolver from "./RepositoryIdentityResolver.ts";
 
-const normalizePathSeparators = (value: string) => value.replaceAll("\\", "/");
-const normalizeResolvedPath = (value: string) => normalizePathSeparators(value);
+const normalizeResolvedPath = (value: string) => value.replaceAll("\\", "/");
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -119,7 +119,6 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         "upstream",
         "https://x-access-token:upstream-secret@github.com/T3Tools/t3code.git?token=query-secret",
       ]);
-      yield* git(cwd, ["config", "remote.upstream.gh-resolved", "base"]);
 
       const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
       const identity = yield* resolver.resolve(cwd);
@@ -129,34 +128,62 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
-  it.effect.each(["repo"])(
-    "returns the git top-level root path when resolving from a nested workspace in %j",
-    (rootName) =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const tempDir = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-repository-identity-nested-root-test-",
-        });
-        const repoRoot = path.join(tempDir, rootName);
-        const nestedWorkspace = path.join(repoRoot, "packages", "web");
+  it.effect("follows Git past remote URLs that an empty url value cleared", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-cleared-url-test-",
+      });
 
-        yield* fileSystem.makeDirectory(nestedWorkspace, { recursive: true });
-        yield* git(repoRoot, ["init"]);
-        yield* git(repoRoot, ["remote", "add", "origin", "git@github.com:T3Tools/t3code.git"]);
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["remote", "add", "origin", "https://github.com/old-owner/old-repo.git"]);
+      yield* git(cwd, ["config", "--add", "remote.origin.url", ""]);
+      yield* git(cwd, [
+        "config",
+        "--add",
+        "remote.origin.url",
+        "https://github.com/T3Tools/t3code.git",
+      ]);
+      yield* git(cwd, ["config", "url.https://mirror.example/.insteadOf", "https://github.com/"]);
+      // Git 2.46+ treats the empty value as a reset; older Git still fetches from the first URL.
+      const fetchUrl = (yield* git(cwd, ["remote", "get-url", "origin"])).stdout;
 
-        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-        const identity = yield* resolver.resolve(nestedWorkspace);
-        const resolvedIdentityRoot =
-          identity?.rootPath === undefined ? "" : NodeFS.realpathSync.native(identity.rootPath);
-        const resolvedRepoRoot = NodeFS.realpathSync.native(repoRoot);
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      const identity = yield* resolver.resolve(cwd);
+      expect(identity?.canonicalKey).toBe(
+        fetchUrl.includes("/old-owner/")
+          ? "github.com/old-owner/old-repo"
+          : "github.com/t3tools/t3code",
+      );
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
 
-        expect(identity).not.toBeNull();
-        expect(identity?.canonicalKey).toBe("github.com/t3tools/t3code");
-        expect(normalizeResolvedPath(resolvedIdentityRoot)).toBe(
-          normalizeResolvedPath(resolvedRepoRoot),
-        );
-      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  it.effect("returns the git top-level root path when resolving from a nested workspace", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-nested-root-test-",
+      });
+      const repoRoot = path.join(tempDir, "repo");
+      const nestedWorkspace = path.join(repoRoot, "packages", "web");
+
+      yield* fileSystem.makeDirectory(nestedWorkspace, { recursive: true });
+      yield* git(repoRoot, ["init"]);
+      yield* git(repoRoot, ["remote", "add", "origin", "git@github.com:T3Tools/t3code.git"]);
+
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      const identity = yield* resolver.resolve(nestedWorkspace);
+      const resolvedIdentityRoot =
+        identity?.rootPath === undefined ? "" : NodeFS.realpathSync.native(identity.rootPath);
+      const resolvedRepoRoot = NodeFS.realpathSync.native(repoRoot);
+
+      expect(identity).not.toBeNull();
+      expect(identity?.canonicalKey).toBe("github.com/t3tools/t3code");
+      expect(normalizeResolvedPath(resolvedIdentityRoot)).toBe(
+        normalizeResolvedPath(resolvedRepoRoot),
+      );
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
   it.effect(
@@ -239,28 +266,12 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
 
       expect(yield* sweep).toEqual([null, null, null, null]);
 
-      const supportsGitVarConfig = yield* runner
-        .run({
-          command: "git",
-          args: ["var", "GIT_CONFIG_GLOBAL"],
-          env: { ...process.env, GIT_CONFIG_GLOBAL: globalConfig, GIT_CONFIG_NOSYSTEM: "1" },
-        })
-        .pipe(
-          Effect.map((result) => result.code === 0 || result.code === 1),
-          Effect.orElseSucceed(() => false),
-        );
-
       // The stamp cannot cover an included file, so that repository alone asks Git again, with
-      // the same two processes as before. On Git < 2.40 (`git var GIT_CONFIG_GLOBAL` unsupported),
-      // misses fall back to the short TTL and all four repositories re-probe.
+      // the same two processes as before.
       runs.length = 0;
       yield* TestClock.adjust("2 minutes");
       expect(yield* sweep).toEqual([null, null, null, null]);
-      expect(runs.map((args) => args[2])).toEqual(
-        supportsGitVarConfig
-          ? ["remote", "config"]
-          : ["remote", "config", "remote", "config", "remote", "config", "remote", "config"],
-      );
+      expect(runs.map((args) => args[2])).toEqual(["remote", "config"]);
 
       yield* git(localDir, ["remote", "add", "origin", "git@github.com:T3Tools/local.git"]);
       yield* git(worktreeConfigDir, [
@@ -329,7 +340,7 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
   );
 
   it.effect.each(["add", "replace"] as const)(
-    "refreshes the primary remote after %s before cache expiry",
+    "refreshes the primary upstream after %s before cache expiry",
     (change) =>
       Effect.gen(function* () {
         const fileSystem = yield* FileSystem.FileSystem;
@@ -338,83 +349,56 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
         });
 
         yield* git(cwd, ["init"]);
-        yield* git(cwd, ["remote", "add", "upstream", "git@github.com:T3Tools/previous.git"]);
+        yield* git(cwd, ["remote", "add", "origin", "git@github.com:julius/t3code.git"]);
         if (change === "replace") {
-          yield* git(cwd, ["remote", "add", "origin", "git@github.com:julius/previous.git"]);
+          yield* git(cwd, ["remote", "add", "upstream", "git@github.com:T3Tools/previous.git"]);
         }
 
         const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
         const initialIdentity = yield* resolver.resolve(cwd);
         expect(initialIdentity?.canonicalKey).toBe(
-          change === "add" ? "github.com/t3tools/previous" : "github.com/julius/previous",
+          change === "add" ? "github.com/julius/t3code" : "github.com/t3tools/previous",
         );
 
         yield* git(cwd, [
           "remote",
           change === "add" ? "add" : "set-url",
-          "origin",
-          "git@github.com:julius/t3code.git",
+          "upstream",
+          "git@github.com:T3Tools/t3code.git",
         ]);
         expect(yield* resolver.resolve(cwd)).toEqual(initialIdentity);
         const identity = yield* resolver.resolve(cwd, { refresh: true });
 
         expect(identity).not.toBeNull();
-        expect(identity?.locator.remoteName).toBe("origin");
-        expect(identity?.canonicalKey).toBe("github.com/julius/t3code");
-        expect(identity?.displayName).toBe("julius/t3code");
+        expect(identity?.locator.remoteName).toBe("upstream");
+        expect(identity?.canonicalKey).toBe("github.com/t3tools/t3code");
+        expect(identity?.displayName).toBe("T3Tools/t3code");
         expect(yield* resolver.resolve(cwd)).toEqual(identity);
       }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
-  it.effect(
-    "prefers origin over upstream by default when both remotes exist without gh-resolved",
-    () =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const cwd = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-repository-identity-origin-default-test-",
-        });
+  it.effect("reports a fork's own remote as origin next to the upstream identity", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-repository-identity-fork-test-",
+      });
 
-        yield* git(cwd, ["init"]);
-        yield* git(cwd, ["remote", "add", "origin", "git@github.com:chengzeli7/Z3-Code.git"]);
-        yield* git(cwd, ["remote", "add", "upstream", "git@github.com:pingdotgg/t3code.git"]);
+      yield* git(cwd, ["init"]);
+      yield* git(cwd, ["remote", "add", "origin", "git@github.com:julius/t3code-fork.git"]);
+      yield* git(cwd, ["remote", "add", "upstream", "git@github.com:T3Tools/t3code.git"]);
 
-        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-        const identity = yield* resolver.resolve(cwd);
+      const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
+      const identity = yield* resolver.resolve(cwd);
 
-        expect(identity?.canonicalKey).toBe("github.com/chengzeli7/z3-code");
-        expect(identity?.displayName).toBe("chengzeli7/Z3-Code");
-        expect(identity?.locator.remoteName).toBe("origin");
-        expect(identity?.origin).toBeUndefined();
-      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
-  );
-
-  it.effect(
-    "reports a fork's own remote as origin when gh-resolved explicitly marks upstream as base",
-    () =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const cwd = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-repository-identity-fork-test-",
-        });
-
-        yield* git(cwd, ["init"]);
-        yield* git(cwd, ["remote", "add", "origin", "git@github.com:julius/t3code-fork.git"]);
-        yield* git(cwd, ["remote", "add", "upstream", "git@github.com:T3Tools/t3code.git"]);
-        yield* git(cwd, ["config", "remote.upstream.gh-resolved", "base"]);
-
-        const resolver = yield* RepositoryIdentityResolver.RepositoryIdentityResolver;
-        const identity = yield* resolver.resolve(cwd);
-
-        expect(identity?.canonicalKey).toBe("github.com/t3tools/t3code");
-        expect(identity?.displayName).toBe("T3Tools/t3code");
-        expect(identity?.locator.remoteName).toBe("upstream");
-        expect(identity?.origin).toEqual({
-          canonicalKey: "github.com/julius/t3code-fork",
-          remoteUrl: "git@github.com:julius/t3code-fork.git",
-          displayName: "julius/t3code-fork",
-        });
-      }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+      expect(identity?.canonicalKey).toBe("github.com/t3tools/t3code");
+      expect(identity?.displayName).toBe("T3Tools/t3code");
+      expect(identity?.origin).toEqual({
+        canonicalKey: "github.com/julius/t3code-fork",
+        remoteUrl: "git@github.com:julius/t3code-fork.git",
+        displayName: "julius/t3code-fork",
+      });
+    }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
   );
 
   it.effect("uses the fork as the identity when gh repo set-default points at it", () =>
@@ -456,5 +440,51 @@ it.layer(NodeServices.layer)("RepositoryIdentityResolverLive", (it) => {
       expect(identity?.owner).toBe("T3Tools");
       expect(identity?.name).toBe("t3code");
     }).pipe(Effect.provide(RepositoryIdentityResolver.layer)),
+  );
+
+  // A stalled filesystem (a FUSE mount, a slow disk) makes Git time out. That says nothing about
+  // the repository, so it must not read as a confirmed "no identity" that splits a project group.
+  it.effect.each([["rev-parse"], ["remote"]] as const)(
+    "does not report a timed-out git %s as a resolved folder without a repository",
+    ([stalledCommand]) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-repository-identity-timeout-test-",
+        });
+        yield* git(cwd, ["init"]);
+        yield* git(cwd, ["remote", "add", "origin", "git@github.com:T3Tools/t3code.git"]);
+
+        const runner = yield* ProcessRunner.ProcessRunner;
+        let stalled = false;
+        const resolver = yield* RepositoryIdentityResolver.make().pipe(
+          Effect.provideService(ProcessRunner.ProcessRunner, {
+            run: (input) =>
+              stalled && input.command === "git" && input.args.includes(stalledCommand)
+                ? Effect.succeed({
+                    stdout: "",
+                    stderr: "",
+                    code: null,
+                    timedOut: true,
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  })
+                : runner.run(input),
+          }),
+        );
+
+        const resolved = yield* resolver.resolve(cwd);
+        expect(resolved?.canonicalKey).toBe("github.com/t3tools/t3code");
+
+        stalled = true;
+        const exit = yield* Effect.exit(resolver.resolve(cwd, { refresh: true }));
+
+        expect(
+          Exit.isSuccess(exit) && exit.value === null,
+          "a Git timeout should not succeed as a confirmed null identity",
+        ).toBe(false);
+      }).pipe(Effect.provide(ProcessRunner.layer)),
   );
 });

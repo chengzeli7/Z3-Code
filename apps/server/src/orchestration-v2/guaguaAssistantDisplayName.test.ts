@@ -47,7 +47,7 @@ import * as ServerSettingsService from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
-import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import {
   DEFAULT_GUAGUA_MANAGER_TITLE,
@@ -57,7 +57,7 @@ import {
 } from "./guaguaAssistantDisplayName.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
-import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
+import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 
 const decodeServerSettings = Schema.decodeSync(ServerSettings);
@@ -274,16 +274,16 @@ describe("guaguaAssistantDisplayName", () => {
           model: "gpt-5.4",
         } satisfies ModelSelection;
         const driver = ProviderDriverKind.make("codex");
-        const capturedTurns = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2TurnInput>();
+        const capturedTurns = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterTurnInput>();
 
         const orchestrationAdapter = {
           instanceId: modelSelection.instanceId,
           driver,
-          getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+          getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
           planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
           openSession: (openInput) =>
             Effect.gen(function* () {
-              const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+              const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterEvent>();
               const now = DateTime.makeUnsafe("2026-12-10T00:00:00.000Z");
               return {
                 instanceId: modelSelection.instanceId,
@@ -296,7 +296,7 @@ describe("guaguaAssistantDisplayName", () => {
                   status: "ready",
                   cwd: dotRoot,
                   model: modelSelection.model,
-                  capabilities: CodexProviderCapabilitiesV2,
+                  capabilities: CodexProviderCapabilities,
                   createdAt: now,
                   updatedAt: now,
                   lastError: null,
@@ -370,9 +370,9 @@ describe("guaguaAssistantDisplayName", () => {
                 rollbackThread: ({ providerThread }) =>
                   Effect.succeed({ providerThread, messages: [], runtimeRequests: [] }),
                 forkThread: ({ sourceProviderThread }) => Effect.succeed(sourceProviderThread),
-              } satisfies ProviderAdapter.ProviderAdapterV2SessionRuntime;
+              } satisfies ProviderAdapter.ProviderAdapterSessionRuntime;
             }),
-        } as ProviderAdapter.ProviderAdapterV2["Service"];
+        } as ProviderAdapter.ProviderAdapter["Service"];
 
         const providerInstance = {
           instanceId: modelSelection.instanceId,

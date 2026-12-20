@@ -1,5 +1,6 @@
 import { initializeGT } from "gt-react";
 
+import { loadOptionalChunk } from "../lib/chunkReloadGuard";
 import { DEFAULT_LOCALE, SUPPORTED_LOCALES } from "./locales";
 
 interface InitializeI18nHotData {
@@ -25,7 +26,9 @@ function getInitializeI18nHmrState(): InitializeI18nHmrState {
 // English is the source text, so it never loads a chunk.
 async function loadTranslations(locale: string): Promise<unknown> {
   if (locale === DEFAULT_LOCALE) return {};
-  const module: { default: unknown } = await import(`./translations/${locale}.json`);
+  const module: { default: unknown } = await loadOptionalChunk(
+    () => import(`./translations/${locale}.json`),
+  );
   return module.default;
 }
 
@@ -62,3 +65,5 @@ if (import.meta.hot) {
     data.initialized = initialized;
   });
 }
+
+ensureI18nInitialized();

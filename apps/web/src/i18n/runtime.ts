@@ -1,4 +1,4 @@
-import { getTranslationsSnapshot } from "gt-react";
+import { getTranslationsSnapshot, getMessages, setLocale } from "gt-react";
 
 import {
   getClientSettings,
@@ -7,7 +7,7 @@ import {
 } from "../hooks/useSettings";
 import { ensureI18nInitialized, initializeI18n } from "./initializeI18n";
 import { DEFAULT_LOCALE, resolveWebLocaleSelection } from "./locales";
-import { setActiveLocale } from "./messages";
+import { setActiveLocale, setActiveMessages } from "./messages";
 
 export interface I18nSnapshot {
   readonly locale: string;
@@ -214,7 +214,11 @@ const defaultRuntime = createI18nRuntime(
     getClientSettings,
     isClientSettingsHydrated,
     subscribeClientSettings,
-    getTranslationsSnapshot,
+    getTranslationsSnapshot: async (locale) => {
+      await setLocale(locale);
+      setActiveMessages(await getMessages());
+      return getTranslationsSnapshot(locale);
+    },
     setActiveLocale,
     getBrowserLanguages: () => navigator.languages,
     getSystemLanguages: () => window.desktopBridge?.getPreferredSystemLanguages(),

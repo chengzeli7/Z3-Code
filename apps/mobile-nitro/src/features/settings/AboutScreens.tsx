@@ -1,3 +1,4 @@
+import { APP_BASE_NAME } from "../../branding.ts";
 import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -61,7 +62,7 @@ export function AboutScreen() {
           icon="atom"
           title={m(msg("Renderer"))}
           // oxlint-disable-next-line t3code/no-untranslated-copy -- framework name and version
-          detail="Nitro UI 0.4.0"
+          detail="Nitro UI 0.6.1"
         />
         <GroupedRow
           icon="cpu"
@@ -104,7 +105,7 @@ export function AboutScreen() {
               detail={
                 presentation.serverConfig === null
                   ? m(msg("Not connected"))
-                  : `T3 Code ${presentation.serverConfig.environment.serverVersion}`
+                  : `${APP_BASE_NAME} ${presentation.serverConfig.environment.serverVersion}`
               }
             />
           ))}

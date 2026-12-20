@@ -5,7 +5,7 @@ import {
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
-import { mFallback } from "gt-react";
+import { mSource } from "gt-react";
 import { isValidElement, type ReactNode } from "react";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -35,7 +35,7 @@ const CHINESE_TRANSLATIONS: Readonly<Record<string, string>> = {
 };
 
 const zhResolve = ((message, values) => {
-  const english = String(mFallback(message, values));
+  const english = String(mSource(message, values));
   return CHINESE_TRANSLATIONS[english] ?? english;
 }) as MessageResolver;
 

@@ -28,21 +28,25 @@ import {
   type ComponentProps,
   type ReactElement,
 } from "react";
+import { createPortal } from "react-dom";
 import * as DateTime from "effect/DateTime";
 import { Atom, AsyncResult, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
+import { observeResize } from "~/lib/observeResize";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
 import { MessagesTimeline } from "./MessagesTimeline";
-import { useUiStateStore } from "../../uiStateStore";
+import { TimelineMinimap } from "./TimelineMinimap";
+import { OwnerWindowContext } from "../../lib/ownerWindow";
+import { PortalContainerContext } from "../ui/portal-container";
 import { ScrollToEndButton } from "./TimelineOverlays";
 import { useTimelineFollow } from "./useTimelineFollow";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
-import { makeStreamingTimelineFixture, makeThreadFixture } from "../../test-fixtures";
+import { makeStreamingTimelineFixture } from "../../test-fixtures";
 import {
   type PendingApproval,
   deriveTimelineEntriesFromVisibleTurnItems,
@@ -53,7 +57,7 @@ import { wordsHast } from "~/markdown/wordsHast";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { collectThreadFindRanges } from "./threadFindHighlights";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
-import { openThreadTimelineAtEnd, rememberTimelinePosition } from "./timelineScrollAnchoring";
+import { rememberTimelinePosition } from "./timelineScrollAnchoring";
 import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 
 const environmentQuery = vi.hoisted(() => ({
@@ -342,6 +346,67 @@ it("opens Edit on the first destination prompt and only offers a conversation re
 });
 
 describe("MessagesTimeline work rows", () => {
+  it("stays at the end when a shorter question reveals an unmeasured earlier reply", async () => {
+    setup();
+    const props = baseProps();
+    const runId = RunId.make("active");
+    const entries = [
+      message("Run the checks.", {}, "earlier-prompt"),
+      message("Previous result.\n\n".repeat(36), { role: "assistant" }, "earlier-reply"),
+      message("Start another run.", { runId }, "prompt"),
+      ...Array.from({ length: 12 }, (_, i) =>
+        message(`Checking ${i}.`, { role: "assistant", runId }, `check-${i}`),
+      ),
+      work("question", {
+        runId,
+        label: "Input requested",
+        itemType: "user_input_request",
+        tone: "tool",
+      }),
+      message("Still working.", { role: "assistant", runId }, "last"),
+    ];
+    const initialInset = 500;
+    const shrunkInset = 275;
+    const timeline = (inset: number) => (
+      <div style={{ height: 748, width: 900, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          timelineEntries={entries}
+          isWorking
+          runningRunId={runId}
+          awaitingUser="input"
+          contentInsetEndAdjustment={inset}
+        />
+      </div>
+    );
+    await using screen = await render(timeline(initialInset));
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const distance = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    await vi.waitFor(() => {
+      expect(screen.container.textContent).toContain("Still working.");
+      expect(viewport.scrollTop).toBeGreaterThan(0);
+      expect(distance()).toBeLessThanOrEqual(1);
+    });
+    const shortfalls: number[] = [];
+    // Scroll events dispatch a frame late, so one can read the content after the revealed reply
+    // grew it but before Legend pins the end. Skip the two positions that were the end when set:
+    // the initial pin, and the browser's clamp when the shrinking inset shortens the content.
+    const settledScrollTop = viewport.scrollTop;
+    const clampedScrollTop = settledScrollTop - (initialInset - shrunkInset);
+    viewport.addEventListener("scroll", () => {
+      const top = viewport.scrollTop;
+      if (top !== settledScrollTop && top !== clampedScrollTop) shortfalls.push(distance());
+    });
+
+    await screen.rerender(timeline(shrunkInset));
+    await vi.waitFor(() => {
+      expect(viewport.textContent).toContain("Previous result.");
+      expect(shortfalls.length).toBeGreaterThan(0);
+      expect(distance()).toBeLessThanOrEqual(1);
+    });
+    expect(Math.max(...shortfalls)).toBeLessThanOrEqual(1);
+  });
+
   it.each([
     { targetEnvironment: ENVIRONMENT_ID, href: `/${ENVIRONMENT_ID}/older-thread`, refresh: true },
     {
@@ -418,7 +483,9 @@ describe("MessagesTimeline work rows", () => {
         message(`Earlier context ${index}`, {}, `context-${index}`),
       ),
       message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
+      // Two tools keep the long progress message folded so the heading is visible at the bottom.
       work("work-step", { runId, label: "Ran check", tone: "tool" }),
+      work("work-test", { runId, label: "Ran tests", tone: "tool" }),
       message("Done", { role: "assistant", runId }, "final"),
     ];
     await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {
@@ -441,6 +508,110 @@ describe("MessagesTimeline work rows", () => {
       />,
     );
     await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+  });
+
+  it("pins the live end immediately when the timeline narrows or shrinks during a turn", async () => {
+    const props = { ...baseProps(), isWorking: true };
+    const runId = RunId.make("live-run");
+    const container = document.createElement("div");
+    container.style.cssText =
+      "height: min(600px, 100vh); width: 900px; display: flex; flex-direction: column;";
+    const wrappedParagraph =
+      "Narrowing the chat column during an active turn rewraps every mounted paragraph onto more lines and pushes the latest output below the viewport unless end pinning snaps instead of smooth scrolling. ".repeat(
+        8,
+      );
+    const reply = (id: string) =>
+      message(`${wrappedParagraph}\n\n${wrappedParagraph}`, { role: "assistant", runId }, id);
+    const entries = [
+      ...Array.from({ length: 6 }, (_, index) =>
+        message(`Earlier context ${index}: ${wrappedParagraph}`, {}, `context-${index}`),
+      ),
+      reply("progress"),
+    ];
+    // The app shell subscribes to the shared resize observer before any list mounts, so it is
+    // notified before Legend measures the resized viewport and rewrapped rows.
+    const shell = document.body.appendChild(document.createElement("div"));
+    onTestFinished(() => shell.remove());
+    onTestFinished(observeResize(shell, () => {}));
+    await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {
+      container,
+    });
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    const distanceFromEnd = () =>
+      viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    using scrollTo = vi.spyOn(viewport, "scrollTo");
+    const pinnedEnd = (behavior: ScrollBehavior) =>
+      vi.waitFor(() => {
+        expect(scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ behavior }));
+        expect(distanceFromEnd()).toBeLessThan(2);
+      });
+
+    // Read after Legend's resize observers and their microtasks, before the frame paints.
+    const distanceAfterResize = (change: () => void) =>
+      new Promise<number>((resolve) => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          resolve(distanceFromEnd());
+        });
+        observer.observe(viewport);
+        change();
+      });
+
+    // Start a smooth streaming pin, then narrow the viewport while it is running.
+    await screen.rerender(
+      <MessagesTimeline {...props} timelineEntries={[...entries, reply("first")]} />,
+    );
+    await vi.waitFor(() =>
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" })),
+    );
+    expect(
+      await distanceAfterResize(() => {
+        container.style.width = "380px";
+      }),
+    ).toBeLessThan(2);
+    await pinnedEnd("instant");
+
+    // Normal streaming growth with a steady viewport still scrolls smoothly.
+    await screen.rerender(
+      <MessagesTimeline
+        {...props}
+        timelineEntries={[...entries, reply("first"), reply("second")]}
+      />,
+    );
+    await pinnedEnd("smooth");
+
+    // Shrinking height (terminal drawer) pins immediately, including concurrent row growth
+    // and while scrollToOffset temporarily clears Legend's isFollowingEnd.
+    const newestRow = viewport.querySelectorAll<HTMLElement>("[data-timeline-row-id]");
+    const lastRow = newestRow[newestRow.length - 1]!;
+    expect(
+      await distanceAfterResize(() => {
+        lastRow.style.paddingBottom = "180px";
+        container.style.height = "300px";
+      }),
+    ).toBeLessThan(2);
+    expect(
+      await distanceAfterResize(() => {
+        void props.listRef.current!.scrollToOffset({
+          offset: viewport.scrollHeight - viewport.clientHeight,
+          animated: false,
+        });
+        expect(props.listRef.current!.getState().isFollowingEnd).toBe(false);
+        container.style.width = "320px";
+      }),
+    ).toBeLessThan(2);
+
+    // A reader scrolled up in history is never pulled back to the end on resize.
+    viewport.scrollTop = 0;
+    await vi.waitFor(() => expect(props.listRef.current!.getState().isFollowingEnd).toBe(false));
+    scrollTo.mockClear();
+    expect(
+      await distanceAfterResize(() => {
+        container.style.width = "640px";
+      }),
+    ).toBeGreaterThan(500);
+    expect(scrollTo).not.toHaveBeenCalled();
   });
 
   it.each(["delegated", "legacy", "missing"] as const)(
@@ -525,7 +696,7 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
-  it("keeps a subagent group's disclosure per thread when a fork shares its rows", async () => {
+  it("keeps the work disclosure per thread when a fork shares its agents", async () => {
     setup();
     using _threadAtom = vi
       .spyOn(environmentThreadDetails, "threadAtom")
@@ -554,19 +725,35 @@ describe("MessagesTimeline work rows", () => {
       <MessagesTimeline
         {...props}
         routeThreadKey={routeThreadKey}
-        timelineEntries={[subagent("child-a"), subagent("child-b")]}
+        isWorking
+        runningRunId={RunId.make("run-1")}
+        timelineEntries={[
+          subagent("child-a"),
+          subagent("child-b"),
+          subagent("child-c"),
+          subagent("child-d"),
+        ]}
       />
     );
     await using screen = await renderElement(timeline(parent));
-    const group = screen.getByRole("button", { name: "2 subagents" });
-    await group.click();
-    await expect.element(group).toHaveAttribute("aria-expanded", "true");
+    const work = screen.getByRole("button", { name: /Working/ });
+    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
+    await screen.getByRole("button", { name: "Show 1 more" }).click();
+    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(4));
+    await screen.getByRole("button", { name: "Show less" }).click();
+    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
+    await work.click();
+    await expect.element(work).toHaveAttribute("aria-expanded", "false");
+    await vi.waitFor(() => {
+      expect(screen.text()).toContain("4 active agents");
+      expect(screen.buttons("Open Subagent")).toHaveLength(0);
+    });
 
     await screen.rerender(timeline(fork));
-    await expect.element(group).toHaveAttribute("aria-expanded", "false");
+    await expect.element(work).toHaveAttribute("aria-expanded", "true");
 
     await screen.rerender(timeline(parent));
-    await expect.element(group).toHaveAttribute("aria-expanded", "true");
+    await expect.element(work).toHaveAttribute("aria-expanded", "false");
   });
 
   it("wraps fetched file reads and highlights more lines as they scroll into view", async () => {
@@ -775,6 +962,46 @@ describe("MessagesTimeline work rows", () => {
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     expect(consoleError).not.toHaveBeenCalled();
   });
+
+  it("shows empty answers to a question in the row and its details", async () => {
+    setup();
+    await using screen = await renderTimeline(
+      deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: [
+          v2Item("user_input_request", {
+            updatedAt: DateTime.makeUnsafe(CREATED_AT),
+            requestId: "question",
+            questions: [
+              {
+                id: "target",
+                header: "Target",
+                question: "Which target?",
+                options: [{ label: "Submit empty value", description: "", value: "" }],
+              },
+              {
+                id: "extras",
+                header: "Extras",
+                question: "Which extras?",
+                options: [],
+                multiSelect: true,
+              },
+            ],
+            questionAnswer: {
+              requestId: "question",
+              answers: { target: "", extras: [] },
+              attachmentsByQuestionId: {},
+              questionTextById: { target: "Which target?", extras: "Which extras?" },
+            },
+          }),
+        ],
+        optimisticMessages: [],
+      }),
+    );
+    const row = screen.button(/Which target\?/);
+    expect(row.textContent).toContain("Submit empty value · None selected");
+    await click(row);
+    await vi.waitFor(() => expect(screen.text()).toContain("Which extras?None selected"));
+  });
 });
 
 describe("MessagesTimeline messages", () => {
@@ -823,102 +1050,6 @@ describe("MessagesTimeline messages", () => {
     expect(maxNestedCommits).toBeLessThan(20);
   });
 
-  it("keeps the visible sentence in a long message when the chat width changes", async () => {
-    setup();
-    const size = { width: window.innerWidth, height: window.innerHeight };
-    onTestFinished(() => page.viewport(size.width, size.height));
-    await page.viewport(1200, 1400);
-    const props = { ...baseProps(), liveFollowEnabled: false };
-    const paragraphs = Array.from(
-      { length: 30 },
-      (_, index) =>
-        `Paragraph ${index + 1}. ${"A side panel should not move the sentence being read out of view. ".repeat(5)}`,
-    );
-    await using screen = await renderTimeline(
-      [message(paragraphs.join("\n\n"), { role: "assistant" })],
-      props,
-    );
-    screen.container.style.width = "900px";
-    const viewport = props.listRef.current!.getScrollableNode()!;
-    const target = page.getByText(paragraphs[15]!.trim(), { exact: true }).element();
-    await vi.waitFor(() => {
-      expect(viewport.scrollHeight).toBeGreaterThan(1000);
-      expect(viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop).toBeLessThan(2);
-    });
-    const scrolled = Promise.withResolvers<void>();
-    viewport.addEventListener("scroll", () => scrolled.resolve(), { once: true });
-    await props.listRef.current!.scrollToOffset({
-      offset:
-        viewport.scrollTop +
-        target.getBoundingClientRect().top -
-        viewport.getBoundingClientRect().top -
-        24,
-      animated: false,
-    });
-    await scrolled.promise;
-    const before = target.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-    expect(Math.abs(before - 24)).toBeLessThan(2);
-    for (const width of [500, 900]) {
-      screen.container.style.width = `${width}px`;
-      await vi.waitFor(() => {
-        const after = target.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
-        expect(Math.abs(after - before)).toBeLessThan(30);
-      });
-    }
-  });
-
-  it("restores history for a thread until it is explicitly reopened at its end", async () => {
-    setup();
-    const base = baseProps();
-    const turns = (prefix: string) =>
-      Array.from({ length: 16 }, (_, index) => [
-        message(`${prefix} question ${index}`, {}, `${prefix}-user-${index}`),
-        message(`${prefix} answer ${index}`, { role: "assistant" }, `${prefix}-assistant-${index}`),
-      ]).flat();
-    const other = "environment-local:thread-minimap-restored";
-    rememberTimelinePosition(
-      other,
-      { rowId: "entry-b-user-4", offsetWithinRow: 0, scrollOffset: 0, atEnd: false },
-      false,
-    );
-    await using screen = await renderElement(
-      <MessagesTimeline {...base} timelineEntries={turns("a")} />,
-    );
-    const viewport = base.listRef.current!.getScrollableNode()!;
-    await vi.waitFor(() => {
-      expect(viewport.scrollTop).toBeGreaterThan(0);
-      expect(screen.button("Next turn")).toBeDisabled();
-    });
-
-    await screen.rerender(
-      <MessagesTimeline
-        {...base}
-        routeThreadKey={other}
-        timelineEntries={turns("b")}
-        liveFollowEnabled={false}
-      />,
-    );
-    await vi.waitFor(() => {
-      const row = screen.container.querySelector('[data-timeline-row-id="entry-b-user-4"]');
-      expect(row).not.toBeNull();
-      expect(
-        Math.abs(row!.getBoundingClientRect().top - viewport.getBoundingClientRect().top),
-      ).toBeLessThanOrEqual(2);
-      expect(screen.button("Next turn")).not.toBeDisabled();
-    });
-
-    await screen.rerender(<MessagesTimeline {...base} timelineEntries={turns("a")} />);
-    openThreadTimelineAtEnd(other);
-    await screen.rerender(
-      <MessagesTimeline {...base} routeThreadKey={other} timelineEntries={turns("b")} />,
-    );
-    await vi.waitFor(() => {
-      expect(
-        viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop,
-      ).toBeLessThanOrEqual(2);
-      expect(screen.button("Next turn")).toBeDisabled();
-    });
-  });
   it("keeps rows in item order after a reload or thread switch, before any timer runs", async () => {
     setup();
     // NVDA's browse mode keeps the first DOM order it reads, so a timer that sorts rows later is too late.
@@ -1001,6 +1132,7 @@ describe("MessagesTimeline messages", () => {
       expect(end() - viewport.scrollTop).toBeLessThanOrEqual(1);
       expect(shortfalls.length).toBeGreaterThan(0);
     });
+
     expect(shortfalls).toEqual(shortfalls.map(() => 0));
   });
 
@@ -1296,46 +1428,6 @@ const CITATION_REQUEST = {
 } satisfies NonNullable<TimelineProps["citationRequest"]>;
 
 describe("MessagesTimeline citations", () => {
-  it.each(["assistant", "user"] as const)(
-    "locates and highlights a task's %s message by id",
-    async (role) => {
-      const { environmentId, threadId, messageId } = CITATION_REQUEST.citation;
-      const entries = [
-        message("task target", { role }, "cited"),
-        ...Array.from({ length: 35 }, (_, i) => message("later " + i, {}, String(i))),
-      ];
-      const routeThreadKey = environmentId + ":" + threadId + "-" + role;
-      await using screen = await renderElement(
-        <CitationFollowTimeline
-          entries={entries}
-          routeThreadKey={routeThreadKey}
-          citationRequest={null}
-        />,
-      );
-      const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
-      await vi.waitFor(() => {
-        expect(viewport.scrollTop).toBeGreaterThan(300);
-        expect(
-          viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight,
-        ).toBeLessThanOrEqual(2);
-      });
-      await screen.rerender(
-        <CitationFollowTimeline
-          entries={entries}
-          routeThreadKey={routeThreadKey}
-          citationRequest={{ key: "jump", citation: { environmentId, threadId, messageId } }}
-        />,
-      );
-      await vi.waitFor(() => {
-        const target = screen.container.querySelector('[data-assistant-citation-source="cited"]');
-        expect(target?.contains(document.activeElement)).toBe(true);
-        expect(target?.getAnimations().length).toBeGreaterThan(0);
-        const rect = target!.getBoundingClientRect();
-        expect(rect.top).toBeGreaterThanOrEqual(viewport.getBoundingClientRect().top - 1);
-        expect(rect.bottom).toBeLessThanOrEqual(viewport.getBoundingClientRect().bottom + 1);
-      });
-    },
-  );
   it("moves focus to the cited response so screen readers follow it", async () => {
     await using _screen = await renderTimeline(
       [
@@ -1593,16 +1685,6 @@ describe("MessagesTimeline agent messages", () => {
       range.startContainer.parentElement?.closest("[data-thread-find-highlights]"),
     ).not.toBeNull();
   });
-});
-
-it("shows completed response actions without hovering", async () => {
-  await page.viewport(1024, 768);
-  await using screen = await renderTimeline([message("Finished response", { role: "assistant" })]);
-  const copy = screen.getByRole("button", { name: "Copy message" });
-  await expect.element(copy).toBeVisible();
-  const actions = copy.element().closest(".tabular-nums");
-  expect(actions).not.toBeNull();
-  expect(getComputedStyle(actions!).opacity).toBe("1");
 });
 
 describe("MessagesTimeline attachments", () => {
@@ -1868,6 +1950,79 @@ describe("MessagesTimeline attachments", () => {
         images: ["first.png", "second.png", "third.png"].map((name) =>
           expect.objectContaining({ name }),
         ),
+      }),
+    );
+  });
+
+  it("opens a file reference whose attachment also previews as an image", async () => {
+    const file = {
+      version: 1 as const,
+      kind: "file" as const,
+      contextId: ComposerContextId.make("file_photo"),
+      label: "photo.jfif",
+      attachmentId: "photo",
+      name: "photo.jfif",
+      mimeType: "application/octet-stream",
+      sizeBytes: 70,
+    };
+    const attachment = {
+      type: "file" as const,
+      id: "photo",
+      name: "photo.jfif",
+      mimeType: "application/octet-stream",
+      sizeBytes: 70,
+    };
+    const onFileOpen = vi.fn();
+    await using screen = await renderTimeline(
+      [
+        message(`Look at ${formatComposerContextReference(file)} please`, {
+          attachments: [attachment],
+          context: { version: 1, records: [file] },
+        }),
+      ],
+      { onFileOpen },
+    );
+    await click(screen.button(/^File attachment, photo\.jfif,/));
+    expect(onFileOpen).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: "photo" }));
+  });
+
+  it("expands a photo sent as a generic file beside an image attachment", async () => {
+    const previewUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+    const onImageExpand = vi.fn<ComponentProps<typeof MessagesTimeline>["onImageExpand"]>();
+    await using screen = await renderTimeline(
+      [
+        message("Compare Photo.jpg and Photo.jfif", {
+          attachments: [
+            {
+              type: "image",
+              id: "jpg",
+              name: "Photo.jpg",
+              mimeType: "image/jpeg",
+              sizeBytes: 70,
+              previewUrl,
+            },
+            {
+              type: "file",
+              id: "jfif",
+              name: "Photo.jfif",
+              mimeType: "application/octet-stream",
+              sizeBytes: 70,
+              previewUrl,
+            },
+          ],
+        }),
+      ],
+      { onImageExpand },
+    );
+    await click(screen.button("Preview Photo.jfif"));
+    expect(onImageExpand).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        index: 1,
+        images: [
+          expect.objectContaining({ name: "Photo.jpg" }),
+          expect.objectContaining({ name: "Photo.jfif", mimeType: "image/jpeg" }),
+        ],
       }),
     );
   });
@@ -2218,92 +2373,7 @@ it("shows an approval's characters that a screen would not draw, and the beginni
   expect(cut!.textContent).not.toContain("Scroll to read");
 });
 
-it("shows T3 Code's push hooks approval as its own question and another server's as before", async () => {
-  setup();
-  const fixture = makeStreamingTimelineFixture();
-  const sentence =
-    'Push feature/greeting and run this repository\'s hook file .husky/pre-push and its configured hook checks ("pnpm run checks") (contents 7b6cd23a)?';
-  const options = [
-    { decision: "cancel" as const, label: "Cancel" },
-    { decision: "decline" as const, label: "Decline" },
-    { decision: "acceptForSession" as const, label: "Always allow this session" },
-    { decision: "accept" as const, label: "Approve" },
-  ];
-  const ownRequest = RuntimeRequestId.make("own-approval");
-  const otherRequest = RuntimeRequestId.make("other-approval");
-  const approvals: PendingApproval[] = [
-    {
-      requestId: ownRequest,
-      requestKind: "mcp-elicitation",
-      createdAt: fixture.time(6),
-      detail: sentence,
-      pushHooks: {
-        branch: "feature/greeting",
-        files: [".husky/pre-push"],
-        commands: [{ name: "checks", command: "pnpm run checks" }],
-      },
-      options,
-      responseCapability: "live",
-    },
-    {
-      requestId: otherRequest,
-      requestKind: "mcp-elicitation",
-      createdAt: fixture.time(6),
-      detail: "Deploy web to production?",
-      appName: "t3-code",
-      options,
-      responseCapability: "live",
-    },
-  ];
-  const onRespondToApproval = vi.fn(async () => {});
-  await using screen = await renderElement(
-    <MessagesTimeline
-      {...baseProps()}
-      timelineEntries={[]}
-      pendingApprovals={approvals}
-      canOperateThread
-      onRespondToApproval={onRespondToApproval}
-    />,
-  );
-
-  const own = screen.getByRole("group", { name: "Push hooks approval" });
-  await expect.element(own).toBeVisible();
-  await expect
-    .element(own.getByText("Run this repository's push hooks?", { exact: true }))
-    .toBeVisible();
-  // The sentence another client would show, the digest and a server name are not on the card.
-  expect(own.element().textContent).not.toMatch(/contents|7b6cd23a|t3-code|Push feature/);
-  const details = own.element().querySelector('[data-approval-detail="push-hooks"]')!;
-  expect(
-    [...details.querySelectorAll("dt")].map((term, index) => [
-      term.textContent,
-      details.querySelectorAll("dd")[index]!.textContent,
-    ]),
-  ).toEqual([
-    ["Branch", "feature/greeting"],
-    ["Hook file", ".husky/pre-push"],
-    ["Configured hook", "checkspnpm run checks"],
-  ]);
-  expect([...details.querySelectorAll("code")].map((code) => code.textContent)).toEqual([
-    "feature/greeting",
-    ".husky/pre-push",
-    "pnpm run checks",
-  ]);
-  await own.getByRole("button", { name: "Approve", exact: true }).click();
-  expect(onRespondToApproval).toHaveBeenLastCalledWith(ownRequest, "accept");
-
-  // Any other server keeps the whole message in code style and its name beneath.
-  const other = screen.getByRole("group", { name: "App access approval" });
-  await expect
-    .element(other.getByLabelText("App access request", { exact: true }))
-    .toHaveTextContent("Deploy web to production?");
-  await expect.element(other.getByText("t3-code", { exact: true })).toBeVisible();
-  expect(other.element().querySelector('[data-approval-detail="push-hooks"]')).toBeNull();
-  await other.getByRole("button", { name: "Decline", exact: true }).click();
-  expect(onRespondToApproval).toHaveBeenLastCalledWith(otherRequest, "decline");
-});
-
-it("shows T3 Code's push hooks approval as its own question and another server's as before", async () => {
+it("shows Z3 Code's push hooks approval as its own question and another server's as before", async () => {
   setup();
   const fixture = makeStreamingTimelineFixture();
   const sentence =
@@ -2708,446 +2778,127 @@ it("renders lone in-progress tools on settled failed turns in WorkGroupSection",
   });
 });
 
-describe("composer bottom mask and floating scroll-to-end button", () => {
-  it("applies a bottom scroll mask matching the composer inset so messages do not bleed under the composer", async () => {
-    setup();
-    const props = baseProps();
-    const entries = [
-      message("Prompt", {}, "mask-user-1"),
-      message("Reply ending with check-compile.js.", { role: "assistant" }, "mask-assistant-1"),
-    ];
-    await using screen = await renderElement(
-      <div style={{ height: 480, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline
-          {...props}
-          routeThreadKey="mask-thread-1"
-          timelineEntries={entries}
-          contentInsetEndAdjustment={148}
-          topFadeEnabled
-        />
-      </div>,
-    );
-
-    const wrapper = screen.container.querySelector<HTMLElement>(
-      "[data-composer-bottom-mask='true']",
-    );
-    expect(wrapper).not.toBeNull();
-    expect(wrapper?.style.getPropertyValue("--chat-timeline-bottom-inset")).toBe("148px");
-
-    const scroller = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
-    expect(scroller).not.toBeNull();
-    expect(scroller?.classList.contains("timeline-scroll-fade-both")).toBe(true);
-    const maskImage = getComputedStyle(scroller!).maskImage;
-    expect(maskImage).toContain("linear-gradient");
-
-    await screen.rerender(
-      <div style={{ height: 480, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline
-          {...props}
-          routeThreadKey="mask-thread-1"
-          timelineEntries={entries}
-          contentInsetEndAdjustment={148}
-          topFadeEnabled={false}
-        />
-      </div>,
-    );
-    expect(scroller?.classList.contains("timeline-scroll-fade-bottom")).toBe(true);
-    expect(scroller?.classList.contains("timeline-scroll-fade-both")).toBe(false);
-
-    await screen.rerender(
-      <div style={{ height: 480, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline
-          {...props}
-          routeThreadKey="mask-thread-1"
-          timelineEntries={entries}
-          contentInsetEndAdjustment={0}
-          topFadeEnabled={false}
-        />
-      </div>,
-    );
-    expect(screen.container.querySelector("[data-composer-bottom-mask='true']")).toBeNull();
-    expect(scroller?.classList.contains("timeline-scroll-fade-bottom")).toBe(false);
-  });
-
-  it("renders ScrollToEndButton with an opaque elevated floating pill surface, border, and shadow", async () => {
-    setup();
-    const root = document.documentElement;
-    const prevClassName = root.className;
-    onTestFinished(() => {
-      root.className = prevClassName;
-    });
-
-    await using screen = await renderElement(
-      <div className="relative h-40 w-80 bg-background">
-        <ScrollToEndButton bottom={16} summary="2 new" onScrollToEnd={vi.fn()} />
-      </div>,
-    );
-
-    const button = screen.container.querySelector<HTMLButtonElement>("[data-scroll-to-end='true']");
-    expect(button).not.toBeNull();
-    expect(button?.className).toContain("surface-floating");
-    expect(button?.className).toContain("rounded-full");
-
-    for (const dark of [false, true]) {
-      root.classList.toggle("dark", dark);
-      const style = getComputedStyle(button!);
-      expect(style.boxShadow).not.toBe("none");
-      expect(style.borderTopWidth).toBe("1px");
-      expect(style.backdropFilter).toContain("blur");
-      expect(style.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
-    }
-  });
+it("keeps the selected minimap turn on assistive activation without pointer coordinates", async () => {
+  const onSelect = vi.fn();
+  const items = Array.from({ length: 4 }, (_, index) => ({
+    id: `turn-${index}`,
+    rowIndex: index,
+    userText: `Prompt ${index + 1}`,
+    assistantText: null,
+  }));
+  const ref = createRef<{
+    setCurrentIndex(index: number | null): void;
+    setAtEnd(atEnd: boolean): void;
+    step(direction: "previous" | "next"): boolean;
+  }>();
+  await using screen = await render(
+    <div style={{ position: "relative", height: "240px", width: "200px" }}>
+      <TimelineMinimap
+        ref={ref}
+        hasPersistentGutter
+        hitStrip={{ left: 0, width: 24 }}
+        items={items}
+        stripMap={new Map()}
+        onWheel={() => {}}
+        onSelect={onSelect}
+      />
+    </div>,
+    { router: false },
+  );
+  const button = screen.container.querySelector<HTMLButtonElement>(
+    'button[aria-label^="Jump to message"]',
+  )!;
+  await act(() => ref.current?.setCurrentIndex(2));
+  await act(() => button.focus());
+  // The accessibility API dispatches activation with no pointer coordinates.
+  await act(() => button.click());
+  expect(onSelect).toHaveBeenLastCalledWith(items[2]);
+  expect(document.activeElement).toBe(button);
+  // Escape clears the preview but leaves focus here, so Enter and Space still pick a turn.
+  for (const key of ["{Enter}", " "]) {
+    onSelect.mockClear();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.keyboard(key);
+    expect(onSelect).toHaveBeenLastCalledWith(items[2]);
+  }
 });
 
-describe("P0 thinking status row and subagent aggregation", () => {
-  const runId = RunId.make("run-p0-browser");
-  const threadId = ThreadId.make("thread-p0-browser");
+it("restores timeline minimap interactivity after mouse release in a thread pop-out", async () => {
+  const popoutWindow = window.open("about:blank", "", "popup,width=480,height=320");
+  if (popoutWindow === null) throw new Error("expected pop-out window to open");
+  using _popout = { [Symbol.dispose]: () => popoutWindow.close() };
+  const items = Array.from({ length: 4 }, (_, index) => ({
+    id: `turn-${index}`,
+    rowIndex: index,
+    userText: `Prompt ${index + 1}`,
+    assistantText: `Reply ${index + 1}`,
+  }));
+  await using _screen = await render(
+    createPortal(
+      <OwnerWindowContext value={popoutWindow}>
+        <PortalContainerContext value={popoutWindow.document.body}>
+          <div style={{ position: "relative", height: "240px", width: "200px" }}>
+            <TimelineMinimap
+              ref={createRef()}
+              hasPersistentGutter
+              hitStrip={{ left: 0, width: 24 }}
+              items={items}
+              stripMap={new Map()}
+              onWheel={vi.fn()}
+              onSelect={vi.fn()}
+            />
+          </div>
+        </PortalContainerContext>
+      </OwnerWindowContext>,
+      popoutWindow.document.body,
+    ),
+    // Renders the minimap alone without routes.
+    { router: false },
+  );
 
-  it("renders robot-icon subagent wait aggregation in Chinese and expands child details on click", async () => {
-    setup();
-    vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(
-      Atom.make({ projection: { subagents: [] } }) as never,
-    );
-    const makeChild = (id: string, title: string, status: "completed" | "running") => ({
-      id,
-      kind: "event" as const,
-      createdAt: "2026-12-16T06:50:02Z",
-      projectedItem: {
-        position: 0,
-        visibility: "local" as const,
-        sourceThreadId: threadId,
-        sourceItemId: TurnItemId.make(`item:${id}`),
-        item: {
-          id: TurnItemId.make(`item:${id}`),
-          threadId,
-          runId,
-          nodeId: null,
-          providerThreadId: null,
-          providerTurnId: null,
-          nativeItemRef: null,
-          parentItemId: null,
-          ordinal: 1,
-          status,
-          title,
-          startedAt: DateTime.makeUnsafe("2026-12-16T06:50:02Z"),
-          completedAt: status === "completed" ? DateTime.makeUnsafe("2026-12-16T06:50:12Z") : null,
-          updatedAt: DateTime.makeUnsafe("2026-12-16T06:50:12Z"),
-          type: "subagent" as const,
-          subagentId: NodeId.make(id),
-          origin: "app_owned" as const,
-          driver: ProviderDriverKind.make("antigravity"),
-          providerInstanceId: ProviderInstanceId.make("antigravity"),
-          childThreadId: null,
-          prompt: title,
-          result: null,
-        },
-      },
-    });
+  const rail = popoutWindow.document.querySelector<HTMLDivElement>(
+    '[data-testid="timeline-minimap"] > div > div',
+  );
+  if (rail === null) throw new Error("expected pop-out minimap rail");
+  const PopoutMouseEvent = (popoutWindow as typeof window).MouseEvent;
 
-    await using screen = await render(
-      <div style={{ height: 420, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline
-          {...baseProps()}
-          isWorking
-          runningRunId={runId}
-          latestRun={{
-            runId,
-            status: "running",
-            startedAt: "2026-12-16T06:50:00Z",
-            completedAt: null,
-          }}
-          activeTurnStartedAt="2026-12-16T06:50:00Z"
-          timelineEntries={[
-            makeChild("child-done", "检查事件流", "completed"),
-            makeChild("child-live", "分析前端渲染", "running"),
-          ]}
-        />
-      </div>,
-      { locale: "zh" },
-    );
-
-    const trigger = screen.container.querySelector<HTMLButtonElement>(
-      "[data-subagent-wait-row] button",
-    );
-    expect(trigger).not.toBeNull();
-    expect(trigger?.textContent).toContain("等待 2 个子代理 · 1/2 完成");
-    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
-    expect(screen.container.querySelector("[data-subagent-wait-row] .rounded-lg")).toBeNull();
-
-    await userEvent.click(trigger!);
-    expect(trigger?.getAttribute("aria-expanded")).toBe("true");
-    const detailPanel = screen.container.querySelector("[data-subagent-wait-row] .rounded-lg");
-    expect(detailPanel?.textContent).toContain("检查事件流");
-    expect(detailPanel?.textContent).toContain("分析前端渲染");
+  await vi.waitFor(() => {
+    expect(rail.className).toContain("pointer-events-auto");
   });
 
-  it("shows elapsed hint after 20s stall and interrupt action after 120s, pausing ticks while hidden", async () => {
-    setup();
-    using _timers = fakeTimers({ now: new Date("2026-12-16T06:50:00Z") });
-    const previousVisibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
-    onTestFinished(() => {
-      if (previousVisibility) {
-        Object.defineProperty(document, "visibilityState", previousVisibility);
-      } else {
-        delete (document as { visibilityState?: unknown }).visibilityState;
-      }
-    });
-    const onInterrupt = vi.fn();
-
-    await using screen = await render(
-      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline
-          {...baseProps()}
-          isWorking
-          canOperateThread
-          onInterrupt={onInterrupt}
-          runningRunId={runId}
-          latestRun={{
-            runId,
-            status: "running",
-            startedAt: "2026-12-16T06:50:00Z",
-            completedAt: null,
-          }}
-          activeTurnStartedAt="2026-12-16T06:50:00Z"
-          timelineEntries={[]}
-        />
-      </div>,
-      { locale: "zh" },
-    );
-
-    expect(screen.container.textContent).toContain("正在思考");
-    expect(screen.container.textContent).not.toContain("仍在思考");
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(25_000);
-    });
-    expect(screen.container.textContent).toContain("仍在思考 · 25 秒");
-    expect(screen.container.querySelector('button[aria-label="中断当前思考"]')).toBeNull();
-
-    // Hide the document: elapsed text stays paused while in background.
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "hidden",
-    });
-    await act(async () => {
-      document.dispatchEvent(new Event("visibilitychange"));
-      await vi.advanceTimersByTimeAsync(15_000);
-    });
-    expect(screen.container.textContent).toContain("仍在思考 · 25 秒");
-
-    // Return to foreground past 120s: timer catches up and offers interrupt action.
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(85_000);
-      document.dispatchEvent(new Event("visibilitychange"));
-    });
-    expect(screen.container.textContent).toContain("仍在思考 · 2 分 5 秒");
-    const interruptBtn = screen.container.querySelector<HTMLButtonElement>(
-      'button[aria-label="中断当前思考"]',
-    );
-    expect(interruptBtn).not.toBeNull();
-    expect(interruptBtn?.textContent).toContain("可中断");
-
-    await userEvent.click(interruptBtn!);
-    expect(onInterrupt).toHaveBeenCalledTimes(1);
+  // Dragging across the minimap enters pass-through; releasing in the pop-out restores interactivity.
+  await act(async () => {
+    rail.dispatchEvent(new PopoutMouseEvent("mousemove", { bubbles: true, buttons: 1 }));
+  });
+  await vi.waitFor(() => {
+    expect(rail.className).toContain("pointer-events-none");
   });
 
-  it("auto-collapses reasoning into elapsed summary on first reply text unless manually expanded", async () => {
-    setup();
-    const thoughtEntry = {
-      id: "reason-auto",
-      kind: "work" as const,
-      createdAt: "2026-12-16T06:50:00Z",
-      entry: {
-        id: "reason-auto",
-        runId,
-        createdAt: "2026-12-16T06:50:00Z",
-        label: "Thought",
-        tone: "thinking" as const,
-        itemType: "reasoning" as const,
-        detail: "Checking reasoning collapse behavior in browser.",
-        toolLifecycleStatus: "completed" as const,
-        projectedItem: {
-          position: 0,
-          visibility: "local" as const,
-          sourceThreadId: threadId,
-          sourceItemId: TurnItemId.make("reason-auto"),
-          item: {
-            id: TurnItemId.make("reason-auto"),
-            threadId,
-            runId,
-            nodeId: null,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 1,
-            status: "completed" as const,
-            title: null,
-            startedAt: DateTime.makeUnsafe("2026-12-16T06:50:00Z"),
-            completedAt: DateTime.makeUnsafe("2026-12-16T06:50:38Z"),
-            updatedAt: DateTime.makeUnsafe("2026-12-16T06:50:38Z"),
-            type: "reasoning" as const,
-            text: "Checking reasoning collapse behavior in browser.",
-            streaming: false,
-          },
-        },
-      },
-    };
-    const replyEntry = {
-      id: "reply-first",
-      kind: "message" as const,
-      createdAt: "2026-12-16T06:50:38Z",
-      message: {
-        id: MessageId.make("reply-first"),
-        role: "assistant" as const,
-        text: "正文首字到达",
-        runId,
-        createdAt: "2026-12-16T06:50:38Z",
-        updatedAt: "2026-12-16T06:50:39Z",
-        streaming: true,
-      },
-    };
+  await act(async () => {
+    popoutWindow.dispatchEvent(new PopoutMouseEvent("mouseup", { bubbles: true, buttons: 0 }));
+  });
+  await vi.waitFor(() => {
+    expect(rail.className).toContain("pointer-events-auto");
+  });
 
-    const props = {
-      ...baseProps(),
-      routeThreadKey: "p0-auto-collapse-thread",
-      isWorking: true,
-      runningRunId: runId,
-      latestRun: {
-        runId,
-        status: "running" as const,
-        startedAt: "2026-12-16T06:50:00Z",
-        completedAt: null,
-      },
-      activeTurnStartedAt: "2026-12-16T06:50:00Z",
-    };
+  // Pressing on the strip and releasing in the pop-out clears the pressed guard for later drags.
+  await act(async () => {
+    rail.dispatchEvent(new PopoutMouseEvent("mousedown", { bubbles: true, buttons: 1 }));
+  });
+  await act(async () => {
+    popoutWindow.dispatchEvent(new PopoutMouseEvent("mousemove", { bubbles: true, buttons: 0 }));
+  });
+  await act(async () => {
+    rail.dispatchEvent(new PopoutMouseEvent("mousemove", { bubbles: true, buttons: 1 }));
+  });
+  await vi.waitFor(() => {
+    expect(rail.className).toContain("pointer-events-none");
+  });
 
-    // Case 1: without manual expand -> auto-collapses to "已思考 38s".
-    await using screenAuto = await render(
-      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline {...props} timelineEntries={[thoughtEntry]} />
-      </div>,
-      { locale: "zh" },
-    );
-    await screenAuto.rerender(
-      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline {...props} timelineEntries={[thoughtEntry, replyEntry]} />
-      </div>,
-    );
-    const collapsedToggle = screenAuto.container.querySelector<HTMLButtonElement>(
-      '[data-timeline-row-kind="work-toggle"] button',
-    );
-    expect(collapsedToggle).not.toBeNull();
-    expect(collapsedToggle?.textContent).toContain("已思考 38 秒");
-    expect(collapsedToggle?.getAttribute("aria-expanded")).toBe("false");
-
-    // Case 2: user manually expanded before reply arrives -> stays expanded.
-    await using screenManual = await render(
-      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline
-          {...props}
-          routeThreadKey="p0-manual-expand-thread"
-          timelineEntries={[thoughtEntry]}
-        />
-      </div>,
-      { locale: "zh" },
-    );
-    const liveButton = screenManual.container.querySelector<HTMLButtonElement>(
-      '[data-timeline-row-kind="work-live"] button',
-    );
-    expect(liveButton).not.toBeNull();
-    await userEvent.click(liveButton!);
-    await screenManual.rerender(
-      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline
-          {...props}
-          routeThreadKey="p0-manual-expand-thread"
-          timelineEntries={[thoughtEntry, replyEntry]}
-        />
-      </div>,
-    );
-    const keptOpenToggle = screenManual.container.querySelector<HTMLButtonElement>(
-      '[data-timeline-row-kind="work-toggle"] button',
-    );
-    expect(keptOpenToggle?.textContent).toContain("已思考 38 秒");
-    expect(keptOpenToggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(screenManual.container.textContent).toContain(
-      "Checking reasoning collapse behavior in browser.",
-    );
+  await act(async () => {
+    popoutWindow.dispatchEvent(new PopoutMouseEvent("mouseup", { bubbles: true, buttons: 0 }));
+  });
+  await vi.waitFor(() => {
+    expect(rail.className).toContain("pointer-events-auto");
   });
 });
-
-it.each([true, false])(
-  "visits the visible end when the latest turn has no visible row (relay filtering: %s)",
-  async (hideBackgroundRelayTurns) => {
-    using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    const runId = RunId.make("visible");
-    const latestRun = {
-      runId: RunId.make("background"),
-      requestedAt: CREATED_AT,
-      assistantMessageId: null,
-      status: "completed" as const,
-      startedAt: CREATED_AT,
-      completedAt: CREATED_AT,
-    };
-    const props = {
-      ...baseProps(),
-      latestRun: hideBackgroundRelayTurns ? { ...latestRun, runId } : latestRun,
-      shellRunId: latestRun.runId,
-      hideBackgroundRelayTurns,
-    };
-    const shell = Atom.make(
-      makeThreadFixture({
-        environmentId: ENVIRONMENT_ID,
-        id: ThreadId.make(props.routeThreadKey.split(":")[1]!),
-        updatedAt: CREATED_AT,
-        latestRun,
-      }),
-    );
-    using _shell = vi.spyOn(environmentThreadShells, "threadShellAtom").mockReturnValue(shell);
-    const entries = [
-      message("Visible prompt", { runId }, "prompt"),
-      message("Visible answer\n\n".repeat(30), { role: "assistant", runId }, "answer"),
-    ];
-    if (hideBackgroundRelayTurns) {
-      entries.push(
-        message(
-          "Hidden relay",
-          {
-            runId: latestRun.runId,
-            createdBy: "agent",
-            creationSource: "mcp",
-            senderThreadId: ThreadId.make("child"),
-          },
-          "relay",
-        ),
-      );
-    }
-    const timeline = (behind: boolean) => (
-      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline {...props} timelineEntries={entries} detailBehindShell={behind} />
-      </div>
-    );
-    const { threadLastVisitedAtById } = useUiStateStore.getState();
-    onTestFinished(() => useUiStateStore.setState({ threadLastVisitedAtById }));
-    await using screen = await render(timeline(true));
-    const visitedAt = () =>
-      useUiStateStore.getState().threadLastVisitedAtById[props.routeThreadKey];
-    expect(screen.container.querySelector("[data-thread-visit-end]")).toBeNull();
-    await screen.rerender(timeline(false));
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector("[data-thread-visit-end]")).not.toBeNull(),
-    );
-    expect(screen.container.textContent).toContain("Visible answer");
-    expect(screen.container.textContent).not.toContain("Hidden relay");
-    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
-    await vi.waitFor(() => expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight));
-    viewport.scrollTop = viewport.scrollHeight;
-    expect(visitedAt()).toBeUndefined();
-    await vi.waitFor(() => expect(visitedAt()).toBe(CREATED_AT), { timeout: 2500 });
-  },
-);

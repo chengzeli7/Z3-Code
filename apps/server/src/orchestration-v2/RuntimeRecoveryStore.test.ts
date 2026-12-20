@@ -641,7 +641,7 @@ describe("RuntimeRecoveryStore", () => {
                     if (cmd.type === "message.dispatch" && cmd.threadId !== undefined) {
                       dispatched.push(cmd.threadId);
                     }
-                  }).pipe(Effect.as(undefined as never)),
+                  }).pipe(Effect.as({ storedEvents: [], replayed: false })),
                 recoverDelegatedTask: () => Effect.void,
               } as never),
             ),

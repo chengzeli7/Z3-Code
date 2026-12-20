@@ -1,3 +1,4 @@
+import { useMessages } from "gt-react";
 import {
   createIssueEnvironmentAtoms,
   createMergedIssueListAtoms,
@@ -82,19 +83,25 @@ export function useSidebarLinkedIssueState(
   return useAtomValue(aggregate);
 }
 
-const mergedIssueLists = createMergedIssueListAtoms(issueEnvironment, formatEnvironmentQueryError);
+const mergedIssueLists = createMergedIssueListAtoms(issueEnvironment);
 
 /** The same listing read across every connected environment, as the pull-request page does. */
-export function useIssueList(targets: ReadonlyArray<IssueListTarget>): MergedIssueList & {
+export function useIssueList(targets: ReadonlyArray<IssueListTarget>): Omit<
+  MergedIssueList,
+  "failure"
+> & {
+  readonly error: string | null;
   readonly readAnswers: () => MergedIssueList["answers"];
   readonly refresh: () => void;
   readonly reload: () => void;
   readonly retry: () => void;
 } {
+  const messages = useMessages();
   const list = mergedIssueLists.atom(targets);
   const view = useAtomValue(list);
   return {
     ...view,
+    error: view.failure === null ? null : formatEnvironmentQueryError(view.failure, messages),
     readAnswers: () => appAtomRegistry.get(list).answers,
     refresh: () => mergedIssueLists.refresh(appAtomRegistry, targets, "manual"),
     reload: () => mergedIssueLists.refresh(appAtomRegistry, targets, "background"),

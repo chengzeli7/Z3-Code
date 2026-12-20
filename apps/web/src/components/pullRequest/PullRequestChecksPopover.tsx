@@ -2,7 +2,6 @@ import type * as React from "react";
 import type {
   EnvironmentId,
   PullRequestCheck,
-  PullRequestChecksProgress,
   PullRequestChecksState,
   PullRequestRef,
   ScopedThreadRef,
@@ -11,7 +10,7 @@ import { msg, T, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { useOpenLink } from "~/browser/useOpenLink";
-import { m } from "~/i18n/messages";
+
 import { cn } from "~/lib/utils";
 import { pullRequestEnvironment } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
@@ -115,7 +114,7 @@ function ChecksBody({
                         console.error(error);
                         toastManager.add({
                           type: "error",
-                          title: m(msg("Unable to open check details")),
+                          title: resolve(msg("Unable to open check details")),
                         });
                       });
                     }}
@@ -144,139 +143,111 @@ function ChecksBody({
 
 export function PullRequestChecksPopover({
   checksState,
-  checksProgress,
   checks,
   stale = false,
   environmentId,
   reference,
   threadRef = null,
   variant = "icon",
+  align = "start",
+  label,
   className,
   render,
 }: {
   checksState: PullRequestChecksState;
-  checksProgress?: PullRequestChecksProgress | undefined;
   checks?: ReadonlyArray<PullRequestCheck>;
   stale?: boolean;
   environmentId?: EnvironmentId;
   reference?: PullRequestRef;
   threadRef?: ScopedThreadRef | null;
-  variant?: "icon" | "count" | "pill";
+  align?: "start" | "end";
+  variant?: "icon" | "count" | "summary";
+  /** Words beside the icon, for a list row that states its status instead of only showing it. */
+  label?: React.ReactNode;
   className?: string;
   render?: React.ReactElement;
 }) {
   const gt = useGT();
   const resolve = useMessages();
+  const [side, setSide] = useState<"top" | "bottom">("bottom");
   const presentation = pullRequestChecksStatePresentation(checksState, resolve);
-  const countLabel = checks === undefined ? null : pullRequestChecksCountLabel(checks, resolve);
   const summary =
     checks === undefined || stale ? null : summarizePullRequestChecks(checks, resolve);
-  const pillRatio =
-    checksProgress === undefined
-      ? null
-      : `${checksProgress.failed > 0 && checksProgress.running === 0 ? checksProgress.passed : checksProgress.completed}/${checksProgress.total}`;
-  const pillFailedLabel =
-    checksProgress !== undefined && checksProgress.failed > 0
-      ? gt`${{ count: checksProgress.failed }} failed`
-      : null;
-  const pillTooltipLabel =
-    checksProgress === undefined
-      ? presentation.label
-      : checksProgress.running > 0 && checksProgress.currentName
-        ? gt`Running: ${{ name: checksProgress.currentName }} (${{ ratio: pillRatio }})`
-        : pillFailedLabel !== null && checksProgress.currentName
-          ? gt`Failed: ${{ name: checksProgress.currentName }} (${{ ratio: pillRatio }} · ${{ failed: pillFailedLabel }})`
-          : pillFailedLabel !== null
-            ? `${presentation.label} (${pillRatio} · ${pillFailedLabel})`
-            : `${presentation.label} (${pillRatio})`;
-  const pillTrigger = (
-    <PopoverTrigger
-      nativeButton={false}
-      aria-label={gt`Checks: ${{ summary: pillTooltipLabel }}`}
-      render={
-        <span
-          role="button"
-          tabIndex={0}
-          className={cn(
-            "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-2xs leading-none font-medium whitespace-nowrap tabular-nums transition-colors hover:brightness-110 focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
-            presentation.pillClassName,
-            className,
-          )}
-        />
-      }
-      onClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.stopPropagation();
-        }
+  const variantLabel =
+    variant === "count" && checks !== undefined
+      ? pullRequestChecksCountLabel(checks, resolve)
+      : variant === "summary"
+        ? summary
+        : null;
+  return (
+    <Popover
+      onOpenChange={(open, details) => {
+        if (!open || !details.trigger) return;
+        // The initial loading row can fit below the trigger even when the expanded checks cannot.
+        const view = details.trigger.ownerDocument.defaultView;
+        if (!view) return;
+        const bounds = details.trigger.getBoundingClientRect();
+        setSide(bounds.top > view.innerHeight - bounds.bottom ? "top" : "bottom");
       }}
     >
-      <presentation.Icon
-        aria-hidden
-        className={cn("size-3 shrink-0", presentation.toneClassName)}
-      />
-      {checksProgress !== undefined ? (
-        <>
-          <span>CI {pillRatio}</span>
-          {pillFailedLabel !== null ? (
-            <>
-              <span aria-hidden className="opacity-60">
-                ·
-              </span>
-              <span>{pillFailedLabel}</span>
-            </>
-          ) : null}
-        </>
-      ) : (
-        <>
-          <span>{presentation.shortLabel}</span>
-          {countLabel !== null ? (
-            <span className="opacity-80 tabular-nums">{countLabel}</span>
-          ) : null}
-        </>
-      )}
-    </PopoverTrigger>
-  );
-  return (
-    <Popover>
-      {variant === "pill" ? (
-        <SharedTooltipTrigger label={pillTooltipLabel} render={pillTrigger} />
-      ) : (
-        <PopoverTrigger
-          nativeButton={variant === "count"}
-          aria-label={
-            variant === "count"
-              ? gt`Open checks: ${{ summary: summary ?? presentation.label }}`
-              : gt`Checks: ${{ summary: presentation.label }}`
-          }
-          render={
-            variant === "count" ? (
-              (render ?? <Button variant="ghost" size="sm" className={className} />)
-            ) : (
-              <span
-                role="button"
-                tabIndex={0}
-                className={cn("inline-flex shrink-0 cursor-pointer items-center", className)}
-              />
-            )
-          }
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" || event.key === " ") {
-              event.stopPropagation();
-            }
-          }}
-        >
-          <presentation.Icon aria-hidden className={cn("size-3.5", presentation.toneClassName)} />
-          {variant === "count" && countLabel !== null ? (
-            <span className="min-w-0 truncate tabular-nums">{countLabel}</span>
-          ) : null}
-        </PopoverTrigger>
-      )}
+      <PopoverTrigger
+        nativeButton={variant !== "icon"}
+        // A labelled trigger is named by its visible words, then the checks summary below.
+        aria-label={
+          variant !== "icon"
+            ? gt`Open checks: ${{ summary: summary ?? presentation.label }}`
+            : label === undefined
+              ? gt`Checks: ${{ summary: presentation.label }}`
+              : undefined
+        }
+        render={
+          variant !== "icon" ? (
+            (render ?? <Button variant="ghost" size="sm" className={className} />)
+          ) : (
+            <span
+              role="button"
+              tabIndex={0}
+              className={cn(
+                "inline-flex shrink-0 cursor-pointer items-center",
+                // A labelled trigger truncates before the row time beside it is cut off.
+                label !== undefined && "min-w-0 shrink gap-1",
+                className,
+              )}
+            />
+          )
+        }
+        onClick={(event) => event.stopPropagation()}
+      >
+        {variant === "summary" &&
+        checksState === "pending" &&
+        !stale &&
+        checks !== undefined &&
+        !checks.some((check) => check.status === "action-required") ? (
+          <PullRequestCheckStatusIcon status="pending" />
+        ) : (
+          <presentation.Icon
+            aria-hidden
+            className={cn(
+              label === undefined || variant !== "icon" ? "size-3.5" : "size-3 shrink-0",
+              presentation.toneClassName,
+            )}
+          />
+        )}
+        {label !== undefined && variant === "icon" ? (
+          <>
+            {label}
+            <span className="sr-only">{gt`Checks: ${{ summary: presentation.label }}`}</span>
+          </>
+        ) : null}
+        {variantLabel !== null ? (
+          <span className="min-w-0 truncate tabular-nums">{variantLabel}</span>
+        ) : null}
+      </PopoverTrigger>
       <PopoverPopup
-        align={variant === "pill" ? "end" : "start"}
+        align={align}
         width="md"
-        side="bottom"
+        side={side}
+        collisionAvoidance={{ align: "shift", fallbackAxisSide: "none" }}
         onClick={(event) => event.stopPropagation()}
       >
         <p className="mb-2 font-medium text-sm">{presentation.label}</p>
