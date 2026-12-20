@@ -10,14 +10,15 @@ Z3 Code 跟随 T3 Code 的**稳定版**（GitHub 上非 pre-release 的 `vX.Y.Z`
 
 - 用 `gh` 查询 `pingdotgg/t3code` 的最新稳定版，比基线新才继续；同一版本只通知一次。
 - 生成报告：上游 release notes、提交列表（GitHub compare API）、改动区域，以及和 Z3 Code 定制重叠的文件。
-- 用本机 `claude -p`（不开放任何工具）生成中文建议：建议更新、可选、建议跳过、冲突风险。
+- 用本机 Antigravity CLI 的 Gemini Neon High 生成中文建议。模型不可用时，通知附报告与上游发布页。
 - 如配置了飞书接收人，则通过机器人私信提醒，并弹出 macOS 通知。报告保存在 `~/.ze-code/upstream-watch/reports/`。
 
 手动运行：
 
 ```sh
-node scripts/zecode/upstream-watch.mjs --dry-run              # 只打印，不发送
-node scripts/zecode/upstream-watch.mjs --tag v0.1.12 --force  # 重新生成并发送某个版本
+node scripts/zecode/upstream-watch.mjs --dry-run # 生成报告并打印消息
+node scripts/zecode/upstream-watch.mjs --tag v0.1.17 --resend --dry-run # 重新生成并预演
+node scripts/zecode/upstream-watch.mjs --tag v0.1.17 --resend --reuse-summary # 用预演保存的正文重发
 tail -f ~/.ze-code/upstream-watch/watch.log
 ```
 
