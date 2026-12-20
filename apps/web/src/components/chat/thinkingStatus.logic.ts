@@ -55,10 +55,34 @@ export interface ThinkingStallState {
 export function summarizeSubagentWait(
   subagents: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
 ): SubagentWaitSummary | null {
+  // Multiple sends to one remote thread represent a single agent. Keep its active
+  // request ahead of queued follow-ups, or its latest result once it has settled.
+  const remoteIndexes = new Map<string, number>();
+  const agents: OrchestrationV2ProjectedTurnItem[] = [];
+  for (const entry of subagents) {
+    const { item } = entry;
+    if (item.type !== "subagent") continue;
+    if (item.remoteChild) {
+      const key = JSON.stringify([item.remoteChild.environmentId, item.remoteChild.threadId]);
+      const index = remoteIndexes.get(key);
+      if (index !== undefined) {
+        const current = agents[index]!.item;
+        if (
+          !isLiveSubagentTurnItem(current) ||
+          (current.status === "pending" && isLiveSubagentTurnItem(item))
+        ) {
+          agents[index] = entry;
+        }
+        continue;
+      }
+      remoteIndexes.set(key, agents.length);
+    }
+    agents.push(entry);
+  }
   let activeCount = 0;
   let completedCount = 0;
   let failedCount = 0;
-  for (const entry of subagents) {
+  for (const entry of agents) {
     const item = entry.item;
     if (item.type !== "subagent") continue;
     if (isLiveSubagentTurnItem(item)) {
@@ -71,11 +95,11 @@ export function summarizeSubagentWait(
   }
   if (activeCount === 0) return null;
   return {
-    totalCount: subagents.length,
+    totalCount: agents.length,
     activeCount,
     completedCount,
     failedCount,
-    subagents,
+    subagents: agents,
   };
 }
 

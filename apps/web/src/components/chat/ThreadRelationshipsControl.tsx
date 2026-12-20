@@ -26,7 +26,10 @@ import {
   type ThreadRelationshipEdge,
   type ThreadRelationshipWalkRow,
 } from "@t3tools/client-runtime/state/thread-relationships";
-import { partitionProjectionSubagents } from "@t3tools/client-runtime/state/thread-subagents";
+import {
+  isPreferredRemoteSubagent,
+  partitionProjectionSubagents,
+} from "@t3tools/client-runtime/state/thread-subagents";
 import {
   canDetachThreadProviderSession,
   resolveLatestMergeBackRun,
@@ -71,13 +74,13 @@ import { useLinkedThreadOpener } from "../../state/linkedThreadView";
 import {
   useProjects,
   useQuietThreadProjection,
-  useQuietThreadShell,
+  useQuietThreadShellSelector,
   useThreadRelationshipShells,
   useReopenedRemoteTasks,
   useHiddenThreadKeys,
   useAnyEnvironmentHiding,
 } from "../../state/entities";
-import { useEnvironment, useEnvironmentProviders } from "../../state/environments";
+import { useEnvironment, useEnvironmentProvidersIgnoringCheckedAt } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import {
   applyProviderInstanceSettings,
@@ -93,9 +96,16 @@ import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadR
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
 import { reconcileProjectedSubagent } from "./threadSubagentsPanel.logic";
 import { useSideThreadTrigger } from "../../hooks/useSideThreadTrigger";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { useOwnerWindow } from "../../lib/ownerWindow";
+import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
 import { openSideThread, resolveThreadOpenRoute } from "../../lib/sideChatPane";
-import { useRightPanelStore } from "../../rightPanelStore";
+import {
+  rightPanelHostRef,
+  selectThreadRightPanelState,
+  useRightPanelStore,
+  withoutConversationSurfaces,
+} from "../../rightPanelStore";
 
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "../ui/tooltip";
@@ -104,6 +114,7 @@ import { toastManager } from "../ui/toast";
 import { Spinner } from "../ui/spinner";
 import { cn } from "~/lib/utils";
 import { observeVisibleAnimation } from "~/lib/visibleAnimation";
+import { textDirection } from "~/textDirection";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
   THREAD_DETAILS_PANEL_ICON_CLASS,
@@ -347,7 +358,9 @@ function relationshipThreadTitle(input: {
 function LineageTooltipContent(props: { readonly title: string; readonly hint: string }) {
   return (
     <>
-      <span className="block font-medium">{props.title}</span>
+      <span className="block font-medium" dir={textDirection(props.title)}>
+        {props.title}
+      </span>
       <span className="block text-muted-foreground">{props.hint}</span>
     </>
   );
@@ -386,6 +399,9 @@ function LineageSubagentTooltip({
   );
 }
 
+const selectShellTitle = (shell: { readonly title: string } | null) =>
+  shell === null ? null : shell.title;
+
 /**
  * A task delegated to a linked environment. It has no thread here, so it opens the thread there:
  * in place when this client is connected to that environment, else read-only through this one.
@@ -401,10 +417,10 @@ function RemoteSubagentRow(props: {
   const m = useMessages();
   const { remoteChild } = props.agent;
   const childRef = scopeThreadRef(remoteChild.environmentId, remoteChild.threadId);
-  const child = useQuietThreadShell(childRef);
+  const childTitle = useQuietThreadShellSelector(childRef, selectShellTitle);
   const connected = useEnvironment(remoteChild.environmentId)?.connection.phase === "connected";
   const titles = useEnvironmentQuery(
-    connected && child === null
+    connected && childTitle === null
       ? orchestrationEnvironment.threadTitles({
           environmentId: childRef.environmentId,
           input: { threadIds: [childRef.threadId] },
@@ -420,7 +436,7 @@ function RemoteSubagentRow(props: {
   };
   const showElapsed = !failed && deriveSubagentElapsedMs(timing, 0) !== null;
   const title = relationshipThreadTitle({
-    title: child?.title ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? gt`Subagent`,
+    title: childTitle ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? gt`Subagent`,
     isSubagent: true,
   });
   const opener = useLinkedThreadOpener(props.parentRef, remoteChild, title);
@@ -448,7 +464,10 @@ function RemoteSubagentRow(props: {
             status={status}
           />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-left text-xs font-medium leading-4 text-foreground/85">
+            <span
+              className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
+              dir={textDirection(title)}
+            >
               {title}
             </span>
           </span>
@@ -501,11 +520,11 @@ function DelegatedFromRow(props: {
   const environment = useEnvironment(delegatedFrom.environmentId);
   const parentRef = scopeThreadRef(delegatedFrom.environmentId, delegatedFrom.threadId);
   // The title it had at delegation, until this client sees the parent itself.
-  const parent = useQuietThreadShell(parentRef);
+  const parentTitle = useQuietThreadShellSelector(parentRef, selectShellTitle);
   const readParent = useAtomCommand(threadTitlesRead);
   const [opening, setOpening] = useState(false);
   const label = environment?.label ?? props.fallbackLabel;
-  const title = parent?.title ?? delegatedFrom.title;
+  const title = parentTitle ?? delegatedFrom.title;
   // The parent may have been deleted there since delegation, and the shell can't
   // tell a deleted parent from one this client never loaded, so ask its environment.
   const openParent = async () => {
@@ -557,7 +576,10 @@ function DelegatedFromRow(props: {
             status={null}
           />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-left text-xs font-medium leading-4 text-foreground/85">
+            <span
+              className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
+              dir={textDirection(title)}
+            >
               {title}
             </span>
           </span>
@@ -596,7 +618,7 @@ export function ThreadRelationshipsPanel(props: {
   const m = useMessages();
   const ref = scopeThreadRef(props.environmentId, props.threadId);
   const projection = useQuietThreadProjection(ref)?.projection ?? null;
-  const providersByEnvironment = useEnvironmentProviders();
+  const providersByEnvironment = useEnvironmentProvidersIgnoringCheckedAt();
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(props.environmentId));
   const relationshipShells = useThreadRelationshipShells(ref);
   const hiddenKeys = useHiddenThreadKeys();
@@ -625,6 +647,29 @@ export function ThreadRelationshipsPanel(props: {
   const parentProjection = useQuietThreadProjection(parentRef)?.projection;
   const navigate = useNavigate();
   const view = useOwnerWindow();
+  const subagentsOpen = useRightPanelStore((state) => {
+    const stored = selectThreadRightPanelState(state.byThreadKey, rightPanelHostRef(ref));
+    const panel = view !== window ? withoutConversationSurfaces(stored) : stored;
+    return panel.isOpen && panel.activeSurfaceId === "subagents";
+  });
+  const toggleSubagents = () => {
+    const panels = useRightPanelStore.getState();
+    if (subagentsOpen) {
+      panels.setMaximized(rightPanelHostRef(ref), false);
+      panels.close(ref);
+      // Closing the panel can remount this button in the inline details card.
+      requestWorkspaceFocus(
+        {
+          area: "details",
+          selector: '[data-thread-details-panel="inline"] [data-lineage-subagents]',
+        },
+        view.document,
+      );
+    } else {
+      panels.open(ref, "subagents");
+    }
+  };
+  const onToggleSubagents = useStableCallback(toggleSubagents);
   const trigger = useSideThreadTrigger();
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack);
   const stopSession = useAtomCommand(threadEnvironment.stopSession);
@@ -666,6 +711,7 @@ export function ThreadRelationshipsPanel(props: {
         runId: subagent.runId,
         nativeTaskRef: subagent.nativeTaskRef,
         nativeStatus: subagent.status,
+        parked: subagent.status === "idle" && subagent.parked === true,
         driver: subagent.driver,
         providerInstanceId: subagent.providerInstanceId,
         origin: subagent.origin,
@@ -774,16 +820,26 @@ export function ThreadRelationshipsPanel(props: {
     (family.data?.threads ?? []).map((thread) => [thread.id, thread]),
   );
   const reopened = useReopenedRemoteTasks(ref);
+  // Each follow-up sent to a linked thread is its own task; the thread gets one row, like local ones.
+  const remoteByChild = new Map<string, RemoteSubagent>();
+  for (const agent of (projection?.subagents ?? []).filter(
+    (agent): agent is RemoteSubagent => agent.remoteChild !== undefined,
+  )) {
+    // A reopened task runs again; its recorded times belong to the earlier run.
+    const remote = reopened.has(agent.id)
+      ? { ...agent, status: "running" as const, startedAt: null }
+      : agent;
+    const key = scopedThreadKey(
+      scopeThreadRef(remote.remoteChild.environmentId, remote.remoteChild.threadId),
+    );
+    const current = remoteByChild.get(key);
+    if (current === undefined || isPreferredRemoteSubagent(remote, current)) {
+      remoteByChild.set(key, remote);
+    }
+  }
   const allPartners: ReadonlyArray<LineageRow> = [
     ...localPartners,
-    ...projected
-      .filter((agent): agent is RemoteSubagent => agent.remoteChild !== undefined)
-      // A reopened task runs again; its recorded times belong to the earlier run.
-      .map((remote) => ({
-        remote: reopened.has(remote.id)
-          ? { ...remote, status: "running" as const, startedAt: null }
-          : remote,
-      })),
+    ...Array.from(remoteByChild.values(), (remote) => ({ remote })),
   ].sort((left, right) => partnerRowRank(left) - partnerRowRank(right));
   const freshContextCutoff = resolveFreshContextCutoff(projection);
   const { current: partners, previous: previousPartners } = partitionPartnersByFreshContext(
@@ -1002,6 +1058,8 @@ export function ThreadRelationshipsPanel(props: {
       ? projectedAgent
       : (reconcileProjectedSubagent(projectedAgent, childThread) ?? undefined);
     const failed = rowStatus === "failed" || rowStatus === "error";
+    // A parked agent is idle but alive; it reads as waiting instead of its finished time.
+    const parked = projectedAgent?.parked === true;
     const canStop =
       agent &&
       (agent.origin === "app_owned" ||
@@ -1057,7 +1115,7 @@ export function ThreadRelationshipsPanel(props: {
         providers={providers}
         driver={providerDriver}
         elapsed={<AgentElapsed agent={agent} />}
-        status={agent.status}
+        status={parked ? "waiting" : agent.status}
         result={agent.result}
         progress={agent.progress}
         parentThread={currentThread ?? undefined}
@@ -1078,14 +1136,20 @@ export function ThreadRelationshipsPanel(props: {
           status={rowStatus}
         />
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-left text-xs font-medium leading-4 text-foreground/85">
+          <span
+            className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
+            dir={textDirection(threadTitle)}
+          >
             {threadTitle}
           </span>
         </span>
         {agent ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         )}
-        {agent && !failed && (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
+        {agent &&
+        !failed &&
+        !parked &&
+        (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
           <span
             className={`shrink-0 text-2xs font-normal tabular-nums text-muted-foreground ${canStopWorkflow ? "min-w-6 text-end" : ""} ${trailingVisibilityClass}`}
           >
@@ -1099,7 +1163,7 @@ export function ThreadRelationshipsPanel(props: {
                 : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass}`
             }
           >
-            {threadRelationshipStatusLabel(rowStatus, m)}
+            {threadRelationshipStatusLabel(parked ? "waiting" : rowStatus, m)}
           </span>
         ) : null}
       </>
@@ -1234,6 +1298,7 @@ export function ThreadRelationshipsPanel(props: {
     );
   };
 
+  const panelLabel = subagentsOpen ? gt`Close right panel` : gt`Open subagents in panel`;
   const hasSubagents = partners.length > 0 || previousPartners.length > 0 || hasProjectionSubagents;
 
   return (
@@ -1264,11 +1329,13 @@ export function ThreadRelationshipsPanel(props: {
                         size="icon-xs"
                         variant="ghost"
                         part="icon"
-                        aria-label={gt`Open subagents in panel`}
-                        onClick={() => useRightPanelStore.getState().open(ref, "subagents")}
+                        data-lineage-subagents
+                        aria-label={panelLabel}
+                        aria-expanded={subagentsOpen}
+                        onClick={onToggleSubagents}
                       />
                     }
-                    label={gt`Open subagents in panel`}
+                    label={panelLabel}
                     side="left"
                   >
                     <PanelRightIcon className="size-3.5" />

@@ -1,4 +1,4 @@
-import { msg, plural, part } from "gt-react-native";
+import { useMessages, getMessages, msg, plural, part, type M } from "gt-react-native";
 import {
   mergeUnseenConnectDevices,
   unseenConnectDevices,
@@ -12,7 +12,6 @@ import {
 import { Fragment, useEffect, useEffectEvent } from "react";
 
 import * as Dialog from "../../components/ui/Dialog";
-import { m } from "../../i18n/messages";
 import { loadPreferences, updatePreferences } from "../../persistence/imperative";
 import { authEnvironment } from "../../state/auth";
 import { useEnvironments } from "../../state/environments";
@@ -104,6 +103,7 @@ const markConnectDevicesSeen = (
 // The notices still queued behind it then find nothing unseen and end without an alert.
 const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, answer) => {
   void (async () => {
+    const m = await getMessages();
     const seen = await loadSeenThrough();
     if (seen === null) return answer("done");
     const notice = mergeUnseenConnectDevices(
@@ -120,7 +120,9 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
       ),
     );
     const [firstHost] = notice.hosts;
-    const [firstDevice] = notice.devices.map(({ client: device }) => describeConnectDevice(device));
+    const [firstDevice] = notice.devices.map(({ client: device }) =>
+      describeConnectDevice(device, m),
+    );
     if (!firstHost || firstDevice === undefined) return answer("done");
     Dialog.alert(
       notice.hosts.length === 1
@@ -137,7 +139,7 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
       notice.hosts.length === 1
         ? notice.devices.length === 1
           ? m(
-              msg`${{ device: firstDevice }} connected through ${{ product: "T3 Connect" }}. If this was not you, remove it in Settings → Access in T3 Code on that computer.`,
+              msg`${{ device: firstDevice }} connected through ${{ product: "T3 Connect" }}. If this was not you, remove it in Settings → Access in Z3 Code on that computer.`,
             )
           : m(
               msg`${plural(
@@ -146,11 +148,11 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
                   one: part`${{ count: notice.devices.length }} device`,
                   other: part`${{ count: notice.devices.length }} devices`,
                 },
-              )} connected through ${{ product: "T3 Connect" }}. If this was not you, remove them in Settings → Access in T3 Code on that computer.`,
+              )} connected through ${{ product: "T3 Connect" }}. If this was not you, remove them in Settings → Access in Z3 Code on that computer.`,
             )
         : notice.devices.length === 1
           ? m(
-              msg`${{ device: firstDevice }} connected through ${{ product: "T3 Connect" }}. If this was not you, remove it in Settings → Access in T3 Code on each computer.`,
+              msg`${{ device: firstDevice }} connected through ${{ product: "T3 Connect" }}. If this was not you, remove it in Settings → Access in Z3 Code on each computer.`,
             )
           : m(
               msg`${plural(
@@ -159,7 +161,7 @@ const newDeviceNotices = createApprovalPromptQueue<NewDeviceNotice>((_notice, an
                   one: part`${{ count: notice.devices.length }} device`,
                   other: part`${{ count: notice.devices.length }} devices`,
                 },
-              )} connected through ${{ product: "T3 Connect" }}. If this was not you, remove them in Settings → Access in T3 Code on each computer.`,
+              )} connected through ${{ product: "T3 Connect" }}. If this was not you, remove them in Settings → Access in Z3 Code on each computer.`,
             ),
       [
         {
@@ -228,6 +230,7 @@ function NewConnectDeviceWatcher(props: {
 type ApprovalAnswer = "done" | "failed" | "gone";
 
 interface QueuedApprovalPrompt extends ConnectDeviceApprovalPrompt {
+  readonly resolve: M;
   readonly environmentId: EnvironmentId;
   readonly approve: () => Promise<ApprovalAnswer>;
   readonly deny: () => Promise<ApprovalAnswer>;
@@ -237,6 +240,7 @@ const watchedEnvironments = new Set<EnvironmentId>();
 
 // One queue for every host: a second Android alert would replace an unanswered first one.
 const approvalPrompts = createApprovalPromptQueue<QueuedApprovalPrompt>((prompt, answer) => {
+  const m = prompt.resolve;
   const respond = (action: () => Promise<ApprovalAnswer>, failure: string) => () =>
     void action().then((outcome) => {
       // A host that went away or lost access cannot be retried; let the next prompt show.
@@ -283,6 +287,7 @@ function EnvironmentApprovalWatcher(props: {
   readonly environmentId: EnvironmentId;
   readonly environmentLabel: string;
 }) {
+  const m = useMessages();
   const access = useEnvironmentQuery(
     authEnvironment.accessChanges({ environmentId: props.environmentId, input: null }),
   );
@@ -292,14 +297,18 @@ function EnvironmentApprovalWatcher(props: {
     access.data?.type === "snapshot" ? access.data.payload.pairingLinks : undefined;
 
   const offerPrompts = useEffectEvent((links: ReadonlyArray<AuthPairingLink>) => {
-    const prompts = connectDeviceApprovalPrompts({
-      environmentLabel: props.environmentLabel,
-      pairingLinks: links,
-      shownIds: approvalPrompts.known,
-    });
+    const prompts = connectDeviceApprovalPrompts(
+      {
+        environmentLabel: props.environmentLabel,
+        pairingLinks: links,
+        shownIds: approvalPrompts.known,
+      },
+      m,
+    );
     approvalPrompts.offer(
       prompts.map((prompt) => ({
         ...prompt,
+        resolve: m,
         environmentId: props.environmentId,
         approve: () =>
           approve({

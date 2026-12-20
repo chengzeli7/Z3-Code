@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Stream from "effect/Stream";
 
-import type { ProviderAdapterV2Event } from "./ProviderAdapter.ts";
+import type { ProviderAdapterEvent } from "./ProviderAdapter.ts";
 
 export interface ProviderEventQueueLimits {
   readonly maxRegularItems?: number | undefined;
@@ -36,13 +36,11 @@ export interface ProviderEventQueueUsage {
 }
 
 export interface ProviderEventQueue<E = never> {
-  readonly offer: (event: ProviderAdapterV2Event) => Effect.Effect<boolean>;
-  readonly tryOffer: (
-    event: ProviderAdapterV2Event,
-  ) => Effect.Effect<"accepted" | "full" | "closed">;
-  readonly awaitSpace: (event: ProviderAdapterV2Event) => Effect.Effect<void>;
-  readonly take: Effect.Effect<ProviderAdapterV2Event, E | Cause.Done>;
-  readonly stream: Stream.Stream<ProviderAdapterV2Event, E>;
+  readonly offer: (event: ProviderAdapterEvent) => Effect.Effect<boolean>;
+  readonly tryOffer: (event: ProviderAdapterEvent) => Effect.Effect<"accepted" | "full" | "closed">;
+  readonly awaitSpace: (event: ProviderAdapterEvent) => Effect.Effect<void>;
+  readonly take: Effect.Effect<ProviderAdapterEvent, E | Cause.Done>;
+  readonly stream: Stream.Stream<ProviderAdapterEvent, E>;
   readonly fail: (error: E) => Effect.Effect<void>;
   readonly failCause: (cause: Cause.Cause<E>) => Effect.Effect<void>;
   readonly end: Effect.Effect<void>;
@@ -69,13 +67,13 @@ interface QueueEntry {
   readonly itemId: string | null;
   readonly segmentId: number;
   readonly offerSeq: number;
-  event: ProviderAdapterV2Event;
+  event: ProviderAdapterEvent;
   bytes: number;
 }
 
 const serializedBytesCache = new WeakMap<object, number>();
 
-export function estimateProviderEventBytes(event: ProviderAdapterV2Event): number {
+export function estimateProviderEventBytes(event: ProviderAdapterEvent): number {
   const cached = serializedBytesCache.get(event);
   if (cached !== undefined) {
     return cached;
@@ -254,9 +252,9 @@ function compactValueForBudget(
 }
 
 function minimalBudgetSafeRegularEvent(
-  event: ProviderAdapterV2Event,
+  event: ProviderAdapterEvent,
   maxRegularBytes: number,
-): ProviderAdapterV2Event {
+): ProviderAdapterEvent {
   switch (event.type) {
     case "message.updated": {
       const base = {
@@ -311,16 +309,16 @@ function minimalBudgetSafeRegularEvent(
 }
 
 function compactOversizedRegularEvent(
-  event: ProviderAdapterV2Event,
+  event: ProviderAdapterEvent,
   maxRegularBytes: number,
-): { readonly event: ProviderAdapterV2Event; readonly truncated: boolean } {
+): { readonly event: ProviderAdapterEvent; readonly truncated: boolean } {
   const bytes = estimateProviderEventBytes(event);
   if (bytes <= maxRegularBytes) {
     return { event, truncated: false };
   }
   const excess = bytes - maxRegularBytes;
   const trimmed = compactValueForBudget(event, excess + 64);
-  let candidate = trimmed.trimmedBytes > 0 ? (trimmed.value as ProviderAdapterV2Event) : event;
+  let candidate = trimmed.trimmedBytes > 0 ? (trimmed.value as ProviderAdapterEvent) : event;
   let truncated = trimmed.trimmedBytes > 0;
   // Re-verify against maxRegularBytes; if structured/short-string payloads still exceed budget,
   // fall back to a minimal type-safe summary envelope for that regular event type.
@@ -335,9 +333,9 @@ function compactOversizedRegularEvent(
 }
 
 function expandOversizedEvent(
-  event: ProviderAdapterV2Event,
+  event: ProviderAdapterEvent,
   maxRegularBytes: number,
-): ReadonlyArray<ProviderAdapterV2Event> {
+): ReadonlyArray<ProviderAdapterEvent> {
   if (event.type !== "command_output.delta") {
     return [event];
   }
@@ -350,7 +348,7 @@ function expandOversizedEvent(
   return parts.map((chunk) => ({ ...event, chunk }));
 }
 
-function classifyProviderEvent(event: ProviderAdapterV2Event): ClassifiedEvent {
+function classifyProviderEvent(event: ProviderAdapterEvent): ClassifiedEvent {
   const bytes = estimateProviderEventBytes(event);
   switch (event.type) {
     case "message.updated":
@@ -586,7 +584,7 @@ export const makeProviderEventQueue = <E = never>(
     };
 
     const tryOfferWithTicket = (
-      event: ProviderAdapterV2Event,
+      event: ProviderAdapterEvent,
       classified: ClassifiedEvent,
       offerSeq: number,
       segmentId: number,
@@ -736,7 +734,7 @@ export const makeProviderEventQueue = <E = never>(
     };
 
     const offerWithTicket = (
-      event: ProviderAdapterV2Event,
+      event: ProviderAdapterEvent,
       classified: ClassifiedEvent,
       offerSeq: number,
       segmentId: number,
@@ -778,7 +776,7 @@ export const makeProviderEventQueue = <E = never>(
       return attempt;
     };
 
-    const offer = (event: ProviderAdapterV2Event): Effect.Effect<boolean> =>
+    const offer = (event: ProviderAdapterEvent): Effect.Effect<boolean> =>
       Effect.suspend(() => {
         if (ended || interrupted || terminalFailure !== undefined) {
           return Effect.succeed(false);
@@ -849,7 +847,7 @@ export const makeProviderEventQueue = <E = never>(
         }).pipe(Effect.onInterrupt(() => releaseRemaining(nextIndex)));
       });
 
-    const tryOfferSingle = (event: ProviderAdapterV2Event): "accepted" | "full" | "closed" => {
+    const tryOfferSingle = (event: ProviderAdapterEvent): "accepted" | "full" | "closed" => {
       if (ended || interrupted || terminalFailure !== undefined) {
         return "closed";
       }
@@ -879,9 +877,7 @@ export const makeProviderEventQueue = <E = never>(
       return "full";
     };
 
-    const tryOffer = (
-      event: ProviderAdapterV2Event,
-    ): Effect.Effect<"accepted" | "full" | "closed"> =>
+    const tryOffer = (event: ProviderAdapterEvent): Effect.Effect<"accepted" | "full" | "closed"> =>
       Effect.sync(() => {
         if (ended || interrupted || terminalFailure !== undefined) {
           return "closed";
@@ -913,7 +909,7 @@ export const makeProviderEventQueue = <E = never>(
         return "accepted";
       });
 
-    const awaitSpace = (event: ProviderAdapterV2Event): Effect.Effect<void> =>
+    const awaitSpace = (event: ProviderAdapterEvent): Effect.Effect<void> =>
       Effect.suspend(() => {
         if (ended || interrupted || terminalFailure !== undefined) {
           return Effect.void;
@@ -945,7 +941,7 @@ export const makeProviderEventQueue = <E = never>(
         );
       });
 
-    const take: Effect.Effect<ProviderAdapterV2Event, E | Cause.Done> = Effect.suspend(() => {
+    const take: Effect.Effect<ProviderAdapterEvent, E | Cause.Done> = Effect.suspend(() => {
       if (interrupted) {
         return Effect.interrupt;
       }

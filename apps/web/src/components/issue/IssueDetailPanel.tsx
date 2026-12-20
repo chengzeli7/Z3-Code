@@ -473,6 +473,7 @@ export function IssueDetailPanel({
 }: {
   environmentId: EnvironmentId;
   reference: IssueRef;
+  url?: string | undefined;
   /** The list row this issue was opened from, shown until the detail arrives. */
   listEntry?: IssueListEntry | null;
   threadRef?: ScopedThreadRef | null;
@@ -929,7 +930,6 @@ export function IssueDetailPanel({
           </PullRequestMetaLine>
 
           <WorkflowRunsAbout
-            environmentId={environmentId}
             item={{
               subject: detail.url,
               issue: { ...reference, host: reference.host ?? detail.host },

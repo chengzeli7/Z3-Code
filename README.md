@@ -152,7 +152,7 @@ node apps/server/dist/bin.mjs connect status --base-dir "$HOME/.z3-code"
 <details>
 <summary><strong>跟进上游 T3 Code 稳定版本</strong></summary>
 
-当前基线同步自上游 [`v0.1.16`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.16)。可使用内置脚本只读检查新稳定版并生成冲突清单：
+当前基线同步自上游 [`v0.1.17`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.17)。可使用内置脚本只读检查新稳定版并生成冲突清单：
 
 ```sh
 # 只读检查上游最新稳定版（不发送外部通知）
@@ -183,5 +183,5 @@ node scripts/zecode/upstream-sync.mjs --tag v0.1.17
 ---
 
 <div align="center">
-  <sub>非官方定制分支，基于 <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.16（<a href="./LICENSE">MIT 协议</a>），与 T3 Tools, Inc. 无官方关联</sub>
+  <sub>非官方定制分支，基于 <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.17（<a href="./LICENSE">MIT 协议</a>），与 T3 Tools, Inc. 无官方关联</sub>
 </div>

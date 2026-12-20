@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { migrationManifest } from "./Migrations.ts";
+import { BUILD_MIGRATION_HEAD, migrationManifest } from "./Migrations.ts";
 import {
   planZ3Migrations,
   type Z3DatabaseMigrationState,
@@ -81,10 +81,10 @@ describe("planZ3Migrations", () => {
     });
     assert.isNull(plan.failure);
     assert.deepStrictEqual(plan.adopt, []);
-    assert.deepStrictEqual(plan.upstreamPending, [
-      [134, "RefreshLinkLabelSearchText"],
-      [135, "ScheduledTaskGateScript"],
-    ]);
+    assert.deepStrictEqual(
+      plan.upstreamPending,
+      migrationManifest.filter(([id]) => id >= 134),
+    );
     assert.deepStrictEqual(plan.localPending, [
       "ClearGuaguaManagerThreadPullRequests",
       "RemoteDelegationIntents",
@@ -112,10 +112,10 @@ describe("planZ3Migrations", () => {
     });
     assert.isNull(plan.failure);
     assert.deepStrictEqual(plan.adopt, [{ id: 134, name: "ClearGuaguaManagerThreadPullRequests" }]);
-    assert.deepStrictEqual(plan.upstreamPending, [
-      [134, "RefreshLinkLabelSearchText"],
-      [135, "ScheduledTaskGateScript"],
-    ]);
+    assert.deepStrictEqual(
+      plan.upstreamPending,
+      migrationManifest.filter(([id]) => id >= 134),
+    );
     assert.deepStrictEqual(plan.localPending, ["RemoteDelegationIntents"]);
     assert.isTrue(plan.hasWork);
   });
@@ -136,10 +136,10 @@ describe("planZ3Migrations", () => {
       { id: 134, name: "ClearGuaguaManagerThreadPullRequests" },
       { id: 135, name: "RemoteDelegationIntents" },
     ]);
-    assert.deepStrictEqual(plan.upstreamPending, [
-      [134, "RefreshLinkLabelSearchText"],
-      [135, "ScheduledTaskGateScript"],
-    ]);
+    assert.deepStrictEqual(
+      plan.upstreamPending,
+      migrationManifest.filter(([id]) => id >= 134),
+    );
     assert.deepStrictEqual(plan.localPending, []);
     assert.isTrue(plan.hasWork);
   });
@@ -176,7 +176,10 @@ describe("planZ3Migrations", () => {
     });
     assert.isNull(u134.failure);
     assert.deepStrictEqual(u134.adopt, []);
-    assert.deepStrictEqual(u134.upstreamPending, [[135, "ScheduledTaskGateScript"]]);
+    assert.deepStrictEqual(
+      u134.upstreamPending,
+      migrationManifest.filter(([id]) => id >= 135),
+    );
     assert.deepStrictEqual(u134.localPending, [
       "ClearGuaguaManagerThreadPullRequests",
       "RemoteDelegationIntents",
@@ -193,7 +196,10 @@ describe("planZ3Migrations", () => {
     });
     assert.isNull(u135.failure);
     assert.deepStrictEqual(u135.adopt, []);
-    assert.deepStrictEqual(u135.upstreamPending, []);
+    assert.deepStrictEqual(
+      u135.upstreamPending,
+      migrationManifest.filter(([id]) => id > 135),
+    );
     assert.deepStrictEqual(u135.localPending, [
       "ClearGuaguaManagerThreadPullRequests",
       "RemoteDelegationIntents",
@@ -201,11 +207,11 @@ describe("planZ3Migrations", () => {
     assert.isTrue(u135.hasWork);
   });
 
-  it("reports no pending work when U135 and both local migrations are applied", () => {
+  it("reports no pending work when the upstream head and both local migrations are applied", () => {
     const plan = planZ3Migrations({
       upstreamManifest: migrationManifest,
       ...stateWith({
-        history: manifestRowsThrough(135),
+        history: manifestRowsThrough(BUILD_MIGRATION_HEAD),
         localLedger: {
           exists: true,
           schemaValid: true,

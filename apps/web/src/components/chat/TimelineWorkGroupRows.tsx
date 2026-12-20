@@ -1,9 +1,30 @@
 import { AssistantTurnAvatar } from "./ChatAvatar";
-import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
-import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import * as DateTime from "effect/DateTime";
-import type { EnvironmentId, WorktreeSetupSnapshot } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { V2LifecycleRow } from "./V2LifecycleRow";
+import {
+  deriveThinkingStallState,
+  flushThrottledStageState,
+  formatLongThinkingLabel,
+  formatLongThinkingStageLabel,
+  INITIAL_THROTTLED_STAGE_STATE,
+  LONG_THINKING_HINT_THRESHOLD_SECONDS,
+  nextThrottledStageState,
+  resolveReasoningStageTitle,
+  type SubagentWaitSummary,
+  type ThinkingStallState,
+  type ThrottledStageState,
+} from "./thinkingStatus.logic";
+import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
+import {
+  type WorkEntryIconName,
+  toolGroupSummaryIconName,
+  workEntryIconName,
+} from "@t3tools/client-runtime/work-log/entry-icon";
+import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
+import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { type ToolActivityIcon } from "@t3tools/contracts";
 import {
   resolveViewedImageAsset,
@@ -15,16 +36,15 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { tickTextContent } from "~/lib/tickTextContent";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
-import { T, useGT, useMessages } from "gt-react";
+import { T, useGT, useMessages, plural, part } from "gt-react";
 import { memo, use, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import { ChevronDownIcon, Minimize2Icon, SquareIcon, XIcon } from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, SquareIcon, Minimize2Icon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
   liveWorkEntryLabel,
@@ -51,7 +71,6 @@ import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts
 import {
   failedToolIconClassName,
   toolIconAcceptsTint,
-  type WorkEntryIconName,
   ToolActivityIconView,
 } from "./TimelineToolActivityIcon";
 import {
@@ -61,28 +80,9 @@ import {
   ReasoningTraceContent,
   SimpleWorkEntryRow,
 } from "./TimelineWorkEntryRow";
-import {
-  sliceThoughtPreviewSource,
-  thoughtPreviewMarkdown,
-  toolGroupSummaryIconName,
-  workEntryIconName,
-} from "./TimelineWorkEntryRow.logic";
+import { sliceThoughtPreviewSource, thoughtPreviewMarkdown } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
-import {
-  deriveThinkingStallState,
-  flushThrottledStageState,
-  formatLongThinkingLabel,
-  formatLongThinkingStageLabel,
-  INITIAL_THROTTLED_STAGE_STATE,
-  LONG_THINKING_HINT_THRESHOLD_SECONDS,
-  nextThrottledStageState,
-  resolveReasoningStageTitle,
-  type SubagentWaitSummary,
-  type ThinkingStallState,
-  type ThrottledStageState,
-} from "./thinkingStatus.logic";
 import { useMcpServerIcon } from "./McpServerIconsContext";
-import { V2LifecycleRow } from "./V2LifecycleRow";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -133,10 +133,14 @@ export const WorkGroupSection = memo(function WorkGroupSection({
 });
 
 function WorkingTimer({ createdAt }: { createdAt: string }) {
+  const m = useMessages();
   const { activeThreadEnvironmentId } = use(TimelineRowCtx);
   return (
     <span
-      ref={tickTextContent(() => formatWorkingTimerNow(createdAt, activeThreadEnvironmentId), true)}
+      ref={tickTextContent(
+        () => formatWorkingTimerNow(createdAt, activeThreadEnvironmentId, m),
+        true,
+      )}
       className="tabular-nums"
     />
   );
@@ -368,8 +372,49 @@ function ExpandedWorkGroupEntries({
 
 const workEntryKey = (entry: TimelineWorkEntry) => entry.id;
 
+export function WorkDisclosure({
+  expanded,
+  loading,
+  onToggle,
+  agents,
+  label,
+}: {
+  expanded: boolean;
+  loading?: boolean;
+  onToggle: () => void;
+  agents: Extract<TimelineRow, { kind: "turn-fold" }>["agents"];
+  label: ReactNode;
+}) {
+  const gt = useGT();
+  const count = agents?.running ?? 0;
+  const Chevron = expanded ? ChevronDownIcon : ChevronRightIcon;
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      data-scroll-anchor-ignore
+      onClick={onToggle}
+      aria-busy={loading}
+      className="flex min-w-0 cursor-pointer select-none items-center gap-1 rounded-md px-1 text-sm leading-relaxed text-muted-foreground tabular-nums transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+    >
+      <span>
+        {label}
+        {!expanded && count > 0 ? (
+          <>
+            {" "}
+            ·{" "}
+            {gt`${plural({ count }, { one: part`${{ count }} active agent`, other: part`${{ count }} active agents` })}`}
+          </>
+        ) : null}
+      </span>
+      <Chevron className="size-3.5 shrink-0" />
+    </button>
+  );
+}
+
 export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const ctx = use(TimelineRowCtx);
+  const { onToggleWorkGroup } = ctx;
   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
@@ -385,6 +430,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
   ) : (
     <T>Working...</T>
   );
+  const agents = row.agents;
   return (
     <div className="relative border-b border-border/60 pb-2 pt-1">
       {ctx.chatAvatars && row.showAssistantAvatar && !compacting ? (
@@ -397,14 +443,28 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
           className="top-0.5"
         />
       ) : null}
-      <div className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed text-muted-foreground tabular-nums">
-        <span
-          ref={shimmer ? observeVisibleAnimation : undefined}
-          className="relative shrink-0 overflow-hidden whitespace-nowrap"
-        >
-          {label}
-          {shimmer ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
-        </span>
+      <div
+        className={cn(
+          "flex min-w-0 gap-2 text-sm leading-relaxed text-muted-foreground tabular-nums",
+          agents ? "min-h-6 items-center" : "h-6 items-baseline px-1",
+        )}
+      >
+        {agents ? (
+          <WorkDisclosure
+            label={label}
+            expanded={agents.expanded}
+            agents={agents}
+            onToggle={() => onToggleWorkGroup(agents.groupId, row.id)}
+          />
+        ) : (
+          <span
+            ref={shimmer ? observeVisibleAnimation : undefined}
+            className="relative shrink-0 overflow-hidden whitespace-nowrap"
+          >
+            {label}
+            {shimmer ? <ActivityShimmerOverlay>{label}</ActivityShimmerOverlay> : null}
+          </span>
+        )}
         {backgroundWorktreeSetup ? (
           <BackgroundWorktreeSetupChip snapshot={backgroundWorktreeSetup} />
         ) : null}
@@ -1045,7 +1105,9 @@ function ActiveLiveWorkEntryTimelineRow({
         cwd={ctx.markdownCwd}
         parseRawHtml={false}
         extensions={
-          row.active ? thoughtPreviewMarkdown(gt`Thinking`) : thoughtPreviewMarkdown(gt`Thought`)
+          row.active
+            ? thoughtPreviewMarkdown(gt`Thinking`, "text")
+            : thoughtPreviewMarkdown(gt`Thought`, "text")
         }
       />
     )
@@ -1090,7 +1152,7 @@ function ActiveLiveWorkEntryTimelineRow({
                 text={escapeAsterisksOutsideMath(thoughtLine)}
                 cwd={ctx.markdownCwd}
                 parseRawHtml={false}
-                extensions={thoughtPreviewMarkdown(gt`Thought`)}
+                extensions={thoughtPreviewMarkdown(gt`Thought`, "text")}
               />
             </span>
           }

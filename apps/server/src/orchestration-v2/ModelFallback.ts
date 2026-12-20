@@ -1,3 +1,4 @@
+import * as Option from "effect/Option";
 import {
   CommandId,
   type AutomaticModelFallback,
@@ -22,7 +23,7 @@ import { ContextHandoffServiceV2 } from "./ContextHandoffService.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import { EventSinkV2 } from "./EventSink.ts";
 import { ExternalWriteLedger } from "./ExternalWriteLedger.ts";
-import { fallbackReason, modelCooldowns, type FallbackReason } from "./ModelCooldowns.ts";
+import { fallbackReason, RuntimeModelCooldowns, type FallbackReason } from "./ModelCooldowns.ts";
 import { ProjectionStoreV2 } from "./ProjectionStore.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
 import {
@@ -97,7 +98,8 @@ export const makeFallbackNotice = Effect.gen(function* () {
 });
 
 export const makeModelFallback = Effect.gen(function* () {
-  const registry = yield* ProviderRegistry;
+  const registry = yield* Effect.serviceOption(ProviderRegistry);
+  const modelCooldowns = yield* RuntimeModelCooldowns;
   const adapters = yield* ProviderAdapterRegistryV2;
   const projections = yield* ProjectionStoreV2;
   const settingsService = yield* ServerSettingsService;
@@ -132,22 +134,16 @@ export const makeModelFallback = Effect.gen(function* () {
         true,
       );
     if (!reason) return unchanged;
-    const providers = yield* registry.getProviders;
+    const providers = Option.isSome(registry) ? yield* registry.value.getProviders : [];
     const provider = providers.find((entry) => entry.instanceId === from.instanceId);
     const resetAt =
       request.failure.resetAt && Date.parse(request.failure.resetAt) > nowMs
         ? request.failure.resetAt
         : null;
-    if (!request.preflight)
-      modelCooldowns.record(
-        quotaBucketKey(
-          provider ?? { driver: source.driver, instanceId: from.instanceId, models: [] },
-          from.model,
-        ),
-        reason,
-        resetAt,
-        nowMs,
-      );
+    // Without a catalog entry there is no verified quota bucket. A synthetic key
+    // could suppress unrelated runs, including the parent of a failed delegation.
+    if (!request.preflight && provider !== undefined)
+      modelCooldowns.record(quotaBucketKey(provider, from.model), reason, resetAt, nowMs);
     const stopped: FallbackOutcome = {
       switched: false,
       failure:

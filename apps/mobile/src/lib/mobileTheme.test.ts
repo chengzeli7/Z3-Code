@@ -194,6 +194,14 @@ describe("mobile themes", () => {
     }
   });
 
+  it("defaults both appearances to Aurora Sky and keeps an explicit stock selection", () => {
+    expect(resolveMobileThemeIds({})).toEqual({ light: "z3-aurora-sky", dark: "z3-aurora-sky" });
+    expect(resolveMobileThemeIds({ themeId: "t3-code" })).toEqual({
+      light: "t3-code",
+      dark: "t3-code",
+    });
+  });
+
   it("migrates one theme choice to both appearances and preserves independent choices", () => {
     expect(resolveMobileThemeIds({ themeId: "grove" })).toEqual({
       light: "grove",

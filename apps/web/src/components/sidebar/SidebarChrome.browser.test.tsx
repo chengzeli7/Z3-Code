@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
+import { applyThemePalette } from "../../themePalette";
 import { render } from "../../../test/render";
-import { SidebarProvider } from "../ui/sidebar";
+import { SidebarProvider, SidebarTrigger } from "../ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./SidebarChrome";
 
 const chromeState = vi.hoisted(() => ({
@@ -53,6 +54,42 @@ vi.mock("./SidebarUpdatePill", () => ({
 }));
 
 describe("SidebarChrome", () => {
+  it.each(["en", "zh"])("keeps the light Aurora Sky header legible in %s", async (locale) => {
+    await page.viewport(1280, 800);
+    chromeState.stageLabel = "Nightly";
+    chromeState.identificationMode = "pill";
+    document.documentElement.classList.remove("dark");
+    applyThemePalette("z3-aurora-sky", "light");
+    await using screen = await render(
+      <SidebarProvider>
+        <div data-sidebar-control="">
+          <SidebarTrigger />
+        </div>
+        <div data-slot="sidebar">
+          <div data-slot="sidebar-inner">
+            <SidebarChromeHeader isElectron />
+          </div>
+        </div>
+      </SidebarProvider>,
+      { locale },
+    );
+    const header = screen.container.querySelector('[data-slot="sidebar-inner"]')!;
+    expect(getComputedStyle(header).backgroundImage).toContain("data:image/svg+xml");
+    expect(
+      getComputedStyle(header.querySelector('[data-environment-identification="pill"]')!).display,
+    ).not.toBe("none");
+    expect(getComputedStyle(header.querySelector("a")!).color).toBe("rgb(255, 255, 255)");
+    const buttons = screen.container.querySelectorAll("button");
+    expect(buttons).toHaveLength(4);
+    expect(buttons[0]?.getAttribute("aria-pressed")).toBe("true");
+    for (const button of buttons) {
+      expect(getComputedStyle(button).color).toBe("rgba(255, 255, 255, 0.9)");
+    }
+    await userEvent.click(buttons[0]!);
+    expect(buttons[0]?.getAttribute("aria-pressed")).toBe("false");
+    expect(getComputedStyle(buttons[0]!).color).not.toBe("rgba(255, 255, 255, 0.9)");
+  });
+
   it("hides the Dev pill badge in the sidebar header while keeping Nightly pills", async () => {
     chromeState.stageLabel = "Dev";
     chromeState.identificationMode = "pill";

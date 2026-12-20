@@ -7,7 +7,7 @@ import {
   formatComposerContextReference,
   sanitizeComposerContextLabel,
 } from "@t3tools/shared/composerContextReferences";
-import { collectInlineContextIds } from "~/lib/composerContextReferences";
+import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import type { GuaguaExecutionReceipt, GuaguaTrackedSubmission } from "../../backgroundRelayStore";
 import {
   resolveGuaguaExecutionOutcome,

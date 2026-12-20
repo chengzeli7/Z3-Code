@@ -24,7 +24,7 @@ const providerThreadId = ProviderThreadId.make("pthread:queue-budget");
 const providerTurnId = ProviderTurnId.make("pturn:queue-budget");
 const now = DateTime.makeUnsafe("2026-12-12T00:00:00.000Z");
 
-const messageEvent = (id: string, text: string): ProviderAdapter.ProviderAdapterV2Event => ({
+const messageEvent = (id: string, text: string): ProviderAdapter.ProviderAdapterEvent => ({
   type: "message.updated",
   driver,
   message: {
@@ -43,7 +43,7 @@ const messageEvent = (id: string, text: string): ProviderAdapter.ProviderAdapter
   },
 });
 
-const deltaEvent = (itemId: string, chunk: string): ProviderAdapter.ProviderAdapterV2Event => ({
+const deltaEvent = (itemId: string, chunk: string): ProviderAdapter.ProviderAdapterEvent => ({
   type: "command_output.delta",
   driver,
   threadId,
@@ -51,7 +51,7 @@ const deltaEvent = (itemId: string, chunk: string): ProviderAdapter.ProviderAdap
   chunk,
 });
 
-const approvalEvent = (id: string): ProviderAdapter.ProviderAdapterV2Event => ({
+const approvalEvent = (id: string): ProviderAdapter.ProviderAdapterEvent => ({
   type: "runtime_request.updated",
   driver,
   threadId,
@@ -73,7 +73,7 @@ const approvalEvent = (id: string): ProviderAdapter.ProviderAdapterV2Event => ({
   } as never,
 });
 
-const terminalEvent = (): ProviderAdapter.ProviderAdapterV2Event => ({
+const terminalEvent = (): ProviderAdapter.ProviderAdapterEvent => ({
   type: "turn.terminal",
   driver,
   providerThreadId,
@@ -84,7 +84,7 @@ const terminalEvent = (): ProviderAdapter.ProviderAdapterV2Event => ({
   threadDisposition: "reusable",
 });
 
-function reduceProjectedState(events: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) {
+function reduceProjectedState(events: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) {
   const messages = new Map<string, string>();
   const firstSeenMessages: string[] = [];
   const deltas = new Map<string, string>();
@@ -119,7 +119,7 @@ describe("ProviderEventQueue", () => {
     () =>
       Effect.gen(function* () {
         const queue = yield* makeProviderEventQueue();
-        const rawEvents: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event> = [
+        const rawEvents: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent> = [
           messageEvent("m1", "a"),
           messageEvent("m1", "ab"),
           messageEvent("m1", "abc"),
@@ -292,7 +292,7 @@ describe("ProviderEventQueue", () => {
         // Offer terminal while trailing delta chunks are waiting on regular backpressure.
         assert.isTrue(yield* queue.offer(terminalEvent()));
 
-        const received: Array<ProviderAdapter.ProviderAdapterV2Event> = [];
+        const received: Array<ProviderAdapter.ProviderAdapterEvent> = [];
         while (true) {
           const ev = yield* queue.take;
           received.push(ev);

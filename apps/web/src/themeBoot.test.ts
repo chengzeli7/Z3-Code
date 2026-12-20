@@ -1,17 +1,13 @@
+import { BUILT_IN_THEMES, DEFAULT_THEME_ID } from "@t3tools/shared/themePalettes";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { readAppearanceModePreference, readThemePreference } from "./hooks/useTheme";
 import indexHtml from "../index.html?raw";
 import {
   CUSTOM_THEMES_STORAGE_KEY,
   getThemeColorsForMode,
   invalidateCustomThemes,
-  isKnownThemePreference,
   resolveThemeAppearance,
-  T3_CHAT_THEME,
-  EMBER_THEME,
-  GROVE_THEME,
-  IRIS_THEME,
-  OCEAN_THEME,
   THEME_APPEARANCE_MODE_STORAGE_KEY,
   THEME_FOLLOW_SYSTEM_STORAGE_KEY,
   toCanonicalThemeColor,
@@ -107,22 +103,9 @@ function runtimeResolvedAppearance(
   });
   invalidateCustomThemes();
   try {
-    const raw = storage[THEME_STORAGE_KEY] ?? null;
-    const theme = raw !== null && isKnownThemePreference(raw) ? raw : "system";
-    const followRaw = storage[THEME_FOLLOW_SYSTEM_STORAGE_KEY] ?? null;
-    const appearanceRaw = storage[THEME_APPEARANCE_MODE_STORAGE_KEY] ?? null;
-    const appearanceMode =
-      appearanceRaw === "light" || appearanceRaw === "dark" || appearanceRaw === "system"
-        ? appearanceRaw
-        : followRaw === "true"
-          ? "system"
-          : followRaw === "false"
-            ? null
-            : theme === "system"
-              ? "system"
-              : null;
-    const followSystem = appearanceMode === "system";
-    return resolveThemeAppearance(theme, prefersDark, followSystem, appearanceMode ?? undefined);
+    const theme = readThemePreference();
+    const appearanceMode = readAppearanceModePreference(theme);
+    return resolveThemeAppearance(theme, prefersDark, appearanceMode === "system", appearanceMode);
   } finally {
     vi.unstubAllGlobals();
     invalidateCustomThemes();
@@ -199,9 +182,21 @@ describe("index.html boot script", () => {
     expect(boot.isDark).toBe(runtimeResolvedAppearance(storage, prefersDark) === "dark");
   });
 
+  it.each([true, false])("boots Aurora Sky with system dark = %s", (prefersDark) => {
+    for (const storageThrows of [false, true]) {
+      const boot = runBootScript({ prefersDark, storageThrows });
+      expect(boot.themeId).toBe(DEFAULT_THEME_ID);
+      expect(boot.themeSelected).toBe("true");
+      expect(boot.isDark).toBe(prefersDark);
+      expect(boot.backgroundColor).toBe(
+        prefersDark ? "oklch(0.144788 0 0)" : "oklch(0.991069 0 0)",
+      );
+    }
+  });
+
   it("keeps every built-in boot splash in sync with the real palettes", () => {
-    for (const theme of [T3_CHAT_THEME, GROVE_THEME, OCEAN_THEME, EMBER_THEME, IRIS_THEME]) {
-      expect(theme.appearance).toBe("light");
+    for (const theme of BUILT_IN_THEMES) {
+      expect(theme.appearance).toBe(theme.id === DEFAULT_THEME_ID ? "dark" : "light");
       for (const mode of ["light", "dark"] as const) {
         const colors = getThemeColorsForMode(theme, mode);
         expect(colors).not.toBeNull();

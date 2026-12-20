@@ -18,7 +18,12 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
-import { hasPendingMigrations, migrationManifest, runMigrations } from "./Migrations.ts";
+import {
+  BUILD_MIGRATION_HEAD,
+  hasPendingMigrations,
+  migrationManifest,
+  runMigrations,
+} from "./Migrations.ts";
 import ClearGuaguaManagerThreadPullRequests from "./Z3LocalMigrations/ClearGuaguaManagerThreadPullRequests.ts";
 import RemoteDelegationIntents from "./Z3LocalMigrations/RemoteDelegationIntents.ts";
 
@@ -220,10 +225,10 @@ describe("z3LocalMigrations end-to-end", () => {
         const firstExecuted = yield* runMigrations().pipe(
           Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
         );
-        assert.deepStrictEqual(firstExecuted, [
-          [134, "RefreshLinkLabelSearchText"],
-          [135, "ScheduledTaskGateScript"],
-        ]);
+        assert.deepStrictEqual(
+          firstExecuted,
+          migrationManifest.filter(([id]) => id >= 134),
+        );
 
         // Verify state after closing and reopening connection.
         yield* Effect.gen(function* () {
@@ -308,10 +313,10 @@ describe("z3LocalMigrations end-to-end", () => {
         const executed = yield* runMigrations().pipe(
           Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
         );
-        assert.deepStrictEqual(executed, [
-          [134, "RefreshLinkLabelSearchText"],
-          [135, "ScheduledTaskGateScript"],
-        ]);
+        assert.deepStrictEqual(
+          executed,
+          migrationManifest.filter(([id]) => id >= 134),
+        );
 
         yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
@@ -380,10 +385,10 @@ describe("z3LocalMigrations end-to-end", () => {
           assert.strictEqual(localTables.length, 0);
 
           yield* sql.unsafe("DROP TRIGGER fail_delete_135");
-          assert.deepStrictEqual(yield* runMigrations(), [
-            [134, "RefreshLinkLabelSearchText"],
-            [135, "ScheduledTaskGateScript"],
-          ]);
+          assert.deepStrictEqual(
+            yield* runMigrations(),
+            migrationManifest.filter(([id]) => id >= 134),
+          );
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
       }).pipe(
         Effect.ensuring(Effect.sync(() => NodeFS.rmSync(dir, { recursive: true, force: true }))),
@@ -392,11 +397,11 @@ describe("z3LocalMigrations end-to-end", () => {
   );
 
   it.effect(
-    "emits symmetric start/finish logs when only Z3 local migrations are pending on pure U135",
+    "emits symmetric start/finish logs when only Z3 local migrations are pending at the upstream head",
     () => {
       const { dir, dbPath } = makeTempDbPath("z3-mig-u135-logs-");
       return Effect.gen(function* () {
-        yield* runMigrations({ toMigrationInclusive: 135 }).pipe(
+        yield* runMigrations({ toMigrationInclusive: BUILD_MIGRATION_HEAD }).pipe(
           Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
         );
 

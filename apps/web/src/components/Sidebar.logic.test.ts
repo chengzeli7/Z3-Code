@@ -1,3 +1,4 @@
+import { hasAwaitedBackgroundCommandWork, resolveSidebarWaitingStatusMode } from "./Sidebar.logic";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
@@ -13,18 +14,18 @@ import {
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
+  shouldCreateNewThreadInCurrentProject,
+  resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
   getFallbackThreadIdAfterDelete,
-  hasAwaitedBackgroundCommandWork,
   pinOrderKeyBetween,
-  resolveSidebarFolderDot,
   resolveSidebarSweepKeys,
-  resolveSidebarWaitingStatusMode,
   resolveThreadStatusPill,
   resolveSidebarDropTarget,
   sidebarMarkerId,
   planSidebarGroupMove,
   planSidebarThreadDrop,
+  applySidebarThreadDrop,
   resolveSidebarReorderableThreadKeys,
   sortPinnedThreadsForSidebar,
   shouldNavigateAfterThreadPark,
@@ -1125,162 +1126,88 @@ describe("groupSidebarThreadsByProject", () => {
   });
 });
 
-describe("resolveSidebarFolderDot", () => {
-  it("flags the most urgent hidden thread and stays quiet otherwise", () => {
-    const idle = {
-      hasActionableProposedPlan: false,
-      hasPendingApprovals: false,
-      hasPendingUserInput: false,
-      interactionMode: "default" as const,
-      latestRun: makeLatestRun(),
-      lastVisitedAt: "2026-03-09T10:06:00.000Z",
-      runtime: null,
-    };
-    const runtime = {
-      status: "running" as const,
-      activeRunId: null,
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      providerName: "Codex",
-      lastError: null,
-      updatedAt: "2026-03-09T10:00:00.000Z",
-    };
-    const working = { ...idle, runtime };
-    const unread = { ...idle, lastVisitedAt: "2026-03-09T10:04:00.000Z" };
-    const limited = {
-      ...idle,
-      runtime: { ...runtime, status: "failed" as const, lastErrorClass: "usage_limit" as const },
-    };
-
-    expect(resolveSidebarFolderDot([idle])).toBeNull();
-    // A waiting thread stays quiet even with an unread completion, like its row.
-    expect(
-      resolveSidebarFolderDot([{ ...unread, runtime: { ...runtime, status: "idle" as const } }]),
-    ).toBeNull();
-    expect(resolveSidebarFolderDot([idle, working])).toBe("working");
-    expect(resolveSidebarFolderDot([working, unread])).toBe("unread");
-    expect(resolveSidebarFolderDot([idle, unread])).toBe("unread");
-    expect(resolveSidebarFolderDot([working, limited])).toBe("attention");
-    expect(resolveSidebarFolderDot([unread, limited])).toBe("attention");
+describe("shouldCreateNewThreadInCurrentProject", () => {
+  it("opens the picker when several projects are open, or only archived ones exist", () => {
+    expect(shouldCreateNewThreadInCurrentProject(false, 2, 3)).toBe(false);
+    expect(shouldCreateNewThreadInCurrentProject(false, 0, 2)).toBe(false);
+    expect(shouldCreateNewThreadInCurrentProject(false, 1, 3)).toBe(true);
+    expect(shouldCreateNewThreadInCurrentProject(false, 0, 0)).toBe(true);
+    expect(shouldCreateNewThreadInCurrentProject(true, 0, 0)).toBe(false);
   });
 });
 
-describe("planSidebarThreadDrop with Guagua pin-first lock", () => {
-  const envId = EnvironmentId.make("local");
-  const keyOf = (id: string) => scopedThreadKey(scopeThreadRef(envId, ThreadId.make(id)));
+describe("resolveScopedNewThreadProjectRef", () => {
+  const local = { environmentId: "env-local", projectId: "api" };
+  const remote = { environmentId: "env-remote", projectId: "api-remote" };
+  const api = { environmentId: "env-local", id: "api", memberProjectRefs: [local, remote] };
+  const viewedWeb = { environmentId: "env-local", projectId: "web" };
 
-  it("keeps dragged-to-top pinned rows strictly after pinnedFloorKey", () => {
-    const p2 = keyOf("p2");
-    const p3 = keyOf("p3");
-    const plan = planSidebarThreadDrop({
-      activeKey: p3,
-      activeSection: "pinned",
-      target: { section: "pinned", pinnedOrder: [p3, p2], activeOrder: [] },
-      pinnedOrder: [p2, p3],
-      pinnedKeysById: new Map([
-        [p2, "m"],
-        [p3, "t"],
-      ]),
-      reorderableKeys: new Set([p2, p3]),
-      activeOrder: [],
-      activeKeysById: new Map(),
-      pinnedFloorKey: "g",
-    });
-
-    expect(plan.kind).toBe("reorder-pinned");
-    if (plan.kind !== "reorder-pinned") return;
-    expect(plan.assignments).toEqual([{ id: p3, orderKey: pinOrderKeyBetween("g", "m") }]);
-    expect("g" < plan.assignments[0]!.orderKey && plan.assignments[0]!.orderKey < "m").toBe(true);
+  it("starts in the one scoped project even while another project's thread is open", () => {
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [api],
+        viewed: viewedWeb,
+      }),
+    ).toBe(local);
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [api],
+        viewed: null,
+      }),
+    ).toBe(local);
   });
 
-  it("drops an active thread onto an empty pinned list strictly after pinnedFloorKey", () => {
-    const active = keyOf("active-a");
-    const plan = planSidebarThreadDrop({
-      activeKey: active,
-      activeSection: "active",
-      target: { section: "pinned", pinnedOrder: [active], activeOrder: [] },
-      pinnedOrder: [],
-      pinnedKeysById: new Map(),
-      reorderableKeys: new Set([active]),
-      activeOrder: [active],
-      activeKeysById: new Map([[active, "0aaaaan"]]),
-      pinnedFloorKey: "g",
-    });
-
-    expect(plan.kind).toBe("pin");
-    if (plan.kind !== "pin") return;
-    expect(plan.orderKey).toBe(pinOrderKeyBetween("g", null));
-    expect("g" < plan.orderKey!).toBe(true);
+  it("keeps the viewed thread's environment when that thread is in the scoped project", () => {
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [api],
+        viewed: { environmentId: "env-remote", projectId: "api-remote" },
+      }),
+    ).toBe(remote);
   });
+});
 
-  it("rewrites conflicting historical pinned keys strictly after pinnedFloorKey", () => {
-    const legacy = keyOf("legacy");
-    const moved = keyOf("moved");
-    const plan = planSidebarThreadDrop({
-      activeKey: moved,
-      activeSection: "pinned",
-      target: { section: "pinned", pinnedOrder: [moved, legacy], activeOrder: [] },
-      pinnedOrder: [legacy, moved],
-      pinnedKeysById: new Map([
-        [legacy, "d"],
-        [moved, "t"],
-      ]),
-      reorderableKeys: new Set([legacy, moved]),
-      activeOrder: [],
-      activeKeysById: new Map(),
-      pinnedFloorKey: "g",
-    });
-
-    expect(plan.kind).toBe("reorder-pinned");
-    if (plan.kind !== "reorder-pinned") return;
-    const assigned = new Map(plan.assignments.map((entry) => [entry.id, entry.orderKey]));
-    const movedKey = assigned.get(moved)!;
-    const legacyKey = assigned.get(legacy)!;
-    expect("g" < movedKey && movedKey < legacyKey).toBe(true);
-  });
-
-  it("clamps drops above lockedFirstPinnedKey to position #2 and blocks moving the head", () => {
-    const guagua = keyOf("guagua");
-    const p2 = keyOf("p2");
-    const p3 = keyOf("p3");
-
-    const dragOtherAbove = planSidebarThreadDrop({
-      activeKey: p3,
-      activeSection: "pinned",
-      target: { section: "pinned", pinnedOrder: [p3, guagua, p2], activeOrder: [] },
-      pinnedOrder: [guagua, p2, p3],
-      pinnedKeysById: new Map([
-        [guagua, "g"],
-        [p2, "m"],
-        [p3, "t"],
-      ]),
-      reorderableKeys: new Set([guagua, p2, p3]),
-      activeOrder: [],
-      activeKeysById: new Map(),
-      lockedFirstPinnedKey: guagua,
-    });
-
-    expect(dragOtherAbove.kind).toBe("reorder-pinned");
-    if (dragOtherAbove.kind !== "reorder-pinned") return;
-    expect(dragOtherAbove.order).toEqual([guagua, p3, p2]);
-    expect(dragOtherAbove.assignments).toEqual([
-      { id: p3, orderKey: pinOrderKeyBetween("g", "m") },
+describe("applySidebarThreadDrop", () => {
+  it("settling a group origin dragged below another group keeps the group below it", () => {
+    const groupA = { id: "a", name: "A" };
+    const groupB = { id: "b", name: "B" };
+    const lifecycle = {
+      pinnedAt: null,
+      pinOrderKey: null,
+      activeOrderKey: null,
+      snoozedAt: null,
+      snoozedUntil: null,
+      settledAt: null,
+      settledOverride: null,
+      unsettledAt: null,
+    };
+    const b1 = { ...lifecycle, id: "b1", createdAt: "2026-06-02T09:00:00.000Z", group: groupB };
+    // Reopened after B formed, then its heading was dragged below B.
+    const a1 = {
+      ...lifecycle,
+      id: "a1",
+      createdAt: "2026-06-01T09:00:00.000Z",
+      settledOverride: "active" as const,
+      unsettledAt: "2026-06-03T09:00:00.000Z",
+      activeOrderKey: pinOrderKeyBetween(activeThreadSortKey(b1), null)!,
+      activeOrderAt: "2026-06-04T09:00:00.000Z",
+      group: groupA,
+    };
+    const a2 = { ...lifecycle, id: "a2", createdAt: "2026-06-05T09:00:00.000Z", group: groupA };
+    expect(sortActiveThreadsByOrderKey([a1, b1, a2]).map((thread) => thread.id)).toEqual([
+      "b1",
+      "a1",
+      "a2",
     ]);
 
-    const dragGuaguaDown = planSidebarThreadDrop({
-      activeKey: guagua,
-      activeSection: "pinned",
-      target: { section: "pinned", pinnedOrder: [p2, guagua, p3], activeOrder: [] },
-      pinnedOrder: [guagua, p2, p3],
-      pinnedKeysById: new Map([
-        [guagua, "g"],
-        [p2, "m"],
-        [p3, "t"],
-      ]),
-      reorderableKeys: new Set([guagua, p2, p3]),
-      activeOrder: [],
-      activeKeysById: new Map(),
-      lockedFirstPinnedKey: guagua,
-    });
-    expect(dragGuaguaDown.kind).toBe("none");
+    const settled = applySidebarThreadDrop(a1, "settled", "2026-06-06T09:00:00.000Z");
+    expect(
+      sortActiveThreadsByOrderKey([b1, a2], undefined, [settled, b1, a2]).map(
+        (thread) => thread.id,
+      ),
+    ).toEqual(["b1", "a2"]);
   });
 });

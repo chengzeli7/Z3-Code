@@ -83,6 +83,7 @@ export class PeerForwarding extends Context.Service<
       scope: Scope,
       environmentId: EnvironmentId,
       input: OrchestratorMcpThreadWaitInput,
+      questionCursor?: string,
     ) => Effect.Effect<OrchestratorMcpThreadWaitResult, OrchestratorMcpFailure>;
     /** Read-only `t3_thread_launch_lookup` there for reconciling an outbound delegation intent. */
     readonly lookupRemoteLaunch: (
@@ -193,6 +194,7 @@ const make = Effect.gen(function* () {
     environmentId: EnvironmentId,
     params: unknown,
     options?: {
+      readonly questionCursor?: string | undefined;
       readonly expectedPairingIdentity?: string | undefined;
       readonly systemRecovery?: boolean | undefined;
     },
@@ -237,6 +239,7 @@ const make = Effect.gen(function* () {
     return yield* peers.call({
       environmentId,
       tool: toolName,
+      questionCursor: options?.questionCursor,
       arguments: args,
       limits,
       ...(sender === undefined ? {} : { sender }),
@@ -273,7 +276,12 @@ const make = Effect.gen(function* () {
       options,
     );
 
-  const waitForThread: PeerForwarding["Service"]["waitForThread"] = (scope, environmentId, input) =>
+  const waitForThread: PeerForwarding["Service"]["waitForThread"] = (
+    scope,
+    environmentId,
+    input,
+    questionCursor,
+  ) =>
     forward<OrchestratorMcpThreadWaitResult>(
       scope,
       "t3_thread_wait",
@@ -287,6 +295,7 @@ const make = Effect.gen(function* () {
           Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS),
         ),
       },
+      { questionCursor },
     );
 
   const lookupRemoteLaunch: PeerForwarding["Service"]["lookupRemoteLaunch"] = (

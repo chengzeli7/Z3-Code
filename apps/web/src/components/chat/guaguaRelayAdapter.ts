@@ -866,7 +866,7 @@ function deriveLegacyLinearMetric(linearLine: string, resolve: MessageResolver):
 function deriveLegacyQuotaMetric(quotaLine: string, resolve: MessageResolver): GuaguaBriefMetric {
   const label = resolve(msg("Quota"));
   const cleaned = quotaLine
-    .replace(/^(?:(?:API|Router)\s*)?(?:额度|预算)[：:]\s*/i, "")
+    .replace(/^(?:(?:API|Router|Kaon)\s*)?(?:额度|预算)[：:]\s*/i, "")
     .replace(/\s+/g, " ")
     .trim();
   if (/失败|超时|异常|不可用|error/i.test(cleaned)) {
@@ -1126,8 +1126,9 @@ function formatBriefCardDisplay(input: {
     null;
   const quotaLine =
     readString(input.data, "quotaLine") ??
+    readString(input.data, "kaonQuotaLine") ??
     input.rawBody
-      ?.match(/(?:(?:API|Router)\s*)?(?:额度|预算)[^：\n:]*[：:]\s*([^\n]+)/i)?.[1]
+      ?.match(/(?:(?:API|Router|Kaon)\s*)?(?:额度|预算)[^：\n:]*[：:]\s*([^\n]+)/i)?.[1]
       ?.trim() ??
     null;
   const feishuAuthLine =

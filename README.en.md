@@ -152,7 +152,7 @@ node apps/server/dist/bin.mjs connect status --base-dir "$HOME/.z3-code"
 <details>
 <summary><strong>Tracking upstream T3 Code releases</strong></summary>
 
-Currently synced to upstream [`v0.1.16`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.16). Run the watcher script for a read-only check of new stable releases and overlapping custom files:
+Currently synced to upstream [`v0.1.17`](https://github.com/pingdotgg/t3code/releases/tag/v0.1.17). Run the watcher script for a read-only check of new stable releases and overlapping custom files:
 
 ```sh
 # Read-only release check (no external notifications)
@@ -183,5 +183,5 @@ See [`.zecode/UPSTREAM.md`](./.zecode/UPSTREAM.md) for the full sync workflow.
 ---
 
 <div align="center">
-  <sub>Unofficial fork based on <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.16 (<a href="./LICENSE">MIT License</a>) · Not affiliated with T3 Tools, Inc.</sub>
+  <sub>Unofficial fork based on <a href="https://github.com/pingdotgg/t3code">T3 Code</a> v0.1.17 (<a href="./LICENSE">MIT License</a>) · Not affiliated with T3 Tools, Inc.</sub>
 </div>

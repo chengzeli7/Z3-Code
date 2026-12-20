@@ -4,7 +4,7 @@ import type {
   ServerProviderUsageLimits,
   ServerProviderUsageWindow,
 } from "@t3tools/contracts";
-import { mFallback, msg, plural, part, type Msg } from "gt-i18n";
+import { mSource, msg, plural, part, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import {
@@ -51,7 +51,7 @@ const USAGE_WINDOW_LABEL_PARTS = new Map<string, string | Msg>([
 ]);
 
 /** @public */
-export function usageWindowLabel(label: string, resolve: M = mFallback): string {
+export function usageWindowLabel(label: string, resolve: M = mSource): string {
   return label
     .split(" · ")
     .map((part) => {
@@ -62,7 +62,7 @@ export function usageWindowLabel(label: string, resolve: M = mFallback): string 
 }
 
 /** @public */
-export function cursorUsageWindowDetails(id: string, pool: LimitPool, resolve: M = mFallback) {
+export function cursorUsageWindowDetails(id: string, pool: LimitPool, resolve: M = mSource) {
   const details = cursorUsageWindowDetailsBase(id, pool);
   const copy = CURSOR_USAGE_WINDOW_COPY[id];
   if (!details || !copy) return details;
@@ -74,10 +74,7 @@ export function cursorUsageWindowDetails(id: string, pool: LimitPool, resolve: M
 }
 
 /** @public */
-export function collectExternalUsageLinks(
-  presentations: LimitPresentations,
-  resolve: M = mFallback,
-) {
+export function collectExternalUsageLinks(presentations: LimitPresentations, resolve: M = mSource) {
   return collectExternalUsageLinksWith(presentations, (provider, environment) =>
     resolve(msg`${{ provider }} on ${{ environment }}`),
   );
@@ -86,7 +83,7 @@ export function collectExternalUsageLinks(
 /** @public */
 export function limitsNotice(
   limits: ServerProviderUsageLimits,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string | null {
   if (limits.needsUsageAccess) {
     return resolve(msg("Allow usage access to show this agent's limits."));
@@ -103,7 +100,7 @@ export function limitsNotice(
 /** @public */
 export function collectLimitNotices(
   presentations: LimitPresentations,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): readonly string[] {
   const label = (environmentLabel: string, subject: string) =>
     presentations.size > 1 ? `${environmentLabel} · ${subject}` : subject;
@@ -154,7 +151,7 @@ export function collectLimitNotices(
 }
 
 /** @public */
-export function formatDuration(ms: number, resolve: M = mFallback): string {
+export function formatDuration(ms: number, resolve: M = mSource): string {
   const remaining = Math.max(0, ms);
   const days = Math.floor(remaining / DAY);
   const hours = Math.floor((remaining % DAY) / HOUR);
@@ -171,7 +168,7 @@ export function resetCreditChoices(
   input: ProviderConsumeResetCreditInput,
   now: number,
   compact = false,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): ReadonlyArray<ResetCreditChoice> {
   const expiresIn = (at: string | undefined) =>
     at ? formatDuration(Date.parse(at) - now, resolve) : null;
@@ -245,7 +242,7 @@ export function resetCreditChoices(
 export function formatResetsIn(
   window: ServerProviderUsageWindow,
   now: number,
-  resolve: M = mFallback,
+  resolve: M = mSource,
   style: "full" | "in" | "refill" = "full",
 ): string | null {
   const countdown = resetCountdown(window, now);

@@ -1,3 +1,5 @@
+import { graphemeSegmenter } from "./graphemes.ts";
+
 import {
   GoogleAccountVerificationUrl,
   type NodeId,
@@ -350,14 +352,12 @@ function redactProviderFailureText(value: string): string {
   return redactSensitiveText(value).trim();
 }
 
-const graphemeSegmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-
 function boundedText(value: string, maxLength: number): string {
   const redacted = redactProviderFailureText(value);
   if (redacted.length <= maxLength) return redacted;
   const limit = Math.max(0, maxLength - 1);
   let prefix = "";
-  for (const { segment } of graphemeSegmenter.segment(redacted)) {
+  for (const { segment } of graphemeSegmenter().segment(redacted)) {
     if (prefix.length + segment.length > limit) break;
     prefix += segment;
   }

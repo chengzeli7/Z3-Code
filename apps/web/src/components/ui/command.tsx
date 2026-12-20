@@ -1,9 +1,8 @@
 import { Dialog as CommandDialogPrimitive } from "@base-ui/react/dialog";
 import { SearchIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type * as React from "react";
 import { cn } from "~/lib/utils";
-import { observeResize } from "~/lib/observeResize";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
 import {
   Autocomplete,
@@ -16,7 +15,12 @@ import {
   AutocompleteListHeading,
   AutocompleteListVirtualized,
 } from "~/components/ui/autocomplete";
-import { DIALOG_BACKDROP_CLASS, DIALOG_POPUP_CLASS } from "~/components/ui/dialog-styles";
+import {
+  DIALOG_BACKDROP_CLASS,
+  DIALOG_POPUP_CLASS,
+  DIALOG_POPUP_LAYOUT_CLASS,
+  DIALOG_SURFACE_CLASS,
+} from "~/components/ui/dialog-styles";
 import { Button } from "~/components/ui/button";
 import { closeOpenPopups } from "~/components/ui/open-popups";
 import { Kbd, KbdGroup } from "./kbd";
@@ -42,90 +46,22 @@ function CommandDialogBackdrop({ className, ...props }: CommandDialogPrimitive.B
   );
 }
 
-const MIN_ANCHORED_VIEWPORT_WIDTH_PX = 480;
+const COMMAND_POPUP_CLASS = "pointer-events-auto max-h-105 max-w-xl text-foreground";
 
-interface CommandDialogHorizontalBounds {
-  readonly left: number;
-  readonly width: number;
-}
+const COMMAND_VIEWPORT_CLASS =
+  "pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-4 [-webkit-app-region:no-drag] pt-[max(--spacing(4),4vh,calc(var(--command-titlebar-height)+--spacing(2)))] pb-[max(--spacing(4),4vh)] sm:pt-[max(min(25vh,calc(90vh-26.25rem)),10vh,calc(var(--command-titlebar-height)+--spacing(2)))] sm:pb-[10vh]";
 
-function findCommandDialogAnchorElement(): HTMLElement | null {
-  if (typeof document === "undefined") return null;
-  const conversations = document.querySelectorAll<HTMLElement>(
-    '[data-workspace-area="conversation"]',
-  );
-  for (const candidate of conversations) {
-    if (candidate.closest("[data-side-chat-pane]") !== null) continue;
-    if (candidate.getBoundingClientRect().width >= MIN_ANCHORED_VIEWPORT_WIDTH_PX) {
-      return candidate;
-    }
-  }
-  const inset = document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]');
-  if (inset && inset.getBoundingClientRect().width >= MIN_ANCHORED_VIEWPORT_WIDTH_PX) {
-    return inset;
-  }
-  return null;
-}
-
-function measureCommandDialogHorizontalBounds(): CommandDialogHorizontalBounds | null {
-  const anchor = findCommandDialogAnchorElement();
-  if (!anchor) return null;
-  const rect = anchor.getBoundingClientRect();
-  if (rect.width < MIN_ANCHORED_VIEWPORT_WIDTH_PX) return null;
-  return { left: Math.round(rect.left), width: Math.round(rect.width) };
-}
-
-function CommandDialogViewport({
-  className,
-  style,
-  ...props
-}: CommandDialogPrimitive.Viewport.Props) {
-  // Short desktop windows would put the search field under the native window controls.
+// Short desktop windows would put the search field under the native window controls.
+function useCommandViewportStyle() {
   const nativeTitlebarHeight = useNativeTitlebarHeight();
-  const [anchorBounds, setAnchorBounds] = useState<CommandDialogHorizontalBounds | null>(() =>
-    measureCommandDialogHorizontalBounds(),
-  );
+  return { "--command-titlebar-height": `${nativeTitlebarHeight}px` } as React.CSSProperties;
+}
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks external DOM layout bounds of the active conversation pane
-  useEffect(() => {
-    const sync = () => {
-      const next = measureCommandDialogHorizontalBounds();
-      setAnchorBounds((current) =>
-        current?.left === next?.left && current?.width === next?.width ? current : next,
-      );
-    };
-    sync();
-    const anchor = findCommandDialogAnchorElement();
-    const stopObserving = anchor ? observeResize(anchor, sync) : null;
-    window.addEventListener("resize", sync);
-    return () => {
-      stopObserving?.();
-      window.removeEventListener("resize", sync);
-    };
-  }, []);
-
-  const baseViewportStyle = {
-    "--command-titlebar-height": `${nativeTitlebarHeight}px`,
-    ...(anchorBounds
-      ? {
-          left: `${anchorBounds.left}px`,
-          right: "auto",
-          width: `${anchorBounds.width}px`,
-        }
-      : {}),
-  } as React.CSSProperties;
-  const viewportStyle: CommandDialogPrimitive.Viewport.Props["style"] =
-    typeof style === "function"
-      ? (state) => ({ ...baseViewportStyle, ...style(state) })
-      : style
-        ? { ...baseViewportStyle, ...style }
-        : baseViewportStyle;
+function CommandDialogViewport({ className, ...props }: CommandDialogPrimitive.Viewport.Props) {
+  const viewportStyle = useCommandViewportStyle();
   return (
     <CommandDialogPrimitive.Viewport
-      className={cn(
-        "pointer-events-none fixed inset-0 z-50 flex flex-col items-center px-4 [-webkit-app-region:no-drag] pt-[max(--spacing(4),4vh,calc(var(--command-titlebar-height)+--spacing(2)))] pb-[max(--spacing(4),4vh)] sm:pt-[max(min(25vh,calc(90vh-26.25rem)),10vh,calc(var(--command-titlebar-height)+--spacing(2)))] sm:pb-[10vh]",
-        className,
-      )}
+      className={cn(COMMAND_VIEWPORT_CLASS, className)}
       data-slot="command-dialog-viewport"
       style={viewportStyle}
       {...props}
@@ -200,7 +136,8 @@ function CommandDialogPopup({
           ref={popupRef}
           className={cn(
             DIALOG_POPUP_CLASS,
-            "pointer-events-auto max-h-105 max-w-xl text-foreground data-ending-style:pointer-events-none",
+            COMMAND_POPUP_CLASS,
+            "data-ending-style:pointer-events-none",
             className,
           )}
           data-slot="command-dialog-popup"
@@ -210,6 +147,26 @@ function CommandDialogPopup({
         </CommandDialogPrimitive.Popup>
       </CommandDialogViewport>
     </CommandDialogPortal>
+  );
+}
+
+/** The palette's surface and placement without its dialog: no backdrop, and it takes no focus. */
+function CommandOverlayPopup({ className, ...props }: React.ComponentProps<"div">) {
+  const viewportStyle = useCommandViewportStyle();
+  return (
+    <div className={COMMAND_VIEWPORT_CLASS} style={viewportStyle}>
+      <div
+        className={cn(
+          DIALOG_SURFACE_CLASS,
+          DIALOG_POPUP_LAYOUT_CLASS,
+          COMMAND_POPUP_CLASS,
+          "overflow-hidden",
+          className,
+        )}
+        data-slot="command-overlay-popup"
+        {...props}
+      />
+    </div>
   );
 }
 
@@ -326,7 +283,7 @@ function CommandItem({
           "forced-colors:bg-[Highlight]! forced-colors:text-[HighlightText]! forced-colors:forced-color-adjust-none forced-colors:[&_*]:text-[HighlightText]! forced-colors:[&_[data-slot=kbd]]:bg-transparent!",
         active !== undefined &&
           "cursor-pointer hover:bg-transparent hover:text-inherit data-highlighted:bg-transparent data-highlighted:text-inherit data-selected:bg-transparent data-selected:text-inherit [&[data-highlighted][data-selected]]:bg-transparent [&[data-highlighted][data-selected]]:text-inherit",
-        active && "bg-accent! text-accent-foreground!",
+        active && "bg-accent! text-accent-foreground! dark:not-forced-colors:bg-foreground/8!",
         className,
       )}
       data-active={active || undefined}
@@ -390,6 +347,7 @@ export {
   CommandList,
   CommandListHeading,
   CommandListVirtualized,
+  CommandOverlayPopup,
   CommandPanel,
   CommandShortcut,
 };

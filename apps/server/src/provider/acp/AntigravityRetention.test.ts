@@ -1,10 +1,11 @@
-// @effect-diagnostics nodeBuiltinImport:off -- tests seed isolated temp SQLite fixtures and verify files.
+// oxlint-disable effecttsgo/node-builtin-import -- tests seed isolated temp SQLite fixtures and verify files.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeCryptoService from "@effect/platform-node/NodeCrypto";
+import * as FetchHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
@@ -689,7 +690,7 @@ describe("AntigravityRetention", () => {
 
       assert.isTrue(yield* fs.exists(path.join(acpDir, "brain", expiredId)));
       assert.isTrue(yield* fs.exists(path.join(acpDir, "conversations", `${expiredId}.db`)));
-    }).pipe(Effect.provide(testLayer)),
+    }).pipe(Effect.provide([testLayer, FetchHttpClient.layerUndici])),
   );
 
   it.effect(
