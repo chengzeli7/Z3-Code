@@ -769,7 +769,7 @@ export const layerWithOptions = (
         options.generatePromptSuggestion ??
         Option.getOrUndefined(textGeneration)?.generatePromptSuggestion;
       const promptSuggestionSubscribers = new Map<ThreadId, number>();
-      const generatingPromptSuggestions = new Set<ThreadId>();
+      const generatingPromptSuggestions = new Set<RunId>();
       const promptSuggestionGenerationSlots = yield* Semaphore.make(2);
       const hasNativePromptSuggestions = (instanceId: ProviderInstanceId) =>
         (registry.getMetadata !== undefined
@@ -835,17 +835,21 @@ export const layerWithOptions = (
           ) {
             return;
           }
-          if (generatingPromptSuggestions.has(threadId)) return;
+          const suggestionState = yield* latestSuggestionState(threadId);
+          const { thread } = suggestionState;
+          if (thread.deletedAt !== null || isDelegatedAppThread(thread)) return;
+          const latest = suggestionState.runs.at(-1);
+          if (latest?.status !== "completed" || latest.delegatedTaskId !== undefined) return;
+
+          // A previous run can still be generating when this thread finishes its next turn.
           yield* Effect.acquireUseRelease(
-            Effect.sync(() => generatingPromptSuggestions.add(threadId)),
-            () =>
+            Effect.sync(() => {
+              if (generatingPromptSuggestions.has(latest.id)) return false;
+              generatingPromptSuggestions.add(latest.id);
+              return true;
+            }),
+            (acquired) =>
               Effect.gen(function* () {
-                const thread = yield* projectionStore.findThread(threadId);
-                if (thread === null || thread.deletedAt !== null || isDelegatedAppThread(thread))
-                  return;
-                const suggestionState = yield* latestSuggestionState(threadId);
-                const latest = suggestionState.runs.at(-1);
-                if (latest?.status !== "completed" || latest.delegatedTaskId !== undefined) return;
                 if (yield* threadHasPendingAutoWake(threadId, suggestionState)) {
                   yield* clearPromptSuggestion(threadId);
                   return;
@@ -946,8 +950,7 @@ export const layerWithOptions = (
                   ...(workspaceContext !== undefined ? { workspaceContext } : {}),
                   modelSelection: latest.modelSelection,
                   projectId: thread.projectId,
-                }).pipe(Effect.timeoutOption("25 seconds"));
-                if (Option.isNone(suggestion)) return;
+                }).pipe(Effect.timeout("25 seconds"));
                 const newestState = yield* latestSuggestionState(threadId);
                 const newest = newestState.runs.at(-1);
                 if (
@@ -963,7 +966,7 @@ export const layerWithOptions = (
                 const latestUserMessage = recentMessages.findLast(
                   (message) => message.role === "user",
                 );
-                const trimmedSuggestion = suggestion.value.trim();
+                const trimmedSuggestion = suggestion.trim();
                 const repeatsAttachment =
                   latestUserMessage !== undefined &&
                   latestUserMessage.attachments.length > 0 &&
@@ -973,16 +976,26 @@ export const layerWithOptions = (
                   { runId: latest.id, text: repeatsAttachment ? "" : trimmedSuggestion },
                   true,
                 );
-              }).pipe(promptSuggestionGenerationSlots.withPermits(1)),
-            () =>
+              }).pipe(
+                promptSuggestionGenerationSlots.withPermits(1),
+                Effect.when(Effect.succeed(acquired)),
+              ),
+            (acquired) =>
               Effect.sync(() => {
-                generatingPromptSuggestions.delete(threadId);
+                if (acquired) generatingPromptSuggestions.delete(latest.id);
               }),
           );
         },
-        Effect.catch((cause) =>
-          Effect.logDebug("Could not generate a prompt suggestion", { cause }),
-        ),
+        (effect, threadId) =>
+          effect.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("Could not generate a prompt suggestion", {
+                threadId,
+                tag: error._tag,
+                reason: error._tag === "TimeoutError" ? "timeout" : "failed",
+              }),
+            ),
+          ),
       );
 
       // Labs flag, read live: Codex picks it up when a thread loads, the others at once.
@@ -4898,14 +4911,13 @@ export const layerWithOptions = (
                       }
                     }),
                 ).pipe(
-                  Effect.as(
-                    Stream.merge(
-                      updates,
-                      Stream.fromEffect(generateMissingPromptSuggestion(threadId)).pipe(
-                        Stream.drain,
-                      ),
+                  // Switching threads closes the subscription, not the shared backfill.
+                  Effect.andThen(
+                    generateMissingPromptSuggestion(threadId).pipe(
+                      Effect.forkIn(layerScope, { startImmediately: true }),
                     ),
                   ),
+                  Effect.as(updates),
                 ),
               )
             : updates;

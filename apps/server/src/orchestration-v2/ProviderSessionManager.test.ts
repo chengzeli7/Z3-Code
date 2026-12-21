@@ -25,6 +25,7 @@ import {
   ThreadId,
   TurnItemId,
   ServerSettingsError,
+  TextGenerationError,
   type ThreadToolOverrides,
   type McpServerProjectOverrides,
   missingWorkspaceMessage,
@@ -39,6 +40,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
@@ -808,10 +810,13 @@ function layerTest(input: {
         : { eventStreamsEnded: input.eventStreamsEnded }),
     }).pipe(
       Effect.map((adapter) => {
-        const primary =
-          input.retired === undefined
-            ? adapter
-            : { ...adapter, retired: Deferred.await(input.retired) };
+        const primary = {
+          ...adapter,
+          ...(input.retired === undefined ? {} : { retired: Deferred.await(input.retired) }),
+          ...(input.superseded === undefined
+            ? {}
+            : { superseded: Deferred.await(input.superseded) }),
+        };
         return ProviderAdapterRegistry.layerFromAdapters([primary, ...(input.extraAdapters ?? [])]);
       }),
     ),
@@ -3144,6 +3149,197 @@ function makeTestMessage(input: {
     ...(input.notification === undefined ? {} : { notification: input.notification }),
   };
 }
+
+const suggestionBackfillLayer = (
+  generatePromptSuggestion: NonNullable<TextGeneration["Service"]["generatePromptSuggestion"]>,
+) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const config = ServerConfig.ServerConfig.layerTest(process.cwd(), {
+        prefix: "t3code-psm-backfill-",
+      }).pipe(Layer.provide(NodeServices.layer), Layer.orDie);
+      return Layer.mergeAll(
+        config,
+        NodeServices.layer,
+        layerTest({
+          state: yield* Ref.make(emptyState),
+          serverSettingsLayer: ServerSettings.layerTest({ promptSuggestionsEnabled: true }),
+          serverConfigLayer: config,
+          generatePromptSuggestion,
+        }),
+      );
+    }),
+  );
+
+const seedSuggestionBackfill = Effect.gen(function* () {
+  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+  const sink = yield* EventSink.EventSinkV2;
+  const idAllocator = yield* IdAllocator.IdAllocatorV2;
+  const now = yield* DateTime.now;
+  const threadId = ThreadId.make("thread-backfill");
+  const runId = RunId.make("run-backfill");
+  const userMessageId = MessageId.make("user-backfill");
+  const common = { threadId, runId, occurredAt: now };
+  yield* sink.write({
+    events: [
+      yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
+      {
+        ...common,
+        id: EventId.make("backfill-run"),
+        type: "run.created",
+        payload: makeTestRun({
+          id: runId,
+          threadId,
+          ordinal: 1,
+          modelSelection,
+          userMessageId,
+          status: "completed",
+          now,
+        }),
+      },
+      ...(["user", "assistant"] as const).map((role) => ({
+        ...common,
+        id: EventId.make(`backfill-${role}`),
+        type: "message.updated" as const,
+        payload: makeTestMessage({
+          id: role === "user" ? userMessageId : MessageId.make("assistant-backfill"),
+          threadId,
+          runId,
+          role,
+          text: role === "user" ? "Check" : "Done",
+          now,
+        }),
+      })),
+    ],
+  });
+  return {
+    threadId,
+    runId,
+    subscribe: (generate = true) => manager.subscribePromptSuggestion(threadId, generate),
+  };
+});
+
+it.effect(
+  "keeps one suggestion backfill across unsubscribe, writes disk and notifies other subscribers",
+  () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<string>();
+      let calls = 0;
+      let interrupted = false;
+      const layer = suggestionBackfillLayer(() =>
+        Effect.gen(function* () {
+          calls++;
+          yield* Deferred.succeed(started, undefined);
+          return yield* Deferred.await(resume);
+        }).pipe(
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              interrupted = true;
+            }),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const { subscribe, threadId, runId } = yield* seedSuggestionBackfill;
+        const first = yield* subscribe().pipe(Stream.runDrain, Effect.forkScoped);
+        yield* Deferred.await(started);
+        yield* Fiber.interrupt(first);
+        assert.isFalse(interrupted);
+        const updates = yield* Queue.unbounded<unknown>();
+        yield* subscribe().pipe(
+          Stream.runForEach((value) => Queue.offer(updates, value)),
+          Effect.forkScoped,
+        );
+        assert.isNull(yield* Queue.take(updates));
+        yield* Deferred.succeed(resume, "Continue");
+        const expected = { runId, text: "Continue" };
+        assert.deepEqual(yield* Queue.take(updates), expected);
+        assert.deepEqual(yield* subscribe(false).pipe(Stream.runHead), Option.some(expected));
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const config = yield* ServerConfig.ServerConfig;
+        assert.deepEqual(
+          JSON.parse(
+            yield* fs.readFileString(path.join(config.stateDir, "prompt-suggestions.json")),
+          ),
+          [[threadId, expected]],
+        );
+      }).pipe(Effect.provide(layer), Effect.scoped);
+      assert.equal(calls, 1);
+    }),
+);
+
+it.effect("interrupts a detached suggestion backfill when the manager scope closes", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const stopped = yield* Deferred.make<void>();
+    const layer = suggestionBackfillLayer(() =>
+      Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Effect.never),
+        Effect.onInterrupt(() => Deferred.succeed(stopped, undefined)),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const { subscribe } = yield* seedSuggestionBackfill;
+      const subscriber = yield* subscribe().pipe(Stream.runDrain, Effect.forkScoped);
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(subscriber);
+      assert.isFalse(yield* Deferred.isDone(stopped));
+    }).pipe(Effect.provide(layer), Effect.scoped);
+    assert.isTrue(yield* Deferred.isDone(stopped));
+  }),
+);
+
+it.effect.each(["failed", "timeout"] as const)(
+  "warns about a %s suggestion backfill without logging provider details",
+  (reason) =>
+    Effect.gen(function* () {
+      const warnings: unknown[] = [];
+      const started = yield* Deferred.make<void>();
+      const layer = suggestionBackfillLayer(() =>
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(
+            reason === "timeout"
+              ? Effect.never
+              : Effect.fail(
+                  new TextGenerationError({
+                    operation: "generatePromptSuggestion",
+                    detail: "secret-provider-content",
+                  }),
+                ),
+          ),
+        ),
+      );
+      yield* Effect.gen(function* () {
+        const { subscribe, threadId } = yield* seedSuggestionBackfill;
+        yield* subscribe().pipe(Stream.runDrain, Effect.forkScoped);
+        yield* Deferred.await(started);
+        yield* TestClock.adjust("26 seconds");
+        assert.deepInclude(warnings, [
+          "Could not generate a prompt suggestion",
+          { threadId, reason, tag: reason === "timeout" ? "TimeoutError" : "TextGenerationError" },
+        ]);
+        assert.notInclude(JSON.stringify(warnings), "secret-provider-content");
+      }).pipe(
+        Effect.provide(
+          layer.pipe(
+            Layer.provideMerge(
+              Logger.layer(
+                [
+                  Logger.make(({ message, logLevel }) => {
+                    if (logLevel === "Warn") warnings.push(message);
+                  }),
+                ],
+                { mergeWithExisting: false },
+              ),
+            ),
+          ),
+        ),
+        Effect.scoped,
+      );
+    }),
+);
 
 it.effect(
   "auto-generates prompt suggestion on non-native run completion, trims long assistant tails, suppresses attachment repeats, and cleans up on unsubscribe",

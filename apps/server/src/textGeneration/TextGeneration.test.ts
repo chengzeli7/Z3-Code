@@ -182,6 +182,85 @@ it.effect.each([
     }),
 );
 
+it.effect.each(["legacy unsupported", "legacy exhausted", "preferred exhausted"] as const)(
+  "Codex suggestion preflight checks the effective model when %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      const codex = ProviderInstanceId.make("codex");
+      const fallback = ProviderInstanceId.make("claudeAgent");
+      const legacy = "gpt-6.2-sol";
+      const preferred = "gpt-6.3-astra";
+      const calls: ModelSelection[] = [];
+      const instances: ProviderInstance[] = [codex, fallback].map((instanceId) => {
+        const driver = ProviderDriverKind.make(instanceId);
+        return {
+          instanceId,
+          driverKind: driver,
+          continuationIdentity: { driverKind: driver, continuationKey: instanceId },
+          displayName: undefined,
+          enabled: true,
+          orchestrationAdapter: makeTestOrchestrationAdapter(instanceId, driver),
+          textGeneration: makeRecordingTextGeneration(
+            calls,
+            JSON.stringify({ suggestion: "Continue" }),
+          ),
+          snapshot: makeStaticSnapshot({
+            instanceId,
+            driver,
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            version: null,
+            checkedAt: "1970-01-01T00:00:00Z",
+            slashCommands: [],
+            skills: [],
+            models:
+              instanceId === codex
+                ? [legacy, preferred].map((slug) => ({
+                    slug,
+                    name: slug,
+                    isCustom: false,
+                    capabilities: null,
+                    supportsTextGeneration: slug !== legacy || scenario !== "legacy unsupported",
+                  }))
+                : [],
+            ...(instanceId === codex && scenario !== "legacy unsupported"
+              ? {
+                  usageLimits: {
+                    checkedAt: "1970-01-01T00:00:00Z",
+                    windows: [
+                      {
+                        id: "primary",
+                        kind: "session",
+                        label: "Session",
+                        usedPercent: 100,
+                        modelIds: [scenario === "legacy exhausted" ? legacy : preferred],
+                      },
+                    ],
+                  },
+                }
+              : {}),
+          }),
+        };
+      });
+      const selection = { instanceId: codex, model: legacy };
+      const service = yield* makeService(
+        instances,
+        ServerSettings.layerTest({ promptSuggestionModelSelection: selection }),
+      );
+      yield* service.generatePromptSuggestion!({
+        cwd: "/tmp",
+        projectId: ProjectId.make("project-suggestions"),
+        conversation: [{ role: "user", text: "hello" }],
+        modelSelection: selection,
+      });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.instanceId).toBe(scenario === "preferred exhausted" ? fallback : codex);
+      if (scenario !== "preferred exhausted") expect(calls[0]?.model).toBe(preferred);
+    }),
+);
+
 const PREFLIGHT_PRIMARY_STATES = [
   "ready",
   "pending",

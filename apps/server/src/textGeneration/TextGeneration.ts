@@ -143,6 +143,11 @@ export const make = Effect.gen(function* () {
       );
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
+    // Check the model suggestions will actually use, even for an older saved selection.
+    const selectedModel =
+      operation === "generatePromptSuggestion" && selected?.driver === "codex"
+        ? resolvePromptSuggestionCodexModel(selected)
+        : selection.model;
     const selectedDisabled = selected?.enabled === false;
     // A review guide reaches a text generator or non-investigating agent only through a fallback.
     const cannotInvestigate =
@@ -155,11 +160,12 @@ export const make = Effect.gen(function* () {
       selectedDisabled ||
       (selected?.enabled === true &&
         (!isProviderTextGenerationCapable(selected) ||
-          selected.models.find((model) => model.slug === selection.model)
-            ?.supportsTextGeneration === false ||
+          selectedModel === null ||
+          selected.models.find((model) => model.slug === selectedModel)?.supportsTextGeneration ===
+            false ||
           (selected.status === "error" &&
             (!selected.installed || selected.auth.status === "unauthenticated"))));
-    if (unusable || exhaustedUsageWindow(selected, now, selection.model)) {
+    if (unusable || exhaustedUsageWindow(selected, now, selectedModel)) {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(
           (cause) =>
@@ -286,9 +292,7 @@ export const make = Effect.gen(function* () {
             Effect.map((result) => ({ ok: true as const, result })),
             Effect.catch((cause) =>
               Effect.logDebug("Dedicated prompt suggestion model failed; trying next fallback", {
-                instanceId: candidate.instanceId,
-                model: candidate.model,
-                cause,
+                tag: cause._tag,
               }).pipe(Effect.as({ ok: false as const, cause })),
             ),
           );
