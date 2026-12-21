@@ -10130,6 +10130,8 @@
   "a64b88f40d61fcbb": "This permanently clears its conversation history.",
   "a35ead4a249eb413": "Could not delete the side chat",
   "1c6364f171ad0ff0": "Adds this side chat to the main thread's next message.",
+  "a4133b15922fd1b5": ["Delete side chat ", ["threadTitle"]],
+  "00ab83e6ec860ade": "Stop this side chat before deleting it.",
   "45c215da3febd92d": "Delete side chat",
   "62f78eb2a68beddf": "Close side chat",
   "a5e57fdfde50aade": "Add to chat",

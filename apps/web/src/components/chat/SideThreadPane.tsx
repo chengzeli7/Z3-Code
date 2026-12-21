@@ -7,39 +7,21 @@ import {
   normalizeSubagentStatus,
   reconcileProjectedSubagentWithShell,
 } from "@t3tools/client-runtime/state/thread-subagents";
-import {
-  isAtomCommandInterrupted,
-  settlePromise,
-  squashAtomCommandFailure,
-} from "@t3tools/client-runtime/state/runtime";
-import {
-  AuthOrchestrationOperateScope,
-  isOrchestrationV2WorkActive,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
+import { isOrchestrationV2WorkActive, type ScopedThreadRef } from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { deriveSubagentElapsedMs } from "@t3tools/shared/orchestrationTiming";
 import { T, useGT, useMessages } from "gt-react";
 import { ArrowLeftIcon, ArrowUpRightIcon, SquareIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { useClosedViewStore } from "../../closedViewStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { ComposerHandleContext } from "../../composerHandleContext";
-import { useClientSettings } from "../../hooks/useSettings";
-import { releaseComposerDraftUploads } from "../../lib/composerDraftUploads";
 import type { SideChatParentPanel } from "../../lib/sideChatPane";
-import { readLocalApi } from "../../localApi";
-import {
-  hostRightPanel,
-  rightPanelHostRef,
-  type ThreadSurface,
-  useRightPanelStore,
-} from "../../rightPanelStore";
+import { hostRightPanel, rightPanelHostRef, type ThreadSurface } from "../../rightPanelStore";
 import { useQuietThreadProjection, useQuietThreadShell } from "../../state/entities";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { orchestrationEnvironment } from "../../state/orchestration";
-import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import {
@@ -55,6 +37,7 @@ import { PoppedOutThreadState } from "../ThreadPopoutHost";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { sideChatBusy, useDeleteSideChat } from "./useDeleteSideChat";
 import { AgentElapsed } from "./AgentElapsed";
 import { BackgroundThreadContext } from "./backgroundThread";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
@@ -195,17 +178,17 @@ export default function SideThreadPane(props: {
   // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
   const kind = sideThreadKindOf(threadMeta) ?? "subagent";
   const isSideChat = kind === "side-chat";
-  const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
+  const { canOperate, deletingId, deleteSideChat, busyLabel } = useDeleteSideChat(
+    parentRef.environmentId,
+  );
+  const busy = shell !== null && sideChatBusy(shell.source);
   const canOperateWorkflow = useAtomValue(
     orchestrationEnvironment.stopWorkflow.permissionAtom(parentRef.environmentId),
   );
-  const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn, { reportFailure: false });
   const stopWorkflowCommand = useAtomCommand(orchestrationEnvironment.stopWorkflow, {
     reportFailure: false,
   });
-  const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
-  const [deleting, setDeleting] = useState(false);
   const [stopping, setStopping] = useState(false);
   // Closing an unused side chat deletes it, which would leave the link unreadable.
   const canAddToChat = shell !== null && shell.latestUserMessageAt !== null;
@@ -216,43 +199,6 @@ export default function SideThreadPane(props: {
       .addThreadContexts(parentRef, [threadContextRecord(threadRef, shell.title)], {
         insertAtCaret: false,
       });
-  };
-
-  const deleteSideChat = async () => {
-    if (!canOperate || shell === null || deleting) return;
-    if (confirmThreadDelete) {
-      const api = readLocalApi();
-      if (!api) return;
-      const confirmed = await settlePromise(() =>
-        api.dialogs.confirm(
-          [
-            gt`Delete side chat "${{ title: shell.title }}"?`,
-            gt`This permanently clears its conversation history.`,
-          ].join("\n"),
-          { variant: "destructive" },
-        ),
-      );
-      if (confirmed._tag === "Failure" || !confirmed.value) return;
-    }
-    setDeleting(true);
-    const result = await deleteThread({
-      environmentId: parentRef.environmentId,
-      input: { threadId },
-    });
-    setDeleting(false);
-    if (result._tag === "Success") {
-      releaseComposerDraftUploads(threadRef);
-      useComposerDraftStore.getState().clearDraftThread(threadRef);
-      useRightPanelStore.getState().closeSurface(parentRef, surface.id);
-      useClosedViewStore.getState().forget({ kind: "panel-tab", threadRef: parentRef, surface });
-    } else if (!isAtomCommandInterrupted(result)) {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt`Could not delete the side chat`,
-        ...(error instanceof Error ? { description: error.message } : {}),
-      });
-    }
   };
 
   const matchedSubagent = isSideChat
@@ -369,15 +315,23 @@ export default function SideThreadPane(props: {
             }
             side="bottom"
           />
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={gt`Delete side chat`}
-            disabled={!canOperate || shell === null || deleting}
-            onClick={() => void deleteSideChat()}
-          >
-            <Trash2Icon />
-          </Button>
+          {canOperate && shell ? (
+            <SharedTooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  aria-label={gt`Delete side chat`}
+                  aria-disabled={busy || deletingId !== null || undefined}
+                  onClick={() => void deleteSideChat(shell.source)}
+                />
+              }
+              label={busy ? busyLabel : gt`Delete side chat`}
+              side="bottom"
+            >
+              {deletingId === threadId ? <Spinner size="xs" /> : <Trash2Icon />}
+            </SharedTooltipTrigger>
+          ) : null}
           <Button
             variant="ghost"
             size="icon-xs"

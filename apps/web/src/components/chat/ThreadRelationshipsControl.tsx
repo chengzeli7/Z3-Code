@@ -61,6 +61,7 @@ import {
   PanelRightIcon,
   PlusIcon,
   SquareIcon,
+  Trash2Icon,
   UnplugIcon,
 } from "lucide-react";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -91,6 +92,7 @@ import { threadEnvironment } from "../../state/threads";
 import { orchestrationEnvironment, threadTitlesRead } from "../../state/orchestration";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useEnvironmentQuery } from "../../state/query";
+import { sideChatBusy, useDeleteSideChat } from "./useDeleteSideChat";
 import { AgentElapsed } from "./AgentElapsed";
 import { ThreadRelationshipIcon, threadRelationshipStatusLabel } from "./ThreadRelationshipIcon";
 import { ThreadLineageWorkflowRow } from "./ThreadLineageWorkflowRow";
@@ -671,6 +673,9 @@ export function ThreadRelationshipsPanel(props: {
   };
   const onToggleSubagents = useStableCallback(toggleSubagents);
   const trigger = useSideThreadTrigger();
+  const { canOperate, deletingId, deleteSideChat, busyLabel } = useDeleteSideChat(
+    props.environmentId,
+  );
   const mergeBack = useAtomCommand(threadEnvironment.mergeBack);
   const stopSession = useAtomCommand(threadEnvironment.stopSession);
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn);
@@ -1098,6 +1103,15 @@ export function ThreadRelationshipsPanel(props: {
       : "";
     const project = projects.find((project) => project.id === childThread?.projectId);
     const isSideChat = node?.thread?.lineage.sideChat === true && !isParent;
+    const deletableChat =
+      isSideChat && canOperate && childThread?.lineage.parentThreadId === props.threadId
+        ? childThread
+        : null;
+    const busy = deletableChat !== null && sideChatBusy(deletableChat);
+    const deleting = deletingId === threadId;
+    const statusClass = deletableChat
+      ? `min-w-6 text-end pointer-coarse:me-7 [@media(hover:none)]:me-7 ${deleting ? "pointer-fine:opacity-0" : "pointer-fine:group-hover:opacity-0 pointer-fine:group-focus-within:opacity-0"}`
+      : trailingVisibilityClass;
     const hint = relationshipHint(edge, props.threadId, isSideChat, m);
     const openProps =
       isSideChat || (isSubagent && !isParent)
@@ -1143,7 +1157,7 @@ export function ThreadRelationshipsPanel(props: {
             {threadTitle}
           </span>
         </span>
-        {agent ? null : (
+        {agent || deletableChat ? null : (
           <ArrowRightIcon className="size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
         )}
         {agent &&
@@ -1160,7 +1174,7 @@ export function ThreadRelationshipsPanel(props: {
             className={
               workflowGroup
                 ? "sr-only"
-                : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${trailingVisibilityClass}`
+                : `shrink-0 text-2xs ${failed ? "text-destructive" : "text-muted-foreground"} ${statusClass}`
             }
           >
             {threadRelationshipStatusLabel(parked ? "waiting" : rowStatus, m)}
@@ -1265,6 +1279,33 @@ export function ThreadRelationshipsPanel(props: {
         ) : (
           relationshipLink
         )}
+        {deletableChat ? (
+          <div
+            className={`absolute end-1 flex ${deleting ? "" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100"}`}
+          >
+            <SharedTooltipTrigger
+              render={
+                <ThreadDetailsControl
+                  size="icon-xs"
+                  variant="ghost"
+                  part="icon"
+                  tone={busy ? "muted" : "destructive"}
+                  aria-label={gt`Delete side chat ${{ threadTitle }}`}
+                  aria-disabled={busy || deletingId !== null || undefined}
+                  onClick={() => void deleteSideChat(deletableChat)}
+                />
+              }
+              label={busy ? busyLabel : gt`Delete side chat`}
+              side="left"
+            >
+              {deleting ? (
+                <Spinner aria-hidden size="xs" />
+              ) : (
+                <Trash2Icon aria-hidden className="size-3.5" />
+              )}
+            </SharedTooltipTrigger>
+          </div>
+        ) : null}
         {canStop && agent ? (
           <div className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 pointer-coarse:pointer-events-auto pointer-coarse:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100">
             <SharedTooltipTrigger

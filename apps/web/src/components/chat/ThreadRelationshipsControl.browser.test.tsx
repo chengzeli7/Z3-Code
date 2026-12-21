@@ -19,6 +19,8 @@ import { ScrollArea } from "../ui/scroll-area";
 const state = vi.hoisted(() => ({
   projection: null as unknown,
   commandSucceeds: false,
+  command: vi.fn(),
+  canOperate: false,
   relatedShells: [] as unknown[],
   remoteShells: new Map<string, { title: string }>(),
   connectedEnvironment: null as EnvironmentId | null,
@@ -63,10 +65,16 @@ vi.mock(import("../../state/orchestration"), async (original) => {
 
 vi.mock(import("@effect/atom-react"), async (original) => ({
   ...(await original()),
-  useAtomValue: (() => false) as never,
+  useAtomValue: ((_atom: unknown, select: unknown) => (select ? state.canOperate : false)) as never,
 }));
 
 vi.mock(import("../../state/entities"), () => ({
+  readThreadShell: ((ref: { threadId: ThreadId }) => {
+    const source = state.relatedShells.find(
+      (item) => (item as { id: string }).id === ref.threadId,
+    ) as { lineage: unknown } | undefined;
+    return source ? { source, lineage: source.lineage } : null;
+  }) as never,
   useReopenedRemoteTasks: () => new Set(),
   useQuietThreadShell: ((ref: { environmentId: EnvironmentId; threadId: ThreadId } | null) =>
     ref ? (state.remoteShells.get(`${ref.environmentId}/${ref.threadId}`) ?? null) : null) as never,
@@ -102,15 +110,19 @@ vi.mock(import("../../state/peerLinks"), () => ({
   useLinkedEnvironments: (() => new Map()) as never,
 }));
 vi.mock(import("../../lib/archivedThreadsState"), () => ({
+  refreshArchivedThreadsForEnvironment: vi.fn(),
+  readArchivedThreadShell: () => null,
   useArchivedThreadSnapshots: (() => ({
     snapshots: [{ environmentId: "environment", snapshot: { threads: state.archivedThreads } }],
   })) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: (() => async () =>
-    state.commandSucceeds
+  useAtomCommand: ((command: unknown) => async (input: unknown) => {
+    state.command(command, input);
+    return state.commandSucceeds
       ? AsyncResult.success(undefined)
-      : AsyncResult.failure(Cause.fail(new Error("Connection lost")))) as never,
+      : AsyncResult.failure(Cause.fail(new Error("Connection lost")));
+  }) as never,
 }));
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -119,6 +131,9 @@ import { act, fakeTimers, render } from "../../../test/render";
 import { isMacPlatform } from "../../lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
 import { makeThreadProjectionFixture } from "../../test-fixtures";
+import { useClosedViewStore } from "../../closedViewStore";
+import { threadEnvironment } from "../../state/threads";
+import { ConfirmDialogHost } from "../ConfirmDialogHost";
 import { ToastProvider } from "../ui/toast";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 
@@ -128,6 +143,8 @@ const threadId = ThreadId.make("fork");
 function setup() {
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   state.commandSucceeds = false;
+  state.command.mockClear();
+  state.canOperate = false;
   state.relatedShells = [];
   state.remoteShells.clear();
   state.connectedEnvironment = null;
@@ -358,6 +375,126 @@ it("shows a lineage thread's full title in its tooltip", async () => {
   );
 });
 
+const sideId = ThreadId.make("side");
+const parent = scopeThreadRef(environmentId, threadId);
+function renderSideChat(status = "completed", title = "Release notes") {
+  setup();
+  state.canOperate = true;
+  state.relatedShells = [
+    {
+      id: sideId,
+      title,
+      status,
+      lineage: {
+        parentThreadId: threadId,
+        relationshipToParent: "fork",
+        rootThreadId: threadId,
+        sideChat: true,
+      },
+    },
+  ];
+  return render(
+    <ToastProvider timeout={0}>
+      <ConfirmDialogHost />
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={threadId}
+        showLineage={false}
+        showSideChats
+      />
+    </ToastProvider>,
+  );
+}
+
+const deleteButton = () => page.getByRole("button", { name: "Delete side chat Release notes" });
+const tabs = (ref = parent) =>
+  selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref).surfaces.map(
+    (tab) => tab.id,
+  );
+
+it("reveals the action on keyboard focus without moving the title in a narrow panel", async () => {
+  const title = "Release notes for a very long side chat that will not fit";
+  await using _screen = await renderSideChat("completed", title);
+  const label = page.getByText(title, { exact: true }).element();
+  const row = label.closest("li")!;
+  row.style.width = "240px";
+  const button = page
+    .getByRole("button", { name: `Delete side chat ${title}` })
+    .element() as HTMLButtonElement;
+  const before = label.getBoundingClientRect();
+  expect(label.scrollWidth).toBeGreaterThan(before.width);
+  expect(getComputedStyle(button.parentElement!).opacity).toBe("0");
+  await act(async () => button.focus());
+  expect(getComputedStyle(button.parentElement!).opacity).toBe("1");
+  expect(label.getBoundingClientRect().width).toBe(before.width);
+  expect(before.right).toBeLessThanOrEqual(button.getBoundingClientRect().left);
+  expect(row.getBoundingClientRect().height).toBe(32);
+});
+
+it("confirms deletion and closes only the deleted side chat across panel hosts", async () => {
+  await using _screen = await renderSideChat();
+  const other = scopeThreadRef(EnvironmentId.make("other"), threadId);
+  const panels = useRightPanelStore.getState();
+  panels.openThread(parent, ThreadId.make("sibling"));
+  panels.openThread(parent, sideId);
+  panels.openThread(other, sideId);
+  state.commandSucceeds = true;
+  await userEvent.hover(page.getByText("Release notes", { exact: true }));
+  await deleteButton().click();
+  await expect.element(page.getByText('Delete side chat "Release notes"?')).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  expect(state.command).not.toHaveBeenCalled();
+  expect(tabs()).toContain("thread:side");
+  await userEvent.hover(page.getByText("Release notes", { exact: true }));
+  await deleteButton().click();
+  await page.getByRole("button", { name: "Confirm" }).click();
+  await vi.waitFor(() => expect(tabs()).not.toContain("thread:side"));
+  expect(state.command).toHaveBeenCalledExactlyOnceWith(threadEnvironment.delete, {
+    environmentId,
+    input: { threadId: sideId },
+  });
+  expect(tabs()).toContain("thread:sibling");
+  expect(tabs(other)).toContain("thread:side");
+  expect(
+    useClosedViewStore
+      .getState()
+      .entries.some((entry) => entry.kind === "panel-tab" && entry.surface.id === "thread:side"),
+  ).toBe(false);
+});
+
+it("keeps the tab on deletion failure and reports the error", async () => {
+  await using _screen = await renderSideChat();
+  useRightPanelStore.getState().openThread(parent, sideId);
+  await userEvent.hover(page.getByText("Release notes", { exact: true }));
+  await deleteButton().click();
+  await page.getByRole("button", { name: "Confirm" }).click();
+  await expect.element(page.getByText("Could not delete the side chat")).toBeVisible();
+  expect(tabs()).toContain("thread:side");
+});
+
+it.each(["running", "waiting", "queued", "preparing", "starting"])(
+  "blocks deletion while %s",
+  async (status) => {
+    await using _screen = await renderSideChat(status);
+    await expect.element(deleteButton()).toHaveAttribute("aria-disabled", "true");
+    await act(async () => {
+      (deleteButton().element() as HTMLButtonElement).click();
+    });
+    expect(state.command).not.toHaveBeenCalled();
+    expect(page.getByRole("alertdialog").query()).toBeNull();
+  },
+);
+
+it("rechecks the side chat after confirmation", async () => {
+  await using _screen = await renderSideChat();
+  await userEvent.hover(page.getByText("Release notes", { exact: true }));
+  await deleteButton().click();
+  state.relatedShells = [{ ...(state.relatedShells[0] as object), activeRunId: "new-run" }];
+  await page.getByRole("button", { name: "Confirm" }).click();
+  await expect.element(page.getByText("Stop this side chat before deleting it.")).toBeVisible();
+  expect(state.command).not.toHaveBeenCalled();
+});
+
 it("shows a side chat's full title in its tooltip", async () => {
   setup();
   const longTitle = "Side chat question with a title that the side chat row truncates";
@@ -382,6 +519,7 @@ it("shows a side chat's full title in its tooltip", async () => {
     />,
   );
 
+  expect(page.getByRole("button", { name: /Delete side chat/ }).query()).toBeNull();
   await userEvent.hover(page.getByText(longTitle, { exact: true }));
   await vi.waitFor(() =>
     expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(longTitle),
