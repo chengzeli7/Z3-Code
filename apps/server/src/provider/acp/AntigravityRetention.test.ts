@@ -2,6 +2,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
+import type * as NodeWorkerThreads from "node:worker_threads";
 import * as NodeSqlite from "node:sqlite";
 
 import * as NodeCryptoService from "@effect/platform-node/NodeCrypto";
@@ -463,6 +464,136 @@ describe("AntigravityRetention", () => {
       }).pipe(Effect.provide(testLayer)),
   );
 
+  it.live("joins the ownership worker on scope close and serializes subsequent applies", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const dbPath = NodePath.join(stateDir, "statev2.sqlite");
+      const acpDir = NodePath.join(
+        stateDir,
+        "providers",
+        "antigravity",
+        "profile",
+        "antigravity-acp",
+      );
+      const conversationId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+      const input = {
+        stateDir,
+        dbPath,
+        mediaSnapshotsDir: NodePath.join(stateDir, "snapshots"),
+        nowMs: NOW_MS,
+        detectOpenConversationIds: NO_OPEN_CONVERSATIONS,
+        dryRun: false,
+      };
+      const retention = yield* AntigravityRetention.AntigravityRetention;
+      yield* Effect.promise(() => seedConversationFiles({ acpDir, conversationId, ageDays: 30 }));
+      const db = yield* Effect.acquireRelease(
+        Effect.sync(() => new NodeSqlite.DatabaseSync(dbPath)),
+        (handle) => Effect.sync(() => handle.close()),
+      );
+      db.exec("PRAGMA journal_mode=WAL");
+      createOwnershipSchema(db);
+      const online = Promise.withResolvers<NodeWorkerThreads.Worker>();
+      const started = (worker: NodeWorkerThreads.Worker) => {
+        worker.once("online", () => online.resolve(worker));
+      };
+      process.once("worker", started);
+      const worker = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              process.off("worker", started);
+            }),
+          );
+          yield* retention.apply(input).pipe(Effect.forkScoped);
+          const active = yield* Effect.promise(() => online.promise).pipe(
+            Effect.timeout("5 seconds"),
+          );
+          assert.isAbove(active.threadId, 0);
+          return active;
+        }),
+      );
+      assert.equal(worker.threadId, -1);
+      const file = NodePath.join(acpDir, "conversations", conversationId + ".db");
+      assert.isTrue(yield* fs.exists(file));
+
+      // An open WAL writer must neither block reads nor be blocked by the worker.
+      db.exec("BEGIN IMMEDIATE");
+      const independentApply = Effect.gen(function* () {
+        const other = yield* AntigravityRetention.AntigravityRetention;
+        return yield* other.apply(input);
+      }).pipe(Effect.provide(AntigravityRetention.layer));
+      const results = yield* Effect.all([retention.apply(input), independentApply], {
+        concurrency: 2,
+      });
+      db.exec("ROLLBACK");
+      assert.deepEqual(results.map((result) => result.removedConversations).sort(), [0, 1]);
+      assert.isFalse(yield* fs.exists(file));
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.live(
+    "spares a conversation pinned or referenced after scanning even when files do not change",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const stateDir = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+        const dbPath = NodePath.join(stateDir, "statev2.sqlite");
+        const acpDir = NodePath.join(
+          stateDir,
+          "providers",
+          "antigravity",
+          "profile",
+          "antigravity-acp",
+        );
+        const conversationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        yield* Effect.promise(() => seedConversationFiles({ acpDir, conversationId, ageDays: 30 }));
+        const db = yield* Effect.acquireRelease(
+          Effect.sync(() => new NodeSqlite.DatabaseSync(dbPath)),
+          (handle) => Effect.sync(() => handle.close()),
+        );
+        db.exec("PRAGMA journal_mode=WAL");
+        createOwnershipSchema(db);
+        insertThread(db, { threadId: "owner", updatedDaysAgo: 30, settled: true, conversationId });
+        insertThread(db, { threadId: "other", updatedDaysAgo: 1 });
+        const retention = yield* AntigravityRetention.AntigravityRetention;
+        for (const write of [
+          () =>
+            db
+              .prepare(
+                "INSERT INTO orchestration_v2_projection_messages VALUES ('message', 'other', ?)",
+              )
+              .run(
+                JSON.stringify({
+                  text: NodePath.join(acpDir, "brain", conversationId, "image.png"),
+                }),
+              ),
+          () =>
+            db.exec(
+              `UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.pinnedAt', '2026-12-20') WHERE thread_id = 'owner'`,
+            ),
+        ]) {
+          let checks = 0;
+          const result = yield* retention.apply({
+            stateDir,
+            dbPath,
+            mediaSnapshotsDir: NodePath.join(stateDir, "snapshots"),
+            nowMs: NOW_MS,
+            dryRun: false,
+            detectOpenConversationIds: (root) => {
+              if (++checks === 2) write();
+              return NO_OPEN_CONVERSATIONS(root);
+            },
+          });
+          assert.equal(result.skippedAtApply, 1);
+          assert.equal(result.removedConversations, 0);
+          assert.isTrue(
+            yield* fs.exists(NodePath.join(acpDir, "conversations", conversationId + ".db")),
+          );
+        }
+      }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect("fails closed when the database is missing, unreadable, or corrupt", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -582,9 +713,17 @@ describe("AntigravityRetention", () => {
             settled: true,
             conversationId: cid,
           });
-          db.prepare(
-            "INSERT INTO orchestration_v2_projection_turn_items (item_id, thread_id, payload_json) VALUES (?, ?, ?)",
-          ).run(
+          // The first two pages contain no matches. The last row uses a sparse
+          // identifier outside Number's safe range and must still protect the image.
+          db.exec(`WITH RECURSIVE n(i) AS (
+            SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 1024
+          ) INSERT INTO orchestration_v2_projection_turn_items (item_id, thread_id, payload_json)
+            SELECT 'padding-' || i, 't-media', '{}' FROM n`);
+          const insertMedia = db.prepare(
+            "INSERT INTO orchestration_v2_projection_turn_items (rowid, item_id, thread_id, payload_json) VALUES (9007199254741001, ?, ?, ?)",
+          );
+          insertMedia.setReadBigInts(true);
+          insertMedia.run(
             "item-1",
             "t-media",
             JSON.stringify({ type: "assistant_message", text: `![out](${imageFullPath})` }),

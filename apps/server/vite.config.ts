@@ -2,6 +2,7 @@ import "vite-plus/test/config";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- tsdown needs the asset path when it reads this config.
 import * as NodePath from "node:path";
 import { defineConfig, mergeConfig } from "vite-plus";
+import { Rolldown } from "vite-plus/pack";
 
 import baseConfig from "../../vite.config.ts";
 import { loadRepoEnv } from "../../scripts/lib/public-config.ts";
@@ -90,6 +91,44 @@ export default mergeConfig(
     },
     pack: {
       plugins: [
+        {
+          // Workers do not inherit the SEA module loader. Embed a self-contained module
+          // in both server builds so the installed CLI needs no additional loose files.
+          name: "t3code:antigravity-ownership-worker",
+          async load(id) {
+            if (
+              NodePath.resolve(id) !==
+              NodePath.join(
+                import.meta.dirname,
+                "src/provider/acp/AntigravityOwnershipWorkerUrl.ts",
+              )
+            )
+              return;
+            const bundle = await Rolldown.rolldown({
+              input: NodePath.join(
+                import.meta.dirname,
+                "src/provider/acp/AntigravityOwnershipWorker.ts",
+              ),
+              platform: "node",
+            });
+            try {
+              const { output } = await bundle.generate({
+                format: "esm",
+                codeSplitting: false,
+                minify: true,
+              });
+              for (const file of await bundle.watchFiles) this.addWatchFile(file);
+              const url =
+                "data:text/javascript;base64," + Buffer.from(output[0].code).toString("base64");
+              return {
+                code: `export const ownershipWorkerUrl = new URL("${url}");`,
+                moduleType: "js",
+              };
+            } finally {
+              await bundle.close();
+            }
+          },
+        },
         {
           // Every server module reads its version from this manifest import.
           name: "t3code:build-version",

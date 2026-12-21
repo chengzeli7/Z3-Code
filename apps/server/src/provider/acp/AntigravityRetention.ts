@@ -1,10 +1,12 @@
-// @effect-diagnostics nodeBuiltinImport:off -- read-only node:sqlite, symlink-safe lstat/realpath, and lsof process guards.
+// oxlint-disable effecttsgo/node-builtin-import -- scoped Node worker, symlink-safe lstat/realpath, and lsof process guards.
 import * as NodeChildProcess from "node:child_process";
-import * as NodeCrypto from "node:crypto";
+import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as NodeSqlite from "node:sqlite";
-import * as NodeURL from "node:url";
+import * as NodeWorkerThreads from "node:worker_threads";
+import { normalizeUuid, UUID_GLOBAL_PATTERN } from "./AntigravityConversationId.ts";
+import { ownershipWorkerUrl } from "./AntigravityOwnershipWorkerUrl.ts";
+import type { DatabaseOwnershipSnapshot, OwnershipInput } from "./AntigravityOwnershipWorker.ts";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -14,43 +16,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
 
 const DAY_MS = 86_400_000;
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const UUID_GLOBAL_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-const BLOB_HASH_PATTERN = /^[a-f0-9]{64}$/;
-const BRAIN_IMAGE_PATH_PATTERN =
-  /(?:file:\/\/\/?|\/|[A-Za-z]:[\\/])[^\s"'<>\\|]*antigravity-acp[\\/]brain[\\/]([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})[\\/][^\s"'<>|]+\.(?:png|jpe?g|webp|gif|avif|bmp)/gi;
-
 const CONVERSATION_FILE_SUFFIXES = [".db", ".db-wal", ".db-shm", ".db-journal", ".meta"] as const;
-const TERMINAL_RUN_STATUSES = new Set([
-  "completed",
-  "failed",
-  "cancelled",
-  "interrupted",
-  "rolled_back",
-]);
-const IDLE_PROVIDER_THREAD_STATUSES = new Set([
-  "idle",
-  "stopped",
-  "completed",
-  "failed",
-  "cancelled",
-  "interrupted",
-  "rolled_back",
-]);
-const REQUIRED_OWNERSHIP_TABLES = [
-  "orchestration_v2_projection_threads",
-  "orchestration_v2_projection_provider_threads",
-  "orchestration_v2_projection_provider_sessions",
-  "orchestration_v2_projection_runs",
-  "orchestration_v2_projection_runtime_requests",
-  "orchestration_v2_projection_subagents",
-  "orchestration_v2_effect_outbox",
-] as const;
-
 export const DEFAULT_ANTIGRAVITY_RETENTION_DAYS = 14;
 export const DEFAULT_ANTIGRAVITY_DAILY_MAX_REMOVALS = 64;
 
@@ -179,366 +150,60 @@ export interface AntigravityRetentionInput {
   readonly detectOpenConversationIds?: OpenConversationDetector;
 }
 
-interface ThreadRecord {
-  readonly threadId: string;
-  readonly deletedAt: string | null;
-  readonly archivedAt: string | null;
-  readonly pinnedAt: string | null;
-  readonly settledAt: string | null;
-  readonly settledOverride: string | null;
-  readonly snoozedUntilMs: number | null;
-  readonly updatedAtMs: number;
-}
-
-interface DatabaseOwnershipSnapshot {
-  readonly threads: ReadonlyMap<string, ThreadRecord>;
-  readonly conversationToThreads: ReadonlyMap<string, ReadonlySet<string>>;
-  readonly runtimeProtectedThreads: ReadonlySet<string>;
-  readonly unsnapshottedImagesByConversation: ReadonlyMap<string, number>;
-}
-
-function normalizeUuid(value: string): string | null {
-  const trimmed = value.trim();
-  return UUID_PATTERN.test(trimmed) ? trimmed.toLowerCase() : null;
-}
-
-function parseTimestampMs(value: unknown): number {
-  if (typeof value !== "string" || value.trim().length === 0) return 0;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function extractNativeId(value: unknown): string | null {
-  if (typeof value === "string") return normalizeUuid(value);
-  if (value !== null && typeof value === "object" && "nativeId" in value) {
-    const nativeId = (value as { readonly nativeId?: unknown }).nativeId;
-    if (typeof nativeId === "string") return normalizeUuid(nativeId);
-  }
-  return null;
-}
-
-function parseJsonObject(raw: unknown, context: string): Record<string, unknown> {
-  if (typeof raw !== "string") {
-    throw new Error(`Expected JSON string for ${context}`);
-  }
-  const parsed: unknown = JSON.parse(raw);
-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error(`Expected JSON object for ${context}`);
-  }
-  return parsed as Record<string, unknown>;
-}
-
-function normalizeMediaReferencePath(raw: string): string | null {
-  let candidate = raw.trim();
-  if (candidate.length === 0 || candidate.includes("\0")) return null;
-  if (/^file:/i.test(candidate)) {
-    try {
-      candidate = NodeURL.fileURLToPath(candidate);
-    } catch {
-      return null;
-    }
-  } else {
-    candidate = candidate.replace(/^\/{2,}/, "/");
-    try {
-      candidate = decodeURIComponent(candidate);
-    } catch {
-      // Keep literal path if it contains unescaped percent signs.
-    }
-  }
-  return NodePath.resolve(candidate);
-}
-
-function sha256Hex(value: string): string {
-  return NodeCrypto.createHash("sha256").update(value, "utf8").digest("hex");
-}
-
-async function hasValidMediaSnapshot(
-  mediaSnapshotsDir: string,
-  candidatePaths: ReadonlyArray<string>,
-): Promise<boolean> {
-  const indexDir = NodePath.join(mediaSnapshotsDir, "index");
-  const blobsDir = NodePath.join(mediaSnapshotsDir, "blobs");
-  for (const candidatePath of candidatePaths) {
-    const hash = sha256Hex(candidatePath);
-    const indexPath = NodePath.join(indexDir, `${hash}.json`);
-    const raw = await NodeFSP.readFile(indexPath, "utf8").catch(() => undefined);
-    if (raw === undefined) continue;
-    try {
-      const parsed = JSON.parse(raw) as { readonly blobHash?: unknown };
-      if (typeof parsed.blobHash !== "string" || !BLOB_HASH_PATTERN.test(parsed.blobHash)) {
-        continue;
-      }
-      const blobStat = await NodeFSP.stat(NodePath.join(blobsDir, parsed.blobHash)).catch(
-        () => undefined,
-      );
-      if (blobStat?.isFile()) return true;
-    } catch {
-      continue;
-    }
-  }
-  return false;
-}
-
-function queryRows<Row>(db: NodeSqlite.DatabaseSync, sql: string): ReadonlyArray<Row> {
-  return db.prepare(sql).all() as unknown as ReadonlyArray<Row>;
-}
-
-async function readDatabaseOwnershipSnapshot(
-  dbPath: string,
-  mediaSnapshotsDir: string,
-): Promise<DatabaseOwnershipSnapshot> {
-  const stat = await NodeFSP.stat(dbPath).catch(() => undefined);
-  if (stat === undefined || !stat.isFile()) {
-    throw new Error(`Database file not found at ${dbPath}`);
-  }
-
-  let db: NodeSqlite.DatabaseSync | undefined;
-  try {
-    db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
-    db.exec("PRAGMA busy_timeout = 100");
-
-    const existingTables = new Set<string>();
-    for (const row of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()) {
-      if (row !== null && typeof row === "object" && typeof row.name === "string") {
-        existingTables.add(row.name);
-      }
-    }
-    const missingTables = REQUIRED_OWNERSHIP_TABLES.filter((table) => !existingTables.has(table));
-    if (missingTables.length > 0) {
-      throw new Error(`Missing required ownership tables: ${missingTables.join(", ")}`);
-    }
-
-    const threads = new Map<string, ThreadRecord>();
-    const conversationToThreads = new Map<string, Set<string>>();
-    const runtimeProtectedThreads = new Set<string>();
-
-    const bindConversation = (conversationId: string, threadId: string) => {
-      const set = conversationToThreads.get(conversationId) ?? new Set<string>();
-      set.add(threadId);
-      conversationToThreads.set(conversationId, set);
-    };
-
-    for (const row of queryRows<{
-      readonly thread_id: string;
-      readonly deleted_at: string | null;
-      readonly updated_at: string | null;
-      readonly archived_at: string | null;
-      readonly payload_json: string;
-    }>(
-      db,
-      "SELECT thread_id, deleted_at, updated_at, archived_at, payload_json FROM orchestration_v2_projection_threads",
-    )) {
-      const payload = parseJsonObject(
-        row.payload_json,
-        `orchestration_v2_projection_threads(${row.thread_id})`,
-      );
-      const deletedAt =
-        row.deleted_at ?? (typeof payload.deletedAt === "string" ? payload.deletedAt : null);
-      const archivedAt =
-        row.archived_at ?? (typeof payload.archivedAt === "string" ? payload.archivedAt : null);
-      const pinnedAt = typeof payload.pinnedAt === "string" ? payload.pinnedAt : null;
-      const settledAt = typeof payload.settledAt === "string" ? payload.settledAt : null;
-      const settledOverride =
-        typeof payload.settledOverride === "string" ? payload.settledOverride : null;
-      const snoozedUntilRaw = parseTimestampMs(payload.snoozedUntil);
-      const updatedAtMs = Math.max(
-        parseTimestampMs(row.updated_at),
-        parseTimestampMs(payload.updatedAt),
-        parseTimestampMs(payload.lastVisitedAt),
-        parseTimestampMs(payload.createdAt),
-        parseTimestampMs(payload.unsettledAt),
-        parseTimestampMs(payload.settledAt),
-        parseTimestampMs(payload.latestUserMessageAt),
-        parseTimestampMs(payload.latestRunCompletedAt),
-      );
-      threads.set(row.thread_id, {
-        threadId: row.thread_id,
-        deletedAt,
-        archivedAt,
-        pinnedAt,
-        settledAt,
-        settledOverride,
-        snoozedUntilMs: snoozedUntilRaw > 0 ? snoozedUntilRaw : null,
-        updatedAtMs,
-      });
-    }
-
-    for (const row of queryRows<{ readonly thread_id: string; readonly status: string }>(
-      db,
-      "SELECT DISTINCT thread_id, status FROM orchestration_v2_projection_runs",
-    )) {
-      if (!TERMINAL_RUN_STATUSES.has(row.status)) {
-        runtimeProtectedThreads.add(row.thread_id);
-      }
-    }
-
-    for (const row of queryRows<{ readonly thread_id: string }>(
-      db,
-      "SELECT DISTINCT thread_id FROM orchestration_v2_projection_runtime_requests WHERE status = 'pending'",
-    )) {
-      runtimeProtectedThreads.add(row.thread_id);
-    }
-
-    for (const row of queryRows<{ readonly thread_id: string }>(
-      db,
-      "SELECT DISTINCT thread_id FROM orchestration_v2_effect_outbox WHERE status IN ('pending', 'running') AND thread_id IS NOT NULL",
-    )) {
-      runtimeProtectedThreads.add(row.thread_id);
-    }
-
-    for (const row of queryRows<{
-      readonly provider_session_id: string;
-      readonly thread_id: string | null;
-      readonly payload_json: string;
-    }>(
-      db,
-      "SELECT provider_session_id, thread_id, payload_json FROM orchestration_v2_projection_provider_sessions WHERE provider = 'antigravity' OR lower(provider) LIKE '%antigravity%'",
-    )) {
-      const payload = parseJsonObject(
-        row.payload_json,
-        `orchestration_v2_projection_provider_sessions(${row.provider_session_id})`,
-      );
-      const threadId =
-        row.thread_id ?? (typeof payload.threadId === "string" ? payload.threadId : null);
-      const status = typeof payload.status === "string" ? payload.status : "";
-      if (threadId !== null && status !== "stopped" && status !== "error") {
-        runtimeProtectedThreads.add(threadId);
-      }
-    }
-
-    for (const row of queryRows<{
-      readonly provider_thread_id: string;
-      readonly thread_id: string | null;
-      readonly payload_json: string;
-    }>(
-      db,
-      "SELECT provider_thread_id, thread_id, payload_json FROM orchestration_v2_projection_provider_threads WHERE json_extract(payload_json, '$.driver') = 'antigravity' OR lower(provider_thread_id) LIKE '%antigravity%'",
-    )) {
-      const payload = parseJsonObject(
-        row.payload_json,
-        `orchestration_v2_projection_provider_threads(${row.provider_thread_id})`,
-      );
-      const threadId =
-        row.thread_id ?? (typeof payload.appThreadId === "string" ? payload.appThreadId : null);
-      if (threadId === null) {
-        throw new Error(`Provider thread ${row.provider_thread_id} has no owning thread_id`);
-      }
-      const status = typeof payload.status === "string" ? payload.status : "";
-      if (status.length > 0 && !IDLE_PROVIDER_THREAD_STATUSES.has(status)) {
-        runtimeProtectedThreads.add(threadId);
-      }
-      if (
-        Array.isArray(payload.pendingBackgroundTasks) &&
-        payload.pendingBackgroundTasks.length > 0
-      ) {
-        runtimeProtectedThreads.add(threadId);
-      }
-      for (const candidate of [payload.nativeThreadRef, payload.nativeConversationHeadRef]) {
-        const nativeId = extractNativeId(candidate);
-        if (nativeId !== null) bindConversation(nativeId, threadId);
-      }
-    }
-
-    for (const row of queryRows<{ readonly thread_id: string; readonly payload_json: string }>(
-      db,
-      "SELECT thread_id, payload_json FROM orchestration_v2_projection_subagents WHERE payload_json LIKE '%antigravity%' OR payload_json LIKE '%swarm%' OR payload_json LIKE '%brain%'",
-    )) {
-      const payload = parseJsonObject(
-        row.payload_json,
-        `orchestration_v2_projection_subagents(${row.thread_id})`,
-      );
-      const status = typeof payload.status === "string" ? payload.status : "";
-      if (
-        status.length > 0 &&
-        !TERMINAL_RUN_STATUSES.has(status) &&
-        status !== "idle" &&
-        status !== "stopped"
-      ) {
-        runtimeProtectedThreads.add(row.thread_id);
-      }
-      for (const match of row.payload_json.matchAll(UUID_GLOBAL_PATTERN)) {
-        const uuid = normalizeUuid(match[0]);
-        if (uuid !== null) bindConversation(uuid, row.thread_id);
-      }
-    }
-
-    if (existingTables.has("provider_session_runtime")) {
-      for (const row of queryRows<{
-        readonly thread_id: string;
-        readonly resume_cursor_json: string | null;
-      }>(
-        db,
-        "SELECT thread_id, resume_cursor_json FROM provider_session_runtime WHERE lower(provider_name) LIKE '%antigravity%' OR lower(adapter_key) LIKE '%antigravity%'",
-      )) {
-        if (typeof row.resume_cursor_json === "string") {
-          for (const match of row.resume_cursor_json.matchAll(UUID_GLOBAL_PATTERN)) {
-            const uuid = normalizeUuid(match[0]);
-            if (uuid !== null) bindConversation(uuid, row.thread_id);
-          }
+const readOwnership = Effect.fn("AntigravityRetention.readOwnership")(function* (
+  input: OwnershipInput,
+) {
+  const dbError = (cause: unknown) =>
+    new AntigravityRetentionDbError({
+      dbPath: input.dbPath,
+      reason: cause instanceof Error ? cause.message : String(cause),
+      cause,
+    });
+  let scanning = true;
+  const { worker, replies } = yield* Effect.acquireRelease(
+    Effect.try({
+      try: () => {
+        const worker = new NodeWorkerThreads.Worker(ownershipWorkerUrl, {
+          workerData: input,
+          execArgv: [],
+        });
+        const replies = NodeEvents.EventEmitter.on(worker, "message", { close: ["exit"] });
+        worker.once("messageerror", () => {
+          void worker.terminate();
+        });
+        return { worker, replies };
+      },
+      catch: dbError,
+    }),
+    // Also join on interruption while SQLite or the media matcher is running.
+    ({ worker }) =>
+      Effect.promise(async () => {
+        if (scanning) {
+          await worker.terminate();
+        } else if (worker.threadId !== -1) {
+          const exited = new Promise<void>((resolve) => worker.once("exit", () => resolve()));
+          worker.postMessage("close", []);
+          await exited;
         }
-      }
-    }
-
-    // Check image paths referenced by non-deleted threads inside brain/<conversationId>/.
-    const referencedImagesByConversation = new Map<string, Set<string>>();
-    const mediaQueries = [
-      existingTables.has("orchestration_v2_projection_turn_items")
-        ? `SELECT ti.payload_json AS payload_json
-           FROM orchestration_v2_projection_turn_items ti
-           JOIN orchestration_v2_projection_threads t ON t.thread_id = ti.thread_id
-           WHERE t.deleted_at IS NULL AND ti.payload_json LIKE '%antigravity-acp/brain/%'`
-        : null,
-      existingTables.has("orchestration_v2_projection_messages")
-        ? `SELECT m.payload_json AS payload_json
-           FROM orchestration_v2_projection_messages m
-           JOIN orchestration_v2_projection_threads t ON t.thread_id = m.thread_id
-           WHERE t.deleted_at IS NULL AND m.payload_json LIKE '%antigravity-acp/brain/%'`
-        : null,
-    ].filter((query): query is string => query !== null);
-
-    for (const query of mediaQueries) {
-      for (const row of queryRows<{ readonly payload_json: string }>(db, query)) {
-        for (const match of row.payload_json.matchAll(BRAIN_IMAGE_PATH_PATTERN)) {
-          const rawPath = match[0];
-          const conversationId = match[1] ? normalizeUuid(match[1]) : null;
-          if (conversationId === null) continue;
-          const normalized = normalizeMediaReferencePath(rawPath);
-          if (normalized === null) continue;
-          const set = referencedImagesByConversation.get(conversationId) ?? new Set<string>();
-          set.add(normalized);
-          referencedImagesByConversation.set(conversationId, set);
-        }
-      }
-    }
-
-    const unsnapshottedImagesByConversation = new Map<string, number>();
-    for (const [conversationId, imagePaths] of referencedImagesByConversation) {
-      let unsnapshotted = 0;
-      for (const imagePath of imagePaths) {
-        const real = await NodeFSP.realpath(imagePath).catch(() => undefined);
-        if (real === undefined) continue;
-        const info = await NodeFSP.lstat(real).catch(() => undefined);
-        if (info === undefined || !info.isFile()) continue;
-        const candidates = real === imagePath ? [imagePath] : [imagePath, real];
-        if (!(await hasValidMediaSnapshot(mediaSnapshotsDir, candidates))) {
-          unsnapshotted += 1;
-        }
-      }
-      if (unsnapshotted > 0) {
-        unsnapshottedImagesByConversation.set(conversationId, unsnapshotted);
-      }
-    }
-
-    return {
-      threads,
-      conversationToThreads,
-      runtimeProtectedThreads,
-      unsnapshottedImagesByConversation,
-    };
-  } finally {
-    db?.close();
-  }
-}
+      }),
+  );
+  const next = async () => {
+    const reply = await replies.next();
+    if (reply.done) throw new Error("Ownership worker exited before replying");
+    return reply.value[0] as DatabaseOwnershipSnapshot | boolean;
+  };
+  const snapshot = yield* Effect.tryPromise({ try: next, catch: dbError });
+  scanning = false;
+  if (typeof snapshot === "boolean") return yield* dbError(new Error("Missing ownership snapshot"));
+  const isCurrent = Effect.tryPromise({
+    try: async () => {
+      worker.postMessage("check", []);
+      return (await next()) === true;
+    },
+    catch: dbError,
+  });
+  return { snapshot, isCurrent };
+});
 
 async function measureDirectoryBytesNoSymlinks(directoryPath: string): Promise<{
   readonly bytes: number;
@@ -970,6 +635,10 @@ export class AntigravityRetention extends Context.Service<
   }
 >()("t3/provider/acp/AntigravityRetention") {}
 
+// Storage cleanup and doctor can each provide a fresh layer for every invocation.
+// Serialize across those scopes so the second plan sees the first one's removals.
+const gate = Semaphore.makeUnsafe(1);
+
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -986,39 +655,37 @@ const make = Effect.gen(function* () {
     const rootExists = yield* fs.exists(providersRoot).pipe(Effect.orElseSucceed(() => false));
     if (!rootExists) {
       return {
-        policy,
-        evaluatedAtMs: nowMs,
-        summary: {
-          profileCount: 0,
-          totalConversations: 0,
-          totalBytes: 0,
-          protectedConversations: 0,
-          protectedBytes: 0,
-          protectedByReason: emptyProtectCounts(),
-          reclaimableConversations: 0,
-          reclaimableBytes: 0,
-          reclaimableByCategory: emptyCategoryCounts(),
-          keptWithinBudgetConversations: 0,
-          keptWithinBudgetBytes: 0,
-          deferredByLimitConversations: 0,
-          deferredByLimitBytes: 0,
-          unsnapshottedMediaImages: 0,
-          openProcessConversations: 0,
-          oldestConversationAgeDays: null,
-        },
-        entries: [],
-      } satisfies AntigravityRetentionPlan;
+        isCurrent: Effect.succeed(false),
+        plan: {
+          policy,
+          evaluatedAtMs: nowMs,
+          summary: {
+            profileCount: 0,
+            totalConversations: 0,
+            totalBytes: 0,
+            protectedConversations: 0,
+            protectedBytes: 0,
+            protectedByReason: emptyProtectCounts(),
+            reclaimableConversations: 0,
+            reclaimableBytes: 0,
+            reclaimableByCategory: emptyCategoryCounts(),
+            keptWithinBudgetConversations: 0,
+            keptWithinBudgetBytes: 0,
+            deferredByLimitConversations: 0,
+            deferredByLimitBytes: 0,
+            unsnapshottedMediaImages: 0,
+            openProcessConversations: 0,
+            oldestConversationAgeDays: null,
+          },
+          entries: [],
+        } satisfies AntigravityRetentionPlan,
+      };
     }
 
     // Always prove DB ownership before inspecting/planning anything (fail-closed).
-    const ownership = yield* Effect.tryPromise({
-      try: () => readDatabaseOwnershipSnapshot(input.dbPath, input.mediaSnapshotsDir),
-      catch: (cause) =>
-        new AntigravityRetentionDbError({
-          dbPath: input.dbPath,
-          reason: cause instanceof Error ? cause.message : String(cause),
-          cause,
-        }),
+    const { snapshot: ownership, isCurrent } = yield* readOwnership({
+      dbPath: input.dbPath,
+      mediaSnapshotsDir: input.mediaSnapshotsDir,
     });
 
     const profileNames = (yield* fs
@@ -1304,34 +971,37 @@ const make = Effect.gen(function* () {
     );
 
     return {
-      policy,
-      evaluatedAtMs: nowMs,
-      summary: {
-        profileCount,
-        totalConversations: allEntries.length,
-        totalBytes,
-        protectedConversations,
-        protectedBytes,
-        protectedByReason,
-        reclaimableConversations,
-        reclaimableBytes,
-        reclaimableByCategory,
-        keptWithinBudgetConversations,
-        keptWithinBudgetBytes,
-        deferredByLimitConversations,
-        deferredByLimitBytes,
-        unsnapshottedMediaImages,
-        openProcessConversations,
-        oldestConversationAgeDays,
-      },
-      entries: allEntries,
-    } satisfies AntigravityRetentionPlan;
+      isCurrent,
+      plan: {
+        policy,
+        evaluatedAtMs: nowMs,
+        summary: {
+          profileCount,
+          totalConversations: allEntries.length,
+          totalBytes,
+          protectedConversations,
+          protectedBytes,
+          protectedByReason,
+          reclaimableConversations,
+          reclaimableBytes,
+          reclaimableByCategory,
+          keptWithinBudgetConversations,
+          keptWithinBudgetBytes,
+          deferredByLimitConversations,
+          deferredByLimitBytes,
+          unsnapshottedMediaImages,
+          openProcessConversations,
+          oldestConversationAgeDays,
+        },
+        entries: allEntries,
+      } satisfies AntigravityRetentionPlan,
+    };
   });
 
   const apply = Effect.fn("AntigravityRetention.apply")(function* (
     input: AntigravityRetentionInput & { readonly dryRun: boolean },
   ) {
-    const plan = yield* inspect(input);
+    const { plan, isCurrent } = yield* inspect(input);
     if (input.dryRun) {
       return {
         dryRun: true,
@@ -1415,7 +1085,7 @@ const make = Effect.gen(function* () {
         ]);
         return Math.max(0, ...checks.map((item) => item?.info.mtimeMs ?? 0));
       });
-      if (liveMtimes > hotCutoffMs) {
+      if (liveMtimes > hotCutoffMs || !(yield* isCurrent)) {
         skippedAtApply += 1;
         continue;
       }
@@ -1481,7 +1151,16 @@ const make = Effect.gen(function* () {
     } satisfies AntigravityRetentionApplyResult;
   });
 
-  return AntigravityRetention.of({ inspect, apply });
+  return AntigravityRetention.of({
+    // The delegated operation already owns the inspection span.
+    inspect: Effect.fnUntraced(function* (input: AntigravityRetentionInput) {
+      return (yield* gate.withPermit(Effect.scoped(inspect(input)))).plan;
+    }),
+    // The delegated operation already owns the application span.
+    apply: Effect.fnUntraced(function* (input: Parameters<typeof apply>[0]) {
+      return yield* gate.withPermit(Effect.scoped(apply(input)));
+    }),
+  });
 });
 
 export const layer = Layer.effect(AntigravityRetention, make);
