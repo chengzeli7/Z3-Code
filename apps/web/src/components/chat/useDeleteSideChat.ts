@@ -13,7 +13,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { useClosedViewStore } from "../../closedViewStore";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -55,6 +55,7 @@ function clearDeletedSideChat(ref: ScopedThreadRef) {
     );
     if (tab) panels.closeSurface(host, tab.id);
   }
+  panels.removeThread(ref);
   const closed = useClosedViewStore.getState();
   for (const entry of closed.entries) {
     if (
@@ -73,13 +74,13 @@ export function useDeleteSideChat(environmentId: EnvironmentId) {
   const gt = useGT();
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
+  const pending = useRef(false);
   const [deletingId, setDeletingId] = useState<ThreadId | null>(null);
   const busyLabel = gt`Stop this side chat before deleting it.`;
   const deleteSideChat = async (shell: OrchestrationV2ThreadShell) => {
-    if (!canOperate || deletingId !== null || !shell.lineage.sideChat || sideChatBusy(shell))
-      return;
+    if (!canOperate || pending.current || !shell.lineage.sideChat || sideChatBusy(shell)) return;
     const ref = scopeThreadRef(environmentId, shell.id);
-    setDeletingId(shell.id);
+    pending.current = true;
     try {
       if (getClientSettings().confirmThreadDelete) {
         const api = readLocalApi();
@@ -102,6 +103,7 @@ export function useDeleteSideChat(environmentId: EnvironmentId) {
         toastManager.add({ type: "info", title: busyLabel });
         return;
       }
+      setDeletingId(shell.id);
       const result = await deleteThread({ environmentId, input: { threadId: shell.id } });
       if (result._tag === "Success") {
         clearDeletedSideChat(ref);
@@ -114,6 +116,7 @@ export function useDeleteSideChat(environmentId: EnvironmentId) {
         });
       }
     } finally {
+      pending.current = false;
       setDeletingId(null);
     }
   };

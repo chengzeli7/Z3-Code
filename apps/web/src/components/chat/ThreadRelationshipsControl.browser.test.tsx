@@ -434,10 +434,14 @@ it("reveals the action on keyboard focus without moving the title in a narrow pa
 it("confirms deletion and closes only the deleted side chat across panel hosts", async () => {
   await using _screen = await renderSideChat();
   const other = scopeThreadRef(EnvironmentId.make("other"), threadId);
+  const secondHost = scopeThreadRef(environmentId, ThreadId.make("second-host"));
+  const side = scopeThreadRef(environmentId, sideId);
   const panels = useRightPanelStore.getState();
   panels.openThread(parent, ThreadId.make("sibling"));
   panels.openThread(parent, sideId);
   panels.openThread(other, sideId);
+  panels.openThread(secondHost, sideId);
+  panels.openThread(side, ThreadId.make("sibling"));
   state.commandSucceeds = true;
   await userEvent.hover(page.getByText("Release notes", { exact: true }));
   await deleteButton().click();
@@ -455,11 +459,25 @@ it("confirms deletion and closes only the deleted side chat across panel hosts",
   });
   expect(tabs()).toContain("thread:sibling");
   expect(tabs(other)).toContain("thread:side");
+  expect(tabs(secondHost)).not.toContain("thread:side");
+  expect(tabs(side)).toEqual([]);
   expect(
     useClosedViewStore
       .getState()
       .entries.some((entry) => entry.kind === "panel-tab" && entry.surface.id === "thread:side"),
   ).toBe(false);
+});
+
+it("does not queue a second confirmation on rapid clicks", async () => {
+  await using _screen = await renderSideChat();
+  const button = deleteButton().element() as HTMLButtonElement;
+  await act(async () => {
+    button.click();
+    button.click();
+  });
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(page.getByRole("alertdialog")).not.toBeInTheDocument();
+  expect(state.command).not.toHaveBeenCalled();
 });
 
 it("keeps the tab on deletion failure and reports the error", async () => {
