@@ -1699,6 +1699,50 @@ describe("MessagesTimeline agent messages", () => {
   });
 });
 
+it.each(["ordinary", "manager"] as const)(
+  "shows completed response actions without hovering (%s thread)",
+  async (mode) => {
+    setup();
+    await page.viewport(1024, 768);
+    const first = RunId.make("first");
+    const followUp = RunId.make("follow-up");
+    const background = RunId.make("background");
+    const manager = mode === "manager";
+    await using screen = await renderTimeline(
+      [
+        message("First question", { runId: first }, "question"),
+        message("First answer", { role: "assistant", runId: first }, "answer"),
+        message("Check again", { runId: followUp }, "follow-up"),
+        message("Checking.", { role: "assistant", runId: followUp }, "progress"),
+        message("Report back", { runId: followUp, inputIntent: "steer" }, "steer"),
+        message("Will do.", { role: "assistant", runId: followUp }, "latest"),
+        ...(manager
+          ? [
+              message(
+                "Child finished",
+                { runId: background, createdBy: "agent", senderThreadId: SENDER_THREAD_ID },
+                "relay",
+              ),
+              message("Hidden response", { role: "assistant", runId: background }, "hidden"),
+            ]
+          : []),
+      ],
+      {
+        hideBackgroundRelayTurns: manager,
+        isWorking: manager,
+        runningRunId: manager ? background : null,
+      },
+    );
+    expect(screen.text()).not.toContain("Hidden response");
+    for (const id of ["latest", "answer"]) {
+      const row = screen.container.querySelector(`[data-message-id="${id}"]`);
+      const bar = row?.querySelector('[aria-label="Copy message"]')?.closest(".tabular-nums");
+      expect(bar).toBeTruthy();
+      expect(getComputedStyle(bar!).opacity).toBe("1");
+    }
+  },
+);
+
 describe("MessagesTimeline attachments", () => {
   const annotation = {
     version: 1 as const,
