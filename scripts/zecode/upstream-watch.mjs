@@ -45,7 +45,7 @@ if (reuseSummary && (!resend || skipSummary)) {
   throw new Error("--reuse-summary requires an explicit resend with a summary.");
 }
 
-const watchDir = NodePath.join(NodeOS.homedir(), ".ze-code", "upstream-watch");
+const watchDir = NodePath.join(NodeOS.homedir(), ".z3-code", "upstream-watch");
 const statePath = NodePath.join(watchDir, "state.json");
 const configPath = NodePath.join(watchDir, "config.json");
 NodeFS.mkdirSync(NodePath.join(watchDir, "reports"), { recursive: true });
