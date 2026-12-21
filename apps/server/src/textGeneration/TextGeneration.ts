@@ -60,13 +60,11 @@ type TextGenerationOp =
   | "generateTranscriptionPostProcessing";
 
 const PROMPT_SUGGESTION_CODEX_PREFERRED_MODELS = [
+  "gpt-6.3-astra",
   "gpt-6.2-sol",
   "gpt-6.1-terra",
   "gpt-6-luna",
 ] as const;
-const PROMPT_SUGGESTION_CODEX_FAST_MODEL_FAMILY = "gpt-6.2-sol";
-const PROMPT_SUGGESTION_CODEX_FAST_SERVICE_TIER = "ultrafast";
-const CODEX_ASTRA_MODEL_FAMILY = "gpt-6.3-astra";
 
 function resolvePromptSuggestionCodexModel(provider: ServerProvider | undefined): string | null {
   if (provider === undefined || provider.models.length === 0) {
@@ -87,36 +85,6 @@ function resolvePromptSuggestionCodexModel(provider: ServerProvider | undefined)
     usable[0]?.slug ??
     null
   );
-}
-
-function buildPromptSuggestionCodexSelections(
-  instanceId: ProviderInstanceId,
-  model: string,
-): {
-  readonly primary: ModelSelection;
-  readonly fallback?: ModelSelection;
-} {
-  const standardSelection: ModelSelection = {
-    instanceId,
-    model,
-    options: [{ id: "reasoningEffort", value: DEFAULT_TEXT_GENERATION_REASONING_EFFORT }],
-  };
-  const family = codexModelFamily(model);
-  // Hard red line: gpt-6.3-astra must never use an accelerated service tier.
-  if (family === CODEX_ASTRA_MODEL_FAMILY || family !== PROMPT_SUGGESTION_CODEX_FAST_MODEL_FAMILY) {
-    return { primary: standardSelection };
-  }
-  return {
-    primary: {
-      instanceId,
-      model,
-      options: [
-        { id: "reasoningEffort", value: DEFAULT_TEXT_GENERATION_REASONING_EFFORT },
-        { id: "serviceTier", value: PROMPT_SUGGESTION_CODEX_FAST_SERVICE_TIER },
-      ],
-    },
-    fallback: standardSelection,
-  };
 }
 
 const resolveInstance = (
@@ -258,37 +226,20 @@ export const make = Effect.gen(function* () {
     const targetDriver =
       targetProvider?.driver ??
       instances.find((instance) => instance.instanceId === selection.instanceId)?.driverKind;
-    let fallbackSelection: ModelSelection | undefined;
     if (operation === "generatePromptSuggestion" && targetDriver === "codex") {
-      const codexModel =
-        resolvePromptSuggestionCodexModel(targetProvider) ??
-        PROMPT_SUGGESTION_CODEX_PREFERRED_MODELS[0];
-      const codexSelections = buildPromptSuggestionCodexSelections(
-        selection.instanceId,
-        codexModel,
-      );
-      selection = codexSelections.primary;
-      fallbackSelection = codexSelections.fallback;
+      // Suggestions use low effort and never inherit an accelerated tier from the thread.
+      selection = {
+        instanceId: selection.instanceId,
+        model:
+          resolvePromptSuggestionCodexModel(targetProvider) ??
+          PROMPT_SUGGESTION_CODEX_PREFERRED_MODELS[0],
+        options: [{ id: "reasoningEffort", value: DEFAULT_TEXT_GENERATION_REASONING_EFFORT }],
+      };
     }
     return yield* installationGate.execute(
       selection.instanceId,
       resolveInstance(registry, operation, selection.instanceId).pipe(
-        Effect.flatMap((service) =>
-          fallbackSelection === undefined
-            ? invoke(service, selection)
-            : invoke(service, selection).pipe(
-                Effect.catch((cause) =>
-                  Effect.logDebug(
-                    "Prompt suggestion accelerated service tier failed; retrying with standard tier",
-                    {
-                      instanceId: selection.instanceId,
-                      model: selection.model,
-                      cause,
-                    },
-                  ).pipe(Effect.andThen(invoke(service, fallbackSelection))),
-                ),
-              ),
-        ),
+        Effect.flatMap((service) => invoke(service, selection)),
       ),
     );
   });

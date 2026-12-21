@@ -94,6 +94,94 @@ const layerEmptySourceControlRegistry = Layer.effect(
   Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
 
+const makeService = (
+  instances: ReadonlyArray<ProviderInstance>,
+  settingsLayer = ServerSettings.layerTest(),
+) =>
+  TextGeneration.make.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        layerProviderInstanceRegistry(instances),
+        TextGenerators.layer.pipe(
+          Layer.provide(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.die("unexpected http request")),
+            ),
+          ),
+          Layer.provide(NodeServices.layer),
+          Layer.provide(NodeCrypto.layer),
+        ),
+        layerEmptySourceControlRegistry,
+        ProviderInstallationGate.layer,
+      ).pipe(Layer.provideMerge(settingsLayer)),
+    ),
+  );
+
+it.effect.each([
+  { models: [], expected: "gpt-6.3-astra" },
+  { models: ["gpt-6.2-sol", "gpt-6.3-astra"], expected: "gpt-6.3-astra" },
+  { models: ["gpt-6.2-sol", "openai.gpt-6.3-astra"], expected: "openai.gpt-6.3-astra" },
+  { models: ["gpt-6.1-terra", "gpt-6.2-sol"], expected: "gpt-6.2-sol" },
+])(
+  "Codex prompt suggestions prefer $expected with low effort and no acceleration for $models",
+  ({ models, expected }) =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("codex");
+      const driver = ProviderDriverKind.make("codex");
+      const calls: ModelSelection[] = [];
+      const service = yield* makeService([
+        {
+          instanceId,
+          driverKind: driver,
+          continuationIdentity: { driverKind: driver, continuationKey: instanceId },
+          displayName: undefined,
+          enabled: true,
+          snapshot: makeStaticSnapshot({
+            instanceId,
+            driver,
+            enabled: true,
+            installed: true,
+            status: "ready",
+            auth: { status: "authenticated" },
+            version: null,
+            checkedAt: "1970-01-01T00:00:00Z",
+            models: models.map((slug) => ({
+              slug,
+              name: slug,
+              isCustom: false,
+              capabilities: null,
+            })),
+            slashCommands: [],
+            skills: [],
+          }),
+          orchestrationAdapter: makeTestOrchestrationAdapter(instanceId, driver),
+          textGeneration: makeRecordingTextGeneration(
+            calls,
+            JSON.stringify({ suggestion: "Continue" }),
+          ),
+        },
+      ]);
+      yield* service.generatePromptSuggestion!({
+        cwd: "/tmp",
+        projectId: ProjectId.make("project-a"),
+        conversation: [{ role: "user", text: "hello" }],
+        modelSelection: {
+          instanceId,
+          model: "gpt-6.2-sol",
+          options: [{ id: "serviceTier", value: "priority" }],
+        },
+      });
+      expect(calls).toEqual([
+        {
+          instanceId,
+          model: expected,
+          options: [{ id: "reasoningEffort", value: "low" }],
+        },
+      ]);
+    }),
+);
+
 const PREFLIGHT_PRIMARY_STATES = [
   "ready",
   "pending",
@@ -196,25 +284,7 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
           }
         : {}),
     });
-    const service = yield* TextGeneration.make.pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          layerProviderInstanceRegistry(instances),
-          TextGenerators.layer.pipe(
-            Layer.provide(
-              Layer.succeed(
-                HttpClient.HttpClient,
-                HttpClient.make(() => Effect.die("unexpected http request")),
-              ),
-            ),
-            Layer.provide(NodeServices.layer),
-            Layer.provide(NodeCrypto.layer),
-          ),
-          layerEmptySourceControlRegistry,
-          ProviderInstallationGate.layer,
-        ).pipe(Layer.provideMerge(settingsLayer)),
-      ),
-    );
+    const service = yield* makeService(instances, settingsLayer);
     const generated = yield* service
       .generateThreadTitle({
         cwd: "/tmp",
