@@ -106,11 +106,13 @@ import {
 } from "./TimelineRowParts";
 import { pastedSecretReferenceFiles } from "@t3tools/client-runtime/secret-request";
 import { SavedSecretChip } from "./SavedSecretChip";
+import { UserMessageGuaguaCardBlock } from "./GuaguaCardQuotePreview";
 import { UserMessageContextReferenceChip } from "./UserMessageContextChips";
 import {
   LONE_IMAGE_MIN_SIDE_PX,
   loneImageFrameSize,
   resolvePreviewAnnotationImage,
+  splitGuaguaCardQuotes,
   userMessageFileLabel,
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -700,7 +702,9 @@ function UserTimelineRow({
     senderRef !== null &&
     (row.message.linkedSender === undefined || linkedSenderEnvironment !== null);
   const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
-  const body = splitUserMessageFileQuotes(resolvedContext.text, resolvedContext.records);
+  const references = collectComposerContextReferences(resolvedContext.text);
+  const { text, cards } = splitGuaguaCardQuotes(resolvedContext.text, references);
+  const body = splitUserMessageFileQuotes(text, resolvedContext.records);
   const annotationImages = new Map(
     resolvedContext.records.flatMap((candidate) => {
       const record = asKnownContextRecord(candidate);
@@ -720,20 +724,18 @@ function UserTimelineRow({
   const isAnnotationScreenshot = (image: { readonly id: string }) =>
     annotationScreenshotIds.has(image.id);
   const revertTurnCount = row.revertTurnCount;
-  const attachmentReferences = collectComposerContextReferences(resolvedContext.text).flatMap(
-    (occurrence) => {
-      const record = asKnownContextRecord(resolvedContext.recordsById.get(occurrence.contextId));
-      return record?.kind === "file" || record?.kind === "image"
-        ? [
-            {
-              attachmentId: record.attachmentId,
-              contextId: occurrence.contextId,
-              source: occurrence.source,
-            },
-          ]
-        : [];
-    },
-  );
+  const attachmentReferences = references.flatMap((occurrence) => {
+    const record = asKnownContextRecord(resolvedContext.recordsById.get(occurrence.contextId));
+    return record?.kind === "file" || record?.kind === "image"
+      ? [
+          {
+            attachmentId: record.attachmentId,
+            contextId: occurrence.contextId,
+            source: occurrence.source,
+          },
+        ]
+      : [];
+  });
   const chippedAttachmentIds = new Set(
     attachmentReferences.map((reference) => reference.attachmentId),
   );
@@ -1355,6 +1357,13 @@ function UserTimelineRow({
                 <div onCopyCapture={onBodyCopyCapture}>
                   <CollapsibleUserMessageBody
                     text={body.text}
+                    cards={cards.map((reference) => (
+                      <UserMessageGuaguaCardBlock
+                        key={reference.start}
+                        reference={reference}
+                        record={resolvedContext.recordsById.get(reference.contextId)}
+                      />
+                    ))}
                     quotes={body.quotes}
                     renderContextReference={renderContextReference}
                     skills={ctx.skills}
@@ -1465,6 +1474,7 @@ const COLLAPSED_USER_MESSAGE_FADE_MASK = `linear-gradient(to bottom, black calc(
 
 const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(props: {
   text: string;
+  cards: readonly ReactNode[];
   quotes: ReturnType<typeof splitUserMessageFileQuotes>["quotes"];
   renderContextReference: (reference: ChatMarkdownContextReference) => ReactNode;
   skills: ReadonlyArray<ProviderMentionSkill>;
@@ -1474,7 +1484,8 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
   const [expanded, setExpanded] = useState(false);
   const revealForFind = () => setExpanded(true);
   const revealRef = findRevealRef(revealForFind);
-  const hasVisibleBody = props.text.trim().length > 0 || props.quotes.length > 0;
+  const hasVisibleBody =
+    props.cards.length > 0 || props.text.trim().length > 0 || props.quotes.length > 0;
   const { ref: contentRef, tallEnough: canCollapse } = useTallEnoughToFold(
     props.collapsible !== false && hasVisibleBody,
   );
@@ -1504,8 +1515,12 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody(prop
         >
           <div
             ref={contentRef}
-            className={props.quotes.length ? "flex min-w-0 flex-col gap-2.5" : undefined}
+            className={cn(
+              (props.cards.length || props.quotes.length) && "flex min-w-0 flex-col",
+              props.cards.length ? "gap-2" : props.quotes.length && "gap-2.5",
+            )}
           >
+            {props.cards}
             <UserMessageBody
               text={props.text}
               renderContextReference={props.renderContextReference}

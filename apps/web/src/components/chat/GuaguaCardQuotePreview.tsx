@@ -1,16 +1,15 @@
-import type { ComposerContextId, ComposerContextRecord } from "@t3tools/contracts";
-import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
-import { msg, T, useGT } from "gt-react";
-import { InboxIcon, ReplyIcon } from "lucide-react";
+import type { ComposerContextRecord } from "@t3tools/contracts";
+import type { ComposerContextReferenceOccurrence } from "@t3tools/shared/composerContextReferences";
+import { isObject } from "effect/Predicate";
+import { msg, T } from "gt-react";
+import { InfoIcon, ListTodoIcon, MessageSquareIcon, ReplyIcon } from "lucide-react";
 import type { MessageResolver } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
-import type { ChatMarkdownContextReference } from "../ChatMarkdown";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { ComposerBanner } from "./ComposerBanner";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import {
   formatGuaguaCardBannerSummary,
-  parseGuaguaCardContextRecord,
+  GUAGUA_CARD_CONTEXT_KIND,
   type GuaguaBringToChatInput,
 } from "./guaguaCardQuote";
 
@@ -117,71 +116,79 @@ export function guaguaCardQuoteBannerItem(
   };
 }
 
-export function UserMessageGuaguaCardBlock(props: {
-  readonly reference: ChatMarkdownContextReference;
+const quoteStyles = {
+  pr: {
+    Icon: PullRequestGlyph.pullRequest,
+    tone: "text-(--context-chip-pull-request,var(--info-foreground))",
+  },
+  feishu: {
+    Icon: MessageSquareIcon,
+    tone: "text-(--context-chip-thread,var(--success-foreground))",
+  },
+  todo: { Icon: ListTodoIcon, tone: "text-warning-foreground" },
+  other: { Icon: InfoIcon, tone: "text-muted-foreground" },
+};
+
+export function UserMessageGuaguaCardBlock({
+  reference,
+  record,
+}: {
+  readonly reference: ComposerContextReferenceOccurrence;
   readonly record: ComposerContextRecord | undefined;
 }) {
-  const gt = useGT();
-  const card = parseGuaguaCardContextRecord(props.record);
-  const copyMarkdown = formatComposerContextReference({
-    kind: props.reference.kind,
-    contextId: props.reference.contextId as ComposerContextId,
-    label: props.reference.label,
-  });
-  const leading = props.reference.leading ?? false;
-  const trailing = props.reference.trailing ?? false;
-
-  if (!card) {
-    return (
-      <span
-        data-markdown-copy={copyMarkdown}
-        className={cn(
-          "block min-w-0 rounded-lg bg-black/10 px-2.5 py-1.5 text-start text-xs text-muted-foreground dark:bg-black/35",
-          !leading && "mt-[0.65rem]",
-          !trailing && "mb-[0.65rem]",
-        )}
-      >
-        {props.reference.label}
-      </span>
-    );
-  }
+  // Older messages may carry just the link or a partial payload.
+  const payload =
+    record?.kind === GUAGUA_CARD_CONTEXT_KIND && "payload" in record && isObject(record.payload)
+      ? record.payload
+      : undefined;
+  const label = reference.label.replace(/^卡片\s+/u, "");
+  const separator = label.indexOf("·");
+  const labelCode =
+    separator > 0
+      ? label.slice(0, separator).trim()
+      : /^[a-z]\d+$/iu.test(label)
+        ? label
+        : undefined;
+  const idCode = /(?:^|[_-])([PFT]\d+)(?:[_-]|$)/iu.exec(reference.contextId)?.[1];
+  const code = (typeof payload?.code === "string" && payload.code.trim()) || labelCode || idCode;
+  const title =
+    (typeof payload?.title === "string" && payload.title.trim()) ||
+    (separator > 0 ? label.slice(separator + 1).trim() : labelCode ? "" : label);
+  const atoll =
+    payload?.runId === "atoll" ||
+    (!payload?.runId && reference.contextId.startsWith("guagua-card_atoll_"));
+  const { Icon, tone } =
+    payload?.cardKind === "pr" || /^P\d+$/iu.test(code ?? "")
+      ? quoteStyles.pr
+      : payload?.cardKind === "feishu" || /^F\d+$/iu.test(code ?? "")
+        ? quoteStyles.feishu
+        : atoll || /^T\d+$/iu.test(code ?? "")
+          ? quoteStyles.todo
+          : quoteStyles.other;
 
   return (
     <span
-      data-markdown-copy={copyMarkdown}
-      className={cn("block", !leading && "mt-[0.65rem]", !trailing && "mb-[0.65rem]")}
+      data-thread-find-ignore
+      data-markdown-copy={reference.source}
+      data-guagua-message-quote={code ?? ""}
+      className="flex w-fit max-w-full min-w-0 cursor-default items-center gap-1.5 rounded-lg bg-message-foreground/[0.06] px-2 py-1 text-xs leading-4 inset-ring inset-ring-message-foreground/8 dark:bg-background/40"
     >
-      <Popover>
-        <PopoverTrigger
-          openOnHover
-          render={
-            <button
-              type="button"
-              data-guagua-message-quote={card.code}
-              aria-label={gt`Preview quoted card ${{ code: card.code }}`}
-              className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg bg-black/10 px-2.5 py-1.5 text-start text-xs text-muted-foreground transition-colors hover:bg-black/14 focus-visible:outline-2 focus-visible:outline-ring dark:bg-black/35 dark:hover:bg-black/50"
-            />
-          }
-        >
-          <InboxIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="shrink-0 font-mono text-3xs font-semibold text-foreground/85">
-            {card.code}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-foreground/85">
-            {formatGuaguaCardBannerSummary(card)}
-          </span>
-        </PopoverTrigger>
-        <PopoverPopup
-          aria-label={gt`Quoted card details`}
-          tooltipStyle
-          side="top"
-          className="max-w-[min(30rem,calc(100vw-2rem))] whitespace-normal wrap-anywhere"
-        >
-          <ComposerBanner.Scroll>
-            <GuaguaCardQuoteDetails card={card} />
-          </ComposerBanner.Scroll>
-        </PopoverPopup>
-      </Popover>
+      <Icon aria-hidden className={cn("size-3.5 shrink-0", tone)} />
+      {code && (
+        <span className={cn("max-w-[12ch] shrink-0 truncate font-medium tabular-nums", tone)}>
+          {code}
+        </span>
+      )}
+      {code && title && (
+        <span aria-hidden className="text-message-foreground/50">
+          ·
+        </span>
+      )}
+      {title && (
+        <span className="min-w-0 truncate text-message-foreground/80" dir="auto">
+          {title}
+        </span>
+      )}
     </span>
   );
 }

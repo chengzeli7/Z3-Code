@@ -40,6 +40,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
+import { buildGuaguaCardContextRecord, withGuaguaCardReference } from "./guaguaCardQuote";
 import { MessagesTimeline } from "./MessagesTimeline";
 import { TimelineMinimap } from "./TimelineMinimap";
 import { OwnerWindowContext } from "../../lib/ownerWindow";
@@ -1742,6 +1743,119 @@ it.each(["ordinary", "manager"] as const)(
     }
   },
 );
+
+describe("MessagesTimeline guagua-card quotes", () => {
+  it("keeps the original reference for copying above a separate message line", async () => {
+    setup();
+    const record = buildGuaguaCardContextRecord({
+      code: "T246",
+      runId: "atoll",
+      questionName: "atoll-todo:246",
+      title: "待办标题".repeat(40),
+    });
+    await using screen = await renderTimeline([
+      message(withGuaguaCardReference("这个不用管了", record), {
+        context: { version: 1, records: [record] },
+      }),
+    ]);
+    screen.container.style.width = "360px";
+    const body = screen.container.querySelector<HTMLElement>("[data-user-message-body]")!;
+    const card = body.querySelector<HTMLElement>("[data-markdown-copy]")!;
+    const prose = body.querySelector<HTMLElement>(".user-message-markdown")!;
+    expect(prose.textContent).toBe("这个不用管了");
+    expect(card.dataset.markdownCopy).toBe(formatComposerContextReference(record));
+    expect(card.textContent).toMatch(/^T246\s*·\s*待办标题/);
+    expect(card.closest("button, a, [role=button], [aria-haspopup]")).toBeNull();
+    expect(card.querySelector("button, a, [role=button], [tabindex]")).toBeNull();
+    expect(getComputedStyle(card).cursor).toBe("default");
+    const gap = prose.getBoundingClientRect().top - card.getBoundingClientRect().bottom;
+    expect(gap).toBeGreaterThanOrEqual(6);
+    expect(gap).toBeLessThanOrEqual(8);
+    const title = card.lastElementChild!;
+    expect(getComputedStyle(title).textOverflow).toBe("ellipsis");
+    expect(title.scrollWidth).toBeGreaterThan(title.clientWidth);
+    expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+    expect(card.clientHeight).toBeLessThanOrEqual(26);
+    await click(card);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it("lifts current and historical references in order while keeping other chips inline", async () => {
+    setup();
+    const records = [
+      { cardKind: "pr", code: "R1" },
+      { cardKind: "feishu", code: "R2" },
+      { runId: "atoll", code: "R3" },
+    ].map((payload) => ({
+      version: 1 as const,
+      kind: "guagua-card",
+      contextId: ComposerContextId.make("guagua-card_" + payload.code),
+      label: "卡片 A1 · Summary",
+      payload,
+    }));
+    const refs = [
+      ...records,
+      ...["P4", "F5", "T6", "S7"].map((code) => ({
+        kind: "guagua-card",
+        contextId: ComposerContextId.make("guagua-card_" + code),
+        label: "卡片 " + code + " · Summary",
+      })),
+      {
+        kind: "guagua-card",
+        contextId: ComposerContextId.make("guagua-card_atoll_task_12345678"),
+        label: "A8 · Summary",
+      },
+    ].map(formatComposerContextReference);
+    const inline = "[Other](t3-context://v1/other/other_1)";
+    await using screen = await renderTimeline([
+      message(`Before ${refs.join(" ")} after ${inline}`, {
+        context: { version: 1, records },
+      }),
+    ]);
+    const body = screen.container.querySelector("[data-user-message-body]")!;
+    const cards = [...body.querySelectorAll<HTMLElement>('[data-markdown-copy*="/guagua-card/"]')];
+    expect(cards.map((card) => card.dataset.markdownCopy)).toEqual(refs);
+    expect(cards.map((card) => card.textContent?.split("·")[0]?.trim())).toEqual([
+      "R1",
+      "R2",
+      "R3",
+      "P4",
+      "F5",
+      "T6",
+      "S7",
+      "A8",
+    ]);
+    const pr = ["git-pull-request-arrow", "--context-chip-pull-request"];
+    const feishu = ["message-square", "--context-chip-thread"];
+    const todo = ["list-todo", "text-warning-foreground"];
+    const other = ["info", "text-muted-foreground"];
+    const styles = [pr, feishu, todo, pr, feishu, todo, other, todo];
+    for (const [index, card] of cards.entries()) {
+      const [icon, tone] = styles[index]!;
+      expect(card.querySelector(`svg.lucide-${icon}`)?.getAttribute("class")).toContain(tone);
+      expect(card.textContent).not.toMatch(/卡片|◌/);
+      expect(card.closest(".user-message-markdown")).toBeNull();
+    }
+    const prose = body.querySelector(".user-message-markdown")!;
+    expect(prose.textContent).toContain("Before after");
+    expect(prose.querySelector("[data-markdown-copy]")?.getAttribute("data-markdown-copy")).toBe(
+      inline,
+    );
+  });
+
+  it("shows a standalone historical card and leaves literal code alone", async () => {
+    setup();
+    const ref = "[卡片 T246](t3-context://v1/guagua-card/guagua-card_task)";
+    await using screen = await renderTimeline([
+      message(ref),
+      message("`" + ref + "`", {}, "literal"),
+    ]);
+    const cards = screen.container.querySelectorAll<HTMLElement>("[data-guagua-message-quote]");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.textContent).toBe("T246");
+    expect(screen.container.querySelector("code")?.textContent).toBe(ref);
+  });
+});
 
 describe("MessagesTimeline attachments", () => {
   const annotation = {

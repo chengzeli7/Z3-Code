@@ -1,5 +1,10 @@
 import { type ChatFileAttachment, type ChatImageAttachment } from "../../types";
 import type { ComposerContextRecord, KnownComposerContextRecord } from "@t3tools/contracts";
+import {
+  type ComposerContextReferenceOccurrence,
+  isInsideMarkdownCode,
+} from "@t3tools/shared/composerContextReferences";
+import { GUAGUA_CARD_CONTEXT_KIND } from "./guaguaCardQuote";
 import { mSource, msg } from "gt-react";
 import type { MessageResolver } from "~/i18n/messages";
 import { asKnownContextRecord } from "~/lib/composerContextRecords";
@@ -46,4 +51,23 @@ export function resolvePreviewAnnotationImage(input: {
       (image) => image.name === `preview-annotation-${input.record.annotationId}.png`,
     ) ?? null
   );
+}
+
+// Move only display references. The message and its copy/edit sources stay intact.
+export function splitGuaguaCardQuotes(
+  source: string,
+  references: readonly ComposerContextReferenceOccurrence[],
+) {
+  const cards: ComposerContextReferenceOccurrence[] = [];
+  let text = "";
+  let cursor = 0;
+  for (const ref of references) {
+    if (ref.kind !== GUAGUA_CARD_CONTEXT_KIND || isInsideMarkdownCode(source, ref.start)) continue;
+    cards.push(ref);
+    text += source.slice(cursor, ref.start);
+    cursor = ref.end;
+    // Drop the separator inserted by withGuaguaCardReference, preserving user indentation.
+    if (source[cursor] === " " && (!text || text.endsWith(" "))) cursor++;
+  }
+  return { text: text + source.slice(cursor), cards };
 }
