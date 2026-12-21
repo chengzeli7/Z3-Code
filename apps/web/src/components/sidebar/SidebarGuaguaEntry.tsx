@@ -1,10 +1,12 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { memo } from "react";
 
 import { useGuaguaAvatarStore, useGuaguaDisplayName } from "~/guaguaAvatarStore";
-import { dockUnreadCount, useUnreadStore } from "~/unreadStore";
 import { useIsThreadMuted } from "~/threadMuteStore";
 import { useUiStateStore } from "~/uiStateStore";
 import { cn } from "~/lib/utils";
@@ -37,10 +39,9 @@ const SidebarGuaguaLiveUnreadBadge = memo(function SidebarGuaguaLiveUnreadBadge(
 }) {
   const key = guaguaSidebarThreadKey(thread);
   const muted = useIsThreadMuted({ environmentId: thread.environmentId, threadId: thread.id });
-  const count = useUnreadStore((state) =>
-    dockUnreadCount(state.tasks, (threadKey) => key === threadKey),
-  );
-  return <UnreadPill count={muted ? 0 : count} />;
+  const localVisit = useUiStateStore((state) => state.threadLastVisitedAtById[key]);
+  const lastVisitedAt = resolveThreadLastVisitedAt(thread.lastVisitedAt, localVisit);
+  return <UnreadPill count={Number(!muted && hasUnseenCompletion({ ...thread, lastVisitedAt }))} />;
 });
 
 /**

@@ -1,4 +1,6 @@
 import {
+  type McpHealth,
+  type McpHealthInput,
   type McpGatewayServerInput,
   type McpGatewaySignOutInput,
   type McpGatewayServers,
@@ -25,13 +27,16 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 
+import { makeHealthChecks, probeMcp } from "../mcp/McpHealth.ts";
 import * as McpClientOAuth from "../mcp/McpClientOAuth.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import * as McpServerIcons from "../mcp/McpServerIcons.ts";
@@ -71,6 +76,7 @@ export class McpSignIn extends Context.Service<
     readonly gatewayServers: (
       input: McpGatewayServersInput,
     ) => Effect.Effect<McpGatewayServers, ServerSettingsError>;
+    readonly health: (input: McpHealthInput, cwd?: string) => Effect.Effect<McpHealth>;
     /** Each server's icon, without the status checks `gatewayServers` makes. */
     readonly serverIcons: Effect.Effect<McpServerIconsResult, ServerSettingsError>;
     /** T3's own sign-in to one of the environment's servers or a project's own, outside any thread. */
@@ -142,8 +148,10 @@ const make = Effect.gen(function* () {
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const notices = yield* McpSignInNotices.McpSignInNotices;
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const healthChecks = yield* makeHealthChecks;
   const signedIn = Effect.fn("McpSignIn.signedIn")(
     function* (server: string, target: ProviderMcpSignInStartInput | McpGatewayServerInput) {
+      healthChecks.invalidate(server);
       yield* mcpSessions.clearStartupFailures(
         (entry) =>
           entry.name === server &&
@@ -478,6 +486,74 @@ const make = Effect.gen(function* () {
     );
     return { enabled: current.mcpGatewayEnabled, servers, switchedOn, summaries };
   });
+  const encodeHealthKey = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+  const serviceScope = yield* Effect.scope;
+  const digest = yield* Digest.Digest.pipe(Effect.provide(Digest.layerWebCrypto));
+  const prepareHealth = Effect.fn("McpSignIn.prepareHealth")(function* (saved: ResolvedMcpServer) {
+    const [server] = yield* expanded([saved]);
+    if (!server || environmentReferenceNames([server]).length) return "unknown" as const;
+    const { transport } = server;
+    let token: string | undefined;
+    if (
+      transport.type === "http" &&
+      parseCredentialDestination(transport.url) &&
+      Option.isSome(oauth) &&
+      (yield* oauth.value.holdsToken(server))
+    ) {
+      // A rotated OAuth grant must finish saving even if the probe stops waiting.
+      const refresh = yield* oauth.value.accessToken(server).pipe(Effect.forkIn(serviceScope));
+      token = yield* Fiber.join(refresh);
+      if (!token) return "auth" as const;
+    }
+    const effective =
+      transport.type === "http" && token !== undefined
+        ? {
+            ...transport,
+            headers: [
+              ...transport.headers.filter(
+                (header) => header.name.toLowerCase() !== "authorization",
+              ),
+              { name: "authorization", value: `Bearer ${token}`, sensitive: true },
+            ],
+          }
+        : transport;
+    return effective;
+  });
+  const health = Effect.fn("McpSignIn.health")(
+    function* (input: McpHealthInput, cwd?: string) {
+      if (Option.isNone(settings)) return "unknown" as const;
+      const current = yield* settings.value.getSettings;
+      const own =
+        input.projectId === undefined
+          ? current.mcpServers
+          : current.projectSettingsOverrides[input.projectId]?.mcpServers;
+      const config = own && Object.hasOwn(own, input.server) ? own[input.server] : undefined;
+      if (!config?.enabled || !config.transport) return "disabled" as const;
+      const saved = { name: input.server, transport: config.transport };
+      const key = yield* digest.digestHex(
+        Digest.sha256,
+        new TextEncoder().encode(yield* encodeHealthKey([input.projectId, cwd, saved])),
+      );
+      return yield* healthChecks.check(
+        input.server,
+        key,
+        input.refresh === true,
+        Effect.gen(function* () {
+          const prepared = yield* prepareHealth(saved).pipe(Effect.timeoutOption("1500 millis"));
+          if (Option.isNone(prepared)) return "timeout" as const;
+          if (typeof prepared.value === "string") return prepared.value;
+          const probe = probeMcp(prepared.value, 5500, cwd);
+          return yield* Option.isSome(spawner)
+            ? probe.pipe(
+                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner.value),
+              )
+            : probe;
+        }),
+      );
+    },
+    (effect) => effect.pipe(Effect.orElseSucceed(() => "unknown" as const)),
+  );
+
   const serversFor = ({ server, projectId }: McpGatewayServerInput) =>
     configuredServers(projectId).pipe(
       Effect.mapError(() => fail(server, "Couldn't read this environment's settings.")),
@@ -729,6 +805,7 @@ const make = Effect.gen(function* () {
     yield* oauth.value
       .signOut(server)
       .pipe(Effect.mapError((error) => fail(input.server, error.detail)));
+    healthChecks.invalidate(input.server);
     // Open relays end, so each routed agent's next call finds no sign-in and asks for one.
     if (Option.isSome(gateway)) yield* gateway.value.serverChanged(input.server);
   });
@@ -791,6 +868,7 @@ const make = Effect.gen(function* () {
     readonly previous: McpServerConfig | undefined;
     readonly next: McpServerConfig | null;
   }) {
+    healthChecks.invalidate(input.name);
     if (Option.isNone(oauth)) return;
     const before = input.previous?.transport;
     const after = input.next?.transport;
@@ -871,6 +949,7 @@ const make = Effect.gen(function* () {
   return McpSignIn.of({
     start,
     complete,
+    health,
     gatewayServers,
     serverIcons,
     gatewaySignInStart,

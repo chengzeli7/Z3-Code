@@ -8,6 +8,7 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { getLocale, setLocale } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 
 import { fakeTimers, stubGlobal } from "../../test/render";
@@ -63,11 +64,6 @@ vi.mock(import("../state/threads"), async (original) => {
   const actual = await original();
   return {
     ...actual,
-    environmentThreadDetails: {
-      ...actual.environmentThreadDetails,
-      statusAtom: (() => liveAtom) as never,
-      quietThreadAtom: (() => detailAtom) as never,
-    },
     environmentThreadShells: {
       ...actual.environmentThreadShells,
       pendingSubagentRequestsAtom: (() => noRequestsAtom) as never,
@@ -103,7 +99,6 @@ vi.mock(import("../state/server"), async (original) => {
     serverEnvironment: {
       ...actual.serverEnvironment,
       configValueAtom: ((id: string) => serverConfigAtom(id)) as never,
-      workflowsLive: (() => workflowAtom) as never,
       scheduledTasksLive: (({ environmentId }: { readonly environmentId: string }) =>
         scheduledTasksAtom(environmentId)) as never,
     },
@@ -139,57 +134,12 @@ vi.mock(import("../threadNotifications"), async (original) => ({
   setNotificationBadge: state.badge,
 }));
 
-import { buildGuaguaCardContextRecord } from "./chat/guaguaCardQuote";
-import { useUnreadStore } from "../unreadStore";
 import { useUiStateStore } from "../uiStateStore";
 import { startThreadNotifications } from "./ThreadNotificationCoordinator";
 import { setScheduledTaskMuted, setThreadMuted } from "../threadMuteStore";
 import { __setClientSettingsForTests } from "../hooks/useSettings";
 import { ensureLocalApi } from "../localApi";
 
-const liveAtom = Atom.make("live");
-const detailAtom = Atom.make<unknown>(null);
-const workflowAtom = Atom.make<unknown>(AsyncResult.initial());
-function results(...ids: string[]) {
-  const now = DateTime.makeUnsafe("2099-01-01T00:00:00.000Z");
-  const runs = ids.map((id) => ({
-    id,
-    userMessageId: "u" + id,
-    status: "completed",
-    completedAt: now,
-  }));
-  const messages = ids.flatMap((id) => [
-    {
-      id: "u" + id,
-      text: "Task " + id,
-      context:
-        id === "atoll" || id === "feishu"
-          ? {
-              records: [
-                buildGuaguaCardContextRecord({
-                  runId: id,
-                  questionName: id === "atoll" ? "atoll-todo:T161" : "decide",
-                  title: id,
-                  code: id,
-                }),
-              ],
-            }
-          : undefined,
-      scheduledTaskId: id === "patrol" ? "timer" : undefined,
-      senderThreadId: id === "child" ? "child" : undefined,
-    },
-    { id: "a" + id, text: "Done", streaming: id === "stream" },
-  ]);
-  const visibleTurnItems = ids.map((id) => ({
-    item: {
-      type: "assistant_message",
-      phase: id === "intermediate" ? "commentary" : "final_answer",
-      messageId: "a" + id,
-      runId: id,
-    },
-  }));
-  registry.set(detailAtom, { projection: { runs, messages, visibleTurnItems, subagents: [] } });
-}
 let registry: AtomRegistry.AtomRegistry;
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
 const serverConfigAtom = Atom.family((_id: string) => Atom.make<unknown>(null));
@@ -267,6 +217,7 @@ const thread = {
         readonly step: string;
       }
     | undefined,
+  lastVisitedAt: null as string | null,
   pinnedAt: null as string | null,
   archivedAt: null as string | null,
   hasPendingApprovals: false,
@@ -332,7 +283,7 @@ function toV2ThreadShell(input: typeof thread) {
     archivedAt: input.archivedAt ? DateTime.makeUnsafe(input.archivedAt) : null,
     settledOverride: null,
     settledAt: null,
-    lastVisitedAt: null,
+    lastVisitedAt: input.lastVisitedAt ? DateTime.makeUnsafe(input.lastVisitedAt) : null,
     deletedAt: null,
   };
 }
@@ -349,11 +300,13 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
 }
 // The mocked modules read `state` and the focus flags, so every test resets them before
 // starting the service.
-function setup() {
+async function setup() {
   vi.clearAllMocks();
-  useUnreadStore.setState({ tasks: [] });
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   const stack = new AsyncDisposableStack();
+  const previousLocale = getLocale();
+  await setLocale("en");
+  stack.defer(() => setLocale(previousLocale));
   stack.use(vi.spyOn(ensureLocalApi().persistence, "setClientSettings").mockResolvedValue());
   registry = AtomRegistry.make();
   const testRegistry = registry;
@@ -406,7 +359,7 @@ function setup() {
 }
 
 it("notifies for a request added while a cursor-only snapshot keeps the thread list", async () => {
-  await using app = setup();
+  await using app = await setup();
   const initial = shell();
   app.setEnvironmentIds(["one"]);
   state.shells.set("one", initial);
@@ -424,7 +377,7 @@ it("notifies for a request added while a cursor-only snapshot keeps the thread l
 it.each(["hasPendingApprovals"] as const)(
   "keeps %s unread while closing disabled notifications",
   async (flag) => {
-    await using app = setup();
+    await using app = await setup();
     app.start();
     state.shells.set("one", shell({ [flag]: true }));
     await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
@@ -445,7 +398,7 @@ it.each(["hasPendingApprovals"] as const)(
 it.each(["hasPendingApprovals"] as const)(
   "notifies once per %s request, not again as queued runs start behind it",
   async (flag) => {
-    await using app = setup();
+    await using app = await setup();
     app.start();
     const waiting = (turnId: string, pendingRequestId: string) =>
       shell({
@@ -465,7 +418,7 @@ it.each(["hasPendingApprovals"] as const)(
 it.each([false])(
   "presents one completion when a monitor ends with a final wake (disconnected: %s)",
   async (disconnect) => {
-    await using app = setup();
+    await using app = await setup();
     using _timers = fakeTimers();
     state.mode = "notifications-and-sound";
     app.start();
@@ -530,7 +483,7 @@ it.each([false])(
 it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
   "notifies for offline completion and %s once across reconnects",
   async (flag) => {
-    await using app = setup();
+    await using app = await setup();
     const asking = { id: "asking", hasPendingApprovals: true };
     const offline = { id: "offline", [flag]: true };
     const done = {
@@ -576,7 +529,7 @@ it.each(["hasPendingApprovals", "hasPendingUserInput"] as const)(
 );
 
 it("suppresses desktop, in-app, sound, and badge for muted threads and clears existing alerts when muted", async () => {
-  await using app = setup();
+  await using app = await setup();
   state.mode = "notifications-and-sound";
   state.inApp = true;
   const envId = EnvironmentId.make("one");
@@ -639,7 +592,7 @@ it("suppresses desktop, in-app, sound, and badge for muted threads and clears ex
 });
 
 it("closes a completion notification once the thread is read on another client", async () => {
-  await using app = setup();
+  await using app = await setup();
   app.start();
   const completedAt = "2026-09-13T07:05:00.000Z";
   const completed = (lastVisitedAt: string | null) => ({
@@ -668,7 +621,7 @@ it("closes a completion notification once the thread is read on another client",
 });
 
 it("gives each Windows notification for a thread its own tag and closes the previous one", async () => {
-  await using app = setup();
+  await using app = await setup();
   using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Win32");
   app.start();
   const waiting = (pendingRequestId: string) =>
@@ -688,7 +641,7 @@ it("gives each Windows notification for a thread its own tag and closes the prev
 });
 
 it("keeps new threads from a muted task quiet and resumes alerts after unmuting", async () => {
-  await using app = setup();
+  await using app = await setup();
   state.mode = "notifications-and-sound";
   state.inApp = true;
   const environmentId = EnvironmentId.make("one");
@@ -730,7 +683,7 @@ it("keeps new threads from a muted task quiet and resumes alerts after unmuting"
 });
 
 it("follows this tab's project filter without replaying suppressed alerts", async () => {
-  await using app = setup();
+  await using app = await setup();
   app.start();
   const completed = (turnId: string, completedAt: string) =>
     shell({ latestTurn: { turnId, state: "completed", completedAt } });
@@ -758,7 +711,7 @@ it("follows this tab's project filter without replaying suppressed alerts", asyn
 });
 
 it("notifies like the sidebar when the filtered project has not loaded", async () => {
-  await using app = setup();
+  await using app = await setup();
   useUiStateStore.setState({ sidebarProjectScopeKeys: ["offline:/repo/elsewhere"] });
   app.start();
   state.shells.set(
@@ -772,7 +725,7 @@ it("notifies like the sidebar when the filtered project has not loaded", async (
 });
 
 it("defaults agent-dispatched and scheduled-task threads to muted while alerting user and Marsk main console threads", async () => {
-  await using app = setup();
+  await using app = await setup();
   state.mode = "notifications-and-sound";
   state.inApp = true;
   const envId = EnvironmentId.make("one");
@@ -790,6 +743,7 @@ it("defaults agent-dispatched and scheduled-task threads to muted while alerting
     id: marskId,
     projectId: "z3-dot",
     title: "Marsk",
+    lastVisitedAt: "2026-09-13T07:00:00.000Z",
     pinnedAt: "2026-09-13T07:00:00.000Z",
     createdBy: "agent" as const,
     creationSource: "mcp" as const,
@@ -852,7 +806,6 @@ it("defaults agent-dispatched and scheduled-task threads to muted while alerting
   );
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(state.sound).toHaveBeenCalledTimes(1);
-  results("marsk-1");
   expect(state.badge).toHaveBeenLastCalledWith(1);
 
   // User-created chat alerts normally too.
@@ -901,7 +854,7 @@ it("defaults agent-dispatched and scheduled-task threads to muted while alerting
 });
 
 it("silences system/server workflow threads, mcp:* threads, and historically bound scheduled task threads while Marsk console still plays sound", async () => {
-  await using app = setup();
+  await using app = await setup();
   state.mode = "notifications-and-sound";
   const envId = EnvironmentId.make("one");
   const marskId = "mcp:launch:5d855b03da48cb453fcfb6c274284b036267c1a9dd57415f372cdfe4caea4675";
@@ -926,6 +879,7 @@ it("silences system/server workflow threads, mcp:* threads, and historically bou
     id: marskId,
     projectId: "z3-dot",
     title: "Marsk",
+    lastVisitedAt: "2026-09-13T07:00:00.000Z",
     pinnedAt: "2026-09-13T07:00:00.000Z",
     createdBy: "agent" as const,
     creationSource: "mcp" as const,
@@ -1021,7 +975,6 @@ it("silences system/server workflow threads, mcp:* threads, and historically bou
   );
   await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
   expect(state.sound).toHaveBeenCalledTimes(1);
-  results("marsk-1");
   expect(state.badge).toHaveBeenLastCalledWith(1);
 
   // Regular user-created chat completes -> plays sound and sends notification normally!
@@ -1080,55 +1033,24 @@ it("silences system/server workflow threads, mcp:* threads, and historically bou
   expect(state.badge).toHaveBeenLastCalledWith(2);
 });
 
-it("counts final manager results and decisions while notifications are off and another thread is open", async () => {
-  await using app = setup();
+it("counts a single Marsk completion from the shell and clears it on a phone visit", async () => {
+  await using app = await setup();
   state.mode = "off";
-  TestNotification.permission = "denied";
+  const completedAt = "2026-09-13T07:05:00.000Z";
   const manager = {
     id: "manager",
     title: "总管",
     projectId: "z3-dot",
     pinnedAt: "2026-09-13T07:00:00.000Z",
+    lastVisitedAt: "2026-09-13T07:00:00.000Z",
+    latestTurn: { turnId: "latest", state: "completed", completedAt },
   };
-  state.shells.set("one", shell(manager, thread));
+  state.shells.set("one", shell(manager));
   app.start();
-  app.openThread("one", "thread");
-  results("one", "two", "three", "stream", "intermediate", "patrol", "child");
-  expect(state.badge).toHaveBeenLastCalledWith(3);
-  const question = (kind: string) => ({
-    runId: kind,
-    name: "decide",
-    askedAt: "2026-12-01T00:00:00Z",
-    request: { title: kind, choices: ["OK"], data: { guaguaCardKind: kind } },
-  });
-  const cards = (...kinds: string[]) =>
-    registry.set(
-      workflowAtom,
-      AsyncResult.success({ runs: [], questions: kinds.map(question), workflows: [] }),
-    );
-  cards("feishu");
-  expect(state.badge).toHaveBeenLastCalledWith(4);
-  focused = true;
-  window.dispatchEvent(new Event("focus"));
-  app.openThread("one", "manager");
-  results("one", "two", "three");
-  cards("feishu");
-  expect(state.badge).toHaveBeenLastCalledWith(4);
-  results("one", "two", "three", "feishu");
-  expect(state.badge).toHaveBeenLastCalledWith(4);
-  cards("feishu", "pr");
-  expect(state.badge).toHaveBeenLastCalledWith(5);
-  useUnreadStore.getState().read("one:manager", "pr:decide");
-  cards("feishu", "pr");
-  expect(state.badge).toHaveBeenLastCalledWith(4);
-  expect(TestNotification.sent).toHaveLength(0);
-  results("one", "two", "three", "feishu", "atoll");
-  expect(useUnreadStore.getState().tasks.find((item) => item.id === "T161")?.messageId).toBe(
-    "aatoll",
-  );
-  await setThreadMuted(
-    { environmentId: EnvironmentId.make("one"), threadId: ThreadId.make("manager") },
-    true,
-  );
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  state.shells.set("one", shell({ ...manager, lastVisitedAt: "2026-09-13T07:04:00.000Z" }));
+  expect(state.badge).toHaveBeenLastCalledWith(1);
+  state.shells.set("one", shell({ ...manager, lastVisitedAt: completedAt }));
   expect(state.badge).toHaveBeenLastCalledWith(0);
+  expect(TestNotification.sent).toHaveLength(0);
 });

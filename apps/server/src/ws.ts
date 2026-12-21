@@ -4218,7 +4218,21 @@ const layerWsRpc = (
           [WS_METHODS.mcpAppsReadResource]: (input) => mcpAppRequests.readResource(input),
           [WS_METHODS.providerMcpSignInStart]: (input) => mcpSignIn.start(input),
           [WS_METHODS.providerMcpSignInComplete]: (input) => mcpSignIn.complete(input),
-          [WS_METHODS.mcpGatewayServers]: (input) => mcpSignIn.gatewayServers(input),
+          [WS_METHODS.mcpHealth]: (input) =>
+            input.projectId === undefined
+              ? mcpSignIn.health(input)
+              : projectStore.get(input.projectId).pipe(
+                  Effect.flatMap((project) =>
+                    Option.isNone(project)
+                      ? Effect.succeed("unknown" as const)
+                      : mcpSignIn.health(input, project.value.workspaceRoot),
+                  ),
+                  Effect.orElseSucceed(() => "unknown" as const),
+                ),
+          [WS_METHODS.mcpGatewayServers]: (input) =>
+            mcpSignIn
+              .gatewayServers(input)
+              .pipe(Effect.map((list) => ({ ...list, supportsHealthCheck: true }))),
           [WS_METHODS.mcpServerIcons]: () => mcpSignIn.serverIcons,
           [WS_METHODS.mcpGatewaySignInStart]: (input) => mcpSignIn.gatewaySignInStart(input),
           [WS_METHODS.mcpGatewaySignInComplete]: (input) => mcpSignIn.gatewaySignInComplete(input),

@@ -1,5 +1,6 @@
 import {
   NodeId,
+  ProjectId,
   PlanId,
   RunId,
   ProviderInstanceId,
@@ -1306,6 +1307,37 @@ it("pastes oversized local files as path chips in full access and keeps the limi
   await expect
     .element(page.getByRole("button", { name: "Preview /tmp/Fight Night Round 3 (USA).7z" }))
     .not.toBeInTheDocument();
+});
+
+it("opens the pinned Marsk chat without a task strip or message dwell markers", async () => {
+  const projectId = ProjectId.make("z3-dot");
+  const thread = {
+    ...threadWithHistory("marsk-main", 2),
+    projectId,
+    title: "总管",
+    pinned: true as const,
+  };
+  using _environment = installFakeEnvironment([thread], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    acceptCommands: true,
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await page.viewport(1400, 900);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await vi.waitFor(() =>
+    expect(document.querySelector("[data-guagua-sidebar-entry]")).not.toBeNull(),
+  );
+  expect(
+    document.querySelector("[data-manager-tasks], [data-unread-end], [data-thread-visit-end]"),
+  ).toBeNull();
 });
 
 it("opening the right panel keeps the chat on screen", async () => {

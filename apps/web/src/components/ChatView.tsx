@@ -496,8 +496,7 @@ import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { observeResize } from "~/lib/observeResize";
-import { ManagerTaskPills } from "./chat/ManagerTaskPills";
-import { useThreadHtmlPreviewTheme } from "../hooks/useHtmlRenderTheme";
+import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { RightPanelTerminalReconciler } from "./PersistentThreadTerminals";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
@@ -665,7 +664,6 @@ export default function ChatView(props: ChatViewProps) {
   const handleNewThread = useNewThreadHandler();
   const routeThreadRef = scopeThreadRef(environmentId, threadId);
   const routeThreadKey = scopedThreadKey(routeThreadRef);
-  useThreadHtmlPreviewTheme(routeThreadRef);
   const currentRouteThreadKeyRef = useRef<string | null>(routeThreadKey);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes the committed route thread key to a ref that async handlers check before applying results
   useLayoutEffect(() => {
@@ -852,21 +850,12 @@ export default function ChatView(props: ChatViewProps) {
   const citationActivation = poppedOut
     ? (popoutCitation?.activation ?? "")
     : (routeCitationKey ?? routeCitationHref ?? "");
-  const [taskJump, setTaskJump] = useState<{
-    threadKey: string;
-    location: string;
-    request: AssistantCitationRequest;
-  } | null>(null);
-  const [cardJump, setCardJump] = useState<{ id: string; threadKey: string } | null>(null);
-  const taskSequence = useRef(0);
-  const citationRequest =
-    taskJump?.threadKey === routeThreadKey && taskJump.location === citationActivation
-      ? taskJump.request
-      : ((locationCitation &&
-        locationCitation.environmentId === environmentId &&
-        locationCitation.threadId === threadId
-          ? { citation: locationCitation, key: citationActivation }
-          : null) as AssistantCitationRequest | null);
+  const citationRequest: AssistantCitationRequest | null =
+    locationCitation &&
+    locationCitation.environmentId === environmentId &&
+    locationCitation.threadId === threadId
+      ? { citation: locationCitation, key: citationActivation }
+      : null;
   useSideChatCitationReveal(
     embedded || poppedOut ? null : routeThreadRef,
     locationCitation,
@@ -4697,27 +4686,6 @@ export default function ChatView(props: ChatViewProps) {
             />
           </header>
         )}
-        {hideBackgroundRelayTurns && (
-          <ManagerTaskPills
-            key={routeThreadKey}
-            threadKey={routeThreadKey}
-            onOpen={(task) => {
-              if (task.messageId) {
-                setTaskJump({
-                  threadKey: routeThreadKey,
-                  location: citationActivation,
-                  request: {
-                    key: `task-${++taskSequence.current}`,
-                    citation: { ...routeThreadRef, messageId: task.messageId },
-                  },
-                });
-              } else if (task.card) {
-                setBackgroundRelayCollapsed(false);
-                setCardJump({ id: task.id, threadKey: routeThreadKey });
-              }
-            }}
-          />
-        )}
 
         <div className="relative flex min-h-0 min-w-0 flex-1">
           <ThreadFindCanvas
@@ -4837,7 +4805,6 @@ export default function ChatView(props: ChatViewProps) {
                   runs={serverProjection?.runs ?? []}
                   latestRun={activeActivityRun}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
-                  shellRunId={activeThreadShell?.latestRun?.runId ?? null}
                   detailBehindShell={isDetailBehindShell(
                     activeLatestRun,
                     activeThreadShell?.latestRun ?? null,
@@ -5290,7 +5257,6 @@ export default function ChatView(props: ChatViewProps) {
                     snapshotSummary={guaguaSnapshotSummary}
                     timestampFormat={timestampFormat}
                     focus="inbox"
-                    cardJump={cardJump?.threadKey === routeThreadKey ? cardJump : null}
                     renderLayout={renderThreadDetailsPanel}
                     mode="inline"
                     collapsed={backgroundRelayCollapsed}
@@ -5445,6 +5411,7 @@ export default function ChatView(props: ChatViewProps) {
       {embedded || backgroundThread || poppedOut ? null : (
         <ThreadHandoffFollower shell={activeThreadShell} />
       )}
+      <ThreadVisitWatermark threadRef={routeThreadRef} />
       <ExpandedImageDialogHost
         threadKey={routeThreadKey}
         onAttachFile={canAttachPreviewFile ? onAttachPreviewFile : undefined}

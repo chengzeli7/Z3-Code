@@ -31,8 +31,6 @@ import {
   ThreadDetailsUsage,
   type ThreadDetailsUsageInput,
 } from "./ThreadDetailsUsage";
-import { useUnreadStore } from "../../unreadStore";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { ThreadDetailsTasks } from "./ThreadDetailsTasks";
 import type { TaskListPlan } from "../../session-logic";
 import { ThreadDetailsItemsMenuItems } from "./ThreadDetailsItemsMenu";
@@ -122,15 +120,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
     props.activeProjectScripts && visible.scripts ? props.gitCwd : null,
   );
   const activeThreadRef = { environmentId: props.environmentId, threadId: props.threadId };
-  const taskId = useUnreadStore((state) =>
-    isGuaguaManager && props.taskList?.runId
-      ? state.tasks.find(
-          (task) =>
-            task.threadKey === scopedThreadKey(activeThreadRef) &&
-            task.runId === props.taskList?.runId,
-        )?.id
-      : undefined,
-  );
   const project = useProject(scopeProjectRef(props.environmentId, props.projectId));
   const serverConfig = useServerConfigs().get(props.environmentId);
   const tracksFolders = (project?.trackedFolders?.length ?? 0) > 0;
@@ -362,11 +351,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
             ) : null,
           tasks:
             visible.tasks && props.taskList ? (
-              <ThreadDetailsTasks
-                taskId={taskId}
-                plan={props.taskList}
-                compact={density !== "full"}
-              />
+              <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
             ) : null,
           usage: showUsage ? (
             <ThreadDetailsUsage {...props.usage} environmentId={props.environmentId} />

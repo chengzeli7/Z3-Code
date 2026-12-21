@@ -36,8 +36,7 @@ import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
 import "~/index.css";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
-import { useUiStateStore } from "../../uiStateStore";
-import { environmentThreadDetails, environmentThreadShells } from "../../state/threads";
+import { environmentThreadDetails } from "../../state/threads";
 import { act, fakeTimers, render, stubGlobal } from "../../../test/render";
 import { observeResize } from "~/lib/observeResize";
 import { RevertConfirmHost, openRevertConfirm } from "./ChatOverlayHosts";
@@ -48,7 +47,7 @@ import { PortalContainerContext } from "../ui/portal-container";
 import { ScrollToEndButton } from "./TimelineOverlays";
 import { useTimelineFollow } from "./useTimelineFollow";
 import { resolveTimelineIsAtEnd } from "./MessagesTimeline.logic";
-import { makeStreamingTimelineFixture, makeThreadFixture } from "../../test-fixtures";
+import { makeStreamingTimelineFixture } from "../../test-fixtures";
 import {
   type PendingApproval,
   deriveTimelineEntriesFromVisibleTurnItems,
@@ -3280,77 +3279,6 @@ describe("P0 thinking status row and subagent aggregation", () => {
     );
   });
 });
-
-it.each([true, false])(
-  "visits the visible end when the latest turn has no visible row (relay filtering: %s)",
-  async (hideBackgroundRelayTurns) => {
-    using _focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
-    const runId = RunId.make("visible");
-    const latestRun = {
-      runId: RunId.make("background"),
-      requestedAt: CREATED_AT,
-      assistantMessageId: null,
-      status: "completed" as const,
-      startedAt: CREATED_AT,
-      completedAt: CREATED_AT,
-    };
-    const props = {
-      ...baseProps(),
-      latestRun: hideBackgroundRelayTurns ? { ...latestRun, runId } : latestRun,
-      shellRunId: latestRun.runId,
-      hideBackgroundRelayTurns,
-    };
-    const shell = Atom.make(
-      makeThreadFixture({
-        environmentId: ENVIRONMENT_ID,
-        id: ThreadId.make(props.routeThreadKey.split(":")[1]!),
-        updatedAt: CREATED_AT,
-        latestRun,
-      }),
-    );
-    using _shell = vi.spyOn(environmentThreadShells, "threadShellAtom").mockReturnValue(shell);
-    const entries = [
-      message("Visible prompt", { runId }, "prompt"),
-      message("Visible answer\n\n".repeat(30), { role: "assistant", runId }, "answer"),
-    ];
-    if (hideBackgroundRelayTurns) {
-      entries.push(
-        message(
-          "Hidden relay",
-          {
-            runId: latestRun.runId,
-            createdBy: "agent",
-            creationSource: "mcp",
-            senderThreadId: ThreadId.make("child"),
-          },
-          "relay",
-        ),
-      );
-    }
-    const timeline = (behind: boolean) => (
-      <div style={{ height: 320, display: "flex", flexDirection: "column" }}>
-        <MessagesTimeline {...props} timelineEntries={entries} detailBehindShell={behind} />
-      </div>
-    );
-    const { threadLastVisitedAtById } = useUiStateStore.getState();
-    onTestFinished(() => useUiStateStore.setState({ threadLastVisitedAtById }));
-    await using screen = await render(timeline(true));
-    const visitedAt = () =>
-      useUiStateStore.getState().threadLastVisitedAtById[props.routeThreadKey];
-    expect(screen.container.querySelector("[data-thread-visit-end]")).toBeNull();
-    await screen.rerender(timeline(false));
-    await vi.waitFor(() =>
-      expect(screen.container.querySelector("[data-thread-visit-end]")).not.toBeNull(),
-    );
-    expect(screen.container.textContent).toContain("Visible answer");
-    expect(screen.container.textContent).not.toContain("Hidden relay");
-    const viewport = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll")!;
-    await vi.waitFor(() => expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight));
-    viewport.scrollTop = viewport.scrollHeight;
-    expect(visitedAt()).toBeUndefined();
-    await vi.waitFor(() => expect(visitedAt()).toBe(CREATED_AT), { timeout: 2500 });
-  },
-);
 
 describe("timeline avatar ownership", () => {
   it.each([

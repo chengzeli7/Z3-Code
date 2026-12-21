@@ -662,6 +662,50 @@ const withToolsHarness = <A, E, R = never>(
   }).pipe(Effect.provide(layerAll));
 };
 
+it.effect("probes only enabled servers owned by the requested environment or project", () =>
+  withToolsHarness(
+    false,
+    {
+      projectSettingsOverrides: {
+        [projectId]: {
+          mcpServers: {
+            logs: {
+              enabled: true,
+              transport: { type: "http", url: "http://plain.example/mcp", headers: [] },
+            },
+          },
+        },
+      },
+    },
+    ({ service }) =>
+      Effect.gen(function* () {
+        assert.strictEqual(
+          yield* service.health({ server: McpServerName.make("old") }),
+          "disabled",
+        );
+        assert.strictEqual(
+          yield* service.health({ server: McpServerName.make("files"), projectId }),
+          "disabled",
+        );
+        assert.strictEqual(
+          yield* service.health({ server: McpServerName.make("logs"), projectId }),
+          "insecure",
+        );
+      }),
+  ),
+);
+
+it.effect("does not fall back to anonymous initialization when a held grant is unavailable", () =>
+  withToolsHarness(true, {}, ({ service }) =>
+    Effect.gen(function* () {
+      const input = { server: McpServerName.make("logs") };
+      yield* service.gatewaySignInStart(input);
+      yield* service.gatewaySignInComplete({ ...input, callbackUrl });
+      assert.strictEqual(yield* service.health(input), "auth");
+    }),
+  ),
+);
+
 it.effect("lists the environment's servers for the gateway without a secret", () =>
   withToolsHarness(true, {}, ({ service }) =>
     Effect.gen(function* () {

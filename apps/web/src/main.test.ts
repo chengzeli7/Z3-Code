@@ -9,7 +9,9 @@ vi.mock("react-dom/client", () => ({ default: { createRoot: () => ({ render: () 
 async function bootThenFailLazyChunk(sessionStorage: Map<string, string>) {
   vi.resetModules();
   const reload = vi.fn().mockName("location.reload");
+  const removeItem = vi.fn();
   const page = Object.assign(new EventTarget(), {
+    localStorage: { removeItem },
     sessionStorage: {
       getItem: (key: string) => sessionStorage.get(key) ?? null,
       setItem: (key: string, value: string) => sessionStorage.set(key, value),
@@ -22,6 +24,7 @@ async function bootThenFailLazyChunk(sessionStorage: Map<string, string>) {
   try {
     const { boot } = await import("./bootstrap");
     await boot;
+    expect(removeItem).toHaveBeenCalledWith("t3code:manager-unread:v1");
     page.dispatchEvent(new Event("vite:preloadError", { cancelable: true }));
     return reload;
   } finally {

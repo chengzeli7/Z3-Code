@@ -1,5 +1,3 @@
-import { UnreadEnd } from "./UnreadEnd";
-import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId, WorkflowRunsSnapshot } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { Link } from "@tanstack/react-router";
@@ -1347,7 +1345,6 @@ function FeishuPreviewCard(props: {
     : item.title || gt`Feishu message`;
   return (
     <article
-      data-task-id={item.key}
       data-guagua-working={item.code}
       data-guagua-feishu-preview={preview?.stage ?? "drafting"}
       data-chat-id={preview?.chatId}
@@ -1429,7 +1426,6 @@ function WorkingCard(props: {
 
   return (
     <article
-      data-task-id={item.key}
       data-guagua-working={item.code}
       className="flex min-w-0 flex-col gap-1.5 overflow-x-hidden rounded-xl border border-border/75 bg-background/85 p-2.5"
     >
@@ -1904,7 +1900,6 @@ export function BackgroundRelayRail(props: {
   readonly model?: GuaguaRelayViewModel;
   readonly timestampFormat: TimestampFormat;
   /** The manager inbox falls back to task results when Feishu is clear. */
-  readonly cardJump?: { id: string } | null;
   readonly focus?: "all" | "feishu" | "inbox";
   /** Give the host the rail and its height budget in the same render. */
   readonly renderLayout?: (rail: ReactNode, expanded: boolean) => ReactNode;
@@ -2000,7 +1995,7 @@ export function BackgroundRelayRail(props: {
     requestedCollapse &&
     (!inbox || !collapsedItems || currentItems.every((key) => collapsedItems.has(key)));
 
-  // The rail counts pending work even after the corresponding result has been read.
+  // Count actionable cards independently of the thread read receipt.
   const headerBadgeCount =
     inbox || props.model !== undefined
       ? model.counts.needs
@@ -2447,29 +2442,6 @@ export function BackgroundRelayRail(props: {
 
   const latestPending = pendingSubmissions.at(-1) ?? null;
 
-  const lastJump = useRef<typeof props.cardJump>(null);
-  const cardEnd = (id: string) =>
-    props.activeThreadId ? (
-      <div
-        data-task-id={id}
-        ref={(node) => {
-          if (!node || props.cardJump?.id !== id || props.cardJump === lastJump.current) return;
-          lastJump.current = props.cardJump;
-          const card = node.previousElementSibling;
-          card?.scrollIntoView({ block: "nearest" });
-          if (!prefersReducedMotion())
-            card?.animate(
-              [{ backgroundColor: "var(--accent)" }, { backgroundColor: "transparent" }],
-              1400,
-            );
-        }}
-      >
-        <UnreadEnd
-          threadKey={scopedThreadKey({ environmentId, threadId: props.activeThreadId })}
-          cardId={id}
-        />
-      </div>
-    ) : null;
   const renderNeedsItem = (entry: {
     readonly item: GuaguaNeedsItem;
     readonly exitPhase: GuaguaCardExitPhase | null;
@@ -2500,7 +2472,6 @@ export function BackgroundRelayRail(props: {
             onSubmit={submitAnswer}
             onBringToChat={handleBringToChat}
           />
-          {cardEnd(item.key)}
         </ExitAnimatedCard>
       );
     }
@@ -2515,7 +2486,6 @@ export function BackgroundRelayRail(props: {
             onSubmit={submitAnswer}
             onBringToChat={handleBringToChat}
           />
-          {cardEnd(item.key)}
         </ExitAnimatedCard>
       );
     }

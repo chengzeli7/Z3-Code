@@ -8,7 +8,7 @@ import {
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import type { AnyRouter } from "@tanstack/react-router";
 import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
-import { scopeProjectRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import type {
   EnvironmentId,
   OrchestrationV2ThreadShell,
@@ -18,7 +18,7 @@ import type {
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
-import { Atom, AsyncResult, type AtomRegistry } from "effect/reactivity";
+import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -33,9 +33,7 @@ import { indexBoundScheduledTaskIds, serverEnvironment } from "../state/server";
 import { environmentShell } from "../state/shell";
 import { resolveGuaguaThreadDisplayTitle } from "../guaguaAvatarStore";
 import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
-import { dockUnreadCount, useUnreadStore } from "../unreadStore";
-import { managerResults, observeCards } from "./managerUnread";
-import { environmentThreadDetails, environmentThreadShells } from "../state/threads";
+import { environmentThreadShells } from "../state/threads";
 import {
   isThreadMuted,
   removeMutedThread,
@@ -52,6 +50,7 @@ import {
 } from "../threadNotifications";
 import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import {
+  hasUnseenCompletion,
   resolveThreadListStatus,
   type ThreadListStatus,
 } from "@t3tools/client-runtime/state/thread-status";
@@ -87,7 +86,6 @@ interface WatchedEnvironment {
   boundScheduledTaskIdsByThreadId: ReadonlyMap<ThreadId, ReadonlyArray<ScheduledTaskId>>;
   reconnecting: boolean;
   managerId?: ThreadId;
-  stopManager?: () => void;
   readonly gate: ReturnType<typeof createThreadNotificationGate<ThreadId>>;
 }
 
@@ -145,24 +143,25 @@ export function startThreadNotifications(
   const ordinary = new Map<string, number>();
   let lastBadge = -1;
   const refreshBadge = () => {
-    const managers = new Set<string>();
+    let count = ordinary.size;
     for (const [environmentId, entry] of watched) {
       const threadId = entry.managerId;
       const state = threadId && entry.previous.get(threadId);
       if (!threadId || !state || state.thread.archivedAt || state.raw.deletedAt) continue;
       const ref = { environmentId, threadId };
-      if (!isThreadMuted(ref, resolveMuteOptions(environmentId, state.raw)))
-        managers.add(scopedThreadKey(ref));
+      if (
+        hasUnseenCompletion(state.thread) &&
+        !isThreadMuted(ref, resolveMuteOptions(environmentId, state.raw)) &&
+        inProjectScope(environmentId, state.thread) &&
+        !registry.get(environmentThreadShells.hiddenThreadKeysAtom).has(threadKey(ref))
+      )
+        count++;
     }
-    const count =
-      ordinary.size + dockUnreadCount(useUnreadStore.getState().tasks, (key) => managers.has(key));
     if (count !== lastBadge) {
       lastBadge = count;
       setNotificationBadge(count);
     }
   };
-  const stopUnread = useUnreadStore.subscribe(refreshBadge);
-  const startedAt = Date.now();
   const syncManager = (environmentId: EnvironmentId, entry: WatchedEnvironment) => {
     const identity = registry.get(
       serverEnvironment.configValueAtom(environmentId),
@@ -183,49 +182,12 @@ export function startThreadNotifications(
         }),
     );
     if (entry.managerId === manager?.thread.id) return;
-    entry.stopManager?.();
-    delete entry.stopManager;
-    delete entry.managerId;
-    if (!manager) return;
-    const threadId = manager.thread.id;
-    entry.managerId = threadId;
-    const ref = { environmentId, threadId };
-    ordinary.delete(threadKey(ref));
-    const key = scopedThreadKey(ref);
-    const muted = () =>
-      isThreadMuted(
-        ref,
-        resolveMuteOptions(environmentId, entry.previous.get(threadId)?.raw ?? manager.raw),
-      );
-    // Keep only the manager's structural stream mounted. Token deltas do not
-    // invalidate it, and cached history must never manufacture new arrivals.
-    const detail = Atom.make((get) =>
-      get(environmentThreadDetails.statusAtom(ref)) === "live"
-        ? (get(environmentThreadDetails.quietThreadAtom(ref))?.projection ?? null)
-        : null,
-    );
-    const stopDetails = registry.subscribe(
-      detail,
-      (projection) => {
-        if (!projection) return;
-        const visited = entry.previous.get(threadId)?.thread.lastVisitedAt;
-        const since = visited ? Date.parse(visited) : startedAt;
-        const tasks = managerResults(key, projection, since, muted());
-        useUnreadStore.getState().observe(tasks, { threadKey: key, source: "messages" });
-      },
-      { immediate: true },
-    );
-    const stopCards = registry.subscribe(
-      serverEnvironment.workflowsLive({ environmentId, input: {} }),
-      (result) => {
-        if (AsyncResult.isSuccess(result)) observeCards(key, result.value, muted());
-      },
-      { immediate: true },
-    );
-    entry.stopManager = () => {
-      stopDetails();
-      stopCards();
-    };
+    if (!manager) {
+      delete entry.managerId;
+      return;
+    }
+    entry.managerId = manager.thread.id;
+    ordinary.delete(threadKey({ environmentId, threadId: manager.thread.id }));
   };
 
   const visitedAtMs = (thread: EnvironmentThreadShell) =>
@@ -648,7 +610,6 @@ export function startThreadNotifications(
       },
     );
     entry.unsubscribe = () => {
-      entry.stopManager?.();
       unsubscribeScheduledTasks();
       unsubscribeShell();
       unsubscribeRequests();
@@ -771,7 +732,6 @@ export function startThreadNotifications(
   onSettings();
 
   return () => {
-    stopUnread();
     unsubscribeSettings();
     unsubscribeProjectScope();
     for (const unsubscribe of unsubscribeProjects) unsubscribe();

@@ -16,6 +16,13 @@ import { chunkLoadState } from "./lib/chunkReloadGuard";
 const stopTrackingKeyboardLayout = trackKeyboardLayout();
 import.meta.hot?.dispose(stopTrackingKeyboardLayout);
 
+// Retire the per-result manager badge cache, including entries left by older clients.
+try {
+  window.localStorage.removeItem("t3code:manager-unread:v1");
+} catch {
+  // Storage may be unavailable in a restricted browser context.
+}
+
 const router = startAppServices();
 
 const cloudConfig = resolveCloudPublicConfig();

@@ -120,6 +120,8 @@ export const McpGatewayServersInput = Schema.Struct({ projectId: Schema.optional
 export type McpGatewayServersInput = typeof McpGatewayServersInput.Type;
 
 export const McpGatewayServers = Schema.Struct({
+  /** Absent on older hosts that do not implement the health RPC. */
+  supportsHealthCheck: Schema.optionalKey(Schema.Boolean),
   /** The MCP gateway Labs setting. */
   enabled: Schema.Boolean,
   servers: Schema.Array(McpGatewayServer),
@@ -143,6 +145,28 @@ export const McpGatewayServerInput = Schema.Struct({
   projectId: Schema.optionalKey(ProjectId),
 });
 export type McpGatewayServerInput = typeof McpGatewayServerInput.Type;
+
+export const McpHealthInput = Schema.Struct({
+  ...McpGatewayServerInput.fields,
+  refresh: Schema.optionalKey(Schema.Boolean),
+});
+export type McpHealthInput = typeof McpHealthInput.Type;
+
+// Never forward transport diagnostics: even a command line or response can include secrets.
+export const McpHealth = Schema.Literals([
+  "available",
+  "disabled",
+  "start-failed",
+  "exited",
+  "timeout",
+  "network",
+  "http-error",
+  "auth",
+  "insecure",
+  "handshake",
+  "unknown",
+]);
+export type McpHealth = typeof McpHealth.Type;
 
 export const McpGatewaySignOutInput = Schema.Struct({
   ...McpGatewayServerInput.fields,

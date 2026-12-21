@@ -52,6 +52,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { McpHealthBadge, useMcpHealth } from "./McpHealthBadge";
 import { useMcpServerDialog } from "./McpServerDialog";
 import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsLayout";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -510,6 +511,7 @@ function McpServerRows({
     );
   }
 
+  const supportsHealthCheck = query.data.supportsHealthCheck === true;
   const offImpact = gatewayOffImpact(query.data.enabled, query.data.servers);
   const { groups, showGroupHeaders } = groupMcpServers(query.data.servers);
   const gridCols = canManage ? TOOLS_GRID_ACTIONS : TOOLS_GRID_READONLY;
@@ -560,6 +562,7 @@ function McpServerRows({
                 environmentId={environmentId}
                 project={project}
                 server={server}
+                supportsHealthCheck={supportsHealthCheck}
                 config={configOf(configs, server.name)}
                 canManage={canManage}
                 canEdit={canEdit}
@@ -743,6 +746,7 @@ function RemoveMcpServer({
 }
 
 function McpGatewayServerRow({
+  supportsHealthCheck,
   environmentId,
   project,
   server,
@@ -762,6 +766,7 @@ function McpGatewayServerRow({
   readonly environmentId: EnvironmentId;
   /** The project whose own server this is; one of the environment's otherwise. */
   readonly project: { id: ProjectId; workspaceRoot: string } | undefined;
+  readonly supportsHealthCheck: boolean;
   readonly server: McpGatewayServer;
   readonly config: McpServerConfig | undefined;
   readonly canManage: boolean;
@@ -828,9 +833,32 @@ function McpGatewayServerRow({
   }, [signInNext, offersSignIn, canManage, begin, onSignInNextHandled]);
 
   const note = mcpServerNote(server, config);
+  const turnedOff = server.unavailable === "turned-off" || config?.enabled === false;
+  const canProbe = useAtomValue(serverEnvironment.mcpHealth.permissionAtom(environmentId));
+  const probe = useAtomCommand(serverEnvironment.mcpHealth, {
+    reportFailure: false,
+    reportDefect: false,
+  });
+  const { status, refresh } = useMcpHealth(
+    environmentId,
+    input,
+    supportsHealthCheck && canProbe && !turnedOff ? config : undefined,
+    server.signIn,
+    async (target, signal) => {
+      const result = await probe(target, { signal });
+      return result._tag === "Success" ? result.value : null;
+    },
+  );
+  const copy =
+    note && note.kind !== "unreachable"
+      ? mcpServerNoteCopy(note, projectId !== undefined, gt)
+      : undefined;
   const noteBadge =
-    note === null ? null : <McpServerNoteBadge note={note} project={projectId !== undefined} />;
-  const turnedOff = server.unavailable === "turned-off";
+    status !== null ? (
+      <McpHealthBadge status={status} refresh={refresh} label={copy?.label} detail={copy?.detail} />
+    ) : note === null ? null : (
+      <McpServerNoteBadge note={note} project={projectId !== undefined} />
+    );
 
   const signInControl =
     server.signIn === "signed-in" ? (
@@ -861,7 +889,10 @@ function McpGatewayServerRow({
         disabled={isRefreshing}
         aria-busy={isRefreshing}
         aria-label={gt`Check ${{ server: server.name }} again`}
-        onClick={onRecheck}
+        onClick={() => {
+          refresh();
+          onRecheck();
+        }}
       >
         {isRefreshing ? <T>Checking…</T> : <T>Check again</T>}
       </Button>
@@ -961,7 +992,7 @@ function McpGatewayServerRow({
         <div
           className={cn(
             "col-start-1 row-start-2 min-w-0 @min-[42rem]/tools-table:col-start-2 @min-[42rem]/tools-table:row-start-1",
-            note === null && "@min-[42rem]/tools-table:col-span-2",
+            noteBadge === null && "@min-[42rem]/tools-table:col-span-2",
           )}
         >
           <ServerAddressText summary={server.summary} />

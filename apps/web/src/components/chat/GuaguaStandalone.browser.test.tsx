@@ -8,8 +8,7 @@ import {
   GUAGUA_AVATAR_STORAGE_KEY,
   useGuaguaAvatarStore,
 } from "../../guaguaAvatarStore";
-import { useUnreadStore } from "../../unreadStore";
-import { act, render } from "../../../test/render";
+import { render } from "../../../test/render";
 import { SidebarGuaguaEntry } from "../sidebar/SidebarGuaguaEntry";
 import { AssistantTurnAvatar } from "./ChatAvatar";
 import { BackgroundRelayRail } from "./BackgroundRelayRail";
@@ -38,7 +37,7 @@ function resetAvatarStore(): Disposable {
 }
 
 describe("Guagua standalone console UI", () => {
-  it("uses individual unread entries instead of shell timestamps or decision status", async () => {
+  it("clears the single Marsk badge when a phone visits the latest completion", async () => {
     const thread = {
       id: GUAGUA_THREAD_ID,
       environmentId: ENV_ID,
@@ -49,26 +48,16 @@ describe("Guagua standalone console UI", () => {
       <SidebarGuaguaEntry thread={thread} isActive={false} isWorking={false} onSelect={vi.fn()} />,
     );
     expect(screen.container.querySelector("[data-guagua-sidebar-entry]")).not.toBeNull();
-    expect(screen.container.querySelector("[data-guagua-unread-badge]")).toBeNull();
-    const threadKey = `${ENV_ID}:${GUAGUA_THREAD_ID}`;
-    await act(async () =>
-      useUnreadStore.getState().observe([
-        {
-          threadKey,
-          id: "card",
-          title: "Decision",
-          at: 1,
-          active: false,
-          card: "feishu",
-          unread: true,
-        },
-      ]),
-    );
     expect(screen.container.querySelector("[data-guagua-unread-badge]")?.textContent).toBe("1");
-    await act(async () => useUnreadStore.getState().read(threadKey, "card"));
+    await screen.rerender(
+      <SidebarGuaguaEntry
+        thread={{ ...thread, lastVisitedAt: "2026-12-01T12:00:00Z" }}
+        isActive={false}
+        isWorking={false}
+        onSelect={vi.fn()}
+      />,
+    );
     expect(screen.container.querySelector("[data-guagua-unread-badge]")).toBeNull();
-    expect(useUnreadStore.getState().tasks[0]?.card).toBe("feishu");
-    useUnreadStore.setState({ tasks: [] });
   });
 
   it("renders a minimalist standalone sidebar entry that reflects custom display name", async () => {

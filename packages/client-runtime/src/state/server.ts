@@ -1562,6 +1562,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:agent-mcp-servers",
       tag: WS_METHODS.toolsAgentMcpServers,
     }),
+    mcpHealth: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:mcp-health",
+      tag: WS_METHODS.mcpHealth,
+    }),
     mcpGatewaySignInStart: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:mcp-gateway-sign-in-start",
       tag: WS_METHODS.mcpGatewaySignInStart,

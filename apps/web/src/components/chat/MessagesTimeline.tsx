@@ -100,9 +100,7 @@ import {
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import type { ShortcutMatchContext } from "~/keybindings";
-import { UnreadEnd } from "./UnreadEnd";
-import { ThreadVisitWatermark } from "./ThreadVisitWatermark";
-import { AssistantCitationSource, type AssistantCitationRequest } from "./AssistantCitationSource";
+import { type AssistantCitationRequest } from "./AssistantCitationSource";
 import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
@@ -315,8 +313,6 @@ interface MessagesTimelineProps {
   announcedRun?: { readonly runId: RunId; readonly status: TimelineLatestRun["status"] } | null;
   /** See isDetailBehindShell. */
   detailBehindShell?: boolean;
-  /** The shell may follow a different run than the activity indicator. */
-  shellRunId?: RunId | null;
   runningRunId?: RunId | null;
   turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
   routeThreadKey: string;
@@ -466,7 +462,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   latestRun,
   announcedRun = null,
   detailBehindShell = false,
-  shellRunId,
   runningRunId = null,
   turnDiffSummaries,
   routeThreadKey,
@@ -727,7 +722,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? timelineEntries.find(
           (entry) =>
             (entry.kind === "message" &&
-              (entry.message.role === "assistant" || !("text" in citationRequest.citation)) &&
+              entry.message.role === "assistant" &&
               entry.message.id === citationRequest.citation.messageId) ||
             ((entry.kind === "sent-message" || entry.kind === "proposed-plan") &&
               entry.id === citationRequest.citation.messageId),
@@ -1001,7 +996,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
     phase: citationRequest
       ? resolveCitationPhase({
           history: citationHistory,
-          taskJump: !("text" in citationRequest.citation),
           messageId: citationRequest.citation.messageId,
           entries: timelineEntries,
           rows,
@@ -1032,14 +1026,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // last messages mounted lets heading navigation wrap to either end.
   const firstMessageRow = rows.find(isMessageRow);
   const lastMessageRow = rows.findLast(isMessageRow);
-  // A filtered or rowless turn still owns this snapshot. Keep the run check
-  // so a newer shell cannot advance the visit before its detail catches up.
-  const snapshotRunId = shellRunId === undefined ? (latestRun?.runId ?? null) : shellRunId;
-  const visibleRunMismatch =
-    !hideBackgroundRelayTurns &&
-    lastMessageRow?.message.runId !== snapshotRunId &&
-    rows.some((row) => isMessageRow(row) && row.message.runId === snapshotRunId);
-  const visitRunId = detailBehindShell || visibleRunMismatch ? undefined : snapshotRunId;
   const alwaysRenderKeys = [
     ...(firstMessageRow ? [firstMessageRow.id] : []),
     ...(lastMessageRow && lastMessageRow !== firstMessageRow ? [lastMessageRow.id] : []),
@@ -1881,43 +1867,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           data-timeline-root="true"
         >
           <AudioPreviewUnmountContext value={onAudioUnmount}>
-            {item.kind === "message" &&
-            item.message.role === "user" &&
-            readyCitationRequest &&
-            !("text" in readyCitationRequest.citation) &&
-            readyCitationRequest.citation.messageId === item.message.id ? (
-              <AssistantCitationSource
-                messageId={item.message.id}
-                itemKey={item.id}
-                request={readyCitationRequest}
-                listRef={listRef}
-              >
-                <TimelineRowContent row={item} />
-              </AssistantCitationSource>
-            ) : (
-              <TimelineRowContent row={item} />
-            )}
-            {item.kind === "message" && !item.message.streaming && (
-              <>
-                {hideBackgroundRelayTurns && item.message.role === "assistant" && (
-                  <UnreadEnd
-                    bottomInset={contentInsetEndAdjustment}
-                    threadKey={routeThreadKey}
-                    messageId={item.message.id}
-                  />
-                )}
-                {item.id === lastMessageRow?.id &&
-                  citationThreadRef &&
-                  visitRunId !== undefined && (
-                    <ThreadVisitWatermark
-                      bottomInset={contentInsetEndAdjustment}
-                      threadRef={citationThreadRef}
-                      runId={visitRunId}
-                      messageId={item.message.id}
-                    />
-                  )}
-              </>
-            )}
+            <TimelineRowContent row={item} />
           </AudioPreviewUnmountContext>
         </div>
       </div>
@@ -1926,7 +1876,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const listExtraData = {
     identity: listIdentityKey,
     rowCount: rows.length,
-    visitRunId,
     sharedState,
     gapRowsKey,
     gapLoading: gapSeamsByRow.size > 0 && historyLoading,

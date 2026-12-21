@@ -212,6 +212,32 @@ function resetGuaguaStore(): Disposable {
 }
 
 describe("BackgroundRelayRail", () => {
+  it("keeps a PR-only decision in the manager inbox without task pills", async () => {
+    using _reset = resetGuaguaStore();
+    const base = makeViewModel();
+    const model = { ...base, needs: base.needs.filter((item) => item.kind === "pr"), working: [] };
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        mode="inline"
+        focus="inbox"
+        collapsed={false}
+        canAnswer
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={vi.fn(async () => true)}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+      />,
+    );
+    expect(
+      screen.container.querySelector("[data-background-relay-count-pill]")?.previousElementSibling
+        ?.textContent,
+    ).toMatch(/Needs decision|待拍板/u);
+    expect(screen.container.querySelector('[data-guagua-kind="pr"]')).not.toBeNull();
+  });
+
   it("aligns header badge with workflowNeeds, persists drafts across tone switches & collapse, guards 800-char limit, separates live merge vs defer, supports multi-line handoff rework and orphan dismiss", async () => {
     using _reset = resetGuaguaStore();
     const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
@@ -422,7 +448,8 @@ describe("BackgroundRelayRail", () => {
       '[data-guagua-reject-input="W1"]',
     )!;
     expect(rejectTextarea.tagName).toBe("TEXTAREA");
-    await userEvent.type(rejectTextarea, "补测暗黑模式");
+    // Earlier cards finish their exit animation while typing, shifting the textarea's DOM path.
+    await userEvent.type(screen.getByRole("textbox", { name: "Rework reason" }), "补测暗黑模式");
     await userEvent.click(
       screen.container.querySelector<HTMLButtonElement>('[data-guagua-reject-submit="W1"]')!,
     );
