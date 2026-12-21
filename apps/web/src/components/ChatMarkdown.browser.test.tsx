@@ -14,7 +14,7 @@ import { filesystemEnvironment } from "../state/filesystem";
 import { hostRightPanel, useRightPanelStore } from "../rightPanelStore";
 import { setMarkdownTaskChecked } from "@t3tools/shared/markdownTaskEdits";
 import { HostImageUrlContext } from "./chat/hostImageUrl";
-import { ChatMarkdownImage } from "./chat/ChatMarkdownMedia";
+import { ChatMarkdownImage, WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
 import { markdownTree } from "../markdown/wordsHast";
 
 const { workspaceSearch, filesystemMetadata } = vi.hoisted(() => ({
@@ -76,6 +76,7 @@ vi.mock(import("../state/server"), async (original) => {
     });
   const hostConfigs: Record<string, ReturnType<typeof hostConfig>> = {
     "host-linux": hostConfig("linux", false),
+    "remote-mac": hostConfig("darwin", false),
     "host-windows": hostConfig("windows", true),
   };
   return {
@@ -100,6 +101,37 @@ vi.mock(import("../state/session"), async (original) => {
     readEnvironmentScope: hasScope as never,
     readPreparedConnection: ((environmentId: unknown) =>
       environmentId === "media" ? { httpBaseUrl: "http://media.test" } : null) as never,
+  };
+});
+vi.mock(import("../state/clientHostEnvironment"), async (original) => {
+  const { Atom } = await import("effect/reactivity");
+  const actual = await original();
+  const local = Atom.make(true);
+  return {
+    ...actual,
+    clientHostEnvironmentAtom: (id) =>
+      id === "models" || id === "host-linux" ? local : actual.clientHostEnvironmentAtom(id),
+  };
+});
+
+vi.mock(import("../assets/assetUrls"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAssetUrlState: (id, resource, revision) => {
+      const app =
+        resource?._tag === "native-app-icon" && resource.app._tag === "app-path"
+          ? resource.app
+          : null;
+      const state = actual.useAssetUrlState(id, app ? null : resource, revision);
+      return app
+        ? {
+            _tag: "Success" as const,
+            url: "/signed-icon" + app.path,
+            expiresAt: Number.MAX_SAFE_INTEGER,
+          }
+        : state;
+    },
   };
 });
 const deniedEnvironmentId = vi.hoisted(() => "denied-environment");
@@ -1591,6 +1623,89 @@ describe("ChatMarkdown copy", () => {
     };
 
     expect([copied(cells[1]!), copied(cells[3]!)]).toEqual(["[ ]", "[x]"]);
+  });
+});
+
+describe("ChatMarkdown application bundle links", () => {
+  it("loads one signed icon for custom labels and file URLs and revalidates on focus", async () => {
+    setup();
+    let pixel =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let missing = false;
+    const fetch = window.fetch;
+    using request = vi.spyOn(window, "fetch").mockImplementation((url, init) => {
+      if (!String(url).startsWith("/signed-icon")) return fetch(url, init);
+      return Promise.resolve(
+        missing
+          ? new Response(null, { status: 404 })
+          : new Response(
+              Uint8Array.from(atob(pixel), (c) => c.charCodeAt(0)),
+              { headers: { "content-type": "image/png" } },
+            ),
+      );
+    });
+    const chat = (revision: string) => (
+      <WorkspaceMutationIdContext value={revision}>
+        <ChatMarkdown
+          cwd="/tmp/project"
+          environmentId={EnvironmentId.make("models")}
+          text={
+            '[新版 Atoll](/Applications/Atoll.app) and <file:///Applications/Atoll.app> 路径：「file:///Applications/Atoll.app」、"/Applications/Atoll.app"。'
+          }
+        />
+      </WorkspaceMutationIdContext>
+    );
+    await using screen = await render(chat("first"));
+    expect(screen.container.textContent).toContain("新版 Atoll");
+    const icons = () =>
+      screen.container.querySelectorAll("[data-app-bundle-icon] img:not(.invisible)");
+    await vi.waitFor(() => expect(icons()).toHaveLength(4));
+    const requests = () =>
+      request.mock.calls.filter(([url]) => String(url).startsWith("/signed-icon"));
+    expect(requests()).toHaveLength(1);
+    expect(requests()[0]).toEqual([
+      "/signed-icon/Applications/Atoll.app",
+      expect.objectContaining({ cache: "no-cache" }),
+    ]);
+    const replacement = document.createElement("canvas");
+    replacement.width = replacement.height = 2;
+    pixel = replacement.toDataURL().split(",")[1]!;
+    await screen.rerender(chat("updated"));
+    await vi.waitFor(
+      () => {
+        expect(icons()).toHaveLength(4);
+        expect(icons()[0]?.getAttribute("src")).toBe(`data:image/png;base64,${pixel}`);
+      },
+      { timeout: 4000 },
+    );
+    missing = true;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(icons()).toHaveLength(0));
+    expect(
+      screen.container.querySelectorAll("[data-app-bundle-icon] svg:not(.invisible)"),
+    ).toHaveLength(4);
+    missing = false;
+    window.dispatchEvent(new Event("focus"));
+    await vi.waitFor(() => expect(icons()).toHaveLength(4));
+  });
+
+  it("leaves non-macOS and non-application paths alone", async () => {
+    setup();
+    await using screen = await renderText("[App](/Applications/Atoll.app)", {
+      environmentId: EnvironmentId.make("host-linux"),
+    });
+    expect(screen.container.querySelector("[data-app-bundle-icon]")).toBeNull();
+    await using remote = await renderText("[App](/Applications/Atoll.app)", {
+      environmentId: EnvironmentId.make("remote-mac"),
+    });
+    expect(remote.container.querySelector("[data-app-bundle-icon]")).toBeNull();
+    await using other = await renderText(
+      "[File](/Applications/Atoll.app/Contents/Info.plist) file:///Applications/Atoll.app.zip",
+      {
+        environmentId: EnvironmentId.make("models"),
+      },
+    );
+    expect(other.container.querySelector("[data-app-bundle-icon]")).toBeNull();
   });
 });
 

@@ -9,9 +9,21 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import type { ContextMenuSource, EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { memo, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import {
+  memo,
+  use,
+  useEffect,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
 import { useGT, useMessages } from "gt-react";
-import { FolderIcon } from "lucide-react";
+import { useAtomValue } from "@effect/atom-react";
+import { Atom } from "effect/reactivity";
+import * as Base64 from "effect/encoding/Base64";
+import { FileIcon } from "lucide-react";
+import { observeIntersection } from "../../lib/observeIntersection";
+import { useOwnerWindow } from "../../lib/ownerWindow";
 
 import { contextMenuSourceOf, openContextMenuFromKeyboard } from "../../contextMenuSource";
 import { readLocalApi } from "../../localApi";
@@ -22,7 +34,7 @@ import { documentChipKindForFileName } from "../../pierre-icons";
 import { ContextChip } from "../ContextChip";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { SharedTooltipTrigger, useSharedTooltip, withSharedTooltip } from "../ui/shared-tooltip";
-import { MarkdownLinkContext } from "./ChatMarkdownMedia";
+import { MarkdownLinkContext, WorkspaceMutationIdContext } from "./ChatMarkdownMedia";
 import { FileTagChipContent } from "./FileTagChip";
 import {
   hasMarkdownFilePrimaryAction,
@@ -382,6 +394,10 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
     contentKey: `${iconPath}\u0000${targetPath}`,
     variant: "path",
   });
+  const appIcon =
+    isAppBundle && environmentId ? (
+      <AppBundleIcon environmentId={environmentId} path={iconPath} />
+    ) : undefined;
   const chip = hasPrimaryAction ? (
     <ContextChip
       {...nativeDrag}
@@ -397,9 +413,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       onKeyDown={openContextMenuFromKeyboard}
     >
       <FileTagChipContent
-        icon={
-          isAppBundle ? <AppBundleIcon environmentId={environmentId} path={iconPath} /> : undefined
-        }
+        icon={appIcon}
         path={iconPath}
         environmentId={environmentId}
         label={label}
@@ -422,9 +436,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
       onKeyDown={openContextMenuFromKeyboard}
     >
       <FileTagChipContent
-        icon={
-          isAppBundle ? <AppBundleIcon environmentId={environmentId} path={iconPath} /> : undefined
-        }
+        icon={appIcon}
         path={iconPath}
         environmentId={environmentId}
         label={label}
@@ -448,6 +460,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
         onContextMenu={handleContextMenu}
         onKeyDown={openContextMenuFromKeyboard}
       >
+        {appIcon}
         <MarkdownLinkContext value>{children}</MarkdownLinkContext>
       </a>
     );
@@ -495,29 +508,105 @@ function areMarkdownFileLinkPropsEqual(
   );
 }
 
-function AppBundleIcon(props: { environmentId: EnvironmentId | null; path: string }) {
-  const asset = useAssetUrlState(props.environmentId, {
-    _tag: "native-app-icon",
-    app: { _tag: "app-path", path: props.path },
-  });
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+// An asset URL can outlive a replaced app. Revalidate only visible links, sharing
+// a single conditional request across all occurrences of the same signed URL.
+interface AppIconImage {
+  readonly image: string | null;
+  readonly refresh: (revision: string | null | undefined) => Promise<void>;
+}
+
+const appIconImage = Atom.family((url: string | null) =>
+  Atom.make((get): AppIconImage | null => {
+    if (!url) return null;
+    let pending: { revision: string | null | undefined; controller: AbortController } | undefined;
+    get.addFinalizer(() => pending?.controller.abort());
+    let etag: string | null = null;
+    const refresh = async (revision: string | null | undefined) => {
+      if (pending && pending.revision === revision) return;
+      pending?.controller.abort();
+      const controller = new AbortController();
+      pending = { revision, controller };
+      try {
+        const response = await fetch(url, {
+          cache: "no-cache",
+          redirect: "error",
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+        });
+        if (controller.signal.aborted || response.status === 304) return;
+        if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "image/png") {
+          if (response.status === 404 || response.status === 410 || response.ok) {
+            etag = null;
+            get.setSelf({ image: null, refresh });
+          }
+          return;
+        }
+        // A browser can turn a revalidated 304 into a cached 200.
+        const nextTag = response.headers.get("etag");
+        if (nextTag && etag === nextTag) return;
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (controller.signal.aborted) return;
+        etag = nextTag;
+        get.setSelf({ image: `data:image/png;base64,${Base64.encode(bytes)}`, refresh });
+      } catch {
+        // Keep the last successfully loaded image through transient failures.
+      } finally {
+        if (pending?.controller === controller) pending = undefined;
+      }
+    };
+    return { image: null, refresh };
+  }).pipe(Atom.setIdleTTL("30 seconds")),
+);
+
+function AppBundleIcon(props: { environmentId: EnvironmentId; path: string }) {
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const asset = useAssetUrlState(
+    props.environmentId,
+    visible
+      ? {
+          _tag: "native-app-icon",
+          app: { _tag: "app-path", path: props.path },
+        }
+      : null,
+  );
+  const icon = useAtomValue(appIconImage(asset._tag === "Success" ? asset.url : null));
+  const view = useOwnerWindow();
+  const revision = use(WorkspaceMutationIdContext);
+  const refresh = icon?.refresh;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Revalidate visible icons on host file changes and when their own window returns.
+  useEffect(() => {
+    if (!visible || !refresh) return;
+    const update = () => {
+      if (view.document.visibilityState === "visible") void refresh(revision);
+    };
+    update();
+    view.addEventListener("focus", update);
+    view.document.addEventListener("visibilitychange", update);
+    return () => {
+      view.removeEventListener("focus", update);
+      view.document.removeEventListener("visibilitychange", update);
+    };
+  }, [refresh, visible, view, revision]);
+  const url = icon?.image ?? null;
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
-  const url = asset._tag === "Success" && asset.url !== failedUrl ? asset.url : null;
   const loaded = url !== null && loadedUrl === url;
   return (
     <span
+      ref={(node) =>
+        node ? observeIntersection(node, (entry) => setVisible(entry.isIntersecting)) : undefined
+      }
       data-app-bundle-icon=""
       aria-hidden="true"
       className="relative me-[0.2em] inline-block size-[1em] align-[calc((1cap-1em)/2)]"
     >
-      <FolderIcon className={cn("size-full text-icon-muted", loaded && "invisible")} />
+      <FileIcon className={cn("size-full text-icon-muted", loaded && "invisible")} />
       {url !== null && (
         <img
           src={url}
           alt=""
+          draggable={false}
           className={cn("absolute inset-0 size-full object-contain", !loaded && "invisible")}
           onLoad={() => setLoadedUrl(url)}
-          onError={() => setFailedUrl(url)}
+          onError={() => setLoadedUrl(null)}
         />
       )}
     </span>

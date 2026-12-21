@@ -861,7 +861,19 @@ const link = (href: string, label: string, properties: Element["properties"] = {
 function linkText(value: string, walk: Walk): ElementContent[] | null {
   let parts: ElementContent[] = [];
   let offset = 0;
-  for (const { index, path } of absoluteFilePathMatches(value)) {
+  const paths = absoluteFilePathMatches(value);
+  // GFM leaves bare file: URLs as text. Only recognize local application bundles here.
+  if (value.includes(".app") && (value.includes("file:///") || value.includes("/Applications/"))) {
+    for (const match of value.matchAll(
+      /(?:^|[\s("'（「『“‘：、，。！？；])((?:file:\/\/\/(?!\/)|\/(?:System\/)?Applications\/)[^\s<>"'`?#“”‘’「」『』]+?\.app)(?=$|[\s"'）)\]」』”’：、，。！？；]|[.,;!](?=\s|$))/gu,
+    )) {
+      const path = match[1]!;
+      paths.push({ index: match.index + match[0].length - path.length, path });
+    }
+    paths.sort((a, b) => a.index - b.index);
+  }
+  for (const { index, path } of paths) {
+    if (index < offset) continue;
     if (index > offset) parts.push({ type: "text", value: value.slice(offset, index) });
     // A drive path links as a Markdown link to it does; ChatMarkdown keeps it text on a host
     // that cannot open drive paths.
