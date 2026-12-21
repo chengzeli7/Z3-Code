@@ -277,8 +277,8 @@ function SubagentAvatar({
       aria-hidden
       className={cn(
         "relative inline-flex shrink-0 items-center justify-center",
-        // The inset keeps the logo where a centered 16px icon sits in the 24px timeline column.
-        plain && showBadge ? "h-6 min-w-6 pl-1" : "size-6",
+        // The inset keeps the logo where a centered 14px icon sits in the 24px timeline column.
+        plain && showBadge ? "h-6 min-w-6 pl-1.25" : "size-6",
         !plain && "rounded-full border border-border/70 bg-muted ring-2 ring-background",
         // Room for the account tab, so the next stacked avatar does not cover it.
         driver && showBadge && !plain && "mr-5",
@@ -294,11 +294,12 @@ function SubagentAvatar({
           badgePlacement={plain ? "inline" : "corner"}
           size="compact"
           className="z-auto"
-          iconClassName={plain ? "size-4" : "size-3.5"}
           indicatorBackground={plain ? "var(--background)" : "var(--card)"}
         />
       ) : (
-        <BotIcon className={plain ? "size-4 text-icon-muted" : "size-3.5 text-muted-foreground"} />
+        <BotIcon
+          className={plain ? "size-3.5 text-icon-muted" : "size-3.5 text-muted-foreground"}
+        />
       )}
       {status ? (
         <span
@@ -647,22 +648,27 @@ function SubagentTimelineLink(props: {
       />
     ),
     label: (
-      <span className="flex min-w-0 items-baseline gap-2">
+      <span className="flex min-w-0 items-baseline gap-1.5 text-sm font-normal">
         <span
-          className="min-w-0 truncate font-medium text-foreground"
+          className="min-w-0 truncate text-foreground/80 transition-colors group-hover/timeline-row:text-foreground/90"
           dir={textDirection(props.title)}
         >
           {props.title}
         </span>
         {remote !== undefined ? (
-          <span className="max-w-1/3 truncate text-muted-foreground">
+          <span className="max-w-1/3 truncate text-xs text-muted-foreground">
             {gt`on ${{ environment: remote.label }}`}
           </span>
         ) : null}
         {attention ? (
           <span className="shrink-0 text-xs text-warning-foreground">{attention}</span>
         ) : detail !== null && detail !== props.title && detail !== statusLabel ? (
-          <span className={cn("min-w-0 flex-1 truncate", failed && "text-destructive-foreground")}>
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-xs",
+              failed && "text-destructive-foreground",
+            )}
+          >
             {detail.includes("/") && !detail.includes(" ") ? (
               <MiddleTruncate value={detail} showTitle={false} className="flex" />
             ) : (

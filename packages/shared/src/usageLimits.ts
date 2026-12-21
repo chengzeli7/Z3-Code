@@ -483,13 +483,19 @@ export interface LimitAccount {
 }
 
 export function collectHttpQuotaSources(presentations: Parameters<typeof collectLimitAccounts>[0]) {
+  const reportingEnvironments = new Set<EnvironmentId>();
   const sources = new Map<
     string,
     { source: UsageLimitSourceSnapshot; environmentLabels: Set<string> }
   >();
   for (const [environmentId, presentation] of presentations) {
     for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
-      if (source.kind !== "http" || !source.quotaAccounts?.length) continue;
+      if (
+        source.kind !== "http" ||
+        !source.quotaAccounts?.some((account) => account.windows.length > 0)
+      )
+        continue;
+      reportingEnvironments.add(environmentId);
       const key = hubIdentity(environmentId, source);
       const seen = sources.get(key);
       const environmentLabels = seen?.environmentLabels ?? new Set<string>();
@@ -505,7 +511,7 @@ export function collectHttpQuotaSources(presentations: Parameters<typeof collect
     ...source,
     key,
     label:
-      presentations.size > 1 && environmentLabels.size === 1
+      reportingEnvironments.size > 1 && environmentLabels.size === 1
         ? `${[...environmentLabels][0]} · ${source.label}`
         : source.label,
   }));

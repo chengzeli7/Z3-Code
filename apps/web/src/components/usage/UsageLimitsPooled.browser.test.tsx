@@ -288,7 +288,7 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
     expect(warningPercent.element().className).toContain("text-warning-foreground");
   });
 
-  it("places HTTP quota sources in second place after the first provider pool", async () => {
+  it("keeps a single HTTP quota environment unprefixed between provider pools", async () => {
     const providerWithWindow = (
       instanceId: string,
       driver: "codex" | "antigravity",
@@ -305,7 +305,7 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
       [
         EnvironmentId.make("desk"),
         {
-          entry: { target: { label: "Desk" } },
+          entry: { target: { label: "Z3 Code" } },
           serverConfig: {
             providers: [
               providerWithWindow("codex", "codex", "weekly"),
@@ -315,13 +315,13 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
               {
                 id: UsageLimitSourceId.make("http-custom-router"),
                 kind: "http" as const,
-                label: "Custom Router",
+                label: "Kaon Router",
                 checkedAt,
                 accounts: [],
                 quotaAccounts: [
                   {
                     id: "custom-router",
-                    label: "Custom Router",
+                    label: "Kaon Router",
                     windows: [
                       {
                         id: "daily",
@@ -337,6 +337,13 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
           },
         },
       ],
+      [
+        EnvironmentId.make("air"),
+        {
+          entry: { target: { label: "Air" } },
+          serverConfig: { providers: [], usageLimitSources: [] },
+        },
+      ],
     ]);
 
     await using screen = await render(
@@ -347,7 +354,7 @@ describe("UsageLimitsPooled HTTP quota sources", () => {
       .getByRole("heading", { level: 2 })
       .elements()
       .map((element) => element.textContent?.trim());
-    expect(headings).toEqual(["Codex", "Custom Router", "Antigravity"]);
+    expect(headings).toEqual(["Codex", "Kaon Router", "Antigravity"]);
   });
 
   it("assigns distinct vibrant energy-bar palettes by provider, Antigravity model family, and HTTP quota window", async () => {
