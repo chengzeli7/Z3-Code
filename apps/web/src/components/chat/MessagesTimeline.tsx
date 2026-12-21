@@ -105,6 +105,7 @@ import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
+  SUBAGENT_WAIT_GROUP_ID,
   resolveTimelineIsAtEnd,
   resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapCurrentIndex,
@@ -793,6 +794,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
     subagentRequests,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds: paintedExpandedWorkGroupIds,
+    subagentWaitExpanded:
+      paintedExpandedWorkGroupIds.has(SUBAGENT_WAIT_GROUP_ID) &&
+      !isPreparingWorktree &&
+      !isCompacting &&
+      providerStartingLabel === null,
     isWorking,
     runlessWorkActive,
     activeTurnStartedAt,
@@ -2231,7 +2237,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     row.kind === "work-toggle" ||
     row.kind === "thinking";
   const isExpandedToolGroupHeader =
-    (row.kind === "work-toggle" || row.kind === "work-live" || row.kind === "thinking") &&
+    (row.kind === "work-toggle" ||
+      row.kind === "work-live" ||
+      (row.kind === "thinking" && row.subagentWait === undefined)) &&
     row.expanded === true;
 
   return (

@@ -575,6 +575,7 @@ type AgentDisclosure = {
 };
 
 const LIVE_ACTIVITY_ROW_ID = "live-activity-row";
+export const SUBAGENT_WAIT_GROUP_ID = `subagent-wait:${LIVE_ACTIVITY_ROW_ID}`;
 
 export type MessagesTimelineRow = MessagesTimelineRowContent & {
   readonly continuesWorkLog?: boolean;
@@ -2252,6 +2253,8 @@ export function deriveMessagesTimelineRows(
     expandedAttemptIds?: ReadonlySet<RunAttemptId>;
     expandedWorkGroupIds?: ReadonlySet<string>;
     isWorking: boolean;
+    /** True only when the wait panel can show its child rows. */
+    subagentWaitExpanded?: boolean;
     /** Native subagent work has no app run; runless entries form the live response. */
     runlessWorkActive?: boolean;
     activeTurnStartedAt?: string | null;
@@ -2428,7 +2431,7 @@ export function deriveMessagesTimelineRows(
     ? lastResponseBoundaryIndex(timelineEntries) + 1
     : timelineEntries.length;
 
-  const agentDisclosures = new Map<string, AgentDisclosure>();
+  const agentLists: InlineAgentList[] = [];
   const agentsByRun = new Map<RunId, TurnAgents>();
   let workingAgents: Extract<MessagesTimelineRow, { kind: "working" }>["agents"];
   for (const [runId, group] of turnGroups?.groupsByRunId ?? []) {
@@ -2442,7 +2445,6 @@ export function deriveMessagesTimelineRows(
     for (const entry of group.entries) {
       if (entry.kind !== "event" || entry.projectedItem.item.type !== "subagent") continue;
       const item = entry.projectedItem.item;
-      agentIds.push(entry.id);
       items.push(item);
       const isLive = isLiveSubagentTurnItem(item);
       if (
@@ -2452,33 +2454,30 @@ export function deriveMessagesTimelineRows(
       ) {
         collapsedEntryIds.delete(entry.id);
         collapsedSupersededEntryIds.delete(entry.id);
-        continue;
-      }
-      if (!collapsedEntryIds.has(entry.id) && !collapsedSupersededEntryIds.has(entry.id)) {
+      } else {
+        if (collapsedEntryIds.has(entry.id) || collapsedSupersededEntryIds.has(entry.id)) continue;
         (isLive ? running : settled).push(entry.id);
       }
+      agentIds.push(entry.id);
     }
-    if (agentIds.length === 0) continue;
+    if (items.length === 0) continue;
     const groupId = `collapsed-work:${runId}`;
     const collapsed = active && input.expandedWorkGroupIds?.has(groupId);
     const agents = { running: countLiveSubagentTurnItems(items) };
     if (active) workingAgents = { ...agents, groupId, expanded: !collapsed };
     else agentsByRun.set(runId, agents);
-    const count = running.length + settled.length - INLINE_AGENT_LIMIT;
-    const listId = `agents:${runId}`;
-    const expanded = input.expandedWorkGroupIds?.has(listId) ?? false;
-    if (collapsed || (count > 0 && !expanded)) {
-      for (const id of [...running, ...settled].slice(collapsed ? 0 : INLINE_AGENT_LIMIT)) {
-        collapsedEntryIds.add(id);
-      }
-    }
-    if (!collapsed && count > 0) {
-      const last = agentIds.findLast(
-        (id) => !collapsedEntryIds.has(id) && !collapsedSupersededEntryIds.has(id),
-      );
-      if (last) agentDisclosures.set(last, { groupId: listId, count, expanded });
+    if (!collapsed && running.length + settled.length > INLINE_AGENT_LIMIT) {
+      const groupId = `agents:${runId}`;
+      agentLists.push({
+        agentIds,
+        running,
+        settled,
+        groupId,
+        expanded: input.expandedWorkGroupIds?.has(groupId) ?? false,
+      });
     }
     if (collapsed) {
+      for (const id of [...running, ...settled]) collapsedEntryIds.add(id);
       for (const entry of group.entries) {
         if (
           entry.kind === "work" &&
@@ -2714,6 +2713,7 @@ export function deriveMessagesTimelineRows(
     });
   };
   let hasActivityRow = false;
+  let hasInlineSubagents = false;
   const hasActiveCompaction =
     activeCompactionEntry !== undefined || (activeRunIsCompaction && !compactionRunFinished);
   const appendActiveWorkRows = () => {
@@ -3116,31 +3116,12 @@ export function deriveMessagesTimelineRows(
     }
 
     if (timelineEntry.kind === "event") {
-      const previous = nextRows.at(-1);
-      if (
-        timelineEntry.projectedItem.item.type === "subagent" &&
-        previous?.kind === "event" &&
-        previous.projectedItem.item.type === "subagent" &&
-        previous.projectedItem.item.runId === timelineEntry.projectedItem.item.runId &&
-        previous.projectedItem.item.providerTurnId ===
-          timelineEntry.projectedItem.item.providerTurnId
-      ) {
-        nextRows[nextRows.length - 1] = {
-          ...previous,
-          agentDisclosure: agentDisclosures.get(timelineEntry.id),
-          subagents: [
-            ...(previous.subagents ?? [previous.projectedItem]),
-            timelineEntry.projectedItem,
-          ],
-        };
-        continue;
-      }
+      hasInlineSubagents ||= timelineEntry.projectedItem.item.type === "subagent";
       nextRows.push({
         kind: "event",
         id: timelineEntry.id,
         createdAt: timelineEntry.createdAt,
         projectedItem: timelineEntry.projectedItem,
-        agentDisclosure: agentDisclosures.get(timelineEntry.id),
       });
       continue;
     }
@@ -3323,6 +3304,7 @@ export function deriveMessagesTimelineRows(
           ? {
               label: formatSubagentWaitLabel(activeSubagentWait, resolve),
               subagentWait: activeSubagentWait,
+              expanded: input.subagentWaitExpanded === true,
             }
           : {}),
       });
@@ -3330,7 +3312,11 @@ export function deriveMessagesTimelineRows(
   }
 
   const result = attachTrailingToolGroupsToAssistant(
-    attachCreatedThreadSummaries(nextRows, timelineEntries, collapsedFoldMemberIds),
+    attachCreatedThreadSummaries(
+      hasInlineSubagents ? groupInlineSubagents(nextRows, agentLists) : nextRows,
+      timelineEntries,
+      collapsedFoldMemberIds,
+    ),
   );
   const seenAssistantAvatarRunIds = new Set<RunId>();
   let seenUnrunAssistantAvatar = false;
@@ -3416,6 +3402,65 @@ export function deriveMessagesTimelineRows(
         }
       : row,
   );
+}
+
+interface InlineAgentList {
+  readonly groupId: string;
+  readonly expanded: boolean;
+  readonly agentIds: readonly string[];
+  readonly running: readonly string[];
+  readonly settled: readonly string[];
+}
+
+// The last activity slot can go to a tool, approval or streaming reply instead
+// of the wait panel. Only an actual expanded panel owns its projected items.
+function groupInlineSubagents(rows: MessagesTimelineRow[], lists: readonly InlineAgentList[]) {
+  const tail = rows.at(-1);
+  const hidden = new Set<string>();
+  if (tail?.kind === "thinking" && tail.expanded && tail.subagentWait) {
+    const displayed = new Set(tail.subagentWait.subagents);
+    for (const row of rows) {
+      if (row.kind === "event" && displayed.has(row.projectedItem)) hidden.add(row.id);
+    }
+  }
+
+  const disclosures = new Map<string, AgentDisclosure>();
+  for (const { agentIds, running, settled, groupId, expanded } of lists) {
+    const inline = [...running, ...settled].filter((id) => !hidden.has(id));
+    const count = inline.length - INLINE_AGENT_LIMIT;
+    if (count <= 0) continue;
+    if (!expanded) {
+      for (const id of inline.slice(INLINE_AGENT_LIMIT)) hidden.add(id);
+    }
+    const last = agentIds.findLast((id) => !hidden.has(id));
+    if (last) disclosures.set(last, { groupId, count, expanded });
+  }
+
+  const result: MessagesTimelineRow[] = [];
+  for (const row of rows) {
+    if (row.kind !== "event" || row.projectedItem.item.type !== "subagent") {
+      result.push(row);
+      continue;
+    }
+    if (hidden.has(row.id)) continue;
+    const agentDisclosure = disclosures.get(row.id);
+    const previous = result.at(-1);
+    if (
+      previous?.kind === "event" &&
+      previous.projectedItem.item.type === "subagent" &&
+      previous.projectedItem.item.runId === row.projectedItem.item.runId &&
+      previous.projectedItem.item.providerTurnId === row.projectedItem.item.providerTurnId
+    ) {
+      result[result.length - 1] = {
+        ...previous,
+        agentDisclosure,
+        subagents: [...(previous.subagents ?? [previous.projectedItem]), row.projectedItem],
+      };
+    } else {
+      result.push({ ...row, agentDisclosure });
+    }
+  }
+  return result;
 }
 
 function timelineRowIsOwnUserMessage(
@@ -3627,7 +3672,10 @@ function replaceStreamingMessageRows(
     if (
       assistantMessageHasEffectiveText(previousEntry.message) !==
         assistantMessageHasEffectiveText(entry.message) &&
-      previous.rows.some((row) => row.kind === "work-live")
+      previous.rows.some(
+        (row) =>
+          row.kind === "work-live" || (row.kind === "thinking" && row.subagentWait !== undefined),
+      )
     ) {
       return null;
     }

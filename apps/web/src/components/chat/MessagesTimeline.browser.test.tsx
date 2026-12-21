@@ -746,6 +746,14 @@ describe("MessagesTimeline work rows", () => {
     await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(4));
     await screen.getByRole("button", { name: "Show less" }).click();
     await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
+    const wait = screen.getByRole("button", { name: "Waiting on 4 subagents" });
+    await wait.click();
+    await vi.waitFor(() => {
+      expect(screen.buttons("Open Subagent")).toHaveLength(4);
+      expect(screen.buttons("Show 1 more")).toHaveLength(0);
+    });
+    await wait.click();
+    await vi.waitFor(() => expect(screen.buttons("Open Subagent")).toHaveLength(3));
     await work.click();
     await expect.element(work).toHaveAttribute("aria-expanded", "false");
     await vi.waitFor(() => {
@@ -3007,7 +3015,12 @@ describe("P0 thinking status row and subagent aggregation", () => {
     vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(
       Atom.make({ projection: { subagents: [] } }) as never,
     );
-    const makeChild = (id: string, title: string, status: "completed" | "running") => ({
+    const makeChild = (
+      id: string,
+      title: string,
+      status: "completed" | "running",
+      origin: "provider_native" | "app_owned",
+    ) => ({
       id,
       kind: "event" as const,
       createdAt: "2026-12-16T06:50:02Z",
@@ -3033,7 +3046,7 @@ describe("P0 thinking status row and subagent aggregation", () => {
           updatedAt: DateTime.makeUnsafe("2026-12-16T06:50:12Z"),
           type: "subagent" as const,
           subagentId: NodeId.make(id),
-          origin: "app_owned" as const,
+          origin,
           driver: ProviderDriverKind.make("antigravity"),
           providerInstanceId: ProviderInstanceId.make("antigravity"),
           childThreadId: null,
@@ -3057,8 +3070,8 @@ describe("P0 thinking status row and subagent aggregation", () => {
           }}
           activeTurnStartedAt="2026-12-16T06:50:00Z"
           timelineEntries={[
-            makeChild("child-done", "检查事件流", "completed"),
-            makeChild("child-live", "分析前端渲染", "running"),
+            makeChild("child-done", "检查事件流", "completed", "app_owned"),
+            makeChild("child-live", "分析前端渲染", "running", "provider_native"),
           ]}
         />
       </div>,
@@ -3073,11 +3086,18 @@ describe("P0 thinking status row and subagent aggregation", () => {
     expect(trigger?.getAttribute("aria-expanded")).toBe("false");
     expect(screen.container.querySelector("[data-subagent-wait-row] .rounded-lg")).toBeNull();
 
+    const childRows = () => screen.container.querySelectorAll('[data-v2-item-type="subagent"]');
+    expect(childRows()).toHaveLength(2);
     await userEvent.click(trigger!);
     expect(trigger?.getAttribute("aria-expanded")).toBe("true");
     const detailPanel = screen.container.querySelector("[data-subagent-wait-row] .rounded-lg");
     expect(detailPanel?.textContent).toContain("检查事件流");
     expect(detailPanel?.textContent).toContain("分析前端渲染");
+    expect(childRows()).toHaveLength(2);
+    await userEvent.click(trigger!);
+    expect(trigger?.getAttribute("aria-expanded")).toBe("false");
+    expect(childRows()).toHaveLength(2);
+    expect(screen.container.textContent).toContain("分析前端渲染");
   });
 
   it("shows elapsed hint after 20s stall and interrupt action after 120s, pausing ticks while hidden", async () => {

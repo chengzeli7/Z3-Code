@@ -47,6 +47,7 @@ import { ChevronDownIcon, ChevronRightIcon, SquareIcon, Minimize2Icon, XIcon } f
 import { Button } from "../ui/button";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
+  SUBAGENT_WAIT_GROUP_ID,
   liveWorkEntryLabel,
   resolveWorkGroupScrollIndex,
   shouldFollowWorkGroupAppend,
@@ -746,28 +747,26 @@ function ThinkingInterruptHint({
 
 function SubagentWaitTimelineRow({
   rowId,
+  expanded,
   label,
   subagentWait,
   live,
 }: {
   readonly rowId: string;
+  readonly expanded: boolean;
   readonly label: string;
   readonly subagentWait: SubagentWaitSummary;
   readonly live: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
-  const expandKey = `subagent-wait:${rowId}`;
-  const [expanded, setExpanded] = useState(() =>
-    ctx.workGroupViewState.expandedEntries.has(expandKey),
-  );
-  const toggleExpanded = (open: boolean) => {
-    ctx.onToggleWorkEntry(rowId);
-    if (open) ctx.workGroupViewState.expandedEntries.add(expandKey);
-    else ctx.workGroupViewState.expandedEntries.delete(expandKey);
-    setExpanded(open);
-  };
   return (
-    <Collapsible open={expanded} onOpenChange={toggleExpanded} data-subagent-wait-row>
+    <Collapsible
+      open={expanded}
+      onOpenChange={(open) => {
+        if (open !== expanded) ctx.onToggleWorkGroup(SUBAGENT_WAIT_GROUP_ID, rowId);
+      }}
+      data-subagent-wait-row
+    >
       <CollapsibleTrigger
         aria-label={label}
         aria-expanded={expanded}
@@ -901,6 +900,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
     return (
       <SubagentWaitTimelineRow
         rowId={row.id}
+        expanded={row.expanded === true}
         label={row.label ?? gt`Waiting on a subagent`}
         subagentWait={row.subagentWait}
         live={live}

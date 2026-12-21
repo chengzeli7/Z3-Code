@@ -5572,6 +5572,8 @@ describe("P0 thinking stream and subagent wait status row", () => {
     id: string,
     status: OrchestrationV2TurnItem["status"],
     origin: "app_owned" | "provider_native" = "app_owned",
+    title = `Subagent ${id}`,
+    childRunId: RunId | null = runId,
   ): TimelineEntry => ({
     id,
     kind: "event",
@@ -5584,7 +5586,7 @@ describe("P0 thinking stream and subagent wait status row", () => {
       item: {
         id: TurnItemId.make(`item:${id}`),
         threadId,
-        runId,
+        runId: childRunId,
         nodeId: null,
         providerThreadId: null,
         providerTurnId: null,
@@ -5592,7 +5594,7 @@ describe("P0 thinking stream and subagent wait status row", () => {
         parentItemId: null,
         ordinal: 1,
         status,
-        title: `Subagent ${id}`,
+        title,
         startedAt: atUtc(2),
         completedAt: status === "completed" ? atUtc(12) : null,
         updatedAt: atUtc(12),
@@ -5655,6 +5657,117 @@ describe("P0 thinking stream and subagent wait status row", () => {
     },
   });
 
+  const waitInput = {
+    runningRunId: runId,
+    isWorking: true,
+    subagentWaitExpanded: true,
+    turnDiffSummaries: [],
+    supportsConversationRollback: false,
+  };
+
+  it.each(["provider_native", "app_owned"] as const)(
+    "shows a single running %s child exactly once as the wait panel toggles",
+    (origin) => {
+      const timelineEntries = [subagentEntry("verifier", "running", origin)];
+      for (const expanded of [false, true, false]) {
+        const rows = deriveMessagesTimelineRows({
+          ...waitInput,
+          timelineEntries,
+          subagentWaitExpanded: expanded,
+        });
+        expect(rows.filter((row) => row.kind === "event")).toHaveLength(expanded ? 0 : 1);
+        expect(rows.at(-1)).toMatchObject({
+          kind: "thinking",
+          expanded,
+          subagentWait: { activeCount: 1, subagents: [{ item: { subagentId: "verifier" } }] },
+        });
+      }
+    },
+  );
+
+  it("deduplicates native children without a parent run or turn group", () => {
+    const rows = deriveMessagesTimelineRows({
+      ...waitInput,
+      runningRunId: null,
+      runlessWorkActive: true,
+      timelineEntries: [subagentEntry("native", "running", "provider_native", "Verifier", null)],
+    });
+    expect(rows.some((row) => row.kind === "event")).toBe(false);
+    expect(rows.at(-1)).toMatchObject({
+      kind: "thinking",
+      expanded: true,
+      subagentWait: { activeCount: 1 },
+    });
+  });
+
+  it("moves only the expanded wait batch out of the log and keeps earlier children reachable", () => {
+    const earlier = ["a", "b", "c", "d"].map((id) => subagentEntry(id, "completed"));
+    const boundary: TimelineEntry = {
+      id: "command",
+      kind: "work",
+      createdAt: atIso(3),
+      entry: {
+        id: "command",
+        runId,
+        createdAt: atIso(3),
+        label: "Ran pwd",
+        command: "pwd",
+        tone: "tool",
+        itemType: "command_execution",
+        toolLifecycleStatus: "completed",
+      },
+    };
+    const rows = deriveMessagesTimelineRows({
+      ...waitInput,
+      timelineEntries: [
+        ...earlier,
+        boundary,
+        subagentEntry("native", "running", "provider_native", "Verifier"),
+        subagentEntry("delegated", "running", "app_owned", "Verifier"),
+      ],
+    });
+    expect(rows.filter((row) => row.kind === "event")).toMatchObject([
+      {
+        id: "a",
+        subagents: [
+          { item: { subagentId: "a" } },
+          { item: { subagentId: "b" } },
+          { item: { subagentId: "c" } },
+        ],
+        agentDisclosure: { count: 1, expanded: false },
+      },
+    ]);
+    expect(rows.at(-1)).toMatchObject({
+      kind: "thinking",
+      expanded: true,
+      subagentWait: {
+        subagents: [{ item: { subagentId: "native" } }, { item: { subagentId: "delegated" } }],
+      },
+    });
+  });
+
+  it("restores completed and failed children when the wait ends", () => {
+    const input = (status: "running" | "completed") => ({
+      ...waitInput,
+      timelineEntries: [
+        subagentEntry("failed", "failed"),
+        subagentEntry("agent", status, "provider_native"),
+      ],
+    });
+    const waiting = deriveMessagesTimelineRowsWithState(input("running"));
+    expect(waiting.rows.filter((row) => row.kind === "event")).toHaveLength(0);
+    expect(waiting.rows.at(-1)).toMatchObject({ subagentWait: { failedCount: 1, activeCount: 1 } });
+    const settled = deriveMessagesTimelineRowsWithState(input("completed"), waiting);
+    expect(settled.rows.filter((row) => row.kind === "event")).toMatchObject([
+      {
+        subagents: [
+          { item: { subagentId: "failed", status: "failed" } },
+          { item: { subagentId: "agent", status: "completed" } },
+        ],
+      },
+    ]);
+  });
+
   it("aggregates active delegated and native subagents with progress even after trailing reasoning", () => {
     const rows = deriveMessagesTimelineRows({
       timelineEntries: [
@@ -5693,6 +5806,7 @@ describe("P0 thinking stream and subagent wait status row", () => {
 
   it("prioritizes a real running tool action over subagent wait status", () => {
     const rows = deriveMessagesTimelineRows({
+      subagentWaitExpanded: true,
       timelineEntries: [
         subagentEntry("sub-a", "running", "app_owned"),
         {
@@ -5726,6 +5840,45 @@ describe("P0 thinking stream and subagent wait status row", () => {
       entry: { id: "cmd-running" },
     });
     expect(rows.some((row) => row.kind === "thinking")).toBe(false);
+    expect(rows.find((row) => row.kind === "event")).toMatchObject({ id: "sub-a" });
+  });
+
+  const makeAssistant = (text: string): TimelineEntry => ({
+    id: "assistant-stream",
+    kind: "message",
+    createdAt: atIso(40),
+    message: {
+      id: MessageId.make("assistant-stream"),
+      role: "assistant",
+      text,
+      runId,
+      createdAt: atIso(40),
+      updatedAt: atIso(41),
+      streaming: true,
+    },
+  });
+  it("returns the child to the log when a streaming reply replaces the expanded wait", () => {
+    const child = subagentEntry("child", "running", "provider_native");
+    const thought = reasoningEntry({
+      id: "reason",
+      startSec: 42,
+      text: "Waiting",
+      streaming: true,
+    });
+    const input = (text: string) => ({
+      ...waitInput,
+      timelineEntries: [child, makeAssistant(text), thought],
+    });
+    const waiting = deriveMessagesTimelineRowsWithState(input(""));
+    expect(waiting.rows.at(-1)).toMatchObject({
+      kind: "thinking",
+      expanded: true,
+      subagentWait: { activeCount: 1 },
+    });
+    const reply = input("Done");
+    const updated = deriveMessagesTimelineRowsWithState(reply, waiting);
+    expect(updated.rows.find((row) => row.kind === "event")).toMatchObject({ id: "child" });
+    expect(updated.rows).toEqual(deriveMessagesTimelineRows(reply));
   });
 
   it("auto-collapses thinking into a duration summary when the first effective reply character arrives, while preserving manual expand", () => {
@@ -5744,21 +5897,6 @@ describe("P0 thinking stream and subagent wait status row", () => {
       text: "Inspecting timeline derivation and status rows.",
       streaming: false,
     });
-    const makeAssistant = (text: string): TimelineEntry => ({
-      id: "assistant-stream",
-      kind: "message",
-      createdAt: atIso(40),
-      message: {
-        id: MessageId.make("assistant-stream"),
-        role: "assistant",
-        text,
-        runId,
-        createdAt: atIso(40),
-        updatedAt: atIso(41),
-        streaming: true,
-      },
-    });
-
     // Blank streaming placeholder keeps live thinking open.
     const blankState = deriveMessagesTimelineRowsWithState({
       ...baseInput,
