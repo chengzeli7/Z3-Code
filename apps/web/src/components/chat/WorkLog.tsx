@@ -24,9 +24,9 @@ export function WorkLogBlock({
   return (
     <div
       className={
-        continues || layout === "group-header"
+        layout === "group-header"
           ? "pb-0"
-          : layout === "group-content"
+          : continues || layout === "group-content"
             ? "pb-1"
             : "pb-2"
       }
