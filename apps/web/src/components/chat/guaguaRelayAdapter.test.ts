@@ -63,6 +63,7 @@ function makeChildThread(overrides: {
   readonly environmentId?: EnvironmentId;
   readonly status?: string;
   readonly activityRunStatus?: string | null;
+  readonly latestRunStopRequested?: boolean;
   readonly lastError?: string | null;
   readonly hasPendingApprovals?: boolean;
   readonly hasPendingUserInput?: boolean;
@@ -88,6 +89,7 @@ function makeChildThread(overrides: {
       creationSource: "mcp",
       status: overrides.status ?? "completed",
       activityRunStatus: overrides.activityRunStatus ?? null,
+      latestRunStopRequested: overrides.latestRunStopRequested,
       lastError: overrides.lastError ?? null,
     },
   };
@@ -309,6 +311,44 @@ describe("guaguaRelayAdapter", () => {
     );
     expect(validateFeishuEditDraft("路径 /Users/dev/.ssh/id_rsa").issue).toBe("forbidden_content");
     expect(validateFeishuEditDraft("密钥 sk-abcdefghijkl123456").issue).toBe("forbidden_content");
+  });
+
+  it.each([
+    { title: "explicit stop", latestRunStopRequested: true, expected: 0 },
+    { title: "provider interruption", latestRunStopRequested: false, expected: 1 },
+    { title: "missing stop signal", lastError: "Stopped by user", expected: 1 },
+    { title: "failure after stop", latestRunStopRequested: true, status: "failed", expected: 1 },
+    {
+      title: "approval after stop",
+      latestRunStopRequested: true,
+      hasPendingApprovals: true,
+      expected: 1,
+    },
+    {
+      title: "question after stop",
+      latestRunStopRequested: true,
+      hasPendingUserInput: true,
+      expected: 1,
+    },
+  ])("keeps cards and counts aligned for $title", ({ expected, ...scenario }) => {
+    const thread = makeChildThread({
+      id: ThreadId.make("child"),
+      status: "interrupted",
+      ...scenario,
+    });
+    const input = {
+      snapshot: null,
+      environmentId: ENV_ID,
+      activeThreadId: MAIN_THREAD_ID,
+      threads: [thread],
+      nowMs: NOW_MS,
+    };
+    const model = adaptGuaguaRelayModel(input);
+    expect(model.needs).toHaveLength(expected);
+    expect(model.counts.orphanNeeds).toBe(expected);
+    expect(countGuaguaActionableNeeds(input)).toBe(expected);
+    expect(model.working).toHaveLength(0);
+    expect(model.results ?? []).toHaveLength(0);
   });
 
   it("hides completed child threads completely and only surfaces stuck threads in needs with unified actionable counts", () => {

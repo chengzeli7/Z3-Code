@@ -58,6 +58,7 @@ export function ThreadRelationshipIcon({
   providerEntries = [],
   anyInstanceBadge = hasInstanceBadge(providerEntries),
   status,
+  compact = false,
   fallbackIcon: FallbackIcon = BotIcon,
 }: {
   driver?: ProviderDriverKind | undefined;
@@ -66,15 +67,21 @@ export function ThreadRelationshipIcon({
   /** For rows that can't take `providerEntries` but sit in the same list as rows that do. */
   anyInstanceBadge?: boolean;
   status: string | null;
+  compact?: boolean;
   fallbackIcon?: LucideIcon;
 }) {
-  const iconClassName = "size-3.5 shrink-0 text-muted-foreground";
+  const iconClassName = cn("shrink-0 text-muted-foreground", compact ? "size-3" : "size-3.5");
   const entry = driver
     ? providerEntries.find((candidate) => candidate.instanceId === provider?.instanceId)
     : undefined;
   const showInstanceBadge = entry !== undefined && shouldShowInstanceBadge(entry, providerEntries);
   return (
-    <span className="relative inline-flex h-4 min-w-4 shrink-0 items-center justify-center">
+    <span
+      className={cn(
+        "relative inline-flex shrink-0 items-center justify-center",
+        compact ? "h-3.5 min-w-3.5" : "h-4 min-w-4",
+      )}
+    >
       {driver ? (
         <ProviderInstanceIcon
           driverKind={driver}
@@ -92,7 +99,8 @@ export function ThreadRelationshipIcon({
       )}
       <span
         className={cn(
-          "absolute left-3 size-2 rounded-full border-2 border-card",
+          "absolute size-2 rounded-full border-2 border-card",
+          compact ? "left-2.5" : "left-3",
           anyInstanceBadge ? "-top-1" : "-bottom-1",
           status === "running" ||
             status === "in_progress" ||

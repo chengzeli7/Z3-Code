@@ -90,7 +90,7 @@ function WorkflowMemberRow({
           delay={200}
           render={
             <ThreadDetailsControl
-              part="row"
+              part="partner"
               aria-label={gt`Open ${{ title: member.title }} chat`}
               disabled={!canOpen}
               {...(canOpen ? trigger((intent) => onOpen(threadId, intent)) : {})}
@@ -98,6 +98,7 @@ function WorkflowMemberRow({
           }
         >
           <ThreadRelationshipIcon
+            compact
             driver={driver}
             provider={provider}
             providerEntries={providerEntries}

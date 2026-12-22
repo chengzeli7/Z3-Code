@@ -245,6 +245,7 @@ export interface GuaguaChildThreadCandidate {
     readonly creationSource: string;
     readonly status: string;
     readonly activityRunStatus?: string | null | undefined;
+    readonly latestRunStopRequested?: boolean | undefined;
     readonly lastError?: string | null | undefined;
   };
 }
@@ -1264,8 +1265,12 @@ function isEligibleStuckChildThread(input: {
   const hasPendingRequest = thread.hasPendingApprovals || thread.hasPendingUserInput;
   if (isThreadActivelyRunning(thread) && !hasPendingRequest) return false;
 
-  const status = thread.source.status;
-  const isStuck = status === "failed" || status === "interrupted" || hasPendingRequest;
+  const { status, latestRunStopRequested } = thread.source;
+  // Only a stop request for this run explains an interruption. Older shells omit the flag.
+  const isStuck =
+    hasPendingRequest ||
+    status === "failed" ||
+    (status === "interrupted" && latestRunStopRequested !== true);
   if (!isStuck) return false;
 
   const updatedMs = Date.parse(thread.updatedAt);

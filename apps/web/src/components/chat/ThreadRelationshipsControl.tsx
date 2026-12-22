@@ -444,7 +444,7 @@ function RemoteSubagentRow(props: {
   const opener = useLinkedThreadOpener(props.parentRef, remoteChild, title);
   const trigger = useSideThreadTrigger();
   return (
-    <li className="group relative flex h-8 items-center rounded-lg">
+    <li className="group relative flex items-center rounded-lg">
       <Tooltip>
         <TooltipTrigger
           delay={200}
@@ -452,12 +452,13 @@ function RemoteSubagentRow(props: {
             <ThreadDetailsControl
               size="sm"
               variant="ghost"
-              part="row"
+              part="partner"
               {...(opener ? trigger(opener.open, { panel: opener.mode === "linked" }) : {})}
             />
           }
         >
           <ThreadRelationshipIcon
+            compact
             // The task's own driver here is only a "remote" label.
             driver={props.provider?.driver}
             provider={props.provider}
@@ -466,10 +467,7 @@ function RemoteSubagentRow(props: {
             status={status}
           />
           <span className="min-w-0 flex-1">
-            <span
-              className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
-              dir={textDirection(title)}
-            >
+            <span className="block truncate text-left" dir={textDirection(title)}>
               {title}
             </span>
           </span>
@@ -1103,6 +1101,7 @@ export function ThreadRelationshipsPanel(props: {
       : "";
     const project = projects.find((project) => project.id === childThread?.projectId);
     const isSideChat = node?.thread?.lineage.sideChat === true && !isParent;
+    const isPartner = isSubagent && !isParent && !isSideChat;
     const deletableChat =
       isSideChat && canOperate && childThread?.lineage.parentThreadId === props.threadId
         ? childThread
@@ -1143,6 +1142,7 @@ export function ThreadRelationshipsPanel(props: {
     const relationshipContent = (
       <>
         <ThreadRelationshipIcon
+          compact={isPartner}
           driver={isSubagent && !isParent ? providerDriver : undefined}
           provider={provider}
           providerEntries={providerEntries}
@@ -1151,7 +1151,10 @@ export function ThreadRelationshipsPanel(props: {
         />
         <span className="min-w-0 flex-1">
           <span
-            className="block truncate text-left text-sm font-medium leading-4 text-foreground/85"
+            className={cn(
+              "block truncate text-left",
+              !isPartner && "text-sm font-medium leading-4 text-foreground/85",
+            )}
             dir={textDirection(threadTitle)}
           >
             {threadTitle}
@@ -1190,7 +1193,7 @@ export function ThreadRelationshipsPanel(props: {
             <ThreadDetailsControl
               size="sm"
               variant="ghost"
-              part={workflowGroup ? "primary" : "row"}
+              part={workflowGroup ? "partnerPrimary" : isPartner ? "partner" : "row"}
               {...openProps}
             />
           }
@@ -1221,7 +1224,7 @@ export function ThreadRelationshipsPanel(props: {
       );
     }
     return (
-      <li key={threadId} className="group relative flex h-8 items-center rounded-lg">
+      <li key={threadId} className="group relative flex items-center rounded-lg">
         {isMergeTarget ? (
           <div className={THREAD_DETAILS_PANEL_SPLIT_GROUP_CLASS}>
             <Tooltip>

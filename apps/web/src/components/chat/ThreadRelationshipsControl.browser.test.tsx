@@ -287,9 +287,19 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
       showSideChats
     />,
   );
-  await screen.getByRole("button", { name: /Partners/ }).click();
+  const partners = screen.getByRole("button", { name: /Partners/ });
+  await partners.click();
   const child = screen.getByRole("button", { name: /Idle child/ });
   await expect.element(child).toBeEnabled();
+  const title = screen.getByText("Idle child", { exact: true }).element();
+  expect(getComputedStyle(title).fontSize).toBe("12px");
+  expect(getComputedStyle(title).fontWeight).toBe("400");
+  expect(child.element().getBoundingClientRect().height).toBe(28);
+  expect(getComputedStyle(child.element()).columnGap).toBe("6px");
+  expect(child.element().querySelector("svg")?.getBoundingClientRect().width).toBe(12);
+  await partners.click();
+  await expect.element(child).not.toBeInTheDocument();
+  await partners.click();
   const panelRef = scopeThreadRef(environmentId, projection.thread.id);
   const panel = () =>
     selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef);
@@ -600,9 +610,13 @@ it("shows a remote subagent's full title in its tooltip even when its environmen
   await screen.getByRole("button", { name: /Partners/ }).click();
   const row = screen.getByRole("button", { name: new RegExp(longTitle) });
   // A long environment label must not squeeze the title out of the row.
-  expect(
-    page.getByText(longTitle, { exact: true }).element().getBoundingClientRect().width,
-  ).toBeGreaterThan(0);
+  const title = page.getByText(longTitle, { exact: true }).element();
+  expect(title.clientWidth).toBeGreaterThan(0);
+  expect(title.scrollWidth).toBeGreaterThan(title.clientWidth);
+  expect(getComputedStyle(title).textOverflow).toBe("ellipsis");
+  expect(getComputedStyle(title).fontSize).toBe("12px");
+  const dot = row.element().querySelector("[aria-hidden=true].rounded-full");
+  expect(dot?.getBoundingClientRect().right).toBeLessThan(title.getBoundingClientRect().left);
   await userEvent.hover(row);
   await vi.waitFor(() =>
     expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(longTitle),
