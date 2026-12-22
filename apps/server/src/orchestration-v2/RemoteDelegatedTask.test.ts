@@ -6,6 +6,7 @@ import {
   MessageId,
   NodeId,
   type OrchestrationV2DelegatedFrom,
+  OrchestratorMcpFailure,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -16,6 +17,9 @@ import {
   RuntimeRequestId,
   ProviderSessionId,
 } from "@t3tools/contracts";
+import { makeMessage, makeDynamicToolItem } from "../../testkit/PersistenceFixtures.ts";
+import { PeerForwarding } from "../peer/PeerForwarding.ts";
+import { ThreadManagementService } from "./ThreadManagementService.ts";
 import { registerCompletionNotice } from "../mcp/completionNotice.ts";
 import { reconcileManagerReceipts } from "../mcp/managerReceiptWorker.ts";
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
@@ -971,6 +975,7 @@ it.live(
               summary: "Review updated",
             },
             detail: "Review updated",
+            dispatchIfCurrent: (publish) => Effect.asSome(publish),
             clearIfCurrent: () => Deferred.succeed(acknowledged, undefined).pipe(Effect.asVoid),
           });
           yield* Deferred.await(acknowledged);
@@ -1052,4 +1057,220 @@ it.effect(
         ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, {}))),
       ),
     ),
+);
+
+it.effect("subagent.stop clears an orphaned manager approval from the task and sidebar", () =>
+  Effect.gen(function* () {
+    const { engine, parent, snapshot } = yield* managerFixture;
+    const threadId = parent.threadId;
+    yield* engine.dispatch({
+      type: "delegated_task.request",
+      commandId: CommandId.make("stop:A"),
+      parentThreadId: threadId,
+      parentRunId: parent.runId,
+      parentNodeId: parent.rootNodeId,
+      task: "review",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      completionWake: "always",
+      createdBy: "agent",
+      creationSource: "mcp",
+    });
+    const task = (yield* snapshot).subagents[0]!;
+    const child = (yield* engine.getThreadProjection(task.childThreadId!)).thread;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    // Stop owns the parent-side cleanup only after the child has lost its original binding.
+    yield* sink.write({
+      events: [
+        {
+          type: "thread.metadata-updated",
+          id: EventId.make("orphan"),
+          threadId: child.id,
+          occurredAt: now,
+          payload: { ...child, forkedFrom: null },
+        },
+      ],
+    });
+    yield* engine.managerReceipts!.question(task, "request-1", "Confirm change");
+    assert.equal(
+      (yield* engine.getThreadShell(threadId))?.managerReceipt?.status,
+      "approval_pending",
+    );
+    yield* engine.dispatch({
+      type: "subagent.stop",
+      threadId,
+      commandId: CommandId.make("stop:orphan"),
+      runId: parent.runId,
+      subagentId: task.id,
+    });
+    const after = yield* snapshot;
+    assert.equal(after.subagents[0]?.status, "cancelled");
+    assert.equal(after.subagents[0]?.managerCompletionReceipt?.status, "cancelled");
+    const item = after.turnItems.find((i) => i.type === "subagent")!;
+    assert.equal(item.status, "cancelled");
+    assert.isUndefined(item.progress);
+    assert.isUndefined(item.managerCompletionReceipt?.requestId);
+    assert.equal((yield* engine.getThreadShell(threadId))?.managerReceipt?.status, "cancelled");
+    yield* engine.managerReceipts!.question(task, "request-1", "Confirm change");
+    assert.equal((yield* engine.getThreadShell(threadId))?.managerReceipt?.status, "cancelled");
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("a dropped steer reports to the manager once without interrupting its reply", () =>
+  Effect.gen(function* () {
+    const { engine, parent, beginB, stream, verify, snapshot } = yield* managerFixture;
+    const child = yield* seedLiveThread("steer-target");
+    yield* beginB;
+    yield* stream("B...", true);
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const { threadId, runId } = child;
+    const messageId = MessageId.make("steer-A");
+    const run = (yield* engine.getThreadProjection(threadId)).runs[0]!;
+    const terminal = (id: string) =>
+      sink.write({
+        events: [
+          {
+            type: "run.updated",
+            threadId,
+            runId,
+            id: EventId.make(id),
+            occurredAt: now,
+            payload: { ...run, status: "interrupted", completedAt: now },
+          },
+        ],
+      });
+    yield* sink.write({
+      events: [
+        {
+          type: "message.updated",
+          threadId,
+          runId,
+          id: EventId.make("steer:msg"),
+          occurredAt: now,
+          payload: makeMessage(threadId, messageId, now, {
+            role: "user",
+            runId,
+            senderThreadId: parent.threadId,
+            text: "note",
+          }),
+        },
+        {
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          id: EventId.make("steer:item"),
+          occurredAt: now,
+          payload: {
+            ...makeDynamicToolItem(threadId, TurnItemId.make("steer"), now),
+            type: "user_message",
+            createdBy: "agent",
+            creationSource: "mcp",
+            messageId,
+            text: "note",
+            attachments: [],
+            runId,
+            inputIntent: "steer",
+            status: "cancelled",
+          },
+        },
+      ],
+    });
+    yield* terminal("steer:stop");
+    yield* engine.streamStoredEventsFrom({ threadId: parent.threadId, afterSequence: 0 }).pipe(
+      Stream.filter(
+        ({ event }) =>
+          (event.type === "turn-item.updated" && event.payload.type === "system_notice") ||
+          event.type === "message.updated",
+      ),
+      Stream.runHead,
+    );
+    yield* verify;
+    yield* terminal("steer:replay");
+    const notices = (yield* snapshot).turnItems.filter((i) => i.type === "system_notice");
+    assert.equal(notices.length, 1);
+    assert.equal(notices[0]?.managerCompletionReceipt?.childThreadId, threadId);
+    assert.equal(notices[0]?.managerCompletionReceipt?.resultRunId, runId);
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect.each(["thread_not_found", "run_not_found"] as const)(
+  "remote %s closes a launch watch after a transient error",
+  (missing) =>
+    Effect.gen(function* () {
+      const { engine, parent, snapshot } = yield* managerFixture;
+      const { thread } = yield* snapshot;
+      const runId = RunId.make("remote-run");
+      yield* engine.managerReceipts!.publish(
+        {
+          source: "launch",
+          key: "remote-watch",
+          parentThreadId: parent.threadId,
+          parentProjectId: thread.projectId,
+          parentRunId: parent.runId,
+          childThreadId: remoteChild.threadId,
+          environmentId: remoteChild.environmentId,
+          requestedRunId: runId,
+          status: "running",
+        },
+        "Waiting",
+      );
+      const check = (code: "orchestration_error" | "thread_not_found" | "run_not_found") =>
+        reconcile.pipe(
+          Effect.provideService(PeerForwarding, {
+            readThread: () =>
+              code === "run_not_found"
+                ? Effect.succeed({ thread: { title: "Remote", pendingRequestCount: 0 } })
+                : Effect.fail(new OrchestratorMcpFailure({ code, message: "unavailable" })),
+            waitForThread: () =>
+              Effect.fail(new OrchestratorMcpFailure({ code, message: "unknown run" })),
+          } as unknown as PeerForwarding["Service"]),
+        );
+      yield* check("orchestration_error");
+      assert.equal((yield* engine.getThreadShell(thread.id))?.managerReceipt?.status, "running");
+      yield* check(missing);
+      yield* check(missing);
+      const view = yield* snapshot;
+      assert.deepEqual(
+        view.turnItems.flatMap((i) =>
+          i.type === "system_notice" ? [i.managerCompletionReceipt?.status] : [],
+        ),
+        ["cancelled"],
+      );
+      assert.equal(view.runs.length, 1);
+    }).pipe(Effect.provide(managerLayer)),
+);
+
+it.live.each([false, true])(
+  "only manager registration propagates persistence errors (manager: %s)",
+  (manager) =>
+    Effect.gen(function* () {
+      const { parent, rotate } = yield* managerFixture;
+      if (!manager) yield* rotate("new-main");
+      const threads = yield* ThreadManagementService;
+      const child = yield* seedLiveThread("ordinary-launch");
+      const error = new ProjectionStore.ProjectionStoreReadError({
+        threadId: parent.threadId,
+        cause: "unavailable",
+      });
+      let attempts = 0;
+      const attempt = register(child).pipe(
+        Effect.provideService(ThreadManagementService, {
+          ...threads,
+          managerReceipts: {
+            ...threads.managerReceipts!,
+            registered: () =>
+              Effect.suspend(() => {
+                attempts++;
+                return Effect.fail(error);
+              }),
+          },
+        }),
+      );
+      if (manager) assert.equal((yield* attempt.pipe(Effect.flip)).code, "orchestration_error");
+      else yield* attempt;
+      assert.equal(attempts, manager ? 4 : 1);
+    }).pipe(Effect.provide(managerLayer)),
 );

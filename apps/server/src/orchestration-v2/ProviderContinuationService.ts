@@ -54,6 +54,23 @@ function delegatedCompletionRetryKey(
   return `${request.threadId}:${completion.parentRunId}:${completion.generation}:${completion.messageId}`;
 }
 
+export const publishManagerContinuation = Effect.fn(
+  "ProviderContinuationService.publishManagerContinuation",
+)(function* <E>(
+  request: ProviderContinuationRequests.ProviderContinuationRequest,
+  publish: Effect.Effect<void, E>,
+) {
+  // A receipt has no provider turn to retire the wake. Release only the generation
+  // which committed, outside dispatchIfCurrent's non-reentrant permit.
+  if (request.dispatchIfCurrent) {
+    if (Option.isNone(yield* request.dispatchIfCurrent(publish))) return;
+  } else {
+    yield* publish;
+  }
+  if (request.clearIfCurrent) yield* request.clearIfCurrent("receipt");
+  else if (request.onRunEndedWithoutStarting) yield* request.onRunEndedWithoutStarting();
+});
+
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const ids = yield* IdAllocator.IdAllocatorV2;
@@ -292,11 +309,7 @@ export const layer = Layer.effectDiscard(
             },
             notification?.summary ?? request.detail ?? "后台任务有更新",
           );
-          if (request.dispatchIfCurrent) yield* request.dispatchIfCurrent(publish);
-          else {
-            yield* publish;
-            if (request.clearIfCurrent) yield* request.clearIfCurrent();
-          }
+          yield* publishManagerContinuation(request, publish);
           return;
         }
         const messageId =

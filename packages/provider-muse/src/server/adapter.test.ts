@@ -25,6 +25,7 @@ import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as Option from "effect/Option";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -653,6 +654,29 @@ describe("MuseAdapter", () => {
       );
       assert.strictEqual(resolved.runtimeRequest.id, first.id);
       yield* assertFails(turn.respond({ requestId: first.id, decision: "accept" }));
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  it.effect("releases consecutive Muse wake turns after passive delivery", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const offers =
+        yield* Queue.unbounded<ProviderContinuationRequests.ProviderContinuationRequest>();
+      yield* openMuse(fake, {
+        adapterOverrides: {
+          continuationRequests: {
+            offer: (request) => Queue.offer(offers, request).pipe(Effect.asVoid),
+          },
+        },
+      });
+      for (const turnId of ["report-1", "report-2"]) {
+        yield* fake.emit("turn/started", { turnId });
+        const offer = yield* Queue.take(offers);
+        assert.equal(offer.receiptKey, turnId);
+        assert.isTrue(Option.isSome(yield* offer.dispatchIfCurrent!(Effect.void)));
+        yield* offer.clearIfCurrent!("receipt");
+        assert.isTrue(Option.isNone(yield* offer.dispatchIfCurrent!(Effect.void)));
+      }
     }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
   );
 

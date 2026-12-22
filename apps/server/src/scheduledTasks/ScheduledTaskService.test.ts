@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeUtil from "node:util";
 
 import { assert, it } from "@effect/vitest";
@@ -1788,5 +1789,77 @@ it.effect(
           [runId],
         );
       }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect.each(["deleted", "missing", "transient"] as const)(
+  "distinguishes %s ordinary schedule targets with manager receipts enabled",
+  (reason) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread:gone");
+      const projectId = ProjectId.make("project:test");
+      let checking = false;
+      const layer = makeScheduledTaskServiceLayer({
+        sql,
+        scheduler: { register: () => Effect.void },
+        decorateThreadManagement: (real) => ({
+          ...real,
+
+          getThreadRecords: (id, fields, filter) =>
+            checking && reason === "transient"
+              ? Effect.fail(
+                  new Orchestrator.OrchestratorProjectionError({ threadId: id, cause: "busy" }),
+                )
+              : real.getThreadRecords(id, fields, filter),
+        }),
+      });
+      yield* Effect.gen(function* () {
+        yield* seedThread(threadId, projectId);
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:gone"),
+          title: "Check",
+          prompt: "Check",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60000 },
+          projectId,
+          threadId,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        checking = true;
+        if (reason === "missing") {
+          yield* sql`DELETE FROM orchestration_v2_projection_threads WHERE thread_id=${threadId}`;
+        } else if (reason === "deleted")
+          yield* sink.write({
+            events: [
+              {
+                type: "thread.deleted",
+                threadId,
+                id: EventId.make("gone"),
+                occurredAt: now,
+                payload: makeThread(threadId, now, { projectId, deletedAt: now }),
+              },
+            ],
+          });
+        if (reason === "transient") {
+          yield* service.runNow({ id: task.id }).pipe(Effect.flip);
+          assert.isTrue((yield* service.list()).tasks[0]?.enabled);
+          return;
+        }
+        yield* service.runNow({ id: task.id });
+        const [stored] = (yield* service.list()).tasks;
+        assert.equal(stored?.lastRunStatus, "failed");
+        assert.isFalse(stored?.enabled);
+        assert.isNull(stored?.nextRunAt);
+      }).pipe(
+        Effect.provide(layer),
+        Effect.provideService(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" }),
+      );
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

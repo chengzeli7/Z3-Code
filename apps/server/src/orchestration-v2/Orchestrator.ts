@@ -955,6 +955,16 @@ function cancelledAppOwnedTask(
 ): OrchestrationV2Subagent {
   return {
     ...task,
+    ...(task.managerCompletionReceipt
+      ? {
+          managerCompletionReceipt: {
+            ...task.managerCompletionReceipt,
+            status: "cancelled" as const,
+            requestId: undefined,
+          },
+          progress: undefined,
+        }
+      : {}),
     status: "cancelled",
     completedAt: now,
     updatedAt: now,
@@ -17118,7 +17128,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nodeId: task.id,
         cleanup: true,
         occurredAt: now,
-        payload: { ...item, status: task.status, completedAt: task.completedAt, updatedAt: now },
+        payload: {
+          ...item,
+          ...(task.managerCompletionReceipt
+            ? { managerCompletionReceipt: task.managerCompletionReceipt, progress: undefined }
+            : {}),
+          status: task.status,
+          completedAt: task.completedAt,
+          updatedAt: now,
+        },
       });
     }
   });
@@ -20354,7 +20372,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         : [],
     );
     if (dropped.length === 0) return;
-    const { messages } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
+    const { messages, thread } = yield* projectionStore.getThreadRecords(threadId, ["messages"], {
       messageIds: dropped,
     });
     for (const message of messages) {
@@ -20363,6 +20381,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const sender = yield* projectionStore.getThreadShell(senderThreadId);
       if (sender === null || sender.archivedAt !== null) continue;
       const key = `${threadId}:${message.id}`;
+      if (managerReceipts.enabled && (yield* managerReceipts.owns(sender))) {
+        yield* managerReceipts.publish(
+          {
+            source: "background",
+            key: `dropped-steer:${encodeURIComponent(threadId)}:${encodeURIComponent(message.id)}`,
+            parentThreadId: senderThreadId,
+            parentProjectId: sender.projectId,
+            parentRunId: null,
+            childThreadId: threadId,
+            childProjectId: thread.projectId,
+            resultRunId: runId,
+            status: "updated",
+          },
+          `会话 ${threadId} 已停止，未确认是否读到追加消息。重发前请先查看该会话。`,
+        );
+        continue;
+      }
       yield* dispatchWithReceipt({
         type: "message.dispatch",
         commandId: CommandId.make(`server:dropped-steer:${key}`),

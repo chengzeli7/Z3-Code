@@ -60,7 +60,9 @@ import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { ProjectionStoreThreadNotFoundError } from "../orchestration-v2/ProjectionStore.ts";
 import {
+  OrchestratorProjectionError,
   OrchestratorDispatchError,
   OrchestratorThreadMovedError,
 } from "../orchestration-v2/Orchestrator.ts";
@@ -107,6 +109,14 @@ const directRunFireKey = (taskId: ScheduledTaskId, startedAt: DateTime.DateTime,
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
+const isProjectionError = Schema.is(OrchestratorProjectionError);
+const isProjectionNotFound = Schema.is(ProjectionStoreThreadNotFoundError);
+const isThreadNotFound = Schema.is(ThreadManagementService.ThreadManagementThreadNotFoundError);
+const isProjectionLoadError = Schema.is(
+  ThreadManagementService.ThreadManagementProjectionLoadError,
+);
+const isMissingProjection = (error: unknown) =>
+  isProjectionError(error) && isProjectionNotFound(error.cause);
 const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
 const GATE_TIMEOUT = "60 seconds";
@@ -437,9 +447,14 @@ function dispatchErrorMessage(cause: Cause.Cause<unknown>): string {
 }
 
 /** A thread that moved to another environment refuses every later run here too. */
-function threadMovedAway(cause: Cause.Cause<unknown>): boolean {
+function threadMovedAway(cause: Cause.Cause<unknown>, missing: boolean): boolean {
   const failure = Cause.squash(cause);
-  return isOrchestratorThreadMovedError(failure) && failure.state === "departed";
+  if (isOrchestratorThreadMovedError(failure)) return failure.state === "departed";
+  return (
+    missing &&
+    (isThreadNotFound(failure) ||
+      (isProjectionLoadError(failure) && isMissingProjection(failure.cause)))
+  );
 }
 
 function webhookPath(taskId: string, token: string): string {
@@ -1398,6 +1413,8 @@ export const layer = Layer.effect(
           active.threadId !== null && receipts?.enabled
             ? yield* threadManagement.getThreadRecords(ThreadId.make(active.threadId), []).pipe(
                 Effect.map(({ thread }) => thread),
+                // Let sendBound handle a missing target, including a concurrent project move.
+                Effect.catchIf(isMissingProjection, () => Effect.succeed(null)),
                 Effect.mapError((cause) =>
                   taskError("Could not resolve schedule owner.", { taskId: active.id, cause }),
                 ),
@@ -1696,7 +1713,13 @@ export const layer = Layer.effect(
         const lastRunError = runSucceeded ? null : dispatchErrorMessage(result.cause);
         const threadId = runSucceeded ? result.value.threadId : null;
         const lastRunQueued = runSucceeded && result.value.queued;
-        const moved = result._tag === "Failure" && threadMovedAway(result.cause);
+        // Only a confirmed missing/deleted target can disable a schedule. A scope mismatch
+        // during a move or a transient read error must still be retried.
+        const missingTarget =
+          receipts?.enabled === true &&
+          active.threadId !== null &&
+          (bound === null || bound.deletedAt !== null);
+        const moved = result._tag === "Failure" && threadMovedAway(result.cause, missingTarget);
         // One transaction, so an edit cannot land between reading the schedule and
         // writing the next run computed from it. The origin is read first: it reads
         // files, and the transaction holds SQLite's writer lock.

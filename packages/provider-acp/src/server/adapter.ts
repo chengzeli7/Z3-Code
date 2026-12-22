@@ -1,4 +1,5 @@
 import {
+  canonicalJsonDigest,
   type ChatAttachment,
   type MessageId,
   type ModelSelection,
@@ -8309,9 +8310,9 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           });
 
         const offerContinuationRun = Effect.fnUntraced(function* (
-          _sessionId: string,
+          sessionId: string,
           source: "worker" | "provider" = "provider",
-        ) {
+        ): Effect.fn.Return<boolean> {
           if (continuationRequests === undefined) {
             return false;
           }
@@ -8331,11 +8332,16 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 reports,
                 { reports, offered: new Set(reports.keys()) },
               ]);
-              return Option.some({ route, generation, reports });
+              return Option.some({
+                route,
+                generation,
+                reports,
+                frames: yield* Ref.get(wakeBuffer),
+              });
             }),
           );
           if (Option.isNone(pending)) return false;
-          const { route, generation, reports } = pending.value;
+          const { route, generation, reports, frames } = pending.value;
           const notification = backgroundWorkNotification([...reports.values()]);
           yield* Effect.logInfo("orchestration-v2.acp-wake-turn-detected", {
             driver,
@@ -8343,18 +8349,48 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             threadId: route.threadId,
             providerThreadId: route.providerThreadId,
           });
-          const clearIfCurrent = () =>
-            continuationPermit.withPermit(
-              Effect.gen(function* () {
-                if ((yield* Ref.get(continuationGeneration)) === generation) {
+          const clearIfCurrent = (consumed?: "receipt") =>
+            continuationPermit
+              .withPermit(
+                Effect.gen(function* () {
+                  if (
+                    (yield* Ref.get(continuationGeneration)) !== generation ||
+                    !(yield* Ref.get(continuationRequested))
+                  )
+                    return false;
                   yield* Ref.set(continuationRequested, false);
-                }
-              }),
-            );
+                  if (consumed !== "receipt") return false;
+                  // A later report can replace a key while this generation waits for persistence.
+                  yield* Ref.update(wakeReports, (current) => ({
+                    reports: new Map(
+                      [...current.reports].filter(([key, value]) => reports.get(key) !== value),
+                    ),
+                    offered: noWakeReports.offered,
+                  }));
+                  const offered = new Set(frames);
+                  const remaining = yield* Ref.updateAndGet(wakeBuffer, (current) =>
+                    current.filter((frame) => !offered.has(frame)),
+                  );
+                  return remaining.some((frame) =>
+                    acpPostSettleContinuationOfferEvidence(frame, flavor),
+                  );
+                }),
+              )
+              .pipe(
+                Effect.flatMap((reoffer) =>
+                  reoffer ? Effect.asVoid(offerContinuationRun(sessionId, source)) : Effect.void,
+                ),
+              );
           yield* continuationRequests.offer({
             threadId: route.threadId,
             providerThreadId: route.providerThreadId,
             driver,
+            receiptKey: canonicalJsonDigest([
+              input.providerSessionId,
+              sessionId,
+              generation,
+              [...reports.keys()].toSorted(),
+            ]),
             detail: null,
             ...(notification === null ? {} : { notification }),
             clearIfCurrent,

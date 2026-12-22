@@ -58,6 +58,7 @@ import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orche
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { publishManagerContinuation } from "../ProviderContinuationService.ts";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
@@ -4597,6 +4598,41 @@ describe("AcpAdapter", () => {
         );
       }
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([false, true])(
+    "delivers two identical ACP reports as distinct receipts (overlap: %s)",
+    (overlap) =>
+      Effect.gen(function* () {
+        const acp = yield* openAcpHarness({
+          continuation: true,
+          flavor: { deferFinalizeForBackgroundWork: true, enablePostSettleContinuation: true },
+          runtime: { onPrompt: () => Effect.succeed(END_TURN) },
+        });
+        yield* acp.thread.turn("start");
+        const keys = new Set<string>();
+        for (const index of [0, 1]) {
+          if (!overlap || index === 0)
+            yield* acp.controller().emitSessionUpdate(u.msg("Monitor updated"));
+          assert.lengthOf(acp.offers, index + 1);
+          const offer = acp.offers[index]!;
+          assert.isDefined(offer.receiptKey);
+          if (overlap && index === 0)
+            yield* acp.controller().emitSessionUpdate(u.msg("Monitor updated"));
+          yield* publishManagerContinuation(
+            offer,
+            Effect.sync(() => {
+              keys.add(offer.receiptKey!);
+            }),
+          );
+          yield* publishManagerContinuation(offer, Effect.die("Retired receipt must not replay"));
+          assert.equal(
+            yield* acp.harness.session.hasPendingBackgroundWork!,
+            overlap && index === 0,
+          );
+        }
+        assert.equal(keys.size, 2);
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("keeps a buffered continuation current when a user turn starts before dispatch", () =>

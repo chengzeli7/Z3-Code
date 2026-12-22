@@ -33,7 +33,8 @@ export interface ProviderContinuationRequest {
   readonly dispatchIfCurrent?: <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ) => Effect.Effect<Option.Option<A>, E, R>;
-  readonly clearIfCurrent?: () => Effect.Effect<void>;
+  /** A committed receipt consumes the offered frames without attaching a provider turn. */
+  readonly clearIfCurrent?: (consumed?: "receipt") => Effect.Effect<void>;
   /** Called when the run this request dispatched ends without starting, such as a cancelled queued run. */
   readonly onRunEndedWithoutStarting?: () => Effect.Effect<void>;
 }

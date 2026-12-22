@@ -12117,7 +12117,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND CASE WHEN json_valid(i.payload_json)
                     THEN json_extract(i.payload_json, '$.managerCompletionReceipt.parentThreadId') = t.thread_id
                     ELSE 0 END
-                ORDER BY (json_extract(i.payload_json, '$.managerCompletionReceipt.status') = 'approval_pending') DESC,
+                ORDER BY (i.status IN ('pending', 'running', 'waiting')
+                  AND json_extract(i.payload_json, '$.managerCompletionReceipt.status') = 'approval_pending') DESC,
                   i.updated_at DESC, i.rowid DESC LIMIT 1
               ) END`
               } AS manager_receipt,

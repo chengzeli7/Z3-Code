@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  type OrchestratorMcpFailure,
   type ManagerCompletionReceipt as Receipt,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
@@ -12,6 +13,9 @@ import { ThreadManagementService } from "../orchestration-v2/ThreadManagementSer
 import { receiptStatus } from "../orchestration-v2/managerReceipts.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
+
+const missingRemoteTarget = (error: OrchestratorMcpFailure) =>
+  error.code === "thread_not_found" || error.code === "run_not_found";
 
 // The pending timeline item is the durable subscription. Rebuild waits from the projection
 // on every pass, so a link failure, dropped event or a restart needs no in-memory owner.
@@ -64,11 +68,18 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         issuedAt: 0,
         client: undefined,
       };
-      const remote = yield* peer.value.readThread(scope, environmentId, {
-        threadId,
-        limit: 1,
-        runLimit: 0,
-      });
+      const remote = yield* peer.value
+        .readThread(scope, environmentId, {
+          threadId,
+          limit: 1,
+          runLimit: 0,
+        })
+        .pipe(Effect.catchIf(missingRemoteTarget, () => Effect.succeed(null)));
+      // The remote delegation follower owns its terminal task and node transaction.
+      if (!remote)
+        return receipt.source === "delegate"
+          ? undefined
+          : yield* finish("cancelled", runId, "远端任务已删除");
       if (remote.thread.pendingRequestCount > 0)
         return yield* progress(
           remote.thread.pendingQuestionRequestIds?.[0] ?? "pending",
@@ -76,12 +87,15 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         );
       if (receipt.source === "delegate" || !runId)
         return yield* progress(undefined, remote.thread.title);
-      const waited = yield* peer.value.waitForThread(scope, environmentId, {
-        threadId,
-        runId,
-        timeoutMs: 100,
-        untilDelegatedWorkSettled: true,
-      });
+      const waited = yield* peer.value
+        .waitForThread(scope, environmentId, {
+          threadId,
+          runId,
+          timeoutMs: 100,
+          untilDelegatedWorkSettled: true,
+        })
+        .pipe(Effect.catchIf(missingRemoteTarget, () => Effect.succeed(null)));
+      if (!waited) return yield* finish("cancelled", runId, "远端任务已删除");
       if (waited.timedOut) return yield* progress(undefined, remote.thread.title);
       return yield* finish(
         waited.resultRun?.status ?? waited.status,

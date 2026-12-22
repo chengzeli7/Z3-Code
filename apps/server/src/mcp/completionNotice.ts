@@ -87,12 +87,26 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
     const receipts = threads.managerReceipts;
     if (receipts?.enabled && send?.notifyOnCompletion !== false) {
       const key = canonicalJsonDigest([environmentId ?? null, target.threadId, runId]);
-      // Replaying an already accepted notice on an old main must not re-enter the legacy queue.
-      if (yield* receipts.registered(callerId, key)) return;
-      const parent = yield* threads.getThreadShell(callerId);
-      if (parent && (yield* receipts.owns(parent))) {
+      // Classify before making persistence mandatory. A replay on an old main must
+      // never fall through to the foreground after a manager rotation.
+      const route = yield* Effect.gen(function* () {
+        const parent = yield* threads.getThreadShell(callerId);
+        if (parent && (yield* receipts.owns(parent))) return { parent };
+        return (yield* receipts.registered(callerId, key))
+          ? ("skip" as const)
+          : ("legacy" as const);
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Could not classify completion watch", { cause }).pipe(
+            Effect.as("skip" as const),
+          ),
+        ),
+      );
+      if (route === "skip") return;
+      if (route !== "legacy") {
+        const { parent } = route;
         const register = Effect.gen(function* () {
-          if (send?.taskId !== undefined) return;
+          if (send?.taskId !== undefined || (yield* receipts.registered(callerId, key))) return;
           const child =
             environmentId === undefined ? yield* threads.getThreadShell(target.threadId) : null;
           if (
