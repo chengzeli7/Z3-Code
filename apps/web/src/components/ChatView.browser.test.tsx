@@ -40,6 +40,7 @@ import { useRightPanelStore } from "~/rightPanelStore";
 import { getRouter } from "~/router";
 import { readLastDesktopThread } from "~/lastDesktopThread";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { serverEnvironment } from "~/state/server";
 import { environmentThreadDetails } from "~/state/threads";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
@@ -1015,6 +1016,10 @@ it("returns focus to the pop-out composer when one of its menus closes", async (
     trigger.click();
   });
   await vi.waitFor(() => expect(trigger.getAttribute("aria-expanded")).toBe("true"));
+  // Dispatch Escape inside the picker, after it has taken focus from its trigger.
+  await vi.waitFor(() =>
+    expect(popout.activeElement?.closest("[data-chat-composer-floating-layer]")).toBeTruthy(),
+  );
   const PopoutKeyboardEvent = (popoutWindow as typeof window).KeyboardEvent;
   await act(async () => {
     popout.activeElement?.dispatchEvent(
@@ -1635,6 +1640,10 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     const workflows = Promise.withResolvers<WorkflowRunsSnapshot>();
     using _workflowStream = answerRpc(WS_METHODS.workflowsSubscribe, () =>
       Stream.fromEffect(Effect.promise(() => workflows.promise)).pipe(Stream.concat(Stream.never)),
+    );
+    // An earlier pinned chat can keep the previous subscription alive for five minutes.
+    appAtomRegistry.refresh(
+      serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
     );
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,

@@ -1671,7 +1671,12 @@ export function useComposerSend(input: ComposerSendInput) {
       : null;
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
-    clearComposerDraftContent(composerDraftTarget);
+    clearComposerDraftContent(
+      composerDraftTarget,
+      composerAttachmentsSnapshot.length > 0
+        ? { keepSavedUntil: turnAttachmentsPromise }
+        : undefined,
+    );
     if (quotedGuaguaCard !== null) {
       useGuaguaRailStore.getState().clearQuotedCard(routeThreadKey);
     }

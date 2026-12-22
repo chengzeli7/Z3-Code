@@ -7,7 +7,7 @@ import {
 } from "@t3tools/provider-core/server/runtimeInstructions";
 
 import {
-  T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+  T3_CODE_SEPARATE_BROWSER_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   t3CodeOrchestrationSections,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -30,7 +30,7 @@ const normalizeAvailability = (
 /** Instructions for unavailable tools would steer the model away from its remaining automation. */
 const toolInstructions = (tools: T3CodeToolAvailability): string =>
   [
-    tools.browser ? T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim() : "",
+    tools.browser ? T3_CODE_SEPARATE_BROWSER_INSTRUCTIONS : "",
     tools.device ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS : "",
   ]
     .filter(Boolean)
@@ -56,6 +56,7 @@ export function buildCodexAdditionalContext(
     ...Object.fromEntries(
       t3CodeOrchestrationSections(availability.nativeSubagents, {
         themeRouting: true,
+        separateBrowserInstructions: true,
         conciseManagerReplies: usesConciseManagerReplies(runtime.assistantDisplayName),
       }).map((section, index) => [
         `t3_code_orchestration_${String(index + 1).padStart(2, "0")}`,

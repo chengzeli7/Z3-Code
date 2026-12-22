@@ -136,6 +136,8 @@ const createFixtureSource = Effect.fn("createMigrateDevDbFixtureSource")(functio
         ],
         // Finished, but startup recovery would deliver its unread steer and start a turn.
         ["steer-thread", "project-kept", "completed", "{}", "2026-08-09"],
+        // A finished foreground run can still have an active background receipt.
+        ["receipt-thread", "project-kept", "completed", "{}", "2026-08-10"],
       ] as const;
       for (const [threadId, projectId, runStatus, payload, updatedAt] of threads) {
         yield* sql`INSERT INTO orchestration_v2_projection_threads
@@ -152,6 +154,10 @@ const createFixtureSource = Effect.fn("createMigrateDevDbFixtureSource")(functio
         (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
         VALUES ('steer-item', 'steer-thread', 'run-steer-thread', 2, 'user_message', 'pending',
           '2026-08-09', '{"inputIntent":"steer"}')`;
+      yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+        (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+        VALUES ('receipt-item', 'receipt-thread', 'run-receipt-thread', 2, 'system_notice', 'running',
+          '2026-08-10', '{"managerCompletionReceipt":{"status":"running"}}')`;
       // A V1 thread the server already imported must not trip the legacy guard.
       yield* sql`INSERT INTO projection_threads
         (thread_id, project_id, title, model_selection_json, runtime_mode, created_at, updated_at)
@@ -311,7 +317,7 @@ it.layer(Layer.merge(NodeServices.layer, NodeCrypto.layerDigest))("migrate-dev-d
           return Number(row?.n ?? 0);
         }),
       );
-      assert.equal(threads, 14, "the shared database is untouched");
+      assert.equal(threads, 15, "the shared database is untouched");
     }),
   );
 
