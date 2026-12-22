@@ -1,0 +1,123 @@
+import { ThreadId, TurnItemId } from "@t3tools/contracts";
+import { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+
+import { ServerConfig } from "../config.ts";
+import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
+import { makeGuaguaManagerRoleResolver } from "../orchestration-v2/guaguaManagerRole.ts";
+import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import { ServerRuntimeStartup } from "../serverRuntimeStartup.ts";
+import { type Notice, startBridge } from "./bridge.ts";
+
+export const makeNotices = Effect.fn("GuaguaDot.makeNotices")(function* (root: string) {
+  const roles = yield* makeGuaguaManagerRoleResolver;
+  const projects = yield* ProjectStoreV2;
+  const projections = yield* ProjectionStoreV2;
+  const sink = yield* EventSinkV2;
+  const ids = yield* IdAllocatorV2;
+  const manager = Effect.gen(function* () {
+    const project = yield* projects.findActiveByWorkspaceRoot(root);
+    if (Option.isNone(project) || project.value.archivedAt !== null) return null;
+    const identity = yield* roles.resolveManagerIdentity({
+      project: project.value,
+      findThread: projections.findThread,
+    });
+    if (!identity?.threadId) return null;
+    return yield* projections.getThreadShell(ThreadId.make(identity.threadId));
+  });
+
+  // Timeline-only events. Never enqueue a user message, run, wake or provider operation.
+  const publish = Effect.fn("GuaguaDot.publish")(function* (notice: Notice) {
+    const target = yield* manager;
+    if (!target) return yield* Effect.fail("manager_unavailable");
+    const threadId = target.id;
+    const runId = target.latestRunId;
+    const accepted = notice.status === "accepted";
+    const itemId = TurnItemId.make(`dot:${notice.taskId}:${accepted ? "receipt" : "result"}`);
+    if (yield* projections.getTurnItem({ threadId, itemId })) return;
+    const now = yield* DateTime.now;
+    const message = `Dot · dot-demo · ${notice.taskId.slice(0, 8)} · ${accepted ? "已接单" : notice.status} · ${notice.summary ?? notice.goal}`;
+    yield* sink.write({
+      events: [
+        {
+          id: yield* ids.allocate.event({ threadId }),
+          type: "turn-item.updated",
+          threadId,
+          ...(runId === null ? {} : { runId }),
+          occurredAt: now,
+          payload: {
+            id: itemId,
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "completed",
+            title: "Dot",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "system_notice",
+            level: "info",
+            message,
+          },
+        },
+      ],
+    });
+  });
+  return { manager, publish };
+});
+
+class InboxStartError extends Schema.TaggedError<InboxStartError>()("GuaguaDotInboxStartError", {
+  cause: Schema.Defect(),
+}) {}
+
+export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
+  root: string,
+  stateDir: string,
+  uid: number,
+) {
+  const { manager, publish } = yield* makeNotices(root);
+  const run = Effect.runPromiseWith(yield* Effect.context<never>());
+  const inbox = yield* Effect.acquireRelease(
+    Effect.tryPromise({
+      try: () =>
+        startBridge({
+          stateDir,
+          root,
+          uid,
+          ready: () => run(manager.pipe(Effect.map((thread) => thread !== null))),
+          publish: (notice) => run(publish(notice)),
+        }),
+      catch: (cause) => new InboxStartError({ cause }),
+    }),
+    (inbox) => Effect.sync(inbox.close),
+  );
+  yield* Effect.sleep("3 seconds").pipe(
+    Effect.andThen(Effect.sync(inbox.retryPending)),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+});
+
+export const serve = Effect.gen(function* () {
+  if ((yield* HostProcess.Environment).Z3_GUAGUA_DOT !== "1") return;
+  const uid = yield* HostProcess.UserId;
+  if (uid === undefined) return;
+  const path = yield* Path.Path;
+  const root = path.join(yield* HostProcess.HomeDirectory, ".z3-code-dot");
+  const { stateDir } = yield* ServerConfig;
+  const startup = yield* ServerRuntimeStartup;
+  yield* startup.awaitCommandReady;
+  yield* openInbox(root, stateDir, uid);
+  return yield* Effect.never;
+}).pipe(Effect.catchCause((cause) => Effect.logWarning("Guagua Dot unavailable", { cause })));

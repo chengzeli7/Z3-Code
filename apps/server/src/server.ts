@@ -42,6 +42,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
+import * as GuaguaDot from "./guaguaDot/service.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -1487,6 +1488,16 @@ const layerMakeServer = Layer.unwrap(
     const layerServerApplication = Layer.mergeAll(
       // Discard unused forks before runtime shutdown closes the provider connections.
       layerBackgroundCompactionWorker,
+      Layer.effectDiscard(Effect.forkScoped(GuaguaDot.serve)).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            ProjectStore.layer,
+            ProjectionStoreV2.layer,
+            RuntimeLayer.layerEventSink,
+            IdAllocator.layer,
+          ),
+        ),
+      ),
       layerRoutes,
       layerHttpListening,
       layerDesktopReadySignal,
