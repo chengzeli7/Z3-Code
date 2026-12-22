@@ -1,0 +1,140 @@
+import {
+  ProjectId,
+  ThreadId,
+  TurnItemId,
+  NodeId,
+  ProviderInstanceId,
+  ProviderDriverKind,
+  type ManagerCompletionReceipt,
+  type OrchestrationV2ProjectedTurnItem,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { expect, it } from "vite-plus/test";
+import {
+  activitySummary,
+  collectManagerActivity,
+  needsAttention,
+  withManagerTasks,
+  withoutManagerTasks,
+} from "./guaguaActivity.logic";
+
+const owner = { threadId: ThreadId.make("parent"), projectId: ProjectId.make("dot") };
+function task(
+  status: ManagerCompletionReceipt["status"],
+  source: ManagerCompletionReceipt["source"] = "launch",
+  time = 1,
+): OrchestrationV2ProjectedTurnItem {
+  const id = TurnItemId.make(source);
+  const receipt = {
+    parentProjectId: owner.projectId,
+    parentThreadId: owner.threadId,
+    parentRunId: null,
+    key: "task",
+    source,
+    status,
+  };
+  const base = {
+    id,
+    threadId: owner.threadId,
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "completed" as const,
+    title: "Verify changes",
+    startedAt: null,
+    updatedAt: DateTime.makeUnsafe(time),
+    completedAt: null,
+    managerCompletionReceipt: receipt,
+  };
+  return {
+    position: 1,
+    visibility: "local",
+    sourceThreadId: owner.threadId,
+    sourceItemId: id,
+    item:
+      source === "delegate"
+        ? {
+            ...base,
+            type: "subagent",
+            subagentId: NodeId.make("task"),
+            origin: "app_owned",
+            driver: ProviderDriverKind.make("codex"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            childThreadId: null,
+            prompt: "Check",
+            result: "Verified 433cad55f5",
+          }
+        : { ...base, type: "system_notice", message: "[已完成] Verified\n433cad55f5" },
+  };
+}
+
+it("keeps one result per subscription through replay, including when the request changes", () => {
+  const done = task("completed", "launch", 3);
+  const tasks = collectManagerActivity(
+    [
+      task("running"),
+      task("approval_pending", "launch", 2),
+      done,
+      done,
+      task("running"),
+      task("completed", "delegate"),
+    ],
+    owner,
+  );
+  expect(tasks.map((entry) => entry.receipt.status)).toEqual(["completed", "completed"]);
+  expect(tasks[1]?.evidence).toContain("433cad55f5");
+  expect(withManagerTasks([], tasks)).toHaveLength(2);
+  expect(
+    withoutManagerTasks(
+      [{ kind: "event", id: "old", createdAt: "", projectedItem: tasks[1]!.row }],
+      tasks,
+    ),
+  ).toEqual([]);
+});
+it("rejects foreign parent, project and inherited thread data", () => {
+  const row = task("completed");
+  expect(collectManagerActivity([row], { ...owner, threadId: ThreadId.make("other") })).toEqual([]);
+  expect(collectManagerActivity([row], { ...owner, projectId: ProjectId.make("other") })).toEqual(
+    [],
+  );
+  expect(
+    collectManagerActivity([{ ...row, sourceThreadId: ThreadId.make("other") }], owner),
+  ).toEqual([]);
+});
+it("distinguishes actionable failures and questions from cancellation, updates and progress", () => {
+  for (const status of [
+    "failed",
+    "approval_pending",
+    "running",
+    "updated",
+    "completed",
+    "cancelled",
+  ] as const) {
+    const [entry] = collectManagerActivity([task(status, "scheduled")], owner);
+    expect(needsAttention(entry!.receipt)).toBe(
+      status === "failed" || status === "approval_pending",
+    );
+  }
+});
+
+it("keeps receipt evidence out of the single line without losing the original", () => {
+  expect(activitySummary("Build [ready](https://example.org) 433cad55f5")).toBe("Build ready");
+});
+it("retains the foreground reply after a historical task updates", () => {
+  const active = task("running", "background");
+  const done = task("completed", "background", 2);
+  const reply = {
+    kind: "event" as const,
+    id: "foreground",
+    createdAt: "",
+    projectedItem: { ...active, position: 2 },
+  };
+  const before = withManagerTasks([reply], collectManagerActivity([active], owner));
+  const after = withManagerTasks([reply], collectManagerActivity([done], owner));
+  expect(before[0]?.id).toBe(after[0]?.id);
+  expect(after[1]).toBe(reply);
+});

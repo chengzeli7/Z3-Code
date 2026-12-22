@@ -747,6 +747,7 @@ type MessagesTimelineRowContent =
     }
   | {
       kind: "event";
+      managerActivity?: import("./guaguaActivity.logic").ManagerActivity;
       id: string;
       createdAt: string;
       projectedItem: OrchestrationV2ProjectedTurnItem;

@@ -617,6 +617,7 @@ const encodedDescriptor = Schema.encodeSync(ExecutionEnvironmentDescriptor)(
 export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
+    readonly guaguaManagerIdentity?: ServerConfig["guaguaManagerIdentity"];
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<
@@ -638,6 +639,9 @@ export function installFakeEnvironment(
       options?.settings,
       options?.scratchWorkspaceRoot,
     ),
+    ...(options?.guaguaManagerIdentity
+      ? { guaguaManagerIdentity: options.guaguaManagerIdentity }
+      : {}),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
   };
   dispatched = [];

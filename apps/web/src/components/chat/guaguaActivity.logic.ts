@@ -1,0 +1,137 @@
+import type {
+  ManagerCompletionReceipt,
+  OrchestrationV2ProjectedTurnItem,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import type { TimelineEntry } from "../../session-logic";
+import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+
+export interface ManagerActivity {
+  id: string;
+  receipt: ManagerCompletionReceipt;
+  row: OrchestrationV2ProjectedTurnItem;
+  title: string;
+  evidence: string;
+  updatedAt: number;
+}
+
+export function needsAttention({ status }: ManagerCompletionReceipt) {
+  return status === "approval_pending" || status === "failed";
+}
+
+function receiptId(receipt: ManagerCompletionReceipt) {
+  return "manager:" + JSON.stringify([receipt.parentThreadId, receipt.source, receipt.key]);
+}
+
+export function collectManagerActivity(
+  rows: readonly OrchestrationV2ProjectedTurnItem[],
+  owner: { threadId: ThreadId; projectId: ProjectId },
+): ManagerActivity[] {
+  const tasks = new Map<string, ManagerActivity>();
+  for (const row of rows) {
+    const { item } = row;
+    if (item.type !== "subagent" && item.type !== "system_notice") continue;
+    const receipt = item.managerCompletionReceipt;
+    if (
+      !receipt ||
+      receipt.parentThreadId !== owner.threadId ||
+      receipt.parentProjectId !== owner.projectId ||
+      row.sourceThreadId !== owner.threadId ||
+      item.threadId !== owner.threadId
+    )
+      continue;
+
+    // Same identity as the server's durable subscription, independent of run retries.
+    const id = receiptId(receipt);
+    const previous = tasks.get(id);
+    const updatedAt = DateTime.toEpochMillis(item.updatedAt);
+    if (
+      previous &&
+      (previous.updatedAt > updatedAt ||
+        (previous.receipt.status !== "running" &&
+          previous.receipt.status !== "approval_pending" &&
+          (receipt.status === "running" || receipt.status === "approval_pending")))
+    )
+      continue;
+
+    const evidence =
+      item.type === "system_notice"
+        ? item.message
+        : (receipt.status === "approval_pending" ? item.progress : item.result) ||
+          item.progress ||
+          item.title ||
+          "";
+    const summary =
+      item.type === "system_notice"
+        ? evidence
+            .replace(/^\[(进行中|等待审批或答复|已完成|失败|已取消|有更新)\]\s*/, "")
+            .replace(/^等待审批或答复 · /, "")
+        : evidence;
+    const title = (item.type === "subagent" ? item.title || summary || item.prompt : summary)
+      .split("\n")[0]!
+      .split(receipt.childThreadId ? " · " + receipt.childThreadId : "\n")[0]!
+      .trim();
+    tasks.set(id, { id, receipt, row, title, evidence, updatedAt });
+  }
+  return [...tasks.values()];
+}
+
+export function withoutManagerTasks(
+  entries: readonly TimelineEntry[],
+  tasks: readonly ManagerActivity[],
+) {
+  if (!tasks.length) return entries;
+  const ids = new Set(tasks.map((task) => task.id));
+  return entries.filter((entry) => {
+    const row =
+      entry.kind === "work"
+        ? entry.entry.projectedItem
+        : entry.kind === "event"
+          ? entry.projectedItem
+          : undefined;
+    const item = row?.item;
+    if (item?.type !== "subagent" && item?.type !== "system_notice") return true;
+    const receipt = item.managerCompletionReceipt;
+    return (
+      !receipt || row?.sourceThreadId !== receipt.parentThreadId || !ids.has(receiptId(receipt))
+    );
+  });
+}
+
+// Keep the original projection position, even when a late result updates an older turn.
+export function withManagerTasks(rows: MessagesTimelineRow[], tasks: readonly ManagerActivity[]) {
+  if (!tasks.length) return rows;
+  const result: MessagesTimelineRow[] = [];
+  let index = 0;
+  const insert = (task: ManagerActivity) =>
+    result.push({
+      kind: "event",
+      id: task.id,
+      projectedItem: task.row,
+      createdAt: DateTime.formatIso(task.row.item.startedAt ?? task.row.item.updatedAt),
+      managerActivity: task,
+    });
+  for (const row of rows) {
+    const position =
+      row.kind === "message" || row.kind === "event"
+        ? row.projectedItem?.position
+        : row.kind === "work"
+          ? row.groupedEntries[0]?.projectedItem?.position
+          : undefined;
+    while (position !== undefined && index < tasks.length && tasks[index]!.row.position < position)
+      insert(tasks[index++]!);
+    result.push(row);
+  }
+  while (index < tasks.length) insert(tasks[index++]!);
+  return result;
+}
+
+export function activitySummary(text: string) {
+  return text
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/https?:\/\/\S+|\b[0-9a-f]{9,64}\b/gi, "")
+    .replace(/[*#`]/g, "")
+    .trim();
+}

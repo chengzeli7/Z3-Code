@@ -396,6 +396,8 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
   const item = row.projectedItem?.item;
   const modelSwitch = item?.type === "user_message" ? item.modelSwitch : undefined;
   const note = useModelSwitchNote(ctx.activeThreadEnvironmentId, modelSwitch);
+  const presentation = resolveUserMessagePresentation(row.message);
+  const gt = useGT();
   const specialRow =
     ctx.workflowOpening?.messageId === row.message.id ? (
       <WorkflowOpeningBlock
@@ -419,7 +421,20 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
           {specialRow}
           {note ? <div className="flex justify-end pe-1 pt-1">{note}</div> : null}
         </>
-      ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
+      ) : ctx.managerChat &&
+        !ctx.findActive &&
+        (presentation.attribution === "automation" || presentation.attribution === "t3code") ? (
+        <details className="text-xs text-muted-foreground">
+          <summary className="cursor-pointer truncate">
+            {gt`Background activity`} · {gt`Details`}
+          </summary>
+          {presentation.attribution === "automation" ? (
+            <AutomationMessageRow row={row} note={note} />
+          ) : (
+            <UserTimelineRow row={row} note={note} />
+          )}
+        </details>
+      ) : presentation.attribution === "automation" ? (
         <AutomationMessageRow row={row} note={note} />
       ) : (
         <UserTimelineRow row={row} note={note} />
@@ -1067,7 +1082,7 @@ function UserTimelineRow({
 
   // Touch shows actions all the time, and narrow lanes have no room beside the
   // bubble, so both keep the actions on their own line.
-  const floatActions = row.groupedWithNext === true && !coarsePointer;
+  const floatActions = (ctx.managerChat || row.groupedWithNext === true) && !coarsePointer;
   const messageActions = (
     <div
       className={cn(

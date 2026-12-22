@@ -24010,5 +24010,15 @@
   "a64c01a93557fd2b": "If a provider runs out of quota or stays unavailable, try these models in order. Leave the list empty to turn this off.",
   "162656b55523f24f": "Remove fallback model",
   "fdb3c83451f96e2e": "Allow fallback for manually selected models",
-  "3b8e6e5c00e0474b": "Resume automatically during a task"
+  "3b8e6e5c00e0474b": "Resume automatically during a task",
+  "e28620d739dabd57": "To do",
+  "d253c334a4c485bf": "In progress",
+  "e17b3bd168361584": "Needs attention",
+  "2f8e268ac70de23a": "Needs approval or an answer",
+  "4beca993956cc147": "Updated",
+  "8f8f343c71bbf387": "Review request",
+  "9fe82cc5ff72fe82": "Collapse",
+  "b1f4850ddbbfd797": "No recent activity",
+  "6df1ea6bc820ea5f": "Earlier",
+  "4d6c7e1b166bf1bf": "Background activity needs attention"
 }

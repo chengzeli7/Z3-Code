@@ -1,3 +1,9 @@
+import { ManagerReceipt } from "./GuaguaActivity";
+import {
+  withManagerTasks,
+  withoutManagerTasks,
+  type ManagerActivity,
+} from "./guaguaActivity.logic";
 import type { CSSProperties } from "react";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
@@ -388,6 +394,7 @@ interface MessagesTimelineProps {
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
+  managerTasks?: readonly ManagerActivity[] | undefined;
   hideBackgroundRelayTurns?: boolean;
   coveredBackgroundSenderCutoffs?: ReadonlyMap<ThreadId, number> | undefined;
   hideMinimap?: boolean;
@@ -506,6 +513,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  managerTasks,
   hideBackgroundRelayTurns = false,
   coveredBackgroundSenderCutoffs,
   hideMinimap = false,
@@ -786,7 +794,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
-    timelineEntries,
+    timelineEntries: managerTasks
+      ? withoutManagerTasks(timelineEntries, managerTasks)
+      : timelineEntries,
     pendingApprovalRequestIds,
     latestRun,
     runningRunId,
@@ -813,7 +823,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
     hideBackgroundRelayTurns,
     ...(coveredBackgroundSenderCutoffs !== undefined ? { coveredBackgroundSenderCutoffs } : {}),
   });
-  const rows = useStableRows(rawRows, listIdentityKey);
+  const rows = useStableRows(
+    managerTasks ? withManagerTasks(rawRows, managerTasks) : rawRows,
+    listIdentityKey,
+  );
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
@@ -1429,7 +1442,35 @@ const ConversationTimeline = memo(function ConversationTimeline({
     }
     handleScroll();
   });
+  // A receipt can land inside the end-follow threshold while the reader is looking back.
+  const taskVersion = managerTasks
+    ?.map((task) => [task.id, task.updatedAt, task.receipt.status].join("/"))
+    .join("\n");
+  const [lastActivity, setLastActivity] = useState({
+    taskVersion,
+    listIdentityKey,
+    paused: false,
+    tail: managerTasks ? rawRows.at(-1)?.id : undefined,
+  });
+  const tail = managerTasks ? rawRows.at(-1)?.id : undefined;
+  if (
+    lastActivity.taskVersion !== taskVersion ||
+    lastActivity.listIdentityKey !== listIdentityKey ||
+    lastActivity.tail !== tail
+  ) {
+    setLastActivity({
+      taskVersion,
+      listIdentityKey,
+      tail,
+      paused:
+        taskVersion !== undefined &&
+        lastActivity.listIdentityKey === listIdentityKey &&
+        lastActivity.taskVersion !== taskVersion &&
+        lastActivity.tail === tail,
+    });
+  }
   const maintainScrollAtEnd =
+    lastActivity.paused ||
     citationPositioning ||
     (restoringThreadPosition && opensAwayFromEnd) ||
     anchoredEndSpace ||
@@ -1587,8 +1628,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
-    chatAvatars: chatAvatarSettings.enabled ? chatAvatarSettings : null,
+    chatAvatars: !managerTasks && chatAvatarSettings.enabled ? chatAvatarSettings : null,
     isGuaguaManager: hideBackgroundRelayTurns,
+    managerChat: managerTasks !== undefined,
   };
   const compactionAwaitingRow =
     isCompacting &&
@@ -2226,6 +2268,14 @@ function getItemType(item: MessagesTimelineRow) {
 }
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+  if (row.kind === "event" && row.managerActivity) {
+    const ctx = use(TimelineRowCtx);
+    return (
+      <div data-timeline-row-id={row.id} className="pb-2">
+        <ManagerReceipt key={row.id} task={row.managerActivity} open={ctx.onOpenThread} />
+      </div>
+    );
+  }
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isWorkLogEvent =
     row.kind === "event" &&
@@ -2482,10 +2532,26 @@ function WorkHistorySkeleton() {
 
 function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
   const ctx = use(TimelineRowCtx);
+  const gt = useGT();
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
 
+  if (ctx.managerChat) {
+    return (
+      <button
+        type="button"
+        data-scroll-anchor-ignore
+        aria-expanded={row.expanded}
+        aria-busy={loading}
+        aria-label={row.label}
+        onClick={toggle}
+        className="cursor-pointer px-1 py-0.5 text-xs text-muted-foreground hover:underline"
+      >
+        {error ?? (row.expanded ? row.label : gt`Details`)}
+      </button>
+    );
+  }
   return (
     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
       <div className="relative flex items-center gap-1">

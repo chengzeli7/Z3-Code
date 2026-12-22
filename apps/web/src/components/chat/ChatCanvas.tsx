@@ -61,6 +61,7 @@ export function ChatCanvas({
   preview,
   composerOverlayElement,
   detailsCardTopInset = 0,
+  popoverDetails = false,
   rightPanelOpen,
   children,
   ...props
@@ -74,6 +75,7 @@ export function ChatCanvas({
   preview: ChatCanvasPreview | null;
   composerOverlayElement: HTMLElement | null;
   detailsCardTopInset?: number;
+  popoverDetails?: boolean;
 }) {
   const elementRef = useRef<HTMLDivElement | null>(null);
   const widthProbeRef = useRef<HTMLDivElement | null>(null);
@@ -203,8 +205,8 @@ export function ChatCanvas({
     previewKey: preview?.key ?? null,
     measureDetailsCard: store.getState().measureDetailsCard,
     detailsCardTopInset: model.detailsCardTopInset,
-    preferredDetailsCard: model.preferredDetailsCard,
-    detailsCardPlacement: model.detailsCardPlacement,
+    preferredDetailsCard: popoverDetails ? null : model.preferredDetailsCard,
+    detailsCardPlacement: popoverDetails ? null : model.detailsCardPlacement,
   };
   const { layout } = context;
   const frame = layout.overlapsChat ? layout.frame : null;

@@ -2314,6 +2314,7 @@ export const layerServerConfigWsRpc = (options: {
               return {
                 projectId: project.id,
                 threadId: ThreadId.make(identity.threadId),
+                ...(hostEnvironment.Z3_GUAGUA_DOT === "1" ? { silentReceipts: true as const } : {}),
               };
             }
           }

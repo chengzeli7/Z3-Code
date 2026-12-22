@@ -114,6 +114,7 @@ export interface TimelineRowSharedState {
   workGroupViewState: WorkGroupViewState;
   chatAvatars: ChatAvatarDisplayConfig | null;
   isGuaguaManager?: boolean;
+  managerChat?: boolean;
 }
 
 export interface TimelineRowActivityState {

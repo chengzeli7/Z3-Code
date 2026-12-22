@@ -1,5 +1,6 @@
 import {
   InboxIcon,
+  ListChecksIcon,
   PanelBottomIcon,
   PanelRightIcon,
   SquareMenuIcon,
@@ -28,6 +29,7 @@ export interface PanelLayoutControlsProps {
   showThreadPanelControl?: boolean;
   showTerminalControl?: boolean;
   showRightPanelControl?: boolean;
+  managerActivity?: { open: boolean; attention: boolean; toggle: () => void };
   showBackgroundRelayControl?: boolean;
   backgroundRelayOpen?: boolean;
   backgroundRelayShortcutLabel?: string | null;
@@ -52,6 +54,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   showThreadPanelControl = true,
   showTerminalControl = true,
   showRightPanelControl = true,
+  managerActivity,
   showBackgroundRelayControl = false,
   backgroundRelayOpen = false,
   backgroundRelayShortcutLabel = null,
@@ -136,6 +139,30 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
           </Toggle>
         </SharedTooltipTrigger>
       ) : null}
+      {managerActivity && (
+        <SharedTooltipTrigger
+          render={<span className="flex shrink-0" />}
+          label={gt`Background activity`}
+          side="bottom"
+        >
+          <Toggle
+            size="sm"
+            variant="ghost"
+            pressed={managerActivity.open}
+            onPressedChange={managerActivity.toggle}
+            aria-label={
+              managerActivity.attention
+                ? gt`Background activity needs attention`
+                : gt`Background activity`
+            }
+            data-manager-activity-toggle=""
+          >
+            <ListChecksIcon
+              className={cn("size-4", managerActivity.attention && "text-warning-foreground")}
+            />
+          </Toggle>
+        </SharedTooltipTrigger>
+      )}
       {showThreadPanelControl ? threadPanelControl : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger

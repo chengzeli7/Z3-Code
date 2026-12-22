@@ -1901,6 +1901,8 @@ export function BackgroundRelayRail(props: {
   readonly timestampFormat: TimestampFormat;
   /** The manager inbox falls back to task results when Feishu is clear. */
   readonly focus?: "all" | "feishu" | "inbox";
+  /** Preserve workflow controls while the manager groups activity by date. */
+  readonly renderActivity?: (inbox: ReactNode, relay: GuaguaRelayViewModel) => ReactNode;
   /** Give the host the rail and its height budget in the same render. */
   readonly renderLayout?: (rail: ReactNode, expanded: boolean) => ReactNode;
   readonly mode: "inline" | "popover";
@@ -1973,7 +1975,17 @@ export function BackgroundRelayRail(props: {
             resolve: m,
           });
   const focused = feishuFocus ? focusGuaguaRelayModelOnFeishu(fullModel, inbox) : null;
-  const model: GuaguaRelayViewModel = focused?.model ?? fullModel;
+  // Decisions must remain actionable even when Feishu and other workflows overlap.
+  // The manager activity list owns child progress and results.
+  const model: GuaguaRelayViewModel =
+    props.renderActivity && focused
+      ? {
+          ...fullModel,
+          working: focused.model.working.filter(
+            (item) => item.kind === "workflow-run" && item.workflowKind === "feishu",
+          ),
+        }
+      : (focused?.model ?? fullModel);
 
   // A manual collapse applies to the items already on screen, never to new arrivals.
   const [collapsedItems, setCollapsedItems] = useState<ReadonlySet<string> | null>(null);
@@ -2524,6 +2536,7 @@ export function BackgroundRelayRail(props: {
     (props.model !== undefined || snapshot != null) &&
     mode === "inline" &&
     focused?.clear &&
+    (!props.renderActivity || !focused.sending.length) &&
     model.counts.unlistedOpenQuestions === 0 &&
     !visibleNeeds.length &&
     !visibleWorking.length &&
@@ -2533,7 +2546,11 @@ export function BackgroundRelayRail(props: {
   if (expandedEmpty && !empty) setExpandedEmpty(false);
 
   const renderRail = (rail: ReactNode) =>
-    props.renderLayout ? props.renderLayout(rail, !empty && !isCollapsed) : rail;
+    props.renderActivity
+      ? props.renderActivity(empty ? null : rail, fullModel)
+      : props.renderLayout
+        ? props.renderLayout(rail, !empty && !isCollapsed)
+        : rail;
 
   if (empty && !expandedEmpty) {
     return renderRail(
@@ -2656,6 +2673,7 @@ export function BackgroundRelayRail(props: {
       aria-label={gt`Background activity rail`}
       data-background-relay-rail="true"
       data-background-relay-mode={props.mode}
+      data-manager-inbox={props.renderActivity ? "" : undefined}
       data-background-relay-collapsed={isCollapsed ? "true" : "false"}
       className={cn(
         "pointer-events-auto isolate flex min-w-0 flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover/84 text-foreground [contain:content] dark:bg-popover/78",

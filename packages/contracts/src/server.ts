@@ -1198,6 +1198,8 @@ export const ServerConfig = Schema.Struct({
   /** Authoritative Guagua manager identity resolved from `<controlWorkspace>/state/main_thread.json`. */
   guaguaManagerIdentity: Schema.optionalKey(
     Schema.Struct({
+      /** Only the host that owns silent manager receipts opts into the activity UI. */
+      silentReceipts: Schema.optionalKey(Schema.Literal(true)),
       projectId: ProjectId,
       threadId: ThreadId,
     }),

@@ -390,6 +390,8 @@ import {
   type GuaguaAnswerInput,
   type GuaguaBringToChatInput,
 } from "./chat/BackgroundRelayRail";
+import { GuaguaActivity } from "./chat/GuaguaActivity";
+import { collectManagerActivity, needsAttention } from "./chat/guaguaActivity.logic";
 import { GuaguaDetailsPopover } from "./chat/GuaguaDetailsPopover";
 import { resolveModelAvatarBrand } from "./chat/chatAvatar.logic";
 import { dismissQuotedGuaguaCardAfterSend } from "./chat/guaguaCardQuote";
@@ -2496,7 +2498,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   // Selects only the mode, so canvas resizes rerender the chat view only when the
   // card switches presentation.
-  const threadPanelPresentation = useStore(
+  const measuredThreadPanelPresentation = useStore(
     chatCanvasStore,
     (state) =>
       resolveChatCanvasModel({
@@ -2506,13 +2508,6 @@ export default function ChatView(props: ChatViewProps) {
         preview: canvasPreview,
         detailsCardInlineOpen: threadPanelInlineOpen,
       }).detailsCardMode,
-  );
-  const threadPanelOpen = useRightPanelStore((state) =>
-    selectThreadPanelOpen(
-      state.threadPanelVisibilityByThreadKey,
-      activeThreadRef,
-      threadPanelPresentation,
-    ),
   );
   const isSubagentConversation = activeThreadShell?.lineage.relationshipToParent === "subagent";
   const hideBackgroundRelayTurns = isBackgroundRelayEnabledForThread({
@@ -2534,6 +2529,22 @@ export default function ChatView(props: ChatViewProps) {
         : null),
     managerIdentity: serverConfig?.guaguaManagerIdentity ?? null,
   });
+  // Other manager installations keep their existing conversation and relay layout.
+  const managerTasks =
+    hideBackgroundRelayTurns && serverConfig?.guaguaManagerIdentity?.silentReceipts && activeThread
+      ? collectManagerActivity(serverVisibleTurnItems.filter(isCompleteTurnItemRow), {
+          threadId: activeThread.id,
+          projectId: activeThread.projectId,
+        })
+      : undefined;
+  const threadPanelPresentation = managerTasks ? "popover" : measuredThreadPanelPresentation;
+  const threadPanelOpen = useRightPanelStore((state) =>
+    selectThreadPanelOpen(
+      state.threadPanelVisibilityByThreadKey,
+      activeThreadRef,
+      threadPanelPresentation,
+    ),
+  );
   const supportsThreadPullRequests = serverConfig !== null && !hideBackgroundRelayTurns;
   const visiblePullRequests = hideBackgroundRelayTurns
     ? []
@@ -2722,6 +2733,7 @@ export default function ChatView(props: ChatViewProps) {
     return result;
   };
 
+  const [activityOpen, setActivityOpen] = useState(false);
   const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
   const [guaguaDetailsPopoverOpen, setGuaguaDetailsPopoverOpen] = useState(false);
   const [backgroundRelayLastThreadKey, setBackgroundRelayLastThreadKey] = useState<string | null>(
@@ -2729,6 +2741,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   if (backgroundRelayLastThreadKey !== activeThreadKey) {
     setBackgroundRelayLastThreadKey(activeThreadKey);
+    setActivityOpen(false);
     setGuaguaDetailsPopoverOpen(false);
   }
   const guaguaWorkflowsLive = useEnvironmentQuery(
@@ -2768,7 +2781,8 @@ export default function ChatView(props: ChatViewProps) {
       })
     : null;
   const toggleBackgroundRelayInlineCollapsedStable = useStableCallback(() => {
-    setBackgroundRelayCollapsed((value) => !value);
+    if (managerTasks) setActivityOpen((value) => !value);
+    else setBackgroundRelayCollapsed((value) => !value);
   });
   const closeGuaguaDetailsPopoverStable = useStableCallback(() => {
     setGuaguaDetailsPopoverOpen(false);
@@ -4484,6 +4498,17 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
+    ...(managerTasks
+      ? {
+          managerActivity: {
+            open: activityOpen,
+            attention:
+              managerTasks.some((task) => needsAttention(task.receipt)) ||
+              (guaguaSnapshotSummary?.pendingDecisionCount ?? 0) > 0,
+            toggle: toggleBackgroundRelayInlineCollapsedStable,
+          },
+        }
+      : {}),
     showBackgroundRelayControl: hideBackgroundRelayTurns,
     backgroundRelayOpen: guaguaDetailsPopoverOpen,
     onToggleBackgroundRelay: toggleGuaguaDetailsPopoverStable,
@@ -4616,6 +4641,48 @@ export default function ChatView(props: ChatViewProps) {
     />
   );
 
+  const backgroundRail = hideBackgroundRelayTurns ? (
+    <BackgroundRelayRail
+      key={activeThreadKey}
+      environmentId={activeThread.environmentId}
+      activeThreadId={activeThread.id}
+      snapshot={guaguaWorkflowsLive.data}
+      snapshotSummary={guaguaSnapshotSummary}
+      timestampFormat={timestampFormat}
+      focus="inbox"
+      {...(managerTasks
+        ? {
+            renderActivity: (inbox, relay) => (
+              <GuaguaActivity
+                key={activeThreadKey}
+                tasks={managerTasks}
+                files={addFilesSurfaceStable}
+                visible={activityOpen}
+                open={onOpenRelatedThreadStable}
+                close={toggleBackgroundRelayInlineCollapsedStable}
+                threadRef={routeThreadRef}
+                plan={detailsTaskList}
+                links={visibleThreadPullRequests([
+                  ...(activeThreadShell?.pullRequests ?? []),
+                  ...childSubagentShells.flatMap((child) => child.pullRequests ?? []),
+                ])}
+                inbox={inbox}
+                relay={relay}
+              />
+            ),
+          }
+        : { renderLayout: renderThreadDetailsPanel })}
+      mode="inline"
+      collapsed={managerTasks ? false : backgroundRelayCollapsed}
+      canAnswer={canAnswerGuaguaWorkflow && isServerThread}
+      canCancelWorkflow={canCancelGuaguaWorkflow && isServerThread}
+      onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
+      onAnswerQuestion={answerGuaguaQuestionStable}
+      onCancelWorkflowRun={cancelGuaguaWorkflowRunStable}
+      onBringToChat={bringGuaguaCardToChatStable}
+      onOpenThread={onOpenRelatedThreadStable}
+    />
+  ) : null;
   const content = (
     <div
       ref={setWorkspaceLayoutElement}
@@ -4687,7 +4754,15 @@ export default function ChatView(props: ChatViewProps) {
           </header>
         )}
 
-        <div className="relative flex min-h-0 min-w-0 flex-1">
+        <div
+          data-manager-chat={managerTasks ? "" : undefined}
+          style={
+            managerTasks
+              ? ({ "--manager-composer-height": composerReservedHeight + "px" } as CSSProperties)
+              : undefined
+          }
+          className="relative flex min-h-0 min-w-0 flex-1"
+        >
           <ThreadFindCanvas
             findOptions={{
               skills: timelineSkills,
@@ -4699,7 +4774,8 @@ export default function ChatView(props: ChatViewProps) {
             }}
             store={chatCanvasStore}
             rightPanelOpen={rightPanelOpen}
-            threadRef={detailsCardThread}
+            threadRef={managerTasks ? null : detailsCardThread}
+            popoverDetails={managerTasks !== undefined}
             preview={canvasPreview}
             detailsCardTopInset={isThreadFindActive ? THREAD_FIND_BAR_RESERVED_HEIGHT : 0}
             composerOverlayElement={isDraftHeroState ? null : composerOverlayElement}
@@ -4852,6 +4928,7 @@ export default function ChatView(props: ChatViewProps) {
                   topFadeEnabled={!hasTimelineTopBanner}
                   hideBackgroundRelayTurns={hideBackgroundRelayTurns}
                   coveredBackgroundSenderCutoffs={coveredBackgroundSenderCutoffs}
+                  managerTasks={managerTasks}
                   hideMinimap={hideBackgroundRelayTurns}
                   {...(threadHistoryControls === undefined
                     ? {}
@@ -5248,29 +5325,9 @@ export default function ChatView(props: ChatViewProps) {
                   onConfirm={handleSwitchCheckoutToThreadStable}
                 />
 
-                {hideBackgroundRelayTurns ? (
-                  <BackgroundRelayRail
-                    key={activeThreadKey}
-                    environmentId={activeThread.environmentId}
-                    activeThreadId={activeThread.id}
-                    snapshot={guaguaWorkflowsLive.data}
-                    snapshotSummary={guaguaSnapshotSummary}
-                    timestampFormat={timestampFormat}
-                    focus="inbox"
-                    renderLayout={renderThreadDetailsPanel}
-                    mode="inline"
-                    collapsed={backgroundRelayCollapsed}
-                    canAnswer={canAnswerGuaguaWorkflow && isServerThread}
-                    canCancelWorkflow={canCancelGuaguaWorkflow && isServerThread}
-                    onToggleCollapsed={toggleBackgroundRelayInlineCollapsedStable}
-                    onAnswerQuestion={answerGuaguaQuestionStable}
-                    onCancelWorkflowRun={cancelGuaguaWorkflowRunStable}
-                    onBringToChat={bringGuaguaCardToChatStable}
-                    onOpenThread={onOpenRelatedThreadStable}
-                  />
-                ) : (
-                  renderThreadDetailsPanel(null, false)
-                )}
+                {backgroundRail && !managerTasks
+                  ? backgroundRail
+                  : renderThreadDetailsPanel(null, false)}
 
                 {hideBackgroundRelayTurns && guaguaDetailsPopoverOpen ? (
                   <GuaguaDetailsPopover
@@ -5294,6 +5351,7 @@ export default function ChatView(props: ChatViewProps) {
               </>
             )}
           </ThreadFindCanvas>
+          {managerTasks ? backgroundRail : null}
         </div>
 
         {embedded ? null : (

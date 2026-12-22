@@ -1555,3 +1555,211 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   // The focused surface (a terminal, when one has focus) must not also receive the F2.
   expect(focusedKeys).toEqual([]);
 });
+
+it.each(["manager", "ordinary", "legacy"] as const)(
+  "isolates manager activity and preserves a draft during receipt replay (%s)",
+  async (mode) => {
+    await page.viewport(1440, 900);
+    const style = document.createElement("style");
+    style.textContent = stylesheet;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    const projectId = ProjectId.make("dot-activity");
+    const history = threadWithHistory("activity-" + mode, 18);
+    const runId = history.runs.at(-1)!.id;
+    const notice = (
+      key: string,
+      status: "running" | "completed" | "approval_pending",
+      message: string,
+      ordinal: number,
+    ) => ({
+      ...assistantItem(history.id, runId, key, ordinal, ""),
+      type: "system_notice" as const,
+      message,
+      managerCompletionReceipt: {
+        source: "launch" as const,
+        parentThreadId: history.id,
+        parentProjectId: projectId,
+        parentRunId: runId,
+        key,
+        status,
+        childThreadId: ThreadId.make("child-" + key),
+      },
+    });
+    const result = notice(
+      "build",
+      "completed",
+      "[已完成] 动态开场安装包已上传\n433cad55f5 · https://github.com/example/android/pull/22",
+      36,
+    );
+    const items = history.items.map((item) =>
+      item.type === "user_message"
+        ? {
+            ...item,
+            text:
+              item.ordinal === 34
+                ? "刚才的安装包打好了吗？"
+                : item.ordinal === 32
+                  ? "远端检查跑完了吗？"
+                  : "联验用哪台设备？",
+          }
+        : item.type === "assistant_message"
+          ? {
+              ...item,
+              text:
+                item.ordinal === 35
+                  ? "正在上传，传完告诉你。"
+                  : item.ordinal !== 33
+                    ? "先用 Pixel 6 复现。确认后再切到第二台设备。"
+                    : "5 个 PR 都没有失败项，轻量检查已通过。\n\n重型检查还在排队，真机联验已经开始。",
+            }
+          : item,
+    );
+    const thread = {
+      ...history,
+      items,
+      projectId,
+      title: mode === "ordinary" ? "Coding" : "总管",
+      pinned: true as const,
+    };
+    using _environment = installFakeEnvironment([thread], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+      guaguaManagerIdentity: {
+        projectId,
+        threadId: mode === "ordinary" ? ThreadId.make("other") : history.id,
+        ...(mode !== "legacy" ? { silentReceipts: true as const } : {}),
+      },
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    await expect.element(page.getByText("正在上传，传完告诉你。")).toBeVisible();
+    const toggle = document.querySelector<HTMLButtonElement>("[data-manager-activity-toggle]");
+    if (mode !== "manager") {
+      expect(toggle).toBeNull();
+      expect(document.querySelector("[data-manager-chat]")).toBeNull();
+
+      return;
+    }
+    expect(toggle).toBeTruthy();
+    expect(document.querySelector("[data-thread-details-panel=inline]")).toBeNull();
+    expect(document.querySelector("[data-manager-activity]")).toBeNull();
+    const bubble = document.querySelector<HTMLElement>(
+      "[data-manager-chat] [data-message-role=assistant] [data-thread-find-text]",
+    )!;
+    expect(getComputedStyle(bubble).borderBottomLeftRadius).toBe("6px");
+    const send = async (payload: typeof result) =>
+      act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload }));
+    await userEvent.click(editor);
+    await send(notice("build", "running", "正在上传安装包", 36));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-manager-receipt="running"]')).toBeTruthy(),
+    );
+    const firstReceipt = document.querySelector("[data-manager-receipt]");
+    await send(result);
+    await send(result);
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll('[data-manager-receipt="completed"]')).toHaveLength(1),
+    );
+    expect(document.querySelectorAll("[data-manager-receipt]")).toHaveLength(1);
+    expect(document.querySelector("[data-manager-receipt]")).toBe(firstReceipt);
+    expect(document.querySelector('[data-manager-receipt="completed"]')!.textContent).toContain(
+      "动态开场安装包已上传",
+    );
+    const details = document.querySelector<HTMLButtonElement>("[data-manager-receipt] button")!;
+    expect(document.querySelector(".messages-timeline-scroll")!.textContent).not.toContain(
+      "433cad55f5",
+    );
+    await act(() => details.click());
+    expect(document.querySelector(".messages-timeline-scroll")!.textContent).toContain(
+      "433cad55f5",
+    );
+    await act(() => details.click());
+    await send(notice("review", "approval_pending", "真机联验需要确认目标设备", 37));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-manager-receipt="approval_pending"]')).toBeTruthy(),
+    );
+    await act(() => toggle!.click());
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll("[data-manager-activity] li")).toHaveLength(2),
+    );
+    const scroller = document.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    scroller.scrollTop = scroller.scrollHeight;
+    await vi.waitFor(() => {
+      scroller.scrollTop = scroller.scrollHeight;
+      expect(
+        document.querySelector("[data-manager-receipt=approval_pending]")!.getBoundingClientRect()
+          .bottom,
+      ).toBeLessThan(editor.element().getBoundingClientRect().top);
+    });
+
+    await page.viewport(800, 900);
+    await vi.waitFor(() =>
+      expect(
+        document.querySelector("[data-manager-activity]")!.getBoundingClientRect().bottom,
+      ).toBeLessThan(editor.element().getBoundingClientRect().top),
+    );
+
+    await page.viewport(1440, 900);
+    const pr = page.getByText("PR", { exact: true });
+    await userEvent.click(pr);
+    await expect
+      .element(page.getByRole("link", { name: "https://github.com/example/android/pull/22" }))
+      .toBeVisible();
+    await userEvent.click(page.getByRole("button", { name: "待办", exact: true }));
+    expect(document.querySelector("[data-manager-activity] summary")?.textContent).toContain(
+      "真机联验",
+    );
+    await act(() => toggle!.click());
+    expect(document.querySelector("[data-manager-activity]")).toBeNull();
+
+    await userEvent.click(editor);
+    await insertText("先保留这份草稿");
+    const focus = document.activeElement;
+    expect(editor.element().contains(focus)).toBe(true);
+    await new Promise<void>((resolve) => {
+      scroller.addEventListener("scrollend", () => resolve(), { once: true });
+      scroller.scrollTop = Math.floor(scroller.scrollTop / 2);
+    });
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(500);
+    const offset = scroller.scrollTop;
+    const streamed = assistantItem(
+      history.id,
+      runId,
+      history.id + "-assistant-17",
+      35,
+      "正在上传，传完告诉你。另一个问题还在处理。",
+      true,
+    );
+    await act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload: streamed }));
+    await send(notice("review", "completed", "设备已确认", 37));
+    await send(notice("more", "completed", "回归已完成", 38));
+    await vi.waitFor(() =>
+      expect(
+        appAtomRegistry
+          .get(environmentThreadDetails.quietThreadAtom(scopeThreadRef(ENVIRONMENT_ID, history.id)))
+          ?.projection.visibleTurnItems.at(-1)?.item.id,
+      ).toBe("more"),
+    );
+    expect(document.querySelector("[data-manager-activity]")).toBeNull();
+    expect(document.activeElement).toBe(focus);
+    expect(editor.element().textContent).toContain("先保留这份草稿");
+    expect(scroller.scrollTop).toBeCloseTo(offset, 0);
+    scroller.scrollTop = scroller.scrollHeight;
+    await vi.waitFor(() =>
+      expect(document.querySelectorAll('[data-manager-receipt="completed"]')).toHaveLength(3),
+    );
+    await expect.element(page.getByText(streamed.text)).toBeVisible();
+    expect(document.activeElement).toBe(focus);
+    expect(editor.element().textContent).toContain("先保留这份草稿");
+  },
+);

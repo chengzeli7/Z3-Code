@@ -424,6 +424,8 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     <T>Setting up worktree…</T>
   ) : compacting ? (
     <CompactingLabel createdAt={row.createdAt} />
+  ) : ctx.managerChat ? (
+    <T>In progress</T>
   ) : row.createdAt ? (
     <T>
       Working for <WorkingTimer createdAt={row.createdAt} />
@@ -454,7 +456,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
           <WorkDisclosure
             label={label}
             expanded={agents.expanded}
-            agents={agents}
+            agents={ctx.managerChat ? undefined : agents}
             onToggle={() => onToggleWorkGroup(agents.groupId, row.id)}
           />
         ) : (
@@ -691,10 +693,12 @@ function useThinkingStallState(input: {
           publish(toServerClock(environmentId, Date.now()));
         }, 0);
       }
-      unsubscribeTick ??= secondTick.subscribe(() => {
-        if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-        publish(toServerClock(environmentId, Date.now()));
-      });
+      unsubscribeTick =
+        unsubscribeTick ??
+        secondTick.subscribe(() => {
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+          publish(toServerClock(environmentId, Date.now()));
+        });
     };
 
     const handleVisibilityChange = () => sync(true);
@@ -901,7 +905,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       <SubagentWaitTimelineRow
         rowId={row.id}
         expanded={row.expanded === true}
-        label={row.label ?? gt`Waiting on a subagent`}
+        label={ctx.managerChat ? gt`Details` : (row.label ?? gt`Waiting on a subagent`)}
         subagentWait={row.subagentWait}
         live={live}
       />

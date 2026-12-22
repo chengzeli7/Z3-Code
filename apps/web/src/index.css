@@ -3640,3 +3640,98 @@ code {
     opacity: 0.75;
   }
 }
+
+/* The silent-receipt host opts in for its pinned manager only. */
+[data-manager-chat] {
+  --chat-content-max-width: 40rem;
+  container-type: inline-size;
+}
+
+[data-manager-chat] [data-manager-activity] {
+  width: min(20rem, 88%);
+  flex: none;
+  border-inline-start: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+
+@container (width < 54rem) {
+  [data-manager-chat] > [data-manager-activity] {
+    position: absolute;
+    z-index: 30;
+    inset-block: 0 var(--manager-composer-height);
+    inset-inline-end: 0;
+    box-shadow: -8px 0 30px color-mix(in srgb, var(--foreground) 7%, transparent);
+  }
+}
+
+[data-manager-chat] [data-message-role="assistant"] [data-thread-find-text],
+[data-manager-chat] [data-timeline-row-kind="sent-message"] > div {
+  width: fit-content;
+  max-width: 88%;
+  padding: 11px 15px;
+  border-radius: 20px 20px 20px 6px;
+  background: color-mix(in srgb, var(--card) 92%, var(--foreground));
+  overflow-wrap: anywhere;
+}
+
+[data-manager-chat] [data-message-role="user"] [data-user-message-bubble].bg-message {
+  border-radius: 20px 20px 6px;
+  max-width: 86%;
+  background: color-mix(in srgb, var(--primary) 14%, var(--card));
+  color: var(--foreground);
+}
+
+[data-manager-chat] [data-message-role] .chat-markdown,
+[data-manager-chat] [data-user-message-body] {
+  line-height: 1.68;
+}
+
+[data-manager-chat] [data-message-role] .chat-markdown p + p {
+  margin-top: 0.65em;
+}
+
+[data-manager-chat] [data-message-role] [data-slot="context-chip"] {
+  max-width: min(17em, 100%);
+  background: transparent;
+  color: inherit;
+}
+
+[data-manager-chat] [data-message-role] .chat-markdown :not(pre) > code {
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 0;
+  box-shadow: none;
+  font-size: 0.91em;
+}
+
+[data-manager-chat] [data-message-role] .chat-markdown a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: 0.2em;
+}
+
+[data-manager-chat] [data-timeline-row-kind="working"] > div,
+[data-manager-chat] [data-timeline-row-kind="attempt-fold"] > div {
+  border: 0;
+  opacity: 0.75;
+}
+
+[data-manager-chat] [data-subagent-wait-row] button,
+[data-manager-chat] [data-timeline-row-kind="working"] span {
+  font-size: 0.75rem;
+}
+
+[data-manager-chat] .manager-decision,
+[data-manager-chat] [data-v2-item-type="approval_request"][role="group"] {
+  background: color-mix(in srgb, var(--warning) 8%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+}
+
+[data-manager-chat] [data-manager-inbox] {
+  background: transparent;
+  border: 0;
+  max-height: none;
+}
+
+[data-manager-chat] [data-manager-inbox] > div:first-child {
+  display: none;
+}
