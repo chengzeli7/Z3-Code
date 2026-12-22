@@ -68,6 +68,7 @@ import {
   isDelegatedAppThread,
   ThreadId,
   type TurnItemId,
+  canonicalJsonDigest,
 } from "@t3tools/contracts";
 import { imageMimeTypeFromBytes } from "@t3tools/shared/image";
 import { SKILL_MENTION_PATTERN } from "@t3tools/shared/composerInlineTokens";
@@ -6786,6 +6787,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                       driver: CODEX_PROVIDER,
                       // Codex starts a new turn from this text, so nothing is buffered.
                       delivery: "message_text",
+                      receiptKey: canonicalJsonDigest([payload.turnId, item.id]),
                       detail: codexBackgroundCommandDetail(item),
                       notification: {
                         ...backgroundWorkNotification([
@@ -8337,6 +8339,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                     threadId: parent.projectionThreadId,
                     providerThreadId: parent.providerThread.id,
                     driver: CODEX_PROVIDER,
+                    receiptKey: canonicalJsonDigest([task.id, input.nativeTurnId]),
                     detail: codexNativeSubagentDetail(task),
                     // The detail is the whole wake; Codex buffers no output for it.
                     delivery: "message_text",

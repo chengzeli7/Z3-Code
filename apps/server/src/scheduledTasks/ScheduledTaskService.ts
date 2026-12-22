@@ -1393,11 +1393,37 @@ export const layer = Layer.effect(
         ) {
           return { task: active, threadId: null, dispatchFailed: false };
         }
+        const receipts = threadManagement.managerReceipts;
+        const bound =
+          active.threadId !== null && receipts?.enabled
+            ? yield* threadManagement.getThreadRecords(ThreadId.make(active.threadId), []).pipe(
+                Effect.map(({ thread }) => thread),
+                Effect.mapError((cause) =>
+                  taskError("Could not resolve schedule owner.", { taskId: active.id, cause }),
+                ),
+              )
+            : null;
+        const manager =
+          bound &&
+          receipts &&
+          (yield* receipts
+            .owns(bound)
+            .pipe(
+              Effect.mapError((cause) =>
+                taskError("Could not verify schedule owner.", { taskId: active.id, cause }),
+              ),
+            ))
+            ? bound
+            : null;
+        if (manager && trigger === "scheduled" && pendingMessageId !== null) {
+          yield* rescheduleMissedRun(active, startedAt, "previous manager check still running");
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
         // A thread that stays busy would otherwise collect one copy of the
         // prompt per interval. A failed read falls through to the normal send.
         const checksQueuedRun =
           trigger === "scheduled" && active.schedule.type !== "once" && active.threadId !== null;
-        if (checksQueuedRun && active.threadId !== null) {
+        if (!manager && checksQueuedRun && active.threadId !== null) {
           const threadId = ThreadId.make(active.threadId);
           // A promoted message has left the queue. Check delivery first so a declined steer
           // that moves back to the queue is covered by the lookup below.
@@ -1570,46 +1596,98 @@ export const layer = Layer.effect(
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
         const result =
-          boundThreadId === null
+          manager && receipts
             ? yield* Effect.exit(
-                resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
-                  Effect.flatMap((workspaceStrategy) =>
-                    threadLaunch.launch({
-                      commandId,
-                      projectId: active.projectId,
-                      title: active.title,
-                      titleRenamed: true,
-                      modelSelection: active.modelSelection,
-                      runtimeMode: active.runtimeMode,
-                      interactionMode: active.interactionMode,
-                      workspaceStrategy,
-                      initialMessage: {
-                        messageId,
-                        scheduledTaskId: active.id,
-                        text: prompt,
-                        attachments: [],
+                Effect.gen(function* () {
+                  // Keep the schedule bound to its owner. Each occurrence runs in its own thread
+                  // and the existing outcome watcher follows its real message, including on restart.
+                  const launched = yield* threadLaunch.launch({
+                    commandId,
+                    projectId: manager.projectId,
+                    title: active.title,
+                    titleRenamed: true,
+                    modelSelection: manager.modelSelection,
+                    modelSelectionExplicit: true,
+                    allowFallback: false,
+                    runtimeMode: manager.runtimeMode,
+                    interactionMode: manager.interactionMode,
+                    ...(manager.toolOverrides ? { toolOverrides: manager.toolOverrides } : {}),
+                    workspaceStrategy: manager.worktreePath
+                      ? { type: "existing_worktree", worktreePath: manager.worktreePath }
+                      : { type: "root" },
+                    initialMessage: {
+                      messageId,
+                      scheduledTaskId: active.id,
+                      text: prompt,
+                      attachments: [],
+                    },
+                    createdBy: active.createdBy,
+                    creationSource: active.creationSource,
+                  });
+                  const run = launched.projection.runs.find((r) => r.userMessageId === messageId);
+                  if (!run)
+                    return yield* taskError("Scheduled check has no matching run.", {
+                      taskId: active.id,
+                    });
+                  yield* receipts
+                    .publish(
+                      {
+                        source: "scheduled",
+                        key: fireKey,
+                        parentThreadId: manager.id,
+                        parentProjectId: manager.projectId,
+                        parentRunId: null,
+                        childThreadId: launched.threadId,
+                        childProjectId: manager.projectId,
+                        requestedRunId: run.id,
+                        status: "running",
                       },
-                      createdBy: active.createdBy,
-                      creationSource: active.creationSource,
-                    }),
-                  ),
-                  Effect.map((launched) => launched.threadId),
-                  Effect.tap((threadId) =>
-                    threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
-                  ),
-                  Effect.map((threadId) => ({ threadId, queued: false })),
-                ),
+                      active.title,
+                    )
+                    .pipe(Effect.retry({ times: 2 }));
+                  return { threadId: launched.threadId, queued: run.status === "queued" };
+                }),
               )
-            : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(boundThreadId, active.projectId, 2).pipe(
-                  Effect.map((sent) => ({
-                    threadId: boundThreadId,
-                    queued: sent.delivery === "queued",
-                  })),
-                ),
-              );
+            : boundThreadId === null
+              ? yield* Effect.exit(
+                  resolveWorkspaceStrategy(active.projectId, active.workspaceStrategy).pipe(
+                    Effect.flatMap((workspaceStrategy) =>
+                      threadLaunch.launch({
+                        commandId,
+                        projectId: active.projectId,
+                        title: active.title,
+                        titleRenamed: true,
+                        modelSelection: active.modelSelection,
+                        runtimeMode: active.runtimeMode,
+                        interactionMode: active.interactionMode,
+                        workspaceStrategy,
+                        initialMessage: {
+                          messageId,
+                          scheduledTaskId: active.id,
+                          text: prompt,
+                          attachments: [],
+                        },
+                        createdBy: active.createdBy,
+                        creationSource: active.creationSource,
+                      }),
+                    ),
+                    Effect.map((launched) => launched.threadId),
+                    Effect.tap((threadId) =>
+                      threadMode === "new_thread" ? Effect.void : bindThread(active, threadId),
+                    ),
+                    Effect.map((threadId) => ({ threadId, queued: false })),
+                  ),
+                )
+              : yield* Effect.exit(
+                  // The stored selection only seeds fresh threads. A bound run
+                  // follows the thread's current provider, so it passes none.
+                  sendBound(boundThreadId, active.projectId, 2).pipe(
+                    Effect.map((sent) => ({
+                      threadId: boundThreadId,
+                      queued: sent.delivery === "queued",
+                    })),
+                  ),
+                );
 
         const runSucceeded = result._tag === "Success";
         if (webhook !== undefined && runSucceeded) yield* Ref.set(webhook.dispatched, true);

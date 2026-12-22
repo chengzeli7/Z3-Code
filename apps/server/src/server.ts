@@ -42,6 +42,7 @@ import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "./background/HostPowerMonitor.ts";
 import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
+import { startManagerReceipts } from "./mcp/managerReceiptWorker.ts";
 import * as GuaguaDot from "./guaguaDot/service.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
@@ -1066,6 +1067,7 @@ const layerMakeRoutes = Layer.mergeAll(
     Layer.provide(ProjectionStoreV2.layer),
     Layer.provide(RemoteLaunchReceiptStore.layer),
   ),
+  Layer.effectDiscard(startManagerReceipts).pipe(Layer.provide(ProjectionStoreV2.layer)),
   // Follows delegated tasks running in linked environments, including after a restart.
   Layer.effectDiscard(
     RemoteDelegation.RemoteDelegation.pipe(Effect.flatMap((remote) => remote.start())),

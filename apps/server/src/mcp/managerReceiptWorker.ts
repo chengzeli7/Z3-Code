@@ -1,0 +1,156 @@
+import {
+  type EnvironmentId,
+  type ManagerCompletionReceipt as Receipt,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
+import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { receiptStatus } from "../orchestration-v2/managerReceipts.ts";
+import { PeerForwarding } from "../peer/PeerForwarding.ts";
+import type { McpInvocationScope } from "./McpInvocationContext.ts";
+
+// The pending timeline item is the durable subscription. Rebuild waits from the projection
+// on every pass, so a link failure, dropped event or a restart needs no in-memory owner.
+export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(function* (
+  here: EnvironmentId,
+) {
+  const threads = yield* ThreadManagementService;
+  const receipts = threads.managerReceipts;
+  if (!receipts?.enabled) return;
+  const projections = yield* ProjectionStoreV2;
+  const peer = yield* Effect.serviceOption(PeerForwarding);
+  const reconcile = Effect.fn("ManagerReceipts.check")(function* (item: OrchestrationV2TurnItem) {
+    const receipt =
+      item.type === "system_notice" || item.type === "subagent"
+        ? item.managerCompletionReceipt
+        : undefined;
+    if (!receipt || receipt.parentThreadId !== item.threadId || !receipt.childThreadId) return;
+    const { childThreadId: threadId, requestedRunId: runId, environmentId } = receipt;
+    const progress = (requestId: string | undefined, title: string) => {
+      const status = requestId ? "approval_pending" : "running";
+      if (receipt.status === status && receipt.requestId === requestId) return Effect.void;
+      return receipts.publish(
+        { ...receipt, status, requestId },
+        requestId ? "等待审批或答复 · " + title + " · " + threadId + " · " + requestId : title,
+        item.id,
+      );
+    };
+    const finish = (status: string, resultRunId: Receipt["resultRunId"], text: string) => {
+      const outcome = receiptStatus(status);
+      if (!resultRunId || outcome === "updated") return Effect.void;
+      return receipts.publish(
+        { ...receipt, status: outcome, resultRunId, requestId: undefined },
+        text + " · " + threadId,
+        item.id,
+      );
+    };
+    if (environmentId !== undefined) {
+      if (Option.isNone(peer)) return;
+      const parent = yield* threads.getThreadShell(item.threadId);
+      if (!parent) return;
+      const scope: McpInvocationScope = {
+        environmentId: here,
+        thread: {
+          threadId: item.threadId,
+          providerSessionId: "manager-receipt:" + threadId,
+          providerInstanceId: parent.providerInstanceId,
+        },
+        requestNamespace: "manager-receipt:" + item.threadId,
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 0,
+        client: undefined,
+      };
+      const remote = yield* peer.value.readThread(scope, environmentId, {
+        threadId,
+        limit: 1,
+        runLimit: 0,
+      });
+      if (remote.thread.pendingRequestCount > 0)
+        return yield* progress(
+          remote.thread.pendingQuestionRequestIds?.[0] ?? "pending",
+          remote.thread.title,
+        );
+      if (receipt.source === "delegate" || !runId)
+        return yield* progress(undefined, remote.thread.title);
+      const waited = yield* peer.value.waitForThread(scope, environmentId, {
+        threadId,
+        runId,
+        timeoutMs: 100,
+        untilDelegatedWorkSettled: true,
+      });
+      if (waited.timedOut) return yield* progress(undefined, remote.thread.title);
+      return yield* finish(
+        waited.resultRun?.status ?? waited.status,
+        waited.resultRun?.runId ?? waited.runId ?? undefined,
+        remote.thread.title,
+      );
+    }
+    const child = yield* threads.getThreadShell(threadId);
+    if (!child) return;
+    if (child.deletedAt !== null) return yield* finish("cancelled", runId, "任务已删除");
+    if (child.pendingRuntimeRequest)
+      return yield* progress(child.pendingRuntimeRequest.id, child.title);
+    // Delegated terminal results are written atomically by the orchestrator.
+    if (receipt.source === "delegate" || !runId || child.projectId !== receipt.childProjectId)
+      return yield* progress(undefined, child.title);
+    const waited = yield* threads.waitForThread({
+      projectId: child.projectId,
+      threadId,
+      runId,
+      timeoutMs: 10,
+      untilDelegatedWorkSettled: true,
+    });
+    const result = waited.resultRun ?? waited.run;
+    if (waited.timedOut || !result) return yield* progress(undefined, child.title);
+    const { messages, turnItems } = yield* threads.getThreadRecords(
+      threadId,
+      ["messages", "turnItems"],
+      {
+        turnItemRunIds: [result.id],
+        turnItemTypes: ["assistant_message", "error"],
+        messageRoles: ["assistant"],
+        messageRunIds: [result.id],
+      },
+    );
+    const answerItem = turnItems.at(-1);
+    const text =
+      answerItem?.type === "error"
+        ? answerItem.failure.message
+        : (messages.at(-1)?.text.trim() ??
+          (answerItem?.type === "assistant_message" ? answerItem.text.trim() : undefined));
+    yield* finish(
+      runOutcome(result),
+      result.id,
+      text ? child.title + " · " + text.slice(0, 360) : child.title,
+    );
+  });
+  const parents = yield* projections.getRecoveryThreadIds("manager-receipts");
+  for (const threadId of parents) {
+    const records = yield* projections.getThreadRecords(threadId, ["turnItems"], {
+      turnItemTypes: ["system_notice", "subagent"],
+      turnItemStatuses: ["pending", "running", "waiting"],
+    });
+    yield* Effect.forEach(
+      records.turnItems,
+      (item) =>
+        reconcile(item).pipe(Effect.timeout("8 seconds"), Effect.ignoreCause({ log: true })),
+      { concurrency: 4, discard: true },
+    );
+  }
+});
+
+export const startManagerReceipts = Effect.gen(function* () {
+  const threads = yield* ThreadManagementService;
+  if (!threads.managerReceipts?.enabled) return;
+  const here = yield* (yield* ServerEnvironment).getEnvironmentId;
+  yield* reconcileManagerReceipts(here).pipe(
+    Effect.ignoreCause({ log: true }),
+    Effect.andThen(Effect.sleep("3 seconds")),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+});

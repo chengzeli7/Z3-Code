@@ -6,10 +6,12 @@ import {
   applyOrchestrationV2ThreadVisit,
   pendingGuestMessageCount,
   ProviderRequestKind,
+  ManagerCompletionReceipt,
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Stream from "effect/Stream";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
@@ -235,6 +237,7 @@ export type ProjectionRecoveryKind =
   | "runtime"
   | "restart-continuations"
   | "subagent-results"
+  | "manager-receipts"
   | "delegated-completions"
   | "unread-steers";
 
@@ -1649,6 +1652,7 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
   >;
 
 type ShellThreadRow = {
+  readonly manager_receipt: string | null;
   readonly thread_id: string;
   readonly payload_json: string;
   readonly legacy_origin_scheduled_task_id: string | null;
@@ -7058,6 +7062,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     THEN json_extract(item.payload_json, '$.inputIntent') IN ('steer', 'promoted_queued_to_steer')
                     ELSE 0 END
               `;
+            case "manager-receipts":
+              return sql`
+                SELECT thread_id FROM orchestration_v2_projection_turn_items
+                INDEXED BY orchestration_v2_projection_turn_items_active_run_idx
+                WHERE status IN ('pending', 'running', 'waiting')
+                  AND type IN ('system_notice', 'subagent')
+                  AND CASE WHEN json_valid(payload_json)
+                    THEN json_type(payload_json, '$.managerCompletionReceipt') = 'object'
+                    ELSE 0 END
+              `;
             case "delegated-completions":
               return sql`
                 SELECT thread_id FROM orchestration_v2_projection_runs
@@ -11922,6 +11936,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND link.type = 'link_request' AND link.status = 'waiting'
     ) THEN ${latestUserAuthoredMessageAt} END`;
 
+    const receiptProjectionEnabled = (yield* HostProcess.Environment).Z3_GUAGUA_DOT === "1";
+    const decodeReceipt = Schema.decodeUnknownEffect(
+      Schema.fromJsonString(ManagerCompletionReceipt),
+    );
     const selectShellThreadRows = (
       threadId?: ThreadId,
       {
@@ -11962,8 +11980,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND message.message_id GLOB 'scheduled-task-message:*'
               ) END AS legacy_origin_scheduled_task_id,
               CASE
-                WHEN json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
-                  AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+                WHEN ${inheritsShellHistory}
                   THEN json_extract(t.payload_json, '$.forkedFrom.threadId')
                 ELSE NULL
               END AS forked_from_run_source_thread_id,
@@ -12086,26 +12103,24 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ORDER BY link.updated_at DESC, link.turn_item_id DESC
                 LIMIT 1
               ) AS pending_link_request_payload_json,
-              (
-                SELECT message.updated_at
-                FROM orchestration_v2_projection_messages message
-                WHERE message.thread_id = t.thread_id
-                  AND message.role = 'user'
-                  AND NOT ${isIdleCompactionMessage("message")}
-                ORDER BY message.updated_at DESC, message.message_id DESC
-                LIMIT 1
-              ) AS latest_user_message_at,
-              (
-                SELECT message.updated_at
-                FROM orchestration_v2_projection_messages message
-                WHERE message.thread_id = t.thread_id
-                  AND message.role = 'user'
-                  AND json_extract(message.payload_json, '$.createdBy') = 'user'
-                  AND json_extract(message.payload_json, '$.scheduledTaskId') IS NULL
-                  AND NOT ${isIdleCompactionMessage("message")}
-                ORDER BY message.updated_at DESC, message.message_id DESC
-                LIMIT 1
-              ) AS latest_user_authored_message_at,
+              ${
+                !receiptProjectionEnabled || awarenessOnly
+                  ? sql`NULL`
+                  : sql`CASE WHEN json_extract(t.payload_json, '$.pinnedAt') IS NOT NULL
+                AND EXISTS (SELECT 1 FROM projection_projects p WHERE p.project_id=t.project_id
+                  AND p.workspace_root LIKE '%/.z3-code-dot')
+              THEN (
+                SELECT json_extract(i.payload_json, '$.managerCompletionReceipt')
+                FROM orchestration_v2_projection_turn_items i
+                  INDEXED BY orchestration_v2_projection_turn_items_thread_type_idx
+                WHERE i.thread_id = t.thread_id AND i.type IN ('subagent','system_notice')
+                  AND CASE WHEN json_valid(i.payload_json)
+                    THEN json_extract(i.payload_json, '$.managerCompletionReceipt.parentThreadId') = t.thread_id
+                    ELSE 0 END
+                ORDER BY (json_extract(i.payload_json, '$.managerCompletionReceipt.status') = 'approval_pending') DESC,
+                  i.updated_at DESC, i.rowid DESC LIMIT 1
+              ) END`
+              } AS manager_receipt,
               (
                 SELECT message.created_at
                 FROM orchestration_v2_projection_messages message
@@ -13088,7 +13103,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id = fork.sourceId;
           }
         }
-        shells.push(shellFromState({ state, visibleItemCount }));
+        const shell = shellFromState({ state, visibleItemCount });
+        const managerReceipt =
+          row.manager_receipt == null
+            ? undefined
+            : yield* decodeReceipt(row.manager_receipt).pipe(Effect.orElseSucceed(() => undefined));
+        shells.push(managerReceipt ? { ...shell, managerReceipt } : shell);
       }
       return shells;
     });

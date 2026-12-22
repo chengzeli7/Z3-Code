@@ -162,6 +162,7 @@ import {
   type ThreadId,
   resolveIdleCompaction,
   isDelegatedAppThread,
+  canonicalJsonDigest,
 } from "@t3tools/contracts";
 
 import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from "diff";
@@ -12087,6 +12088,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             threadId: route.threadId,
             providerThreadId: route.providerThreadId,
             driver: CLAUDE_PROVIDER,
+            receiptKey: canonicalJsonDigest([
+              nativeThreadId,
+              buffered?.messages.map((entry) => ("uuid" in entry ? entry.uuid : entry.type)),
+            ]),
             detail: buffered?.detail ?? null,
             ...(notification === null ? {} : { notification }),
             clearIfCurrent: retire,

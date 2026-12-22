@@ -1,0 +1,249 @@
+import {
+  type ManagerCompletionReceipt as Receipt,
+  type NodeId,
+  type OrchestrationV2AppThread,
+  type OrchestrationV2RemoteTaskChild,
+  type OrchestrationV2Subagent,
+  type OrchestrationV2TurnItem,
+  type RunId,
+  type ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
+import { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { EventSinkV2 } from "./EventSink.ts";
+import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
+import { ProjectStoreV2 } from "./ProjectStore.ts";
+import { ProjectionStoreV2 } from "./ProjectionStore.ts";
+import { ThreadCommandExecutor } from "./ThreadCommandExecutor.ts";
+
+type Parent = Pick<
+  OrchestrationV2AppThread,
+  "id" | "projectId" | "pinnedAt" | "archivedAt" | "deletedAt" | "lineage" | "delegatedFrom"
+>;
+export function receiptStatus(status: string): Receipt["status"] {
+  switch (status) {
+    case "interrupted":
+    case "rolled_back":
+    case "cancelled":
+      return "cancelled";
+    case "completed":
+    case "failed":
+      return status;
+    default:
+      return "updated";
+  }
+}
+
+// Commit the result with the task and its existing timeline item. Never infer a parent outcome.
+export function finishManagerTask(
+  parent: Parent,
+  task: OrchestrationV2Subagent,
+  resultRunId?: RunId,
+): OrchestrationV2Subagent | undefined {
+  const receipt = task.managerCompletionReceipt;
+  if (
+    !receipt ||
+    receipt.source !== "delegate" ||
+    receipt.key !== task.id ||
+    task.origin !== "app_owned" ||
+    receipt.parentThreadId !== parent.id ||
+    task.threadId !== parent.id ||
+    receipt.parentProjectId !== parent.projectId ||
+    receipt.parentRunId !== task.runId ||
+    receipt.childThreadId !== (task.childThreadId ?? task.remoteChild?.threadId) ||
+    receipt.environmentId !== task.remoteChild?.environmentId
+  )
+    return;
+  const status = receiptStatus(task.status);
+  if (status === "updated") return;
+  return {
+    ...task,
+    managerCompletionReceipt: {
+      ...receipt,
+      status: status === "completed" && !task.result?.trim() ? "updated" : status,
+      resultRunId: resultRunId ?? task.remoteChild?.runId ?? receipt.resultRunId,
+    },
+    completionDelivery:
+      task.completionDelivery?.state === "disposed" ||
+      task.completionDelivery?.state === "acknowledged"
+        ? task.completionDelivery
+        : { state: "delivered", observedByRunId: null },
+  };
+}
+
+const receiptItemId = (receipt: Pick<Receipt, "source" | "parentThreadId" | "key">) =>
+  TurnItemId.make(
+    "manager-receipt:" + JSON.stringify([receipt.parentThreadId, receipt.source, receipt.key]),
+  );
+const labels = {
+  running: "进行中",
+  approval_pending: "等待审批或答复",
+  completed: "已完成",
+  failed: "失败",
+  cancelled: "已取消",
+  updated: "有更新",
+};
+export const makeManagerReceipts = Effect.gen(function* () {
+  const enabled = (yield* HostProcess.Environment).Z3_GUAGUA_DOT === "1";
+  const projects = yield* ProjectStoreV2;
+  const projections = yield* ProjectionStoreV2;
+  const roles = yield* makeGuaguaManagerRoleResolver;
+  const locks = yield* ThreadCommandExecutor;
+  const sink = yield* EventSinkV2;
+  const ids = yield* IdAllocatorV2;
+  const owns = Effect.fn("ManagerReceipts.owns")(function* (parent: Parent) {
+    if (
+      !enabled ||
+      parent.pinnedAt == null ||
+      parent.archivedAt != null ||
+      parent.deletedAt != null
+    )
+      return false;
+    const project = Option.getOrUndefined(yield* projects.get(parent.projectId));
+    if (!project || project.archivedAt != null || !project.workspaceRoot?.endsWith("/.z3-code-dot"))
+      return false;
+    const identity = yield* roles.resolveManagerIdentity({ thread: parent, project });
+    return identity?.threadId === parent.id && identity.projectId === parent.projectId;
+  });
+  const registered = Effect.fn("ManagerReceipts.registered")(function* (
+    threadId: ThreadId,
+    key: string,
+  ) {
+    const itemId = receiptItemId({ parentThreadId: threadId, key, source: "launch" });
+    const item = yield* projections.getTurnItem({ threadId, itemId });
+    return (
+      item?.type === "system_notice" &&
+      item.managerCompletionReceipt?.parentThreadId === threadId &&
+      item.managerCompletionReceipt.key === key
+    );
+  });
+  const delegate = Effect.fn("ManagerReceipts.delegate")(function* (
+    parent: Parent,
+    runId: RunId,
+    key: NodeId,
+    childThreadId: ThreadId,
+    remote?: OrchestrationV2RemoteTaskChild,
+  ) {
+    const managerCompletionReceipt: Receipt | undefined = (yield* owns(parent))
+      ? {
+          source: "delegate",
+          key,
+          parentThreadId: parent.id,
+          parentProjectId: parent.projectId,
+          parentRunId: runId,
+          childThreadId,
+          environmentId: remote?.environmentId,
+          requestedRunId: remote?.runId,
+          status: "running",
+        }
+      : undefined;
+    return managerCompletionReceipt ? { managerCompletionReceipt } : {};
+  });
+  // All waits and peer calls happen outside this short read/compare/append section.
+  const publish = Effect.fn("ManagerReceipts.publish")(function* (
+    receipt: Receipt,
+    detail: string,
+    itemId = receiptItemId(receipt),
+  ) {
+    if (!enabled) return;
+    const threadId = receipt.parentThreadId;
+    yield* locks.withLock(
+      threadId,
+      Effect.gen(function* () {
+        const parent = yield* projections.findThread(threadId);
+        if (!parent || parent.deletedAt !== null || parent.projectId !== receipt.parentProjectId)
+          return;
+        const item = yield* projections.getTurnItem({ threadId, itemId });
+        const old =
+          item?.type === "system_notice" || item?.type === "subagent"
+            ? item.managerCompletionReceipt
+            : undefined;
+        if (
+          item &&
+          (!old ||
+            old.key !== receipt.key ||
+            old.parentThreadId !== threadId ||
+            old.source !== receipt.source ||
+            old.childThreadId !== receipt.childThreadId ||
+            old.requestedRunId !== receipt.requestedRunId ||
+            old.environmentId !== receipt.environmentId ||
+            (old.status !== "running" && old.status !== "approval_pending") ||
+            (old.status === receipt.status && old.requestId === receipt.requestId))
+        )
+          return;
+        if (!item && receipt.source === "delegate") return;
+        const now = yield* DateTime.now;
+        const runId = old ? old.parentRunId : receipt.parentRunId;
+        const waiting = receipt.status === "approval_pending";
+        const active = waiting || receipt.status === "running";
+        const managerCompletionReceipt = { ...receipt, parentRunId: runId };
+        const payload: OrchestrationV2TurnItem =
+          item?.type === "subagent"
+            ? {
+                ...item,
+                managerCompletionReceipt,
+                updatedAt: now,
+                progress: waiting ? detail : undefined,
+              }
+            : {
+                id: itemId,
+                threadId,
+                runId,
+                nodeId: null,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                parentItemId: null,
+                ordinal: item?.ordinal ?? 0,
+                status: waiting
+                  ? "waiting"
+                  : receipt.status === "updated"
+                    ? "completed"
+                    : receipt.status,
+                startedAt: item?.startedAt ?? now,
+                updatedAt: now,
+                completedAt: active ? null : now,
+                type: "system_notice",
+                title: "后台任务",
+                level: waiting || receipt.status === "failed" ? "warning" : "info",
+                message: "[" + labels[receipt.status] + "] " + detail,
+                managerCompletionReceipt,
+              };
+        yield* sink.write({
+          events: [
+            {
+              id: yield* ids.allocate.event({ threadId }),
+              threadId,
+              type: "turn-item.updated",
+              ...(runId === null ? {} : { runId }),
+              occurredAt: now,
+              payload,
+            },
+          ],
+        });
+      }),
+    );
+  });
+  const question = Effect.fn("ManagerReceipts.question")(function* (
+    task: OrchestrationV2Subagent,
+    requestId: string,
+    detail: string,
+  ) {
+    const receipt = task.managerCompletionReceipt;
+    if (!enabled || !receipt) return false;
+    const { turnItems } = yield* projections.getThreadRecords(task.threadId, ["turnItems"], {
+      turnItemTypes: ["subagent"],
+      turnItemNodeIds: [task.id],
+    });
+    const item = turnItems.find((i) => i.type === "subagent" && i.subagentId === task.id);
+    if (!item) return false;
+    yield* publish({ ...receipt, status: "approval_pending", requestId }, detail, item.id);
+    return true;
+  });
+  return { enabled, owns, delegate, publish, question, registered };
+});
+export type ManagerReceipts = Effect.Success<typeof makeManagerReceipts>;

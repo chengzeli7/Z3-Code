@@ -12,7 +12,26 @@ import {
   ProviderThreadId,
   RunId,
   ThreadId,
+  TurnItemId,
+  RuntimeRequestId,
+  ProviderSessionId,
 } from "@t3tools/contracts";
+import { registerCompletionNotice } from "../mcp/completionNotice.ts";
+import { reconcileManagerReceipts } from "../mcp/managerReceiptWorker.ts";
+import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
+import * as Tracker from "../mcp/LaunchCompletionNoticeTracker.ts";
+import {
+  makeCapturingCodexAdapter,
+  type CapturedTurn,
+} from "../../testkit/CapturingCodexAdapter.ts";
+import * as Deferred from "effect/Deferred";
+import * as Stream from "effect/Stream";
+import { OrchestrationEffectWorkerV2 } from "./EffectWorker.ts";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -395,4 +414,642 @@ it.effect("keeps a remotely delegated worker open until its restart continuation
     yield* autoSettle("done");
     assert.isNotNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledAt);
   }).pipe(Effect.provide(layerTest)),
+);
+
+const seedProject = (input: {
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly workspaceRoot: string;
+}) =>
+  Effect.flatMap(ProjectStore.ProjectStoreV2, (projects) =>
+    projects.apply({
+      sequence: 0,
+      eventId: EventId.make(`seed:${input.projectId}`),
+      aggregateKind: "project",
+      aggregateId: input.projectId,
+      occurredAt: "2026-12-10T00:00:00.000Z",
+      commandId: null,
+      causationEventId: null,
+      correlationId: null,
+      metadata: {},
+      type: "project.created",
+      payload: {
+        projectId: input.projectId,
+        title: input.title,
+        workspaceRoot: input.workspaceRoot,
+        defaultModelSelection: modelSelection,
+        scripts: [],
+        createdAt: "2026-12-10T00:00:00.000Z",
+        updatedAt: "2026-12-10T00:00:00.000Z",
+      },
+    }),
+  );
+
+const managerLayer = Layer.mergeAll(
+  layerTest,
+  NodeServices.layer,
+  ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" })));
+
+const managerFixture = Effect.gen(function* () {
+  const engine = yield* Orchestrator.OrchestratorV2;
+  const fs = yield* FileSystem.FileSystem;
+  const root = (yield* fs.makeTempDirectoryScoped()) + "/.z3-code-dot";
+  yield* fs.makeDirectory(root + "/state", { recursive: true });
+  yield* seedProject({
+    projectId: ProjectId.make("project:remote-delegated-task"),
+    title: "Z3 Dot",
+    workspaceRoot: root,
+  });
+  const parent = yield* seedLiveThread("manager");
+  const rotate = (thread_id: string) =>
+    fs.writeFileString(root + "/state/main_thread.json", JSON.stringify({ thread_id }));
+  yield* rotate(parent.threadId);
+  yield* engine.dispatch({
+    type: "thread.pin",
+    threadId: parent.threadId,
+    commandId: CommandId.make("pin:manager"),
+  });
+  const sink = yield* EventSink.EventSinkV2;
+  const now = yield* DateTime.now;
+  const b = RunId.make("run:question-B");
+  const beginB = Effect.gen(function* () {
+    const original = (yield* engine.getThreadProjection(parent.threadId)).runs[0]!;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("end:first"),
+          threadId: parent.threadId,
+          type: "run.updated",
+          runId: original.id,
+          occurredAt: now,
+          payload: { ...original, status: "completed", completedAt: now },
+        },
+        {
+          id: EventId.make("start:B"),
+          threadId: parent.threadId,
+          type: "run.updated",
+          runId: b,
+          occurredAt: now,
+          payload: { ...original, id: b, ordinal: 2, userMessageId: MessageId.make("question:B") },
+        },
+      ],
+    });
+  });
+  const stream = (text: string, streaming: boolean) =>
+    sink.write({
+      events: [
+        {
+          id: EventId.make("stream:" + text),
+          type: "turn-item.updated",
+          threadId: parent.threadId,
+          runId: b,
+          occurredAt: now,
+          payload: {
+            type: "assistant_message",
+            threadId: parent.threadId,
+            runId: b,
+            id: TurnItemId.make("item:B"),
+            messageId: MessageId.make("B"),
+            nodeId: parent.rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 20,
+            status: streaming ? "running" : "completed",
+            title: null,
+            startedAt: now,
+            completedAt: streaming ? null : now,
+            updatedAt: now,
+            text,
+            streaming,
+          },
+        },
+      ],
+    });
+  const snapshot = engine.getThreadProjection(parent.threadId);
+  const verify = Effect.gen(function* () {
+    const view = yield* snapshot;
+    assert.deepEqual(
+      view.runs.map((r) => [r.id, r.status]),
+      [
+        [parent.runId, "completed"],
+        [b, "running"],
+      ],
+    );
+    assert.equal(view.messages.length, 0);
+    assert.deepEqual(
+      view.turnItems.flatMap((i) =>
+        i.type === "assistant_message" ? [[i.text, i.streaming]] : [],
+      ),
+      [["B...", true]],
+    );
+    assert.equal((yield* Ref.get(yield* Offers)).length, 0);
+  });
+  return { engine, parent, rotate, stream, snapshot, verify, beginB };
+});
+
+it.effect("receives A once during streaming B even after manager rotation and replay", () =>
+  Effect.gen(function* () {
+    const { engine, parent, rotate, stream, snapshot, verify, beginB } = yield* managerFixture;
+    yield* engine.dispatch({
+      type: "delegated_task.remote.request",
+      commandId: CommandId.make("manager:A"),
+      parentThreadId: parent.threadId,
+      parentRunId: parent.runId,
+      parentNodeId: parent.rootNodeId,
+      task: "A",
+      driver: ProviderDriverKind.make("remote"),
+      modelSelection,
+      remoteChild: { ...remoteChild, runId: RunId.make("A") },
+      completionWake: "always",
+    });
+    const taskId = (yield* snapshot).subagents[0]!.id;
+    yield* beginB;
+    yield* stream("B...", true);
+    yield* verify;
+    yield* rotate("other");
+    const complete = engine.dispatch({
+      type: "delegated_task.remote.complete",
+      commandId: CommandId.make("manager:finish"),
+      parentThreadId: parent.threadId,
+      taskId,
+      status: "completed",
+      result: "A result",
+      resultRunId: RunId.make("continued:A"),
+      stoppedThere: "ran-out",
+    });
+    yield* complete;
+    yield* verify;
+    yield* engine.recoverDelegatedTasks;
+    yield* complete;
+    yield* verify;
+    const view = yield* snapshot;
+    assert.equal(view.subagents[0]?.completionDelivery?.state, "delivered");
+    assert.equal(view.subagents[0]?.managerCompletionReceipt?.resultRunId, "continued:A");
+    assert.deepEqual(
+      view.turnItems.flatMap((i) => (i.type === "subagent" ? [i.result] : [])),
+      ["A result"],
+    );
+    yield* stream("B done", false);
+    assert.deepEqual(
+      (yield* snapshot).turnItems.flatMap((i) => (i.type === "assistant_message" ? [i.text] : [])),
+      ["B done"],
+    );
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+const here = EnvironmentId.make("here");
+const reconcile = reconcileManagerReceipts(here);
+const register = (child: { threadId: ThreadId; runId: RunId }) =>
+  registerCompletionNotice({
+    kind: "launch",
+    ...child,
+    projectId: ProjectId.make("project:remote-delegated-task"),
+  }).pipe(
+    Effect.provideService(McpInvocationContext, {
+      thread: {
+        threadId: ThreadId.make("thread:manager"),
+        providerSessionId: "session",
+        providerInstanceId: instanceId,
+      },
+      issuedAt: 0,
+      environmentId: here,
+      requestNamespace: "test",
+      client: undefined,
+      capabilities: new Set(["orchestration" as const]),
+    }),
+    Effect.provide(Tracker.layer),
+  );
+
+const endChild = (threadId: ThreadId, status: "completed" | "failed" | "cancelled") =>
+  Effect.gen(function* () {
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    const run = (yield* engine.getThreadProjection(threadId)).runs[0]!;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("child:end"),
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: { ...run, status, startedAt: now, completedAt: now },
+        },
+        {
+          id: EventId.make("child:answer"),
+          type: "turn-item.updated",
+          threadId,
+          runId: run.id,
+          occurredAt: now,
+          payload: {
+            type: "assistant_message",
+            threadId,
+            runId: run.id,
+            id: TurnItemId.make("child:answer"),
+            messageId: MessageId.make("answer:A"),
+            nodeId: run.rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 1,
+            status: "completed",
+            title: null,
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            text: "A result",
+            streaming: false,
+          },
+        },
+      ],
+    });
+    return run.id;
+  });
+
+it.effect.each(
+  (["launch", "delegate"] as const).flatMap((source) =>
+    (["completed", "failed", "cancelled"] as const).map((status) => ({ source, status })),
+  ),
+)("$source projects $status once without interrupting B", ({ source, status }) =>
+  Effect.gen(function* () {
+    const { engine, parent, beginB, stream, verify, snapshot, rotate } = yield* managerFixture;
+    let child;
+    if (source === "launch") {
+      child = yield* seedLiveThread("launch");
+      yield* register(child);
+    } else {
+      yield* engine.dispatch({
+        type: "delegated_task.request",
+        commandId: CommandId.make("local:A"),
+        parentThreadId: parent.threadId,
+        parentRunId: parent.runId,
+        parentNodeId: parent.rootNodeId,
+        task: "work",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        completionWake: "always",
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      const threadId = (yield* snapshot).subagents[0]!.childThreadId!;
+      const run = (yield* engine.getThreadProjection(threadId)).runs[0]!;
+      child = { threadId, runId: run.id, rootNodeId: run.rootNodeId! };
+    }
+    const read = snapshot.pipe(
+      Effect.map((view) =>
+        view.turnItems.flatMap((i) =>
+          (i.type === "subagent" || i.type === "system_notice") && i.managerCompletionReceipt
+            ? [i.managerCompletionReceipt]
+            : [],
+        ),
+      ),
+    );
+    assert.deepEqual(
+      (yield* read).map((r) => r.status),
+      ["running"],
+    );
+    yield* beginB;
+    yield* stream("B...", true);
+    yield* verify;
+    const now = yield* DateTime.now;
+    const sink = yield* EventSink.EventSinkV2;
+    const approval = (state: "pending" | "resolved") =>
+      sink.write({
+        events: [
+          {
+            id: EventId.make("approval:" + state),
+            type: "runtime-request.updated",
+            threadId: child.threadId,
+            runId: child.runId,
+            occurredAt: now,
+            payload: {
+              id: RuntimeRequestId.make("decision"),
+              nodeId: child.rootNodeId,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: state,
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("child"),
+              },
+              createdAt: now,
+              resolvedAt: state === "pending" ? null : now,
+            },
+          },
+        ],
+      });
+    yield* approval("pending");
+    yield* reconcile;
+    assert.deepEqual(
+      (yield* read).map((r) => [r.status, r.requestId]),
+      [["approval_pending", "decision"]],
+    );
+    yield* verify;
+    assert.equal(
+      (yield* engine.getThreadShell(parent.threadId))?.managerReceipt?.status,
+      "approval_pending",
+    );
+    yield* approval("resolved");
+    yield* rotate("other");
+    const actual = yield* endChild(child.threadId, status);
+    const recover = source === "launch" ? reconcile : engine.recoverDelegatedTasks;
+    yield* recover;
+    yield* verify;
+    assert.deepEqual(
+      (yield* read).map((r) => [r.status, r.parentRunId, r.resultRunId]),
+      [[status, parent.runId, actual]],
+    );
+    if (source === "launch") {
+      yield* register(child);
+    }
+    yield* recover;
+    yield* verify;
+    assert.equal((yield* read).length, 1);
+    assert.equal((yield* engine.getThreadShell(parent.threadId))?.managerReceipt?.status, status);
+    yield* stream("B done", false);
+    assert.deepEqual(
+      (yield* snapshot).turnItems.flatMap((i) => (i.type === "assistant_message" ? [i.text] : [])),
+      ["B done"],
+    );
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("recreates the server runtime over SQLite and reconciles a dropped launch result", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const db = Layer.succeed(SqlClient.SqlClient, sql);
+    const boot = () =>
+      Layer.mergeAll(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "receipt-restart" },
+          ProviderAdapterRegistry.layerFromAdapters([adapter]),
+          { databaseLayer: db, runEffectWorker: false },
+        ),
+        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(db)),
+        ProjectStore.layer.pipe(Layer.provide(db)),
+        layerOffers,
+        NodeServices.layer,
+      ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" })));
+    const parent = yield* Effect.gen(function* () {
+      const f = yield* managerFixture;
+      const child = yield* seedLiveThread("restart");
+      yield* register(child);
+      yield* endChild(child.threadId, "completed");
+      return f.parent.threadId;
+    }).pipe(Effect.provide(boot()), Effect.scoped);
+    for (const _attempt of [1, 2]) {
+      yield* Effect.gen(function* () {
+        yield* reconcile;
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const view = yield* engine.getThreadProjection(parent);
+        assert.deepEqual(
+          view.turnItems.flatMap((i) =>
+            i.type === "system_notice" ? [i.managerCompletionReceipt?.status] : [],
+          ),
+          ["completed"],
+        );
+        assert.equal(view.runs.length, 1);
+        assert.equal(view.messages.length, 0);
+      }).pipe(Effect.provide(boot()), Effect.scoped);
+    }
+  }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.live(
+  "held fake provider streams B through both completions, duplicate delivery and reconnect",
+  () =>
+    Effect.gen(function* () {
+      const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const release = yield* Deferred.make<void>();
+      const fake = makeCapturingCodexAdapter(captured, {
+        response: "B done",
+        partialResponse: "B...",
+        modelSelection,
+        holdTurn: Deferred.await(release),
+      });
+      const layer = Layer.mergeAll(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "held-manager" },
+          ProviderAdapterRegistry.layerFromAdapters([fake]),
+          {
+            databaseLayer: layerDatabase,
+            runEffectWorker: false,
+            responseStreamingMode: "paragraph",
+          },
+        ),
+        ProjectionStore.layer.pipe(
+          Layer.provide(NodeCrypto.layerDigest),
+          Layer.provide(layerDatabase),
+        ),
+        ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+        layerOffers,
+        NodeServices.layer,
+      ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" })));
+      yield* Effect.gen(function* () {
+        const { engine, parent, snapshot } = yield* managerFixture;
+        const worker = yield* OrchestrationEffectWorkerV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const launch = yield* seedLiveThread("held-launch");
+        yield* register(launch);
+        yield* engine.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("held-delegate"),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "A",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild: { ...remoteChild, runId: RunId.make("A") },
+          completionWake: "always",
+        });
+        const before = yield* snapshot;
+        const taskId = before.subagents[0]!.id;
+        const threadId = parent.threadId;
+        yield* sink.write({
+          events: [
+            {
+              type: "run.updated",
+              threadId,
+              runId: parent.runId,
+              id: EventId.make("held:end-first"),
+              occurredAt: now,
+              payload: { ...before.runs[0]!, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        const waitForText = (text: string) =>
+          engine
+            .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "turn-item.updated" })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "turn-item.updated" &&
+                  event.payload.type === "assistant_message" &&
+                  event.payload.text === text,
+              ),
+              Stream.runHead,
+            );
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("ask:B"),
+          messageId: MessageId.make("question:B"),
+          threadId,
+          text: "B",
+          attachments: [],
+          createdBy: "user",
+          creationSource: "web",
+          dispatchMode: { type: "queue_after_active" },
+        });
+        yield* worker.drain();
+
+        yield* waitForText("B...");
+
+        const b = (yield* snapshot).runs[1]!;
+        const verify = Effect.gen(function* () {
+          const view = yield* snapshot;
+          assert.deepEqual(
+            view.runs.map((r) => [r.id, r.status]),
+            [
+              [parent.runId, "completed"],
+              [b.id, "running"],
+            ],
+          );
+          assert.deepEqual(
+            view.messages.filter((m) => m.role === "user").map((m) => m.text),
+            ["B"],
+          );
+          assert.deepEqual(
+            view.turnItems.flatMap((i) =>
+              i.type === "assistant_message" ? [[i.text, i.streaming]] : [],
+            ),
+            [["B...", true]],
+          );
+          assert.deepEqual(
+            (yield* Ref.get(captured)).map((t) => t.text),
+            ["B"],
+          );
+        });
+        yield* verify;
+        const finish = engine.dispatch({
+          type: "delegated_task.remote.complete",
+          commandId: CommandId.make("held:done"),
+          parentThreadId: threadId,
+          taskId,
+          status: "completed",
+          result: "A done",
+          stoppedThere: "ran-out",
+        });
+        yield* finish;
+        yield* endChild(launch.threadId, "completed");
+        yield* reconcile;
+        yield* verify;
+        yield* register(launch);
+        yield* finish;
+        yield* reconcile;
+        yield* worker.drain();
+        yield* verify;
+        const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
+        for (const receiptKey of ["check-1", "check-1", "check-2"]) {
+          const acknowledged = yield* Deferred.make<void>();
+          yield* requests.offer({
+            threadId,
+            providerThreadId: b.providerThreadId!,
+            driver,
+            receiptKey,
+            notification: {
+              source: { kind: "monitor" },
+              outcome: "updated",
+              summary: "Review updated",
+            },
+            detail: "Review updated",
+            clearIfCurrent: () => Deferred.succeed(acknowledged, undefined).pipe(Effect.asVoid),
+          });
+          yield* Deferred.await(acknowledged);
+        }
+        yield* verify;
+        const reconnected = yield* engine.getThreadProjection(threadId);
+        assert.equal(
+          reconnected.turnItems.filter(
+            (item) =>
+              item.type === "system_notice" &&
+              item.managerCompletionReceipt?.source === "background",
+          ).length,
+          2,
+        );
+        assert.deepEqual(
+          reconnected.turnItems
+            .flatMap((i) =>
+              (i.type === "system_notice" || i.type === "subagent") &&
+              i.managerCompletionReceipt?.status === "completed"
+                ? [i.managerCompletionReceipt.source]
+                : [],
+            )
+            .sort(),
+          ["delegate", "launch"],
+        );
+        yield* Deferred.succeed(release, undefined);
+        yield* waitForText("B done");
+        const final = yield* snapshot;
+        assert.deepEqual(
+          final.turnItems.flatMap((i) =>
+            i.type === "assistant_message" ? [[i.text, i.streaming]] : [],
+          ),
+          [["B done", false]],
+        );
+        assert.equal(final.runs.length, 2);
+        assert.deepEqual(
+          (yield* Ref.get(captured)).map((t) => t.text),
+          ["B"],
+        );
+      }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)), Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "a home installation keeps the original wake even with a pinned matching manager file",
+  () =>
+    Effect.gen(function* () {
+      const { parent, engine, snapshot } = yield* managerFixture;
+      yield* engine.dispatch({
+        type: "delegated_task.remote.request",
+        commandId: CommandId.make("home-delegate"),
+        parentThreadId: parent.threadId,
+        parentRunId: parent.runId,
+        parentNodeId: parent.rootNodeId,
+        task: "A",
+        driver: ProviderDriverKind.make("remote"),
+        modelSelection,
+        remoteChild,
+        completionWake: "always",
+      });
+      const task = (yield* snapshot).subagents[0]!;
+      assert.isUndefined(task.managerCompletionReceipt);
+      yield* engine.dispatch({
+        type: "delegated_task.remote.complete",
+        commandId: CommandId.make("home-done"),
+        parentThreadId: parent.threadId,
+        taskId: task.id,
+        status: "completed",
+        result: "done",
+        stoppedThere: "ran-out",
+      });
+      assert.equal((yield* Ref.get(yield* Offers)).length, 1);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          layerTest,
+          NodeServices.layer,
+          ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+        ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, {}))),
+      ),
+    ),
 );

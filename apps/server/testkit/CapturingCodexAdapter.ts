@@ -44,6 +44,7 @@ export const makeCapturingCodexAdapter = (
     readonly modelSelection: ModelSelection;
     /** Holds each turn open until this completes, so a test can act mid-turn. */
     readonly holdTurn?: Effect.Effect<void>;
+    readonly partialResponse?: string;
   },
 ) =>
   ({
@@ -98,6 +99,40 @@ export const makeCapturingCodexAdapter = (
             completedAt,
           },
         });
+        const answer = (
+          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
+          providerTurnId: ProviderTurnId,
+          eventTime: DateTime.Utc,
+          text: string,
+          streaming: boolean,
+        ): ProviderAdapter.ProviderAdapterEvent => ({
+          type: "turn_item.updated",
+          driver,
+          turnItem: {
+            id: TurnItemId.make(
+              `turn-item:${turnInput.threadId}:${turnInput.runOrdinal}:assistant`,
+            ),
+            threadId: turnInput.threadId,
+            runId: turnInput.runId,
+            nodeId: turnInput.rootNodeId,
+            providerThreadId: turnInput.providerThread.id,
+            providerTurnId,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: turnInput.runOrdinal * 100 + 1,
+            status: streaming ? "running" : "completed",
+            title: null,
+            startedAt: eventTime,
+            completedAt: streaming ? null : eventTime,
+            updatedAt: eventTime,
+            type: "assistant_message",
+            messageId: MessageId.make(
+              `message:${turnInput.threadId}:${turnInput.runOrdinal}:assistant`,
+            ),
+            text,
+            streaming,
+          },
+        });
         const finishTurn = (turnInput: ProviderAdapter.ProviderAdapterTurnInput) =>
           Effect.gen(function* () {
             const eventTime = yield* DateTime.now;
@@ -106,34 +141,7 @@ export const makeCapturingCodexAdapter = (
             );
             yield* PubSub.publishAll(events, [
               providerTurnUpdate(turnInput, "completed", eventTime, eventTime),
-              {
-                type: "turn_item.updated",
-                driver,
-                turnItem: {
-                  id: TurnItemId.make(
-                    `turn-item:${turnInput.threadId}:${turnInput.runOrdinal}:assistant`,
-                  ),
-                  threadId: turnInput.threadId,
-                  runId: turnInput.runId,
-                  nodeId: turnInput.rootNodeId,
-                  providerThreadId: turnInput.providerThread.id,
-                  providerTurnId,
-                  nativeItemRef: null,
-                  parentItemId: null,
-                  ordinal: turnInput.runOrdinal * 100 + 1,
-                  status: "completed",
-                  title: null,
-                  startedAt: eventTime,
-                  completedAt: eventTime,
-                  updatedAt: eventTime,
-                  type: "assistant_message",
-                  messageId: MessageId.make(
-                    `message:${turnInput.threadId}:${turnInput.runOrdinal}:assistant`,
-                  ),
-                  text: options.response,
-                  streaming: false,
-                },
-              },
+              answer(turnInput, providerTurnId, eventTime, options.response, false),
               {
                 type: "turn.terminal",
                 driver,
@@ -199,6 +207,18 @@ export const makeCapturingCodexAdapter = (
                 const providerTurnId = ProviderTurnId.make(
                   `provider-turn:${turnInput.threadId}:${turnInput.runOrdinal}`,
                 );
+                if (options.partialResponse !== undefined) {
+                  yield* PubSub.publish(
+                    events,
+                    answer(
+                      turnInput,
+                      providerTurnId,
+                      yield* DateTime.now,
+                      options.partialResponse,
+                      true,
+                    ),
+                  );
+                }
                 const fiber = yield* Effect.forkDetach(
                   options.holdTurn.pipe(
                     Effect.andThen(finishTurn(turnInput)),

@@ -1705,6 +1705,7 @@ const make = Effect.gen(function* () {
     stoppedThere: "ran-out" | "stopped" | undefined,
     stopCount?: number,
     executedModel?: string,
+    resultRunId?: RunId,
   ) {
     const attempt = yield* random.uuidV4();
     yield* threads
@@ -1718,6 +1719,7 @@ const make = Effect.gen(function* () {
         ...(stoppedThere === undefined ? {} : { stoppedThere }),
         ...(stopCount === undefined ? {} : { stopCount }),
         ...(executedModel === undefined ? {} : { executedModel }),
+        ...(resultRunId === undefined ? {} : { resultRunId }),
       })
       .pipe(
         Effect.catch((error) =>
@@ -1955,6 +1957,13 @@ const make = Effect.gen(function* () {
     for (const id of pending) {
       if (known.has(id)) continue;
       if (thread.archivedAt !== null || thread.deletedAt !== null) {
+        known.add(id);
+        continue;
+      }
+      if (
+        threads.managerReceipts &&
+        (yield* threads.managerReceipts.question(task, id, "等待答复 · " + id))
+      ) {
         known.add(id);
         continue;
       }
@@ -2214,6 +2223,7 @@ const make = Effect.gen(function* () {
       "ran-out",
       undefined,
       result.executedModel,
+      resultRun.runId,
     );
     return yield* settled(parentThreadId, taskId);
   });

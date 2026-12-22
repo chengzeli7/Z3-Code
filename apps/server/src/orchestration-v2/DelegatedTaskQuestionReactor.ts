@@ -72,6 +72,15 @@ const make = Effect.gen(function* () {
         ? `Delegated task ${task.id} asked a question and is still working.`
         : `Delegated task ${task.id} is blocked on a question and cannot continue until it is answered.`;
     const questionPreview = yield* formatQuestionPreview(task.childThreadId, request.id);
+    if (
+      engine.managerReceipts &&
+      (yield* engine.managerReceipts.question(
+        task,
+        request.id,
+        questionPreview ?? "等待答复 · " + request.id,
+      ))
+    )
+      return;
     const previewBlock = questionPreview === null ? "" : `\n\nQuestion:\n${questionPreview}\n\n`;
     yield* engine.dispatch({
       type: "message.dispatch",

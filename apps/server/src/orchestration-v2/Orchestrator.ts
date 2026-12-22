@@ -17,6 +17,7 @@ import {
   isGuaguaControlProject,
   isGuaguaManagerThread,
 } from "@t3tools/shared/guaguaManagerThread";
+import { makeManagerReceipts, finishManagerTask, type ManagerReceipts } from "./managerReceipts.ts";
 import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import { resolveGuaguaLockedPinOrder } from "@t3tools/shared/pinOrderKey";
 import {
@@ -519,6 +520,7 @@ export type OrchestrationV2DomainEventByType<Type extends OrchestrationV2DomainE
     : never;
 
 export interface OrchestratorV2Shape {
+  readonly managerReceipts?: ManagerReceipts | undefined;
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
@@ -2587,6 +2589,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       yield* eventSink.writeWithEffects({ events: withIds, effects, ...options });
     });
 
+  const managerReceipts = yield* makeManagerReceipts;
   const completionDeliveryRun = (
     projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs">,
     delivery: OrchestrationV2DelegatedCompletionDelivery | null | undefined,
@@ -4683,7 +4686,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       runIds: task.runId === null ? [] : [task.runId],
     });
     // A late wait can arrive after finalization held the result for its still-live spawning run.
-    if (isUnobservedAcknowledgement(command)) {
+    const managerClaim =
+      isUnobservedAcknowledgement(command) &&
+      task.completionDelivery?.state === "claimed" &&
+      isTerminalDelegatedTaskStatus(task.status) &&
+      (yield* managerReceipts.owns(projection.thread).pipe(mapDispatchError(command)));
+    if (isUnobservedAcknowledgement(command) && !managerClaim) {
       if (
         !isTerminalDelegatedTaskStatus(task.status) ||
         task.completionDelivery?.state !== "pending"
@@ -12001,7 +12009,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
+      const receipt = yield* managerReceipts
+        .delegate(parentProjection.thread, parentRun.id, taskNodeId, childThreadId)
+        .pipe(mapDispatchError(command));
       const task: OrchestrationV2Subagent = {
+        ...receipt,
         id: taskNodeId,
         threadId: command.parentThreadId,
         runId: parentRun.id,
@@ -12058,6 +12070,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
         updatedAt: now,
         type: "subagent",
+        ...receipt,
         subagentId: taskNodeId,
         origin: "app_owned",
         driver: targetAdapter.driver,
@@ -12288,8 +12301,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = message.createdAt;
     const adapter = yield* providerAdapters.get(run.providerInstanceId);
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
+    const receipt = yield* managerReceipts
+      .delegate(parent.thread, owner.id, taskId, child.id)
+      .pipe(mapDispatchError(command));
     const task: OrchestrationV2Subagent = {
       ...original,
+      managerCompletionReceipt: receipt.managerCompletionReceipt,
       createdBy: command.createdBy,
       driver: adapter.driver,
       id: taskId,
@@ -12344,6 +12361,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completedAt: null,
       updatedAt: now,
       type: "subagent",
+      ...receipt,
       subagentId: taskId,
       origin: "app_owned",
       driver: task.driver,
@@ -12656,6 +12674,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       providerInstanceId: command.modelSelection.instanceId,
       occurredAt: now,
     };
+    const receipt = yield* managerReceipts
+      .delegate(
+        parentProjection.thread,
+        parentRun.id,
+        taskNodeId,
+        command.remoteChild.threadId,
+        command.remoteChild,
+      )
+      .pipe(mapDispatchError(command));
     const status = command.queued === true ? "pending" : "running";
     const emitEvent = emit(events, command);
     yield* emitEvent({
@@ -12693,6 +12720,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         providerInstanceId: command.modelSelection.instanceId,
         providerThreadId: null,
         childThreadId: null,
+        ...receipt,
         remoteChild: command.remoteChild,
         nativeTaskRef: null,
         prompt: command.task,
@@ -12726,6 +12754,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
         updatedAt: now,
         type: "subagent",
+        ...receipt,
         subagentId: taskNodeId,
         origin: "app_owned",
         driver: command.driver,
@@ -12845,6 +12874,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       parentRun,
       task,
       updatedTask,
+      ...(command.resultRunId ? { resultRunId: command.resultRunId } : {}),
       now,
     }).pipe(mapDispatchError(command));
     const emitEvent = emit(events, command);
@@ -12890,6 +12920,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         occurredAt: now,
         payload: {
           ...item,
+          ...(plan.task.managerCompletionReceipt
+            ? { managerCompletionReceipt: plan.task.managerCompletionReceipt, progress: undefined }
+            : {}),
           status: command.status,
           result: command.result,
           completedAt: now,
@@ -17767,8 +17800,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     readonly parentRun: OrchestrationV2Run | undefined;
     readonly task: OrchestrationV2Subagent;
     readonly updatedTask: OrchestrationV2Subagent;
+    readonly resultRunId?: RunId;
     readonly now: DateTime.Utc;
   }) {
+    const { updatedTask: task } = input;
+    const childId = task.childThreadId ?? task.remoteChild?.threadId;
+    const binding =
+      managerReceipts.enabled &&
+      !task.managerCompletionReceipt &&
+      task.runId &&
+      childId &&
+      task.origin === "app_owned"
+        ? yield* managerReceipts
+            .delegate(input.parentProjection.thread, task.runId, task.id, childId, task.remoteChild)
+            .pipe(
+              Effect.mapError(
+                (cause) => new OrchestratorProjectionError({ threadId: task.threadId, cause }),
+              ),
+            )
+        : {};
+    const passive =
+      managerReceipts.enabled &&
+      finishManagerTask(input.parentProjection.thread, { ...task, ...binding }, input.resultRunId);
+    if (passive) return { task: passive, parentRun: undefined, message: undefined, offer: false };
     const taskDelivery = input.updatedTask.completionDelivery;
     if (
       taskDelivery?.state === "acknowledged" ||
@@ -18285,6 +18339,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         parentRun,
         task,
         updatedTask,
+        resultRunId: childRun.id,
         now,
       });
       const resultTransferId = yield* idAllocator.allocate.contextTransfer({
@@ -18361,6 +18416,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 occurredAt: now,
                 payload: {
                   ...parentTurnItem,
+                  ...(completionPlan.task.managerCompletionReceipt
+                    ? {
+                        managerCompletionReceipt: completionPlan.task.managerCompletionReceipt,
+                        progress: undefined,
+                      }
+                    : {}),
                   status: terminalStatus,
                   result: result.text,
                   completedAt: now,
@@ -20920,6 +20981,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
 
   return OrchestratorV2.of({
+    managerReceipts,
     resumeQueuedRuns,
     recoverDelegatedTasks,
     recoverDelegatedTask,

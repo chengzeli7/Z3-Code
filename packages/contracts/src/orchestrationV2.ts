@@ -1188,7 +1188,32 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+// A receipt belongs to the thread which requested the work, even after a manager rotation.
+export const ManagerCompletionReceipt = Schema.Struct({
+  source: Schema.Literals(["delegate", "launch", "scheduled", "background"]),
+  key: Schema.String,
+  parentThreadId: ThreadId,
+  parentProjectId: ProjectId,
+  parentRunId: Schema.NullOr(RunId),
+  childThreadId: Schema.optional(ThreadId),
+  childProjectId: Schema.optional(ProjectId),
+  environmentId: Schema.optional(EnvironmentId),
+  requestedRunId: Schema.optional(RunId),
+  resultRunId: Schema.optional(RunId),
+  requestId: Schema.optional(Schema.String),
+  status: Schema.Literals([
+    "running",
+    "approval_pending",
+    "failed",
+    "cancelled",
+    "completed",
+    "updated",
+  ]),
+});
+export type ManagerCompletionReceipt = typeof ManagerCompletionReceipt.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
+  managerCompletionReceipt: Schema.optional(ManagerCompletionReceipt),
   id: NodeId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -2358,6 +2383,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       type: Schema.Literal("system_notice"),
+      managerCompletionReceipt: Schema.optional(ManagerCompletionReceipt),
       automaticFallback: Schema.optional(AutomaticModelFallback),
       message: Schema.String,
       level: Schema.optional(OrchestrationV2SystemNoticeLevel),
@@ -2438,6 +2464,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
     Schema.Struct({
       ...base,
       type: Schema.Literal("subagent"),
+      managerCompletionReceipt: Schema.optional(ManagerCompletionReceipt),
       subagentId: NodeId,
       origin: Schema.Literals(["provider_native", "app_owned"]),
       driver: ProviderDriverKind,
@@ -2805,6 +2832,7 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   ),
   /** Active subagents currently running on this thread, including during an active run. Absent when 0 with no pending subagent tasks, or from older servers. */
   runningSubagentCount: Schema.optional(NonNegativeInt),
+  managerReceipt: Schema.optional(ManagerCompletionReceipt),
   providerInstanceHistory: Schema.optional(Schema.Array(ProviderInstanceId)).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
@@ -2901,6 +2929,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   ),
   pendingBackgroundTasks: Schema.optionalKey(Schema.Array(OrchestrationV2PendingBackgroundTask)),
   runningSubagentCount: OrchestrationV2ThreadShell.fields.runningSubagentCount,
+  managerReceipt: OrchestrationV2ThreadShell.fields.managerReceipt,
   providerInstanceHistory: Schema.optionalKey(Schema.Array(ProviderInstanceId)),
   goal: OrchestrationV2ThreadShell.fields.goal,
   itemCount: Schema.optionalKey(OrchestrationV2ThreadShell.fields.itemCount),
@@ -4328,6 +4357,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("delegated_task.remote.complete"),
+    resultRunId: Schema.optional(RunId),
     commandId: CommandId,
     parentThreadId: ThreadId,
     taskId: NodeId,

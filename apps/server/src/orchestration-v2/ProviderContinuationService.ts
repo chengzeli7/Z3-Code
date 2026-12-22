@@ -1,4 +1,5 @@
 import {
+  canonicalJsonDigest,
   CommandId,
   type MessageId,
   type OrchestrationV2ThreadProjection,
@@ -15,6 +16,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
+import { receiptStatus } from "./managerReceipts.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -162,6 +164,21 @@ export const layer = Layer.effectDiscard(
             yield* clearRetryAttempt(retryKey);
             return;
           }
+          // A legacy claim can survive an upgrade. Retire it under the same lock as a normal
+          // acknowledgement, without dispatching a synthetic message or creating a run.
+          if (threads.managerReceipts && (yield* threads.managerReceipts.owns(projection.thread))) {
+            for (const taskId of delivery.taskIds) {
+              yield* threads.dispatch({
+                type: "delegated_task.completion-delivery.acknowledge",
+                commandId: CommandId.make("manager-ack:" + canonicalJsonDigest([retryKey, taskId])),
+                parentThreadId: request.threadId,
+                taskId,
+                observedByRunId: null,
+              });
+            }
+            yield* clearRetryAttempt(retryKey);
+            return;
+          }
           const delayMs = request.delayMs;
           if (delayMs !== undefined && delayMs > 0) {
             const scheduled = yield* Ref.modify(delayedRetryKeys, (current) => {
@@ -255,6 +272,31 @@ export const layer = Layer.effectDiscard(
               }),
             );
           yield* clearRetryAttempt(retryKey);
+          return;
+        }
+        const receipts = threads.managerReceipts;
+        if (receipts && (yield* receipts.owns(projection.thread))) {
+          const notification = request.notification;
+          const key = canonicalJsonDigest([
+            request.providerThreadId,
+            request.receiptKey ?? request.messageId ?? [notification, request.detail],
+          ]);
+          const publish = receipts.publish(
+            {
+              key,
+              source: "background",
+              parentThreadId: request.threadId,
+              parentProjectId: projection.thread.projectId,
+              parentRunId: notification?.sourceRunId ?? null,
+              status: receiptStatus(notification?.outcome ?? "updated"),
+            },
+            notification?.summary ?? request.detail ?? "后台任务有更新",
+          );
+          if (request.dispatchIfCurrent) yield* request.dispatchIfCurrent(publish);
+          else {
+            yield* publish;
+            if (request.clearIfCurrent) yield* request.clearIfCurrent();
+          }
           return;
         }
         const messageId =

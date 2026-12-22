@@ -1713,3 +1713,80 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
+
+it.effect(
+  "runs manager rechecks off the foreground and binds the original schedule to its real result",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("manager");
+      const child = ThreadId.make("isolated");
+      const runId = RunId.make("scheduled");
+      const projectId = ProjectId.make("project:test");
+      const sent: string[] = [];
+      const layer = makeScheduledTaskServiceLayer({
+        sql,
+        scheduler: { register: () => Effect.void },
+        decorateThreadManagement: (real) => ({
+          ...real,
+          managerReceipts: {
+            ...real.managerReceipts!,
+            enabled: true,
+            owns: (parent) => Effect.succeed(parent.id === threadId),
+          },
+          sendToThread: () => Effect.die("foreground send"),
+        }),
+        decorateLaunch: (real) => ({
+          ...real,
+          launch: (input) =>
+            Effect.gen(function* () {
+              const stub = makeStubLaunchResult(child, input);
+              const now = yield* DateTime.now;
+              sent.push(input.initialMessage!.text);
+              assert.isFalse(input.allowFallback);
+              return {
+                ...stub,
+                projection: {
+                  ...stub.projection,
+                  runs: [
+                    makeRun(child, runId, now, { userMessageId: input.initialMessage!.messageId! }),
+                  ],
+                },
+              };
+            }),
+        }),
+      });
+      yield* Effect.gen(function* () {
+        yield* seedThread(threadId, projectId, { pinnedAt: yield* DateTime.now });
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+        const { task } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:manager"),
+          title: "Recheck",
+          prompt: "Review",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60000 },
+          projectId,
+          threadId,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const result = yield* service.runNow({ id: task.id });
+        assert.equal(result.threadId, child);
+        assert.deepEqual(sent, ["Review"]);
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const { turnItems, runs } = yield* threads.getThreadRecords(threadId, [
+          "turnItems",
+          "runs",
+        ]);
+        assert.equal(runs.length, 0);
+        assert.deepEqual(
+          turnItems.flatMap((i) =>
+            i.type === "system_notice" ? [i.managerCompletionReceipt?.requestedRunId] : [],
+          ),
+          [runId],
+        );
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);

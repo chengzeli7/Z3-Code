@@ -3,9 +3,11 @@ import {
   type EnvironmentId,
   MessageId,
   type OrchestratorMcpThreadSendResult,
+  OrchestratorMcpFailure,
   type ProjectId,
   type RunId,
   type ThreadId,
+  canonicalJsonDigest,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -14,7 +16,7 @@ import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
-import type * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as LaunchCompletionNoticeTracker from "./LaunchCompletionNoticeTracker.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
@@ -80,8 +82,63 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
     }
     const runId = target.runId;
     if (runId == null) return;
-    const nowMs = yield* Clock.currentTimeMillis;
     const send = target.kind === "send" ? target : undefined;
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const receipts = threads.managerReceipts;
+    if (receipts?.enabled && send?.notifyOnCompletion !== false) {
+      const key = canonicalJsonDigest([environmentId ?? null, target.threadId, runId]);
+      // Replaying an already accepted notice on an old main must not re-enter the legacy queue.
+      if (yield* receipts.registered(callerId, key)) return;
+      const parent = yield* threads.getThreadShell(callerId);
+      if (parent && (yield* receipts.owns(parent))) {
+        const register = Effect.gen(function* () {
+          if (send?.taskId !== undefined) return;
+          const child =
+            environmentId === undefined ? yield* threads.getThreadShell(target.threadId) : null;
+          if (
+            send &&
+            (child?.lineage.relationshipToParent === "subagent" || environmentId !== undefined)
+          ) {
+            const { subagents } = yield* threads.getThreadRecords(callerId, ["subagents"]);
+            if (
+              subagents.some(
+                (task) =>
+                  task.origin === "app_owned" &&
+                  (environmentId === undefined
+                    ? task.childThreadId === target.threadId
+                    : task.remoteChild?.environmentId === environmentId &&
+                      task.remoteChild.threadId === target.threadId) &&
+                  (task.result === null ||
+                    task.remoteChild?.runId === runId ||
+                    (task.completedAt !== null &&
+                      DateTime.toEpochMillis(task.completedAt) >= send.sentAt)),
+              )
+            )
+              return;
+          }
+          yield* receipts.publish(
+            {
+              source: "launch",
+              key,
+              status: "running",
+              parentThreadId: callerId,
+              parentProjectId: parent.projectId,
+              parentRunId: parent.activeRunId ?? parent.latestRunId,
+              childThreadId: target.threadId,
+              childProjectId: target.kind === "launch" ? target.projectId : child?.projectId,
+              requestedRunId: runId,
+              environmentId,
+            },
+            target.link ?? target.threadId,
+          );
+        });
+        yield* register.pipe(
+          Effect.retry({ times: 3, schedule: Schedule.exponential("50 millis") }),
+        );
+        return;
+      }
+    }
+    const nowMs = yield* Clock.currentTimeMillis;
     if (!tracker.watchRun(callerId, targetKey, runId, nowMs, send?.notifyOnCompletion, send))
       return;
     yield* notifyWhenRunEnds(target, callerId, runId, environmentId).pipe(
@@ -90,7 +147,20 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
       Effect.forkDetach,
     );
   },
-  (effect) => effect.pipe(Effect.ignoreCause({ log: true })),
+  (effect) =>
+    effect.pipe(
+      Effect.tapError((cause) =>
+        Effect.logWarning("Failed to persist manager completion watch", { cause }),
+      ),
+      Effect.mapError(
+        () =>
+          new OrchestratorMcpFailure({
+            code: "orchestration_error",
+            message:
+              "The request was accepted but its completion watch could not be confirmed. Reuse the original request ID to retry.",
+          }),
+      ),
+    ),
 );
 
 /** Best effort: a restart or lost link drops the wait. */
