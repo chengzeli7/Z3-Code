@@ -70,7 +70,10 @@ import {
 } from "@t3tools/provider-core/server/nativeProtocolLogging";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  usesConciseManagerReplies,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "./providerErrorMessage.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -1231,11 +1234,6 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
 
         const mcpSession = yield* mcpSessions.read(input.threadId);
         const hasT3Mcp = mcpSession !== undefined && !connection.external;
-        const orchestrationSystemPrompt = t3OrchestrationSystemPrompt(
-          hasT3Mcp,
-          mcpSession?.capabilities?.has("device") === true,
-          mcpSession?.capabilities?.has("preview") === true,
-        );
         if (hasT3Mcp) {
           yield* OpenCodeRuntime.runOpenCodeSdk("mcp.add", () =>
             client.mcp.add({
@@ -2761,7 +2759,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             agentFeedback: state.parentSubagent.parentTurn.agentFeedback,
             ...(state.parentSubagent.parentTurn.assistantDisplayName === undefined
               ? {}
-              : { assistantDisplayName: state.parentSubagent.parentTurn.assistantDisplayName }),
+              : {
+                  assistantDisplayName: {
+                    name: state.parentSubagent.parentTurn.assistantDisplayName.name,
+                    role: state.parentSubagent.parentTurn.assistantDisplayName.role,
+                  },
+                }),
             providerTurnId,
             providerThreadId: providerTurn.providerThreadId,
             runOrdinal: state.parentSubagent.parentTurn.runOrdinal,
@@ -3769,7 +3772,12 @@ export const makeOpenCodeAdapter = Effect.fn("makeOpenCodeAdapter")(function* (
             ...(agent === undefined ? {} : { agent }),
             ...(variant === undefined ? {} : { variant }),
             system: [
-              orchestrationSystemPrompt,
+              t3OrchestrationSystemPrompt(
+                hasT3Mcp,
+                mcpSession?.capabilities?.has("device") === true,
+                mcpSession?.capabilities?.has("preview") === true,
+                usesConciseManagerReplies(turn.assistantDisplayName),
+              ),
               buildRuntimeInstructions({
                 harness: "OpenCode",
                 model: turn.modelSelection.model,

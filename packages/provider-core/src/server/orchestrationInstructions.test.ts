@@ -6,10 +6,62 @@ import {
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   t3AcpPromptWithInstructions,
+  t3CodeOrchestrationSections,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
 import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
+
+describe("Manager reply instructions", () => {
+  it("preserves the original coding and delegated prompts byte for byte", async () => {
+    // UTF-8 baselines from 18519b75d0, before adding manager-specific guidance.
+    const hash = async (text: string) =>
+      Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))).toString(
+        "hex",
+      );
+    assert.equal(
+      await hash(t3CodeOrchestrationSections().join("\n\n")),
+      "59bbbcbbb845d169a5328c0029356bf8c979ae874fb5595ada0d506d9591b8ca",
+    );
+    assert.equal(
+      await hash(buildRuntimeInstructions({ harness: "Codex" })),
+      "7a69a6beb3982d49778c4abe2073f8a6f0aa6ace6e0d092a14693da169f986ce",
+    );
+    assert.equal(
+      await hash(
+        buildRuntimeInstructions({
+          harness: "Codex",
+          assistantDisplayName: { name: "Guagua", role: "delegated" },
+        }),
+      ),
+      "0dfa7e46ec4ad17b3d8f8031f2a1b597c1633b9dcf8cede4c09365782530c463",
+    );
+  });
+
+  it("refreshes ACP guidance when entering and leaving the company manager role", () => {
+    const state = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+    } as const;
+    const manager = { ...state, conciseManagerReplies: true };
+    const prompt = "Status?";
+    const brief = t3AcpPromptWithInstructions({ prompt, state: manager, previousState: state });
+    assert.include(brief, "short natural names");
+    assert.include(brief, "details, a decision, or troubleshooting");
+    assert.notInclude(brief, "never a plain title");
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt, state: manager, previousState: manager }),
+      prompt,
+    );
+    assert.equal(
+      t3AcpPromptWithInstructions({ prompt, state, previousState: manager }),
+      t3AcpPromptWithInstructions({ prompt, state }),
+    );
+    assert.include(t3AcpPromptWithInstructions({ prompt, state }), "never a plain title");
+  });
+});
 
 describe("T3 device instructions", () => {
   it.each([

@@ -1004,6 +1004,35 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("switches both ACP reference rules only for an opted-in manager", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("acp-manager");
+      const threadId = ThreadId.make("thread-acp-manager");
+      yield* setMcpSession({ id: "manager", threadId, instanceId, browserToolsAvailable: false });
+      const acp = yield* openAcpHarness({ instanceId, threadId });
+      for (const ordinal of [1, 2, 3]) {
+        const input = yield* acp.turnInputFor(
+          acp.thread.currentProviderThread(),
+          "Status?",
+          ordinal,
+        );
+        yield* acp.harness.session.startTurn({
+          ...input,
+          assistantDisplayName: {
+            role: "manager",
+            name: "Guagua",
+            ...(ordinal === 2 ? { conciseReplies: true as const } : {}),
+          },
+        });
+        yield* acp.harness.awaitEventOf("turn.terminal", (e) => e.runOrdinal === ordinal);
+        const prompt = promptText(acp.controller().prompts().at(-1));
+        assert.equal(prompt.includes("short natural names"), ordinal === 2);
+        assert.equal(prompt.includes("omit file paths and source symbols"), ordinal === 2);
+        assert.equal(prompt.includes("never a plain title"), ordinal !== 2);
+      }
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   const assertReinjectedInstructions = (
     blocks: ReadonlyArray<{ type: "text"; text: string }>,
     request: string,

@@ -7,6 +7,43 @@ import {
 } from "./CodexDeveloperInstructions.ts";
 
 describe("buildCodexAdditionalContext", () => {
+  it("only relaxes references for the opted-in manager, even with the same display name", () => {
+    const model = "custom-model";
+    const ordinary = buildCodexAdditionalContext({ model });
+    const manager = buildCodexAdditionalContext({
+      model,
+      assistantDisplayName: { role: "manager", name: "Guagua", conciseReplies: true },
+    });
+    const section = "t3_code_orchestration_02";
+    NodeAssert.match(manager[section]!.value, /short natural names/);
+    NodeAssert.doesNotMatch(manager[section]!.value, /never a plain title/);
+    NodeAssert.match(manager.t3_code_runtime!.value, /omit file paths and source symbols/);
+    NodeAssert.match(manager.t3_code_runtime!.value, /technical reports and deliverables/);
+    NodeAssert.match(manager.t3_code_runtime!.value, /Link every other file you cite or produce/);
+    const child = buildCodexAdditionalContext({
+      model,
+      assistantDisplayName: { role: "delegated", name: "Guagua", conciseReplies: true },
+    });
+    NodeAssert.deepEqual(
+      child,
+      buildCodexAdditionalContext({
+        model,
+        assistantDisplayName: { role: "delegated", name: "Guagua" },
+      }),
+    );
+    for (const entry of Object.values(manager)) {
+      NodeAssert.ok(Buffer.byteLength(entry.value) <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES);
+    }
+    for (const role of ["manager", "delegated"] as const) {
+      const other = buildCodexAdditionalContext({
+        model,
+        assistantDisplayName: { role, name: "Guagua" },
+      });
+      NodeAssert.deepEqual(other[section], ordinary[section]);
+      NodeAssert.match(other.t3_code_runtime!.value, /Link every other file you cite or produce/);
+    }
+  });
+
   describe.each([
     { model: "custom-model", modelName: "Custom 🦊 Model", reasoningEffort: "xhigh" },
   ])("with runtime $model", (runtime) => {

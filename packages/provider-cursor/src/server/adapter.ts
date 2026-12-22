@@ -64,7 +64,10 @@ import {
 } from "./skills.ts";
 import { cursorWorkspaceMcpServers } from "./workspaceMcpServers.ts";
 import { t3OrchestrationPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  usesConciseManagerReplies,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
@@ -1043,6 +1046,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
         const told = yield* Ref.make<{
           readonly agent: string;
           readonly orchestration: boolean;
+          readonly conciseManagerReplies?: boolean;
           readonly device: boolean;
           readonly browser: boolean;
           readonly backgroundWait: boolean;
@@ -2895,6 +2899,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           hasBrowserTools: boolean,
           delivered: {
             readonly orchestration: boolean;
+            readonly conciseManagerReplies?: boolean;
             readonly device: boolean;
             readonly browser: boolean;
             readonly backgroundWait: boolean;
@@ -2906,7 +2911,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
           if (rawText.trim() === "/compress" && turnInput.message.attachments.length === 0) {
             return { message: "/compress", prompt: undefined, runtimeInstructions: undefined };
           }
+          const conciseManagerReplies = usesConciseManagerReplies(turnInput.assistantDisplayName);
           const newText = t3OrchestrationPrompt({
+            conciseManagerReplies,
             prompt: yield* providerMessageTextWithAttachmentPaths({
               text: yield* resolveCursorSkillText(
                 rawText,
@@ -2919,7 +2926,9 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
             hasT3Mcp: mcpServers !== undefined,
             hasDeviceTools,
             hasBrowserTools,
-            orchestrationDelivered: delivered.orchestration,
+            orchestrationDelivered:
+              delivered.orchestration &&
+              (delivered.conciseManagerReplies ?? false) === conciseManagerReplies,
             deviceInstructionsDelivered: delivered.device,
             browserInstructionsDelivered: delivered.browser,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
@@ -3174,6 +3183,7 @@ export const makeCursorAdapter = Effect.fn("makeCursorAdapter")(function* (
               yield* Ref.set(told, {
                 agent: agent.nativeThreadId,
                 orchestration: !compacted && (delivered.orchestration || mcpServers !== undefined),
+                conciseManagerReplies: usesConciseManagerReplies(turnInput.assistantDisplayName),
                 device: !compacted && hasDeviceTools,
                 browser: !compacted && hasBrowserTools,
                 backgroundWait:

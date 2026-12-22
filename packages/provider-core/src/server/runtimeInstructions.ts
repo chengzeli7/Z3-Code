@@ -30,6 +30,10 @@ export function buildAssistantDisplayNameInstruction(
     : `The user has set the manager assistant's display name to "${safeName}". When referring to the manager assistant in replies or reports, use "${safeName}"; underlying routing IDs remain unchanged.`;
 }
 
+export const usesConciseManagerReplies = (
+  context: AssistantDisplayNameContext | undefined,
+): boolean => context?.role === "manager" && context.conciseReplies === true;
+
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
@@ -55,7 +59,12 @@ export function buildRuntimeInstructions(runtime: {
     runtime.assistantDisplayName,
   );
   const assistantDisplayNameNote = assistantDisplayNameLine ? ` ${assistantDisplayNameLine}` : "";
-  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.${assistantDisplayNameNote}</runtime_info>`;
+  const fileLinks =
+    "Link every other file you cite or produce by its absolute path, as in [http.ts:42](/abs/path/http.ts:42), so the user can open it in T3 Code's files viewer.";
+  const fileGuidance = usesConciseManagerReplies(runtime.assistantDisplayName)
+    ? `In everyday replies and progress updates, omit file paths and source symbols by default, even when local rules request file links. Only for technical reports and deliverables: ${fileLinks}`
+    : fileLinks;
+  const runtimeInfo = `<runtime_info>In case you're asked: you are running in T3 Code through the ${harness} harness${modelInfo}${effortInfo}. No need to mention this otherwise. You can embed images, video, and audio using Markdown image syntax with absolute file paths. ${fileGuidance}${assistantDisplayNameNote}</runtime_info>`;
   const feedbackLine = AGENT_FEEDBACK_INSTRUCTIONS[runtime.agentFeedback ?? "off"];
   const feedback = feedbackLine ? `\n${feedbackLine}` : "";
   const taskChecklist = [

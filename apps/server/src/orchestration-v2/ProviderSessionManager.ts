@@ -1013,6 +1013,7 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => "off" as const),
           );
       const guaguaRole = yield* makeGuaguaManagerRoleResolver;
+      const localDotRoot = path.join(yield* HostProcess.HomeDirectory, ".z3-code-dot");
       const lastInjectedGuaguaCustomNameByThread = new Map<ThreadId, string>();
       const initialSenderThreadIdByThread = new Map<ThreadId, ThreadId | null>();
       const resolveInitialSenderThreadId = Effect.fn(
@@ -1108,6 +1109,22 @@ export const layerWithOptions = (
           lastInjectedGuaguaCustomNameByThread.delete(input.threadId);
         } else {
           lastInjectedGuaguaCustomNameByThread.set(input.threadId, resolution.nextInjectedName);
+        }
+        // Only the locally opted-in primary manager may override the coding defaults.
+        // A matching display name, legacy title fallback or delegated origin is insufficient.
+        if (
+          resolution.context?.role === "manager" &&
+          managerIdentity?.threadId === input.threadId &&
+          input.appThread.archivedAt == null &&
+          threadProject?.workspaceRoot === localDotRoot
+        ) {
+          const enabled = yield* fileSystem
+            .readFileString(path.join(localDotRoot, "AGENTS.md"))
+            .pipe(
+              Effect.map((rules) => /^<!-- z3:company-manager-brief-replies -->$/m.test(rules)),
+              Effect.orElseSucceed(() => false),
+            );
+          if (enabled) return { ...resolution.context, conciseReplies: true as const };
         }
         return resolution.context;
       });

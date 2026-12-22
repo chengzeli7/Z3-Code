@@ -264,6 +264,7 @@ import {
 import {
   buildAssistantDisplayNameInstruction,
   buildRuntimeInstructions,
+  usesConciseManagerReplies,
 } from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
@@ -2909,6 +2910,7 @@ export function makeClaudeQueryOptions(input: {
             ? ""
             : t3CodeOrchestrationInstructions({
                 widgetRouting: input.homeWidgetsAvailable === true,
+                conciseManagerReplies: usesConciseManagerReplies(input.assistantDisplayName),
               }) +
               CLAUDE_BACKGROUND_WAIT_INSTRUCTIONS +
               CLAUDE_SEND_TO_USER_INSTRUCTIONS +

@@ -19,6 +19,7 @@ import {
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { assert, describe, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
@@ -269,6 +270,11 @@ describe("guaguaAssistantDisplayName", () => {
           JSON.stringify({ thread_id: MANAGER_THREAD_ID }),
         );
 
+        yield* fs.writeFileString(
+          path.join(dotRoot, "AGENTS.md"),
+          "# Company manager\n<!-- z3:company-manager-brief-replies -->\n",
+        );
+
         const modelSelection = {
           instanceId: ProviderInstanceId.make("codex"),
           model: "gpt-5.4",
@@ -452,6 +458,7 @@ describe("guaguaAssistantDisplayName", () => {
               listShells: () => Effect.succeed([projectRecord as never]),
             } as unknown as ProjectService.ProjectService["Service"]),
           ),
+          Layer.provide(Layer.succeed(HostProcess.HomeDirectory, tempRoot)),
           Layer.provideMerge(layerPlatformTest),
         );
 
@@ -547,6 +554,7 @@ describe("guaguaAssistantDisplayName", () => {
           assert.deepEqual(firstTurn.assistantDisplayName, {
             name: "波比",
             role: "manager",
+            conciseReplies: true,
           });
           assert.equal(firstTurn.message.text, "你好，请报一下你的名字");
           const projection = yield* orchestrator.getThreadProjection(MANAGER_THREAD_ID);
@@ -555,6 +563,7 @@ describe("guaguaAssistantDisplayName", () => {
 
           // 3. Wait for turn 1 completion, clear custom name -> real thread.title restores to "呱呱" and next turn resets persona.
           yield* Fiber.join(firstRunCompleted);
+          yield* fs.remove(path.join(dotRoot, "AGENTS.md"));
           const cleared = yield* settings.updateSettings({ guaguaCustomName: null });
           assert.isNull(cleared.guaguaCustomName);
           const syncedReset = yield* syncGuaguaManagerThreadTitle({
@@ -604,6 +613,10 @@ describe("guaguaAssistantDisplayName", () => {
           yield* Fiber.join(secondRunCompleted);
 
           // 4. Top-level MCP-launched thread keeps manager attribution on subsequent user follow-ups.
+          yield* fs.writeFileString(
+            path.join(dotRoot, "AGENTS.md"),
+            "<!-- z3:company-manager-brief-replies -->",
+          );
           const launchedChildId = ThreadId.make("mcp:launch:child-followup");
           yield* settings.updateSettings({ guaguaCustomName: "波比" });
           yield* orchestrator.dispatch({

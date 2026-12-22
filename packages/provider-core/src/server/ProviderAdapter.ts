@@ -647,6 +647,8 @@ export interface ProviderAdapterEnsureThreadInput {
 export interface AssistantDisplayNameContext {
   readonly name: string;
   readonly role: "manager" | "delegated";
+  /** Local opt-in for the primary company manager only. */
+  readonly conciseReplies?: true;
 }
 
 export interface ProviderAdapterTurnInput {
