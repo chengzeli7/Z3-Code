@@ -17,6 +17,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { buildAssistantDisplayNameInstruction } from "@t3tools/provider-core/server/runtimeInstructions";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -256,9 +257,9 @@ describe("guaguaAssistantDisplayName", () => {
     assert.deepEqual(remoteDelegatedChild.context, { name: "波比", role: "delegated" });
   });
 
-  it.effect(
-    "syncs real manager thread.title on rename/reset and injects hidden runtime context without polluting stored user messages",
-    () =>
+  it.effect.each(["default name", "rename and reset"] as const)(
+    "resolves the manager context without changing stored user messages (%s)",
+    (scenario) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
@@ -272,7 +273,7 @@ describe("guaguaAssistantDisplayName", () => {
 
         yield* fs.writeFileString(
           path.join(dotRoot, "AGENTS.md"),
-          "# Company manager\n<!-- z3:company-manager-brief-replies -->\n",
+          "# Company manager\r\n<!-- z3:company-manager-brief-replies -->\r\n",
         );
 
         const modelSelection = {
@@ -411,7 +412,7 @@ describe("guaguaAssistantDisplayName", () => {
         const projectRecord = {
           id: Z3_DOT_PROJECT.id,
           title: Z3_DOT_PROJECT.title,
-          workspaceRoot: dotRoot,
+          workspaceRoot: scenario === "default name" ? `${dotRoot}/` : dotRoot,
           defaultModelSelection: modelSelection,
           scripts: [],
           createdAt: "2026-12-10T00:00:00.000Z",
@@ -509,6 +510,64 @@ describe("guaguaAssistantDisplayName", () => {
             commandId: CommandId.make("cmd:pin-manager"),
             threadId: MANAGER_THREAD_ID,
           });
+
+          if (scenario === "default name") {
+            const settingsWithDefault = yield* settings.updateSettings({ guaguaCustomName: null });
+            assert.isNull(settingsWithDefault.guaguaCustomName);
+            for (const kind of ["ordinary", "child", "manager"] as const) {
+              const threadId =
+                kind === "manager" ? MANAGER_THREAD_ID : ThreadId.make(`thread-${kind}`);
+              const source =
+                kind === "child"
+                  ? ({ createdBy: "agent", creationSource: "mcp" } as const)
+                  : ({ createdBy: "user", creationSource: "web" } as const);
+              if (kind !== "manager") {
+                yield* orchestrator.dispatch({
+                  type: "thread.create",
+                  commandId: CommandId.make(`cmd:create-${kind}`),
+                  threadId,
+                  projectId: Z3_DOT_PROJECT.id,
+                  title: "Guagua",
+                  modelSelection,
+                  runtimeMode: "approval-required",
+                  interactionMode: "default",
+                  branch: null,
+                  worktreePath: null,
+                  ...source,
+                });
+              }
+              if (kind === "ordinary") {
+                yield* orchestrator.dispatch({
+                  type: "thread.pin",
+                  commandId: CommandId.make("cmd:pin-ordinary"),
+                  threadId,
+                });
+              }
+              yield* orchestrator.dispatch({
+                type: "message.dispatch",
+                commandId: CommandId.make(`cmd:default-${kind}`),
+                threadId,
+                messageId: MessageId.make(`msg-default-${kind}`),
+                text: "Status?",
+                attachments: [],
+                modelSelection,
+                ...(kind === "child" ? { senderThreadId: MANAGER_THREAD_ID } : {}),
+                dispatchMode: { type: "start_immediately" },
+                ...source,
+              });
+              yield* worker.drain();
+              const turn = yield* Queue.take(capturedTurns);
+              assert.equal(turn.threadId, threadId);
+              assert.deepEqual(
+                turn.assistantDisplayName,
+                kind === "manager"
+                  ? { name: "", role: "manager", conciseReplies: true }
+                  : undefined,
+              );
+              assert.equal(buildAssistantDisplayNameInstruction(turn.assistantDisplayName), "");
+            }
+            return;
+          }
 
           // 1. Rename assistant to "波比" in ServerSettings and sync manager thread.title.
           const updated = yield* settings.updateSettings({ guaguaCustomName: "  波比  " });
@@ -611,12 +670,33 @@ describe("guaguaAssistantDisplayName", () => {
           });
           assert.equal(secondTurn.message.text, "现在你叫什么？");
           yield* Fiber.join(secondRunCompleted);
+          yield* worker.drain();
 
-          // 4. Top-level MCP-launched thread keeps manager attribution on subsequent user follow-ups.
+          // Once the one-shot name reset is consumed, the marker still enables concise replies.
           yield* fs.writeFileString(
             path.join(dotRoot, "AGENTS.md"),
             "<!-- z3:company-manager-brief-replies -->",
           );
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make("cmd:after-reset"),
+            threadId: MANAGER_THREAD_ID,
+            messageId: MessageId.make("msg-after-reset"),
+            text: "Status?",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "start_immediately" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* worker.drain();
+          assert.deepEqual((yield* Queue.take(capturedTurns)).assistantDisplayName, {
+            name: "",
+            role: "manager",
+            conciseReplies: true,
+          });
+
+          // 4. Top-level MCP-launched thread keeps manager attribution on subsequent user follow-ups.
           const launchedChildId = ThreadId.make("mcp:launch:child-followup");
           yield* settings.updateSettings({ guaguaCustomName: "波比" });
           yield* orchestrator.dispatch({

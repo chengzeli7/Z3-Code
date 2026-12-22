@@ -1060,10 +1060,9 @@ export const layerWithOptions = (
             );
         const previouslyInjectedName =
           lastInjectedGuaguaCustomNameByThread.get(input.threadId) ?? null;
-        if (customName === null && previouslyInjectedName === null) {
-          return undefined;
-        }
-        const effectiveSenderThreadId = yield* resolveInitialSenderThreadId(input);
+        const needsDisplayName = customName !== null || previouslyInjectedName !== null;
+        // Without a name to inject or reset, only a pinned primary manager needs a lookup.
+        if (!needsDisplayName && input.appThread.pinnedAt == null) return undefined;
         const threadProject = Option.isSome(projectService)
           ? Option.getOrNull(
               yield* projectService.value
@@ -1071,11 +1070,16 @@ export const layerWithOptions = (
                 .pipe(Effect.orElseSucceed(() => Option.none())),
             )
           : null;
+        const isControlProject = isGuaguaControlProject(threadProject);
+        if (!needsDisplayName && !isControlProject) return undefined;
+        const effectiveSenderThreadId = needsDisplayName
+          ? yield* resolveInitialSenderThreadId(input)
+          : undefined;
         const hasPotentialManagerOrigin =
           input.appThread.lineage.parentThreadId != null ||
           input.appThread.delegatedFrom != null ||
           effectiveSenderThreadId !== undefined;
-        const managerIdentity = isGuaguaControlProject(threadProject)
+        const managerIdentity = isControlProject
           ? yield* guaguaRole
               .resolveManagerIdentity({ project: threadProject, thread: input.appThread })
               .pipe(Effect.orElseSucceed(() => null))
@@ -1088,6 +1092,7 @@ export const layerWithOptions = (
               )
             : null;
         const managerThreadTitle =
+          previouslyInjectedName !== null &&
           customName === null &&
           managerIdentity?.threadId != null &&
           managerIdentity.threadId !== input.threadId
@@ -1113,18 +1118,21 @@ export const layerWithOptions = (
         // Only the locally opted-in primary manager may override the coding defaults.
         // A matching display name, legacy title fallback or delegated origin is insufficient.
         if (
-          resolution.context?.role === "manager" &&
           managerIdentity?.threadId === input.threadId &&
           input.appThread.archivedAt == null &&
-          threadProject?.workspaceRoot === localDotRoot
+          threadProject?.workspaceRoot != null &&
+          path.resolve(threadProject.workspaceRoot) === path.resolve(localDotRoot)
         ) {
           const enabled = yield* fileSystem
             .readFileString(path.join(localDotRoot, "AGENTS.md"))
             .pipe(
-              Effect.map((rules) => /^<!-- z3:company-manager-brief-replies -->$/m.test(rules)),
+              Effect.map((rules) => /^<!-- z3:company-manager-brief-replies -->\r?$/m.test(rules)),
               Effect.orElseSucceed(() => false),
             );
-          if (enabled) return { ...resolution.context, conciseReplies: true as const };
+          if (enabled) {
+            const context = resolution.context ?? { name: "", role: "manager" as const };
+            return { ...context, conciseReplies: true as const };
+          }
         }
         return resolution.context;
       });
