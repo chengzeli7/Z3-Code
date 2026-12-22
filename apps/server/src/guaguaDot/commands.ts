@@ -43,8 +43,15 @@ export const runCommand: Run = (file, args, cwd, signal) =>
     const chunks: Buffer[] = [];
     let bytes = 0;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
-    const stop = () => {
+    let done = false;
+    const finish = () => {
+      if (done) return false;
+      done = true;
       deadline.removeEventListener("abort", stop);
+      return true;
+    };
+    const stop = () => {
+      if (!finish()) return;
       child.stdout.destroy();
       if (child.pid !== undefined) {
         try {
@@ -57,15 +64,20 @@ export const runCommand: Run = (file, args, cwd, signal) =>
     };
     deadline.addEventListener("abort", stop, { once: true });
     child.stdout.on("data", (chunk: Buffer) => {
+      if (done) return;
       bytes += chunk.length;
       if (bytes > maxBuffer) {
         stop();
       } else chunks.push(chunk);
     });
     child.stdout.once("error", stop);
-    child.once("error", reject);
+    child.once("error", (error) => {
+      if (!finish()) return;
+      child.stdout.destroy();
+      reject(error);
+    });
     child.once("close", (code) => {
-      deadline.removeEventListener("abort", stop);
+      if (!finish()) return;
       if (code === 0) resolve(Buffer.concat(chunks).toString("utf8"));
       else reject(new Error("Read failed"));
     });

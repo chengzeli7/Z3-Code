@@ -20,18 +20,25 @@ export function lookup(scope: unknown, goal: unknown) {
 }
 
 export function sanitize(summary: string) {
-  return summary
-    .toWellFormed()
-    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
-    .replace(/https?:\/\/[^/\s@]+@/gi, "[redacted]@")
-    .replace(/(?:sk-|gh[pousr]_|github_pat_)[\w.-]+/gi, "[redacted]")
-    .replace(/\bBearer\s+[^\s,;]+/gi, "[redacted]")
-    .replace(
-      /(?:token|secret|password|passwd|api[_-]?key)["']?(?:\s*[:=]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
-      "[redacted]",
-    )
-    .slice(0, 1200)
-    .toWellFormed();
+  return (
+    summary
+      .toWellFormed()
+      .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+      .replace(/https?:\/\/[^/\s@]+@/gi, "[redacted]@")
+      .replace(/(?:sk-|gh[pousr]_|github_pat_)[\w.-]+/gi, "[redacted]")
+      .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi, "[redacted]")
+      // A semicolon can also introduce ordinary summary text after the last cookie.
+      .replace(
+        /\b(?:set-)?cookie["']?(?:\s*[:=]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+(?:\s*;\s*(?:[^\s,;=]+\s*=\s*[^\s,;]*|(?:HttpOnly|Secure|Partitioned)\b))*)/gi,
+        "[redacted]",
+      )
+      .replace(
+        /(?:token|secret(?:[_-]?key)?|password|passwd|(?:api|access|private)[_-]?key|authorization)["']?(?:\s*[:=]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,
+        "[redacted]",
+      )
+      .slice(0, 1200)
+      .toWellFormed()
+  );
 }
 
 async function inspectDemo(root: string, count: boolean) {

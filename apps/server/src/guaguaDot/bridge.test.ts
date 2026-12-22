@@ -5,6 +5,7 @@ import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { startBridge, type Notice } from "./bridge.ts";
+import { runCommand } from "./commands.ts";
 import { execute, type ReadOptions, sanitize } from "./readOnly.ts";
 
 const inspection = {
@@ -210,11 +211,34 @@ it.skipIf(!NodeFS.existsSync("/usr/bin/python3"))(
   },
 );
 
+it("releases the abort listener immediately when spawn fails with ENOENT", async () => {
+  const { root } = fixture();
+  const deadline = new AbortController();
+  using _deadline = vi.spyOn(AbortSignal, "any").mockReturnValueOnce(deadline.signal);
+  using added = vi.spyOn(deadline.signal, "addEventListener");
+  using removed = vi.spyOn(deadline.signal, "removeEventListener");
+  await expect(
+    runCommand(`${root}/missing`, [], root, new AbortController().signal),
+  ).rejects.toMatchObject({ code: "ENOENT" });
+  expect(removed).toHaveBeenCalledWith("abort", added.mock.calls[0]?.[1]);
+  deadline.abort();
+  expect(removed).toHaveBeenCalledTimes(1);
+});
+
 it("redacts before truncation and bounds both persisted and returned summaries", async () => {
   const { open, send, notices, dbFile } = fixture();
-  const secrets =
-    'sk-proj-private ghp_private gho_private Bearer private token=private SECRET: private "password":"private value"';
-  expect(sanitize(secrets)).not.toMatch(/private|value/);
+  const secrets = [
+    'sk-proj-private ghp_private gho_private Bearer private token=private SECRET: private "password":"private value"',
+    "Cookie: sid=private; session=private; 后端在线",
+    "Set-Cookie: sid=private; Path=/; HttpOnly · 工作流健康",
+    "Authorization: Basic cHJpdmF0ZQ== · 检查完成",
+    "secret_key=private access_key=private private_key=private secretKey: private · 仍在运行",
+  ].join(" · ");
+  const sanitized = sanitize(secrets);
+  for (const field of ["后端在线", "工作流健康", "检查完成", "仍在运行"]) {
+    expect(sanitized).toContain(field);
+  }
+  expect(sanitized).not.toMatch(/private|value|cHJpdmF0ZQ==/);
   await open({
     run: async () =>
       JSON.stringify([
@@ -236,7 +260,8 @@ it("redacts before truncation and bounds both persisted and returned summaries",
   const result = await send({ taskId: first.taskId }, "status");
   expect(result.summary).toHaveLength(1200);
   expect(result.summary).toContain("#123 草稿 BLOCKED");
-  expect(result.summary).not.toMatch(/private|value/);
+  expect(result.summary).not.toMatch(/private|value|cHJpdmF0ZQ==/);
+  expect(result.summary).toContain("仍在运行");
   expect(notices[1]?.summary).toBe(result.summary);
   const db = new NodeSqlite.DatabaseSync(dbFile, { readOnly: true });
   try {
