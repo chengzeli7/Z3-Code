@@ -78,7 +78,7 @@ it.effect(
           runEvent("previous-run", "run.created", run),
         ],
       });
-      const { manager, publish } = yield* makeNotices(root);
+      const { manager, publish, resolveHandoffTarget, publishHandoff } = yield* makeNotices(root);
       assert.isNull(yield* manager);
       yield* fs.writeFileString(file, JSON.stringify({ thread_id: other }));
       assert.isNull(yield* manager);
@@ -160,5 +160,107 @@ it.effect(
       assert.include(text[2] ?? "", "Dot · workspace-status · real-tas · completed · 内存空闲 32%");
       assert.include(text[1] ?? "", "README.md");
       assert.equal((yield* projections.getThreadRecords(other, ["turnItems"])).turnItems.length, 0);
+
+      const target = yield* resolveHandoffTarget;
+      assert.isNotNull(target);
+      if (!target) return;
+      // Handoff travels to the accepted parent even if a new manager is pinned
+      // between persistence in the bridge and publication to the event log.
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("pin-other"),
+            type: "thread.pinned",
+            threadId: other,
+            occurredAt: now,
+            payload: makeThread(other, now, { projectId, pinnedAt: now }),
+          },
+        ],
+      });
+      yield* fs.writeFileString(file, JSON.stringify({ thread_id: other }));
+      assert.equal((yield* manager)?.id, other);
+      const handoff = {
+        handoffId: "fake-handoff",
+        requestId: "fake-request",
+        deliveryToken: "fake-token",
+        kind: "todo" as const,
+        text: "第一行\n第二行：仅记录，不执行",
+        target,
+        status: "accepted" as const,
+        createdAt: "",
+        updatedAt: "",
+      };
+      assert.equal(yield* publishHandoff(handoff), "delivered");
+      assert.equal(yield* publishHandoff(handoff), "delivered");
+      const after = yield* projections.getThreadRecords(id, ["turnItems", "messages", "runs"]);
+      assert.equal(after.runs.length, 1);
+      assert.equal(after.messages.length, 0);
+      const items = after.turnItems.filter((item) => item.id === "dot:handoff:fake-handoff");
+      assert.lengthOf(items, 1);
+      const item = items[0];
+      assert.equal(item?.type, "system_notice");
+      if (item?.type === "system_notice") {
+        assert.include(item.message, "未授权执行或创建待办");
+        assert.include(item.message, handoff.text);
+      }
+      assert.equal((yield* projections.getThreadRecords(other, ["turnItems"])).turnItems.length, 0);
+
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("archive-old"),
+            type: "thread.archived",
+            threadId: id,
+            occurredAt: now,
+            payload: makeThread(id, now, { projectId, archivedAt: now }),
+          },
+        ],
+      });
+      assert.equal(yield* publishHandoff({ ...handoff, handoffId: "blocked-handoff" }), "blocked");
+      assert.equal((yield* projections.getThreadRecords(other, ["turnItems"])).turnItems.length, 0);
+
+      // Exercise the real socket -> durable ledger -> authenticated service ->
+      // timeline projection path, not only the bridge and service in isolation.
+      const send = (action: string, input: unknown) =>
+        Effect.promise(
+          () =>
+            new Promise<{ status: string; handoffId: string; deliveryToken: string }>(
+              (resolve, reject) => {
+                const socket = NodeNet.createConnection(path.join(dir, "api.sock"));
+                socket.once("error", reject);
+                socket.once("connect", () =>
+                  socket.write(JSON.stringify({ auth, action, input }) + "\n"),
+                );
+                let data = "";
+                socket.setEncoding("utf8");
+                socket.on("data", (chunk) => {
+                  data += chunk;
+                });
+                socket.once("end", () => resolve(JSON.parse(data)));
+              },
+            ),
+        );
+      const payload = { requestId: "socket-handoff", kind: "suggestion", text: "多行\n只记录" };
+      const receipt = yield* send("handoff", payload);
+      assert.isString(receipt.handoffId);
+      let status = receipt.status;
+      for (let i = 0; i < 30 && status !== "delivered"; i++) {
+        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+        status = (yield* send("status", { requestId: payload.requestId })).status;
+      }
+      assert.equal(status, "delivered");
+      const duplicate = yield* send("handoff", payload);
+      assert.equal(duplicate.deliveryToken, receipt.deliveryToken);
+      const socketRecords = yield* projections.getThreadRecords(other, [
+        "turnItems",
+        "runs",
+        "messages",
+      ]);
+      assert.lengthOf(socketRecords.turnItems, 1);
+      assert.lengthOf(socketRecords.runs, 0);
+      assert.lengthOf(socketRecords.messages, 0);
+      const socketItem = socketRecords.turnItems[0];
+      assert.equal(socketItem?.type, "system_notice");
+      if (socketItem?.type === "system_notice") assert.include(socketItem.message, payload.text);
     }).pipe(Effect.provide(layer)),
 );

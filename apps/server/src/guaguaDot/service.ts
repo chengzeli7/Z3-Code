@@ -1,4 +1,4 @@
-import { ThreadId, TurnItemId } from "@t3tools/contracts";
+import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
@@ -13,7 +13,7 @@ import { makeGuaguaManagerRoleResolver } from "../orchestration-v2/guaguaManager
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ServerRuntimeStartup } from "../serverRuntimeStartup.ts";
-import { type Notice, startBridge } from "./bridge.ts";
+import { type Handoff, type Notice, startBridge } from "./bridge.ts";
 
 export const makeNotices = Effect.fn("GuaguaDot.makeNotices")(function* (root: string) {
   const roles = yield* makeGuaguaManagerRoleResolver;
@@ -74,7 +74,71 @@ export const makeNotices = Effect.fn("GuaguaDot.makeNotices")(function* (root: s
       ],
     });
   });
-  return { manager, publish };
+  // Freeze the destination before acceptance. Unlike a dispatch status notice, a
+  // handoff must never follow a later change to main_thread.json.
+  const resolveHandoffTarget = manager.pipe(
+    Effect.map((target) =>
+      target === null
+        ? null
+        : {
+            threadId: target.id,
+            projectId: target.projectId,
+            runId: target.latestRunId,
+          },
+    ),
+  );
+  const publishHandoff = Effect.fn("GuaguaDot.publishHandoff")(function* (handoff: Handoff) {
+    const threadId = ThreadId.make(handoff.target.threadId);
+    const itemId = TurnItemId.make(`dot:handoff:${handoff.handoffId}`);
+    if (yield* projections.getTurnItem({ threadId, itemId })) return "delivered" as const;
+    const project = yield* projects.findActiveByWorkspaceRoot(root);
+    const target = yield* projections.findThread(threadId);
+    if (
+      Option.isNone(project) ||
+      project.value.archivedAt !== null ||
+      project.value.projectId !== handoff.target.projectId ||
+      target === null ||
+      target.projectId !== handoff.target.projectId ||
+      target.deletedAt !== null ||
+      target.archivedAt !== null
+    )
+      return "blocked" as const;
+    const runId = handoff.target.runId === null ? null : RunId.make(handoff.target.runId);
+    const now = yield* DateTime.now;
+    const label = { plan: "计划", suggestion: "建议", todo: "待办提议" }[handoff.kind];
+    yield* sink.write({
+      events: [
+        {
+          id: yield* ids.allocate.event({ threadId }),
+          type: "turn-item.updated",
+          threadId,
+          ...(runId === null ? {} : { runId }),
+          occurredAt: now,
+          payload: {
+            id: itemId,
+            threadId,
+            runId,
+            nodeId: null,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 0,
+            status: "completed",
+            title: "Dot 转交（仅供参考）",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            type: "system_notice",
+            level: "info",
+            message: `Dot 转交 · ${label}（仅供参考，未授权执行或创建待办）\n${handoff.text}`,
+          },
+        },
+      ],
+    });
+    return "delivered" as const;
+  });
+  return { manager, publish, resolveHandoffTarget, publishHandoff };
 });
 
 class InboxStartError extends Schema.TaggedError<InboxStartError>()("GuaguaDotInboxStartError", {
@@ -86,7 +150,7 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
   stateDir: string,
   uid: number,
 ) {
-  const { manager, publish } = yield* makeNotices(root);
+  const { manager, publish, resolveHandoffTarget, publishHandoff } = yield* makeNotices(root);
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const inbox = yield* Effect.acquireRelease(
     Effect.tryPromise({
@@ -97,6 +161,10 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
           uid,
           ready: () => run(manager.pipe(Effect.map((thread) => thread !== null))),
           publish: (notice) => run(publish(notice)),
+          handoff: {
+            resolveTarget: () => run(resolveHandoffTarget),
+            publish: (handoff) => run(publishHandoff(handoff)),
+          },
         }),
       catch: (cause) => new InboxStartError({ cause }),
     }),

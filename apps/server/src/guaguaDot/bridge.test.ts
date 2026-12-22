@@ -4,7 +4,7 @@ import * as NodeNet from "node:net";
 import * as NodeOS from "node:os";
 import * as NodeSqlite from "node:sqlite";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { startBridge, type Notice } from "./bridge.ts";
+import { startBridge, type Handoff, type HandoffTarget, type Notice } from "./bridge.ts";
 import { runCommand } from "./commands.ts";
 import { execute, type ReadOptions, sanitize } from "./readOnly.ts";
 
@@ -51,13 +51,17 @@ function fixture() {
   NodeFS.writeFileSync(script, "");
   NodeFS.writeFileSync(`${root}/fixtures/dot-demo/demo.txt`, "");
   const notices: Notice[] = [];
-  const open = async (reads: ReadOptions = {}) => {
+  const open = async (
+    reads: ReadOptions = {},
+    handoff?: Parameters<typeof startBridge>[0]["handoff"],
+  ) => {
     const bridge = await startBridge({
       stateDir: root,
       root,
       uid: NodeOS.userInfo().uid,
       reads: { home: root, inspectionMs: 0, ...reads },
       ready: async () => true,
+      ...(handoff ? { handoff } : {}),
       publish: async (notice) => {
         notices.push(notice);
       },
@@ -65,8 +69,8 @@ function fixture() {
     cleanup.push(bridge.close);
     return bridge;
   };
-  const send = async (input: unknown, action = "dispatch") => {
-    const auth = NodeFS.readFileSync(`${dir}/auth`, "utf8");
+  const send = async (input: unknown, action = "dispatch", authOverride?: string) => {
+    const auth = authOverride ?? NodeFS.readFileSync(`${dir}/auth`, "utf8");
     const socket = NodeNet.createConnection(`${dir}/api.sock`, () => {
       socket.write(JSON.stringify({ auth, action, input }) + "\n");
     });
@@ -327,3 +331,134 @@ it.skipIf(!NodeFS.existsSync("/usr/bin/python3"))(
     expect(result.summary).not.toContain("任务 A");
   },
 );
+
+it("handoff is authenticated plain data, idempotent, and never invokes a read/execute task", async () => {
+  const { open, send, notices } = fixture();
+  const run = vi.fn(async () => snapshot);
+  const received: Handoff[] = [];
+  const target = { threadId: "old-manager", projectId: "dot", runId: "old-run" };
+  const resolveTarget = vi.fn(async () => target);
+  await open(
+    { run },
+    {
+      resolveTarget,
+      publish: async (handoff) => {
+        received.push(handoff);
+        return "delivered";
+      },
+    },
+  );
+  const input = {
+    requestId: "handoff-a",
+    kind: "plan",
+    text: "讨论方案\n只记录，不执行；$(echo example)",
+  };
+  expect(await send(input, "handoff", "wrong-auth")).toEqual({ error: "unauthorized" });
+  expect(await send({ ...input, allowedActions: ["write"] }, "handoff")).toEqual({
+    error: "invalid_request",
+  });
+  expect(await send({ ...input, text: "字".repeat(1366) }, "handoff")).toEqual({
+    error: "invalid_request",
+  });
+  expect(await send({ ...input, text: "\u0000" }, "handoff")).toEqual({ error: "invalid_request" });
+  expect(await send({ ...input, text: " " }, "handoff")).toEqual({ error: "invalid_request" });
+  expect(await send({ ...input, kind: "execute" }, "handoff")).toEqual({
+    error: "invalid_request",
+  });
+  const accepted = await send(input, "handoff");
+  expect(accepted).toMatchObject({
+    requestId: input.requestId,
+    kind: input.kind,
+    deliveryToken: expect.any(String),
+  });
+  expect(accepted).not.toHaveProperty("text");
+  await vi.waitFor(async () =>
+    expect(await send({ requestId: input.requestId }, "status")).toMatchObject({
+      status: "delivered",
+    }),
+  );
+  expect(await send(input, "handoff")).toMatchObject({
+    deliveryToken: accepted.deliveryToken,
+    status: "delivered",
+  });
+  expect(await send({ ...input, kind: "todo" }, "handoff")).toEqual({ error: "request_conflict" });
+  expect(await send({ ...inspection, requestId: input.requestId })).toEqual({
+    error: "request_conflict",
+  });
+  expect(received).toHaveLength(1);
+  expect(received[0]).toMatchObject({ text: input.text, target });
+  expect(resolveTarget).toHaveBeenCalledTimes(1);
+  expect(run).not.toHaveBeenCalled();
+  expect(notices).toEqual([]);
+});
+
+it("preserves initial handoff target and stable receipt through failed publication and restart", async () => {
+  const { open, send } = fixture();
+  const input = { requestId: "pending", kind: "todo", text: "评估，不创建实际待办" };
+  const target = { threadId: "old", projectId: "dot", runId: null };
+  let current: HandoffTarget = target;
+  const attempted = vi.fn(async (_handoff: Handoff) => {
+    throw new Error("transient");
+  });
+  const bridge = await open({}, { resolveTarget: async () => current, publish: attempted });
+  const receipt = await send(input, "handoff");
+  await vi.waitFor(() => expect(attempted).toHaveBeenCalledTimes(1));
+  bridge.close();
+  current = { threadId: "new-pin", projectId: "dot", runId: null };
+  const published: Handoff[] = [];
+  const next = await open(
+    {},
+    {
+      resolveTarget: async () => current,
+      publish: async (handoff) => {
+        published.push(handoff);
+        return "delivered";
+      },
+    },
+  );
+  await vi.waitFor(async () =>
+    expect(await send({ requestId: input.requestId }, "status")).toMatchObject({
+      status: "delivered",
+    }),
+  );
+  expect(published).toHaveLength(1);
+  expect(published[0]).toMatchObject({ target, deliveryToken: receipt.deliveryToken });
+  next.close();
+  await open(
+    {},
+    {
+      resolveTarget: async () => current,
+      publish: async (handoff) => {
+        published.push(handoff);
+        return "delivered";
+      },
+    },
+  );
+  expect(await send(input, "handoff")).toMatchObject({
+    status: "delivered",
+    deliveryToken: receipt.deliveryToken,
+  });
+  expect(published).toHaveLength(1);
+});
+
+it("handoff with no manager is unaccepted; unavailable frozen target is blocked, not rerouted", async () => {
+  const { open, send } = fixture();
+  let target: HandoffTarget | null = null;
+  const publish = vi.fn(async (_handoff: Handoff) => "blocked" as const);
+  await open({}, { resolveTarget: async () => target, publish });
+  const input = { requestId: "blocked", kind: "suggestion", text: "先讨论" };
+  expect(await send(input, "handoff")).toEqual({ error: "service_unavailable" });
+  expect(await send({ requestId: input.requestId }, "status")).toEqual({ error: "not_found" });
+  target = { threadId: "manager", projectId: "dot", runId: null };
+  const first = await send(input, "handoff");
+  await vi.waitFor(async () =>
+    expect(await send({ requestId: input.requestId }, "status")).toMatchObject({
+      status: "blocked",
+    }),
+  );
+  expect(await send(input, "handoff")).toMatchObject({
+    status: "blocked",
+    deliveryToken: first.deliveryToken,
+  });
+  expect(publish).toHaveBeenCalledTimes(1);
+});

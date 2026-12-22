@@ -13,6 +13,31 @@ export interface Notice {
   readonly summary: string | null;
 }
 
+export type HandoffKind = "plan" | "suggestion" | "todo";
+export type HandoffTarget = {
+  readonly threadId: string;
+  readonly projectId: string;
+  readonly runId: string | null;
+};
+export type Handoff = {
+  readonly handoffId: string;
+  readonly requestId: string;
+  readonly deliveryToken: string;
+  readonly kind: HandoffKind;
+  readonly text: string;
+  readonly target: HandoffTarget;
+  readonly status: "accepted" | "delivered" | "blocked";
+  readonly createdAt: string;
+  readonly updatedAt: string;
+};
+
+const selectHandoff = `SELECT handoff_id AS handoffId, request_id AS requestId,
+  delivery_token AS deliveryToken, kind, text, thread_id AS threadId, project_id AS projectId,
+  run_id AS runId, status, created_at AS createdAt, updated_at AS updatedAt FROM handoffs`;
+
+type HandoffRow = Omit<Handoff, "target"> & HandoffTarget;
+const handoffReceipt = ({ text: _text, target: _target, ...receipt }: Handoff) => receipt;
+
 type Task = Notice & {
   readonly requestId: string;
   readonly deliveryToken: string;
@@ -39,6 +64,14 @@ function initialize(db: NodeSqlite.DatabaseSync) {
       created_at TEXT NOT NULL DEFAULT (${now}), updated_at TEXT NOT NULL DEFAULT (${now})
     );
     CREATE INDEX IF NOT EXISTS pending ON tasks(dispatch_state) WHERE dispatch_state <> 'published';
+    CREATE TABLE IF NOT EXISTS handoffs(
+      handoff_id TEXT PRIMARY KEY NOT NULL, request_id TEXT UNIQUE NOT NULL,
+      delivery_token TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL,
+      thread_id TEXT NOT NULL, project_id TEXT NOT NULL, run_id TEXT,
+      status TEXT NOT NULL DEFAULT 'accepted',
+      created_at TEXT NOT NULL DEFAULT (${now}), updated_at TEXT NOT NULL DEFAULT (${now})
+    );
+    CREATE INDEX IF NOT EXISTS handoffs_pending ON handoffs(status) WHERE status='accepted';
 `);
   if (
     !db
@@ -58,6 +91,10 @@ export async function startBridge(options: {
   reads?: ReadOptions;
   ready: () => Promise<boolean>;
   publish: (notice: Notice) => Promise<void>;
+  handoff?: {
+    resolveTarget: () => Promise<HandoffTarget | null>;
+    publish: (handoff: Handoff) => Promise<"delivered" | "blocked">;
+  };
 }) {
   const dir = `${options.stateDir}/guagua-dot`;
   const socketPath = `${dir}/api.sock`;
@@ -94,6 +131,33 @@ export async function startBridge(options: {
     // Old rows and pending notifications predate summary sanitization.
     return task?.summary ? { ...task, summary: sanitize(task.summary) } : task;
   };
+
+  const findHandoff = (id: string, byRequest = false): Handoff | undefined => {
+    const row = db
+      .prepare(`${selectHandoff} WHERE ${byRequest ? "request_id" : "handoff_id"}=?`)
+      .get(id) as HandoffRow | undefined;
+    if (!row) return undefined;
+    const { threadId, projectId, runId, ...handoff } = row;
+    return { ...handoff, target: { threadId, projectId, runId } };
+  };
+
+  async function advanceHandoff(id: string) {
+    const handoff = findHandoff(id);
+    if (!handoff || handoff.status !== "accepted" || stopped || !options.handoff) return;
+    const result = await options.handoff.publish(handoff);
+    if (!stopped)
+      db.prepare(`UPDATE handoffs SET status=?,updated_at=${now}
+      WHERE handoff_id=? AND status='accepted'`).run(result, id);
+  }
+
+  function scheduleHandoff(id: string) {
+    const key = `handoff:${id}`;
+    if (active.has(key) || stopped) return;
+    active.add(key);
+    void advanceHandoff(id)
+      .catch(retryLater)
+      .finally(() => active.delete(key));
+  }
 
   async function advance(id: string) {
     const task = find(id);
@@ -149,6 +213,11 @@ export async function startBridge(options: {
         .all()) {
         schedule(String(row.task_id));
       }
+      for (const row of db
+        .prepare("SELECT handoff_id FROM handoffs WHERE status='accepted'")
+        .all()) {
+        scheduleHandoff(String(row.handoff_id));
+      }
     } catch {
       retryLater();
     }
@@ -163,7 +232,53 @@ export async function startBridge(options: {
       const id = taskId ?? requestId;
       if (Object.keys(input).length !== 1 || typeof id !== "string" || !identifier.test(id))
         return { error: "invalid_request" };
-      return find(id, requestId !== undefined) ?? { error: "not_found" };
+      const task = find(id, requestId !== undefined);
+      if (task) return task;
+      const handoff = findHandoff(id, requestId !== undefined);
+      return handoff ? handoffReceipt(handoff) : { error: "not_found" };
+    }
+    if (frame.action === "handoff") {
+      if (!options.handoff) return { error: "forbidden" };
+      const { text, kind } = input;
+      if (
+        Object.keys(input).length !== 3 ||
+        typeof requestId !== "string" ||
+        !identifier.test(requestId) ||
+        (kind !== "plan" && kind !== "suggestion" && kind !== "todo") ||
+        typeof text !== "string" ||
+        !text.trim() ||
+        Buffer.byteLength(text, "utf8") > 4096 ||
+        text !== text.toWellFormed() ||
+        /[\p{Cc}\p{Cf}]/u.test(text.replace(/[\n\t]/g, ""))
+      )
+        return { error: "invalid_request" };
+      if (find(requestId, true)) return { error: "request_conflict" };
+      if (!findHandoff(requestId, true)) {
+        const target = await options.handoff.resolveTarget();
+        if (!target || stopped) return { error: "service_unavailable" };
+        // Re-check after await. No other request can interleave the synchronous INSERT.
+        if (find(requestId, true)) return { error: "request_conflict" };
+        const id = SecureRandom.uuidV4Unsafe();
+        const inserted = db
+          .prepare(`INSERT INTO handoffs(handoff_id,request_id,delivery_token,
+          kind,text,thread_id,project_id,run_id) VALUES(?,?,?,?,?,?,?,?)
+          ON CONFLICT(request_id) DO NOTHING`)
+          .run(
+            id,
+            requestId,
+            SecureRandom.uuidV4Unsafe(),
+            kind,
+            text,
+            target.threadId,
+            target.projectId,
+            target.runId,
+          );
+        if (inserted.changes) scheduleHandoff(id);
+      }
+      const handoff = findHandoff(requestId, true);
+      return handoff?.kind === kind && handoff.text === text
+        ? handoffReceipt(handoff)
+        : { error: "request_conflict" };
     }
     if (frame.action !== "dispatch") return { error: "forbidden" };
     if (typeof requestId !== "string" || !identifier.test(requestId))
@@ -180,8 +295,10 @@ export async function startBridge(options: {
     )
       return { error: "forbidden" };
     // Scope and goal uniquely determine the accepted contract.
+    if (findHandoff(requestId, true)) return { error: "request_conflict" };
     if (!find(requestId, true)) {
       if (!(await options.ready()) || stopped) return { error: "service_unavailable" };
+      if (findHandoff(requestId, true)) return { error: "request_conflict" };
       const id = SecureRandom.uuidV4Unsafe();
       const inserted = db
         .prepare(`INSERT INTO tasks(task_id,request_id,delivery_token,project_scope,goal)
