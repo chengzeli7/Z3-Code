@@ -40,10 +40,12 @@ const unimplemented = (detail: string) =>
 export const makeCapturingCodexAdapter = (
   capturedTurns: Ref.Ref<ReadonlyArray<CapturedTurn>>,
   options: {
-    readonly response: string;
+    readonly response: string | ((turn: ProviderAdapter.ProviderAdapterTurnInput) => string);
     readonly modelSelection: ModelSelection;
     /** Holds each turn open until this completes, so a test can act mid-turn. */
-    readonly holdTurn?: Effect.Effect<void>;
+    readonly holdTurn?:
+      | Effect.Effect<void>
+      | ((turn: ProviderAdapter.ProviderAdapterTurnInput) => Effect.Effect<void> | undefined);
     readonly partialResponse?: string;
   },
 ) =>
@@ -141,7 +143,15 @@ export const makeCapturingCodexAdapter = (
             );
             yield* PubSub.publishAll(events, [
               providerTurnUpdate(turnInput, "completed", eventTime, eventTime),
-              answer(turnInput, providerTurnId, eventTime, options.response, false),
+              answer(
+                turnInput,
+                providerTurnId,
+                eventTime,
+                typeof options.response === "string"
+                  ? options.response
+                  : options.response(turnInput),
+                false,
+              ),
               {
                 type: "turn.terminal",
                 driver,
@@ -197,7 +207,11 @@ export const makeCapturingCodexAdapter = (
                   text: turnInput.message.text,
                 },
               ]);
-              if (options.holdTurn !== undefined) {
+              const hold =
+                typeof options.holdTurn === "function"
+                  ? options.holdTurn(turnInput)
+                  : options.holdTurn;
+              if (hold !== undefined) {
                 // Ends the turn later, as a live provider does; startTurn returns now.
                 // Until then the turn is running, so Stop and steering can target it.
                 yield* PubSub.publish(
@@ -220,7 +234,7 @@ export const makeCapturingCodexAdapter = (
                   );
                 }
                 const fiber = yield* Effect.forkDetach(
-                  options.holdTurn.pipe(
+                  hold.pipe(
                     Effect.andThen(finishTurn(turnInput)),
                     Effect.ensuring(Effect.sync(() => heldTurns.delete(providerTurnId))),
                   ),

@@ -4,6 +4,7 @@ import {
   PlanId,
   RunId,
   ProviderInstanceId,
+  ProviderDriverKind,
   type OrchestrationV2PlanArtifact,
   type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
@@ -1801,6 +1802,78 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       expect(scroller.scrollHeight).toBeGreaterThan(height + 100);
       expect(distanceFromEnd()).toBeLessThan(2);
     });
+    expect(document.activeElement).toBe(focus);
+    expect(editor.element().textContent).toContain("先保留这份草稿");
+    const key = "pipeline";
+    const childThreadId = ThreadId.make("pipeline-child");
+    const updateStage = async (progress: string, done = false) => {
+      const status = done ? ("completed" as const) : ("running" as const);
+      const payload = {
+        ...assistantItem(history.id, runId, key, 40, ""),
+        type: "subagent" as const,
+        status,
+        title: "修复后台任务",
+        subagentId: NodeId.make(key),
+        origin: "app_owned" as const,
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        childThreadId,
+        prompt: "Local changes",
+        progress: done ? undefined : progress,
+        result: done ? progress : null,
+        managerCompletionReceipt: {
+          source: "delegate" as const,
+          parentThreadId: history.id,
+          parentProjectId: projectId,
+          parentRunId: runId,
+          childThreadId,
+          key,
+          status,
+          followUpOwnership: {
+            index: 1,
+            round: 1,
+            fixing: progress === "修复中",
+            runtimeMode: "approval-required" as const,
+            interactionMode: "default" as const,
+          },
+        },
+      };
+      await act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload }));
+    };
+    const pipelineRow = () =>
+      Array.from(document.querySelectorAll("[data-manager-receipt]")).filter((row) =>
+        row.textContent?.includes("修复后台任务"),
+      );
+    await act(() => toggle!.click());
+    await act(() =>
+      document
+        .querySelector<HTMLButtonElement>("[data-manager-activity] button[aria-pressed]")!
+        .click(),
+    );
+    const activityRows = () =>
+      Array.from(document.querySelectorAll("[data-manager-activity] li summary")).filter(
+        (element) => element.textContent?.includes("修复后台任务"),
+      );
+    await updateStage("编码中");
+    await vi.waitFor(() => expect(activityRows()[0]?.textContent).toContain("编码中"));
+    const activity = activityRows()[0];
+    await vi.waitFor(() => expect(pipelineRow()).toHaveLength(1));
+    const row = pipelineRow()[0]!;
+    for (const stage of ["复审中", "修复中", "再次复审中"]) {
+      await updateStage(stage);
+      await vi.waitFor(() => expect(activityRows()[0]?.textContent).toContain(stage));
+      expect(activityRows()[0]).toBe(activity);
+      expect(pipelineRow()[0]).toBe(row);
+      expect(document.activeElement).toBe(focus);
+      expect(editor.element().textContent).toContain("先保留这份草稿");
+    }
+    await updateStage("复审通过", true);
+    await updateStage("复审通过", true);
+    await vi.waitFor(() => expect(row.getAttribute("data-manager-receipt")).toBe("completed"));
+    expect(pipelineRow()).toHaveLength(1);
+    await vi.waitFor(() => expect(activityRows()[0]?.textContent).toContain("复审通过"));
+    expect(activityRows()).toHaveLength(1);
+    await act(() => toggle!.click());
     expect(document.activeElement).toBe(focus);
     expect(editor.element().textContent).toContain("先保留这份草稿");
     const at = "2026-12-22T09:00:00.000Z";

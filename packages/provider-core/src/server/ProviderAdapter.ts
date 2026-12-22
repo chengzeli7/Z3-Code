@@ -649,6 +649,7 @@ export interface AssistantDisplayNameContext {
   readonly role: "manager" | "delegated";
   /** Local opt-in for the primary company manager only. */
   readonly conciseReplies?: true;
+  readonly backgroundCoordinator?: true;
 }
 
 export interface ProviderAdapterTurnInput {

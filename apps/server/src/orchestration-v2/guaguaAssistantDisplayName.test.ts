@@ -459,6 +459,12 @@ describe("guaguaAssistantDisplayName", () => {
               listShells: () => Effect.succeed([projectRecord as never]),
             } as unknown as ProjectService.ProjectService["Service"]),
           ),
+          Layer.provide(
+            Layer.succeed(
+              HostProcess.Environment,
+              scenario === "default name" ? {} : { Z3_GUAGUA_DOT: "1" },
+            ),
+          ),
           Layer.provide(Layer.succeed(HostProcess.HomeDirectory, tempRoot)),
           Layer.provideMerge(layerPlatformTest),
         );
@@ -613,6 +619,7 @@ describe("guaguaAssistantDisplayName", () => {
           assert.deepEqual(firstTurn.assistantDisplayName, {
             name: "波比",
             role: "manager",
+            backgroundCoordinator: true,
             conciseReplies: true,
           });
           assert.equal(firstTurn.message.text, "你好，请报一下你的名字");
@@ -667,6 +674,7 @@ describe("guaguaAssistantDisplayName", () => {
           assert.deepEqual(secondTurn.assistantDisplayName, {
             name: "呱呱",
             role: "manager",
+            backgroundCoordinator: true,
           });
           assert.equal(secondTurn.message.text, "现在你叫什么？");
           yield* Fiber.join(secondRunCompleted);
@@ -693,6 +701,7 @@ describe("guaguaAssistantDisplayName", () => {
           assert.deepEqual((yield* Queue.take(capturedTurns)).assistantDisplayName, {
             name: "",
             role: "manager",
+            backgroundCoordinator: true,
             conciseReplies: true,
           });
 

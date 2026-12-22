@@ -17,6 +17,7 @@ import {
   isGuaguaControlProject,
   isGuaguaManagerThread,
 } from "@t3tools/shared/guaguaManagerThread";
+import { advanceCoordinator, coordinatorStage, managerPlan } from "./managerCoordinator.ts";
 import { makeManagerReceipts, finishManagerTask, type ManagerReceipts } from "./managerReceipts.ts";
 import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import { resolveGuaguaLockedPinOrder } from "@t3tools/shared/pinOrderKey";
@@ -12000,6 +12001,38 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(command.title === undefined ? {} : { title: command.title }),
         ordinal: (yield* subagentCount(command.parentThreadId)) + 1,
       });
+      const binding = yield* managerReceipts
+        .delegate(parentProjection.thread, parentRun.id, taskNodeId, childThreadId)
+        .pipe(mapDispatchError(command));
+      const plan =
+        binding.managerCompletionReceipt && command.creationSource === "mcp"
+          ? managerPlan(command.task)
+          : undefined;
+      if (binding.managerCompletionReceipt && command.task.startsWith("@pipeline ") && !plan) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "Invalid manager pipeline. Supply 2-8 stages and a non-empty brief.",
+        });
+      }
+      const initialCursor = {
+        index: 0,
+        round: 0,
+        fixing: false,
+        runtimeMode: command.runtimeMode,
+        interactionMode: command.interactionMode,
+      };
+      const first = plan ? coordinatorStage(plan, initialCursor) : undefined;
+      const receipt =
+        first && binding.managerCompletionReceipt
+          ? {
+              managerCompletionReceipt: {
+                ...binding.managerCompletionReceipt,
+                followUpOwnership: initialCursor,
+              },
+              progress: first.progress,
+            }
+          : binding;
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
@@ -12015,13 +12048,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
         ...(command.allowFallback === undefined ? {} : { allowFallback: command.allowFallback }),
         ...(command.initialFallback ? { initialFallback: command.initialFallback } : {}),
+        ...(first ? { allowFallback: false } : {}),
         runtimeMode: command.runtimeMode,
         interactionMode: command.interactionMode,
         ...(command.workspaceStrategy === undefined ? {} : { branch: null, worktreePath: null }),
       };
-      const receipt = yield* managerReceipts
-        .delegate(parentProjection.thread, parentRun.id, taskNodeId, childThreadId)
-        .pipe(mapDispatchError(command));
       const task: OrchestrationV2Subagent = {
         ...receipt,
         id: taskNodeId,
@@ -12139,7 +12170,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         senderThreadId: command.parentThreadId,
         messageId: childMessageId,
         ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
-        text: command.task,
+        text: first?.text ?? command.task,
         attachments: [],
         modelSelection: command.modelSelection,
         dispatchMode:
@@ -17169,6 +17200,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           !isOrchestrationV2WorkActive(task.status)
         )
           continue;
+        // A decision between stages has no live provider turn to interrupt.
+        // Settle it in the Stop transaction so it cannot survive until restart.
+        if (
+          managerReceipts.enabled &&
+          task.managerCompletionReceipt?.followUpOwnership?.pausedRunId
+        ) {
+          const now = yield* DateTime.now;
+          nodes ??= (yield* projectionStore.getThreadRecords(command.threadId, ["nodes"])).nodes;
+          yield* writeAppOwnedTask({
+            command,
+            events,
+            nodes,
+            now,
+            turnItems: projection.turnItems,
+            task: {
+              ...cancelledAppOwnedTask(task, now),
+              result: "Cancelled while awaiting a decision.",
+            },
+          });
+          continue;
+        }
         const childThreadId = task.childThreadId;
         const child = children.has(childThreadId)
           ? (children.get(childThreadId) ?? null)
@@ -18119,6 +18171,107 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  // Both thread locks are held in parent-child order. A restart observes either the
+  // previous verdict or the next stage and its outbox, never a cursor with no run.
+  const commitCoordinatorStage = Effect.fn("Orchestrator.commitCoordinatorStage")(
+    function* (input: {
+      readonly task: OrchestrationV2Subagent;
+      readonly parentTurnItem: Extract<OrchestrationV2TurnItem, { type: "subagent" }>;
+      readonly childRun: OrchestrationV2Run;
+      readonly decision: Extract<ReturnType<typeof advanceCoordinator>, { kind: "pause" | "next" }>;
+      readonly plan: NonNullable<ReturnType<typeof managerPlan>>;
+      readonly report: string;
+      readonly now: DateTime.Utc;
+    }) {
+      const { task, parentTurnItem, childRun, decision, plan, report, now } = input;
+      const { threadId: parentThreadId, childThreadId, managerCompletionReceipt: receipt } = task;
+      if (
+        !childThreadId ||
+        !receipt ||
+        childThreadId === parentThreadId ||
+        childThreadId !== childRun.threadId ||
+        receipt.key !== task.id ||
+        receipt.childThreadId !== childThreadId ||
+        receipt.parentThreadId !== parentThreadId
+      )
+        return "后台任务绑定已变更";
+      const shell = yield* projectionStore.getThreadShell(childThreadId);
+      if (
+        !shell ||
+        shell.deletedAt ||
+        shell.archivedAt ||
+        shell.runtimeMode !== decision.cursor.runtimeMode ||
+        shell.interactionMode !== decision.cursor.interactionMode ||
+        shell.modelSelection.instanceId !== task.providerInstanceId ||
+        shell.modelSelection.model !== task.model
+      )
+        return "后台线程、权限或模型已变更";
+      if (shell.pendingRuntimeRequest || shell.activeRunId || shell.latestRunId !== childRun.id)
+        return;
+      if (yield* projectionStore.hasRunInterruptRequest(childThreadId, childRun.id))
+        return "stopped";
+      const events = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
+      const effects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
+      const stage = coordinatorStage(plan, decision.cursor);
+      const paused = decision.kind === "pause";
+      const progress = paused ? report : stage.progress;
+      const managerCompletionReceipt = {
+        ...receipt,
+        followUpOwnership: decision.cursor,
+        status: paused ? ("approval_pending" as const) : ("running" as const),
+        requestId: undefined,
+      };
+      if (!paused) {
+        const key = "manager-stage:" + task.id + ":" + childRun.id;
+        const dispatched = yield* Effect.result(
+          dispatchMessage(
+            {
+              type: "message.dispatch",
+              commandId: CommandId.make(key),
+              messageId: MessageId.make(key),
+              threadId: childThreadId,
+              senderThreadId: parentThreadId,
+              createdBy: "agent",
+              creationSource: "server",
+              text: stage.text,
+              attachments: [],
+              modelSelection: task.modelSelection,
+              dispatchMode: { type: "start_immediately" },
+            },
+            events,
+            effects,
+          ),
+        );
+        if (dispatched._tag === "Failure")
+          return "后台阶段派发失败 · " + dispatched.failure.message;
+      }
+      const scope = {
+        threadId: parentThreadId,
+        ...(task.runId ? { runId: task.runId } : {}),
+        nodeId: task.id,
+        occurredAt: now,
+      };
+      const status = paused ? ("waiting" as const) : ("running" as const);
+      const update = { status, progress, updatedAt: now, managerCompletionReceipt };
+      yield* eventSink.writeWithEffects({
+        events: [
+          ...(yield* Ref.get(events)),
+          yield* makeSystemEvent({
+            ...scope,
+            type: "subagent.updated",
+            payload: { ...task, ...update },
+          }),
+          yield* makeSystemEvent({
+            ...scope,
+            type: "turn-item.updated",
+            payload: { ...parentTurnItem, ...update },
+          }),
+        ],
+        effects: yield* Ref.get(effects),
+      });
+    },
+  );
+
   /**
    * Callers must hold the parent thread's dispatch lock: wake-policy updates the same
    * subagent row with full-row payloads, so unserialized writers clobber policy or terminal status.
@@ -18289,7 +18442,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           candidate.origin === "app_owned" &&
           candidate.childThreadId === childThreadId,
       );
-      if (task === undefined) {
+      if (
+        task === undefined ||
+        (task.managerCompletionReceipt?.followUpOwnership && task.completedAt !== null)
+      ) {
         return;
       }
       // A cancelled task's completed run ends it interrupted, as does one whose provider turn its
@@ -18328,7 +18484,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
 
       const now = yield* DateTime.now;
-      const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
+      const receipt = task.managerCompletionReceipt;
+      const cursor = managerReceipts.enabled ? receipt?.followUpOwnership : undefined;
+      // A prior run's answer is useful for ordinary delegates but never a stage verdict.
+      let result = subagentResultForRun(
+        cursor ? { ...childProjection, runs: [] } : childProjection,
+        { ...childRun, status: outcome },
+      );
       const { parentRun, ...parentProjection } = yield* readDelegatedCompletionPlanRecords(
         parentThreadId,
         task,
@@ -18337,8 +18499,50 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const parentTurnItem = parentTask.turnItems.find(
         (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
       );
+      if (cursor && receipt && terminalStatus === "completed") {
+        const plan = managerPlan(task.prompt);
+        if (
+          task.completionDelivery?.state === "disposed" ||
+          task.cancelledRunId ||
+          (yield* projectionStore.hasRunInterruptRequest(childThreadId, childRun.id))
+        ) {
+          terminalStatus = "cancelled";
+        } else if (cursor.pausedRunId === childRun.id || cursor.afterRunId === childRun.id) {
+          return;
+        } else if (plan && parentTurnItem?.type === "subagent") {
+          if (cursor.pausedRunId) {
+            const reply = yield* projectionStore.getRunMessage(childThreadId, childRun.id);
+            if (reply?.createdBy !== "user" || reply.notification || reply.senderThreadId) return;
+          }
+          const decision = advanceCoordinator(plan, cursor, childRun.id, result.text);
+          if (decision.kind === "failed") {
+            terminalStatus = "failed";
+            result = { ...result, text: decision.reason + "\n" + result.text };
+          } else if (decision.kind !== "completed") {
+            const failure = yield* threadDispatch.withLock(
+              childThreadId,
+              commitCoordinatorStage({
+                task,
+                parentTurnItem,
+                childRun,
+                decision,
+                plan,
+                report: result.text,
+                now,
+              }),
+            );
+            if (!failure) return;
+            terminalStatus = failure === "stopped" ? "cancelled" : "failed";
+            result = { ...result, text: failure };
+          }
+        } else {
+          terminalStatus = "failed";
+          result = { ...result, text: "后台任务缺失阶段信息" };
+        }
+      }
       const updatedTask: OrchestrationV2Subagent = {
         ...task,
+        ...(cursor ? { progress: undefined } : {}),
         providerThreadId: childRun.providerThreadId,
         status: terminalStatus,
         result: result.text,
@@ -20994,7 +21198,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             const cancelledRun = followUpRun ?? activeRun ?? progressAfterTurn(child).resultRun;
             const now = yield* DateTime.now;
             const cancelledTask =
-              task !== undefined && unsettled && cancelledRun !== undefined
+              task !== undefined &&
+              (unsettled || task.managerCompletionReceipt?.followUpOwnership) &&
+              cancelledRun !== undefined
                 ? { ...task, cancelledRunId: cancelledRun.id, updatedAt: now }
                 : undefined;
             // The marker, Stop receipt and interrupt outbox commit together under both locks.

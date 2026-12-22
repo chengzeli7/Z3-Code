@@ -1013,6 +1013,7 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => "off" as const),
           );
       const guaguaRole = yield* makeGuaguaManagerRoleResolver;
+      const companyManagerEnabled = (yield* HostProcess.Environment).Z3_GUAGUA_DOT === "1";
       const localDotRoot = path.join(yield* HostProcess.HomeDirectory, ".z3-code-dot");
       const lastInjectedGuaguaCustomNameByThread = new Map<ThreadId, string>();
       const initialSenderThreadIdByThread = new Map<ThreadId, ThreadId | null>();
@@ -1115,6 +1116,16 @@ export const layerWithOptions = (
         } else {
           lastInjectedGuaguaCustomNameByThread.set(input.threadId, resolution.nextInjectedName);
         }
+        const coordinator =
+          companyManagerEnabled &&
+          managerIdentity?.threadId === input.threadId &&
+          threadProject?.workspaceRoot?.replace(/\/+$/, "").endsWith("/.z3-code-dot");
+        const displayContext = coordinator
+          ? {
+              ...(resolution.context ?? { name: "", role: "manager" as const }),
+              backgroundCoordinator: true as const,
+            }
+          : resolution.context;
         // Only the locally opted-in primary manager may override the coding defaults.
         // A matching display name, legacy title fallback or delegated origin is insufficient.
         if (
@@ -1130,11 +1141,11 @@ export const layerWithOptions = (
               Effect.orElseSucceed(() => false),
             );
           if (enabled) {
-            const context = resolution.context ?? { name: "", role: "manager" as const };
+            const context = displayContext ?? { name: "", role: "manager" as const };
             return { ...context, conciseReplies: true as const };
           }
         }
-        return resolution.context;
+        return displayContext;
       });
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {

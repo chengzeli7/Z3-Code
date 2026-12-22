@@ -2242,19 +2242,28 @@ const make = Effect.gen(function* () {
           : delegatedTaskAwaitsWork(followupRuns, childControls)
             ? "waiting_for_children"
             : "result_available";
+    const coordinating =
+      task.result === null && task.managerCompletionReceipt?.followUpOwnership !== undefined;
     const heldForRestart =
+      !coordinating &&
       task.result === null &&
       taskWorkState === "result_available" &&
       (yield* threadManagement
         .delegatedTaskResultPending(task.childThreadId, childRun?.delegatedTaskId)
         .pipe(Effect.mapError(threadManagementFailure)));
-    const terminalRun = latestTerminalResultRun(
-      childControls,
-      childRun,
-      heldForRestart ? taskResultRun : undefined,
-    );
+    const terminalRun = coordinating
+      ? undefined
+      : latestTerminalResultRun(
+          childControls,
+          childRun,
+          heldForRestart ? taskResultRun : undefined,
+        );
     const workState =
-      task.result !== null ? "result_available" : heldForRestart ? "working" : taskWorkState;
+      task.result !== null
+        ? "result_available"
+        : heldForRestart || coordinating
+          ? "working"
+          : taskWorkState;
     const runStatus = taskStatusForRun(taskResultRun ?? childRun);
     const status =
       task.result !== null
@@ -2381,13 +2390,14 @@ const make = Effect.gen(function* () {
           ? null
           : latestTerminalResultContextTransferId,
       hasPendingQuestion:
-        !isTerminalTaskStatus(status) &&
-        childControls.runtimeRequests.some(
-          (request) =>
-            request.kind === "user_input" &&
-            request.status === "pending" &&
-            request.responseCapability.type === "live",
-        ),
+        (coordinating && task.managerCompletionReceipt?.status === "approval_pending") ||
+        (!isTerminalTaskStatus(status) &&
+          childControls.runtimeRequests.some(
+            (request) =>
+              request.kind === "user_input" &&
+              request.status === "pending" &&
+              request.responseCapability.type === "live",
+          )),
       pendingApproval:
         isTerminalTaskStatus(status) || task.completionDelivery?.state === "disposed"
           ? null
@@ -2397,7 +2407,12 @@ const make = Effect.gen(function* () {
     const response: OrchestratorMcpDelegateTaskResult =
       endsTaskWait(result) || task.completionDelivery?.state === "disposed"
         ? result
-        : { ...result, next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT };
+        : {
+            ...result,
+            next: coordinating
+              ? "Background stages continue independently. Do not wait or poll. Results appear in activity without waking this thread."
+              : ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+          };
     if (
       acknowledgeTerminal &&
       isTerminalTaskStatus(status) &&
@@ -3443,7 +3458,23 @@ const make = Effect.gen(function* () {
         input.target?.providerInstanceId ||
         input.target?.driverKind
       );
-      const pinned = input.role === "review" || input.allowFallback === false;
+      const coordinator =
+        input.task.startsWith("@pipeline ") &&
+        threadManagement.managerReceipts?.enabled &&
+        (yield* threadManagement.managerReceipts
+          .owns(parent.thread)
+          .pipe(
+            Effect.mapError(() =>
+              failure("orchestration_error", "Unable to verify the manager identity."),
+            ),
+          ));
+      if (coordinator && input.role && input.role !== "general") {
+        return yield* failure(
+          "invalid_request",
+          "A manager pipeline needs the general role. Specify any narrower roles within the brief.",
+        );
+      }
+      const pinned = coordinator || input.role === "review" || input.allowFallback === false;
       const allowFallback = !pinned && (!explicit || settings.fallbackOnExplicitSelection);
       const capable = yield* loadOrchestrationCapableInstanceIds();
       const now = DateTime.toEpochMillis(yield* DateTime.now);
@@ -3596,7 +3627,7 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: coordinator ? input.task : taskPrompt(input),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,
@@ -3645,7 +3676,8 @@ const make = Effect.gen(function* () {
               runId: childRunEvent.event.payload.id,
             });
           }
-          return yield* input.mode === "wait"
+          return yield* input.mode === "wait" &&
+          !taskEvent.event.payload.managerCompletionReceipt?.followUpOwnership
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));
         }),
@@ -3847,6 +3879,7 @@ const make = Effect.gen(function* () {
       }
       const child = yield* loadThreadRecords(childThreadId, ["runs"]);
       if (
+        !parentTask?.managerCompletionReceipt?.followUpOwnership &&
         current.workState !== "waiting_for_children" &&
         ThreadManagementService.latestActiveRun(child) === undefined &&
         !child.runs.some(

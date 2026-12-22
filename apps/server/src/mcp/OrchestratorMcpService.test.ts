@@ -1009,6 +1009,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       const taskId = NodeId.make("node:mcp-next-task");
       let finished = false;
       let firstRun = false;
+      let paused = false;
       let pendingRequest: "live" | "message" | null = null;
       const parentProjection = () =>
         makeThreadProjection(parentThreadId, {
@@ -1018,8 +1019,27 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
               threadId: parentThreadId,
               childThreadId,
               model: "gpt-5.6-terra",
-              status: finished ? "completed" : "running",
-              result: finished ? "done" : null,
+              status: paused ? "waiting" : finished ? "completed" : "running",
+              result: finished && !paused ? "done" : null,
+              managerCompletionReceipt: paused
+                ? {
+                    source: "delegate",
+                    parentThreadId,
+                    parentProjectId: ProjectId.make("dot"),
+                    parentRunId: null,
+                    childThreadId,
+                    key: taskId,
+                    status: "approval_pending",
+                    followUpOwnership: {
+                      index: 1,
+                      round: 0,
+                      fixing: false,
+                      runtimeMode: "approval-required",
+                      interactionMode: "default",
+                      pausedRunId: RunId.make("run:mcp-next-child"),
+                    },
+                  }
+                : undefined,
               completionDelivery: { state: "pending", observedByRunId: null },
             }),
           ],
@@ -1104,6 +1124,14 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         assert.notProperty(followUp, "next");
         firstRun = false;
 
+        paused = true;
+        const decision = yield* service.taskStatus(scope, taskId);
+        assert.equal(decision.status, "running");
+        assert.equal(decision.workState, "working");
+        assert.isTrue(decision.hasPendingQuestion);
+        assert.isNull(decision.latestTerminalStatus);
+        assert.isNull(decision.summary);
+        paused = false;
         const completed = yield* service.taskStatus(scope, taskId);
         assert.equal(completed.status, "completed");
         assert.notProperty(completed, "next");

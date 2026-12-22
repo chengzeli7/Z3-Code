@@ -75,7 +75,12 @@ export function buildRuntimeInstructions(runtime: {
   const workspace =
     runtime.runtimePolicy === undefined ? "" : buildWorkspaceInstructions(runtime.runtimePolicy);
   const linking = runtime.pullRequestLinking === false ? "" : PULL_REQUEST_LINKING_INSTRUCTIONS;
-  const guidance = [runtimeInfo, taskChecklist, linking].filter(Boolean).join("\n\n");
+  const coordinator =
+    runtime.assistantDisplayName?.role === "manager" &&
+    runtime.assistantDisplayName.backgroundCoordinator
+      ? "For autonomous multi-stage work, start ONE local async delegate_task (general role, allowFallback false). Start task with @pipeline implement,review+fix on its own line, then the full original brief, explicit permissions and limits. Choose 2-8 ordered stages from research, implement, review, review+fix (only if fixes authorized), verify, push (only if authorized), work. The server advances them in the background. Do not wait or relay intermediate results. Keep the taskId for cancellation."
+      : "";
+  const guidance = [runtimeInfo, coordinator, taskChecklist, linking].filter(Boolean).join("\n\n");
   return [guidance + feedback, workspace].filter(Boolean).join("\n\n");
 }
 

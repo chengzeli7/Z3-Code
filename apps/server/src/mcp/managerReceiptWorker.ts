@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  isOrchestrationV2WorkActive,
   type OrchestratorMcpFailure,
   type ManagerCompletionReceipt as Receipt,
   type OrchestrationV2TurnItem,
@@ -33,6 +34,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         ? item.managerCompletionReceipt
         : undefined;
     if (!receipt || receipt.parentThreadId !== item.threadId || !receipt.childThreadId) return;
+    if (receipt.followUpOwnership?.pausedRunId) return;
     const { childThreadId: threadId, requestedRunId: runId, environmentId } = receipt;
     const progress = (requestId: string | undefined, title: string) => {
       const status = requestId ? "approval_pending" : "running";
@@ -108,6 +110,37 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
     if (child.deletedAt !== null) return yield* finish("cancelled", runId, "任务已删除");
     if (child.pendingRuntimeRequest)
       return yield* progress(child.pendingRuntimeRequest.id, child.title);
+    // Independent reviewers run under the coordinator. Their approvals must remain
+    // visible even while the coordinator is idle waiting for a nested completion.
+    if (receipt.followUpOwnership && item.type === "subagent") {
+      const { subagents } = yield* threads.getThreadRecords(threadId, ["subagents"], {
+        omitSettledSubagents: true,
+      });
+      for (const task of subagents) {
+        if (
+          !task.childThreadId ||
+          task.origin !== "app_owned" ||
+          !isOrchestrationV2WorkActive(task.status)
+        )
+          continue;
+        const nested = yield* threads.getThreadShell(task.childThreadId);
+        if (nested?.pendingRuntimeRequest)
+          return yield* progress(
+            nested.pendingRuntimeRequest.id,
+            nested.title + " · " + task.childThreadId,
+          );
+      }
+      if (receipt.status === "approval_pending") {
+        const { subagents: parentTasks } = yield* threads.getThreadRecords(
+          item.threadId,
+          ["subagents"],
+          {
+            subagentIds: [item.subagentId],
+          },
+        );
+        return yield* progress(undefined, parentTasks[0]?.progress ?? child.title);
+      }
+    }
     // Delegated terminal results are written atomically by the orchestrator.
     if (receipt.source === "delegate" || !runId || child.projectId !== receipt.childProjectId)
       return yield* progress(undefined, child.title);

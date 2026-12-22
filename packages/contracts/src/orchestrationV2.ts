@@ -1190,6 +1190,17 @@ export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChi
 
 // A receipt belongs to the thread which requested the work, even after a manager rotation.
 export const ManagerCompletionReceipt = Schema.Struct({
+  followUpOwnership: Schema.optional(
+    Schema.Struct({
+      index: Schema.Int,
+      round: Schema.Int,
+      fixing: Schema.Boolean,
+      runtimeMode: RuntimeMode,
+      interactionMode: ProviderInteractionMode,
+      afterRunId: Schema.optional(RunId),
+      pausedRunId: Schema.optional(RunId),
+    }),
+  ),
   source: Schema.Literals(["delegate", "launch", "scheduled", "background"]),
   key: Schema.String,
   parentThreadId: ThreadId,

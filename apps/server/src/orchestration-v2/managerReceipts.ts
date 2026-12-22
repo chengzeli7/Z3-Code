@@ -104,7 +104,11 @@ export const makeManagerReceipts = Effect.gen(function* () {
     )
       return false;
     const project = Option.getOrUndefined(yield* projects.get(parent.projectId));
-    if (!project || project.archivedAt != null || !project.workspaceRoot?.endsWith("/.z3-code-dot"))
+    if (
+      !project ||
+      project.archivedAt != null ||
+      !project.workspaceRoot?.replace(/\/+$/, "").endsWith("/.z3-code-dot")
+    )
       return false;
     const identity = yield* roles.resolveManagerIdentity({ thread: parent, project });
     return identity?.threadId === parent.id && identity.projectId === parent.projectId;
@@ -168,6 +172,8 @@ export const makeManagerReceipts = Effect.gen(function* () {
             old.key !== receipt.key ||
             old.parentThreadId !== threadId ||
             old.source !== receipt.source ||
+            old.followUpOwnership?.afterRunId !== receipt.followUpOwnership?.afterRunId ||
+            old.followUpOwnership?.pausedRunId !== receipt.followUpOwnership?.pausedRunId ||
             old.childThreadId !== receipt.childThreadId ||
             old.requestedRunId !== receipt.requestedRunId ||
             old.environmentId !== receipt.environmentId ||
@@ -187,7 +193,7 @@ export const makeManagerReceipts = Effect.gen(function* () {
                 ...item,
                 managerCompletionReceipt,
                 updatedAt: now,
-                progress: waiting ? detail : undefined,
+                progress: waiting || receipt.followUpOwnership ? detail : undefined,
               }
             : {
                 id: itemId,

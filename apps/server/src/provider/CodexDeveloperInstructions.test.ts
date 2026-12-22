@@ -14,6 +14,21 @@ describe("buildCodexAdditionalContext", () => {
       model,
       assistantDisplayName: { role: "manager", name: "Guagua", conciseReplies: true },
     });
+    const coordinator = buildCodexAdditionalContext({
+      model,
+      assistantDisplayName: {
+        role: "manager",
+        name: "",
+        backgroundCoordinator: true,
+        conciseReplies: true,
+      },
+    });
+    NodeAssert.match(coordinator.t3_code_runtime!.value, /@pipeline/);
+    NodeAssert.ok(
+      Buffer.byteLength(coordinator.t3_code_runtime!.value) <=
+        CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+    );
+    NodeAssert.doesNotMatch(manager.t3_code_runtime!.value, /@pipeline/);
     const section = "t3_code_orchestration_02";
     NodeAssert.match(manager[section]!.value, /short natural names/);
     NodeAssert.doesNotMatch(manager[section]!.value, /never a plain title/);
