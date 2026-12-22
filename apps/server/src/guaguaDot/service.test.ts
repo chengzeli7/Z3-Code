@@ -126,22 +126,38 @@ it.effect(
         Array.from(seen, (entry) => entry.event.type),
         ["turn-item.updated", "turn-item.updated"],
       );
-      yield* publish({ taskId, goal: input.goal, status: "accepted", summary: null });
+      yield* publish({
+        taskId,
+        projectScope: input.projectScope,
+        goal: input.goal,
+        status: "accepted",
+        summary: null,
+      });
+      const result = {
+        taskId: "real-task",
+        projectScope: "workspace-status",
+        goal: "跨挂断只读巡检",
+        status: "completed",
+        summary: "内存空闲 32%",
+      };
+      yield* publish(result);
+      yield* publish(result);
       const records = yield* projections.getThreadRecords(id, ["turnItems", "messages", "runs"]);
       assert.equal(records.messages.length, 0);
       assert.equal(records.runs.length, 1);
       assert.deepEqual(
         records.turnItems.map((item) => item.type),
-        ["system_notice", "system_notice"],
+        ["system_notice", "system_notice", "system_notice"],
       );
       assert.deepEqual(
         records.turnItems.map((item) => item.runId),
-        [run.id, run.id],
+        [run.id, run.id, run.id],
       );
       const text = records.turnItems.map((item) =>
         item.type === "system_notice" ? item.message : "",
       );
       assert.include(text[0] ?? "", "已接单");
+      assert.include(text[2] ?? "", "Dot · workspace-status · real-tas · completed · 内存空闲 32%");
       assert.include(text[1] ?? "", "README.md");
       assert.equal((yield* projections.getThreadRecords(other, ["turnItems"])).turnItems.length, 0);
     }).pipe(Effect.provide(layer)),

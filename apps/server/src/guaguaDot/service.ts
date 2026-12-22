@@ -42,7 +42,7 @@ export const makeNotices = Effect.fn("GuaguaDot.makeNotices")(function* (root: s
     const itemId = TurnItemId.make(`dot:${notice.taskId}:${accepted ? "receipt" : "result"}`);
     if (yield* projections.getTurnItem({ threadId, itemId })) return;
     const now = yield* DateTime.now;
-    const message = `Dot · dot-demo · ${notice.taskId.slice(0, 8)} · ${accepted ? "已接单" : notice.status} · ${notice.summary ?? notice.goal}`;
+    const message = `Dot · ${notice.projectScope} · ${notice.taskId.slice(0, 8)} · ${accepted ? "已接单" : notice.status} · ${notice.summary ?? notice.goal}`;
     yield* sink.write({
       events: [
         {
