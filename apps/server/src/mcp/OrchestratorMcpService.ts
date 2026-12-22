@@ -3365,6 +3365,33 @@ const make = Effect.gen(function* () {
         input.target === undefined
           ? undefined
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
+      const receipts = threadManagement.managerReceipts;
+      const pipelineCaller =
+        receipts?.enabled && input.task.startsWith("@pipeline ")
+          ? yield* loadThreadCaller(callerScope, "delegate_task")
+          : undefined;
+      const coordinator =
+        receipts &&
+        pipelineCaller &&
+        (yield* receipts
+          .owns(pipelineCaller.parent.thread)
+          .pipe(
+            Effect.mapError(() =>
+              failure("orchestration_error", "Unable to verify the manager identity."),
+            ),
+          ));
+      if (coordinator && environmentId !== undefined) {
+        return yield* failure(
+          "invalid_request",
+          "Manager pipelines support local asynchronous delegation only. Omit target.environmentId.",
+        );
+      }
+      if (coordinator && input.role && input.role !== "general") {
+        return yield* failure(
+          "invalid_request",
+          "A manager pipeline needs the general role. Specify any narrower roles within the brief.",
+        );
+      }
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
@@ -3378,7 +3405,8 @@ const make = Effect.gen(function* () {
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
       }
-      const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      const { scope, parent } =
+        pipelineCaller ?? (yield* loadThreadCaller(callerScope, "delegate_task"));
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -3458,22 +3486,6 @@ const make = Effect.gen(function* () {
         input.target?.providerInstanceId ||
         input.target?.driverKind
       );
-      const coordinator =
-        input.task.startsWith("@pipeline ") &&
-        threadManagement.managerReceipts?.enabled &&
-        (yield* threadManagement.managerReceipts
-          .owns(parent.thread)
-          .pipe(
-            Effect.mapError(() =>
-              failure("orchestration_error", "Unable to verify the manager identity."),
-            ),
-          ));
-      if (coordinator && input.role && input.role !== "general") {
-        return yield* failure(
-          "invalid_request",
-          "A manager pipeline needs the general role. Specify any narrower roles within the brief.",
-        );
-      }
       const pinned = coordinator || input.role === "review" || input.allowFallback === false;
       const allowFallback = !pinned && (!explicit || settings.fallbackOnExplicitSelection);
       const capable = yield* loadOrchestrationCapableInstanceIds();
@@ -3636,7 +3648,7 @@ const make = Effect.gen(function* () {
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" ? "settled_only" : "always",
+              completionWake: input.mode === "wait" && !coordinator ? "settled_only" : "always",
             })
             .pipe(
               Effect.mapError((error) =>

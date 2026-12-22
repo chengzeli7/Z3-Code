@@ -17164,6 +17164,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ...(task.managerCompletionReceipt
             ? { managerCompletionReceipt: task.managerCompletionReceipt, progress: undefined }
             : {}),
+          ...(task.managerCompletionReceipt?.followUpOwnership ? { result: task.result } : {}),
           status: task.status,
           completedAt: task.completedAt,
           updatedAt: now,
@@ -18171,6 +18172,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     },
   );
 
+  // A decision can finish in a delegated wake or restart continuation. Only causal
+  // links count. Strictly decreasing ordinals rule out cycles and forward references.
+  const hasCoordinatorDecision = Effect.fn("Orchestrator.hasCoordinatorDecision")(function* (
+    child: DelegatedChildControls,
+    pausedRunId: RunId,
+    result: OrchestrationV2Run,
+  ) {
+    const readRun = (id: RunId) => {
+      const cached = child.runs.find((run) => run.id === id);
+      return cached ? Effect.succeed(cached) : projectionStore.getRun(child.thread.id, id);
+    };
+    const paused = yield* readRun(pausedRunId);
+    if (!paused) return false;
+    let current = result;
+    for (let depth = 0; depth < 32 && current.ordinal > paused.ordinal; depth++) {
+      const message = yield* projectionStore.getRunMessage(child.thread.id, current.id);
+      if (message?.createdBy === "user" && !message.notification && !message.senderThreadId)
+        return true;
+      const sourceId =
+        current.restartContinuationOfRunId ?? message?.delegatedCompletion?.parentRunId;
+      if (!sourceId) return false;
+      const source = yield* readRun(sourceId);
+      if (!source || source.ordinal >= current.ordinal) return false;
+      current = source;
+    }
+    return false;
+  });
+
   // Both thread locks are held in parent-child order. A restart observes either the
   // previous verdict or the next stage and its outbox, never a cursor with no run.
   const commitCoordinatorStage = Effect.fn("Orchestrator.commitCoordinatorStage")(
@@ -18510,10 +18539,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         } else if (cursor.pausedRunId === childRun.id || cursor.afterRunId === childRun.id) {
           return;
         } else if (plan && parentTurnItem?.type === "subagent") {
-          if (cursor.pausedRunId) {
-            const reply = yield* projectionStore.getRunMessage(childThreadId, childRun.id);
-            if (reply?.createdBy !== "user" || reply.notification || reply.senderThreadId) return;
-          }
+          if (
+            cursor.pausedRunId &&
+            !(yield* hasCoordinatorDecision(childControls, cursor.pausedRunId, childRun))
+          )
+            return;
           const decision = advanceCoordinator(plan, cursor, childRun.id, result.text);
           if (decision.kind === "failed") {
             terminalStatus = "failed";

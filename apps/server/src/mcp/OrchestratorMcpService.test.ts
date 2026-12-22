@@ -2988,6 +2988,98 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       ),
   );
 
+  it.effect(
+    "manager pipelines reject remote and specialized delegates and pin local async delivery even in wait mode",
+    () =>
+      Effect.gen(function* () {
+        const commands: Array<OrchestrationV2ServerCommand> = [];
+        const task = makeSubagent({
+          id: taskId,
+          threadId: parentThreadId,
+          childThreadId,
+          runId: parentRunId,
+          providerInstanceId: codexInstanceId,
+          status: "running",
+          managerCompletionReceipt: {
+            source: "delegate",
+            key: taskId,
+            parentThreadId,
+            parentRunId,
+            parentProjectId: projectId,
+            childThreadId,
+            status: "running",
+            followUpOwnership: {
+              index: 0,
+              round: 0,
+              fixing: false,
+              runtimeMode: "full-access",
+              interactionMode: "default",
+            },
+          },
+        });
+        const layer = layerOrchestratorMcp({
+          providers: [
+            providerSnapshot({
+              instanceId: codexInstanceId,
+              driver: ProviderDriverKind.make("codex"),
+              model: "gpt-5.4",
+            }),
+          ],
+          adapterInstanceIds: [codexInstanceId],
+          wrapThreads: (real) => ({
+            ...real,
+            managerReceipts: {
+              ...real.managerReceipts!,
+              enabled: true,
+              owns: () => Effect.succeed(true),
+            },
+            hasReceipt: () => Effect.succeed(false),
+            getThreadRecords: (id) =>
+              Effect.succeed(
+                id === parentThreadId
+                  ? parentProjection(commands.length ? [task] : [])
+                  : childProjection,
+              ),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                commands.push(command);
+                return { sequence: 1, storedEvents: [subagentUpdatedEvent(1, task)] };
+              }),
+          }),
+        });
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const input = {
+            task: "@pipeline research,review\nInspect A only.",
+            mode: "wait",
+            allowFallback: true,
+          } as const;
+          const role = yield* service
+            .delegateTask(scope, { ...input, role: "review" })
+            .pipe(Effect.flip);
+          assert.equal(role.code, "invalid_request");
+          assert.include(role.message, "general");
+          const remote = yield* service
+            .delegateTask(scope, {
+              ...input,
+              target: { environmentId: EnvironmentId.make("other") },
+            })
+            .pipe(Effect.flip);
+          assert.equal(remote.code, "invalid_request");
+          assert.include(remote.message, "local");
+          assert.isEmpty(commands);
+          const result = yield* service.delegateTask(scope, { ...input, role: "general" });
+          assert.equal(result.status, "running");
+          assert.equal(commands.length, 1);
+          assert.deepInclude(commands[0], {
+            type: "delegated_task.request",
+            allowFallback: false,
+            completionWake: "always",
+          });
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
   it.effect.each(["project-disabled", "exhausted", "explicit", "review", "opt-out"] as const)(
     "delegation honors %s routing",
     (scenario) =>

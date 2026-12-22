@@ -1595,6 +1595,11 @@ it.effect("parent Stop immediately settles a coordinator paused between stages",
       commandId: CommandId.make("stop-parent"),
     });
     assert.equal((yield* snapshot).subagents[0]!.managerCompletionReceipt?.status, "cancelled");
+    const stopped = yield* snapshot;
+    assert.equal(
+      stopped.turnItems.find((item) => item.type === "subagent")?.result,
+      "Cancelled while awaiting a decision.",
+    );
     yield* engine.recoverDelegatedTasks;
     assert.equal(
       (yield* engine.getThreadShell(parent.threadId))?.managerReceipt?.status,
@@ -1744,5 +1749,104 @@ it.effect(
       yield* finish("Pushed feature branch\nDONE");
       assert.equal((yield* snapshot).subagents[0]?.managerCompletionReceipt?.status, "completed");
       assert.equal((yield* snapshot).subagents.length, 1);
+    }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect.each(["wake", "restart", "restart-after-wake", "unrelated", "cycle"] as const)(
+  "a paused coordinator checks the user decision behind a %s result",
+  (path) =>
+    Effect.gen(function* () {
+      const { parent, engine, snapshot } = yield* managerFixture;
+      yield* engine.dispatch(pipeline(parent));
+      const threadId = (yield* snapshot).subagents[0]!.childThreadId!;
+      const pausedId = yield* endChild(threadId, "completed", "Choose scope\nAPPROVAL_PENDING");
+      yield* engine.recoverDelegatedTasks;
+      yield* engine.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("decision"),
+        messageId: MessageId.make("decision"),
+        threadId,
+        text: "Use option one",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "start_immediately" },
+      });
+      const decision = (yield* engine.getThreadProjection(threadId)).runs.at(-1)!;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      // Commit the handoff in one batch. Only the last turn can report a verdict.
+      const handoff = (from: typeof decision, restart: boolean) =>
+        Effect.gen(function* () {
+          const id = RunId.make("continuation:" + from.ordinal);
+          const userMessageId = MessageId.make("continuation:" + from.ordinal);
+          const source = path === "unrelated" ? pausedId : path === "cycle" ? id : from.id;
+          const next = {
+            ...from,
+            id,
+            userMessageId,
+            ordinal: from.ordinal + 1,
+            restartContinuationOfRunId: restart ? source : undefined,
+            activeAttemptId: null,
+            startedAt: now,
+            status: "running" as const,
+          };
+          yield* sink.write({
+            events: [
+              {
+                type: "run.updated",
+                id: EventId.make("source:" + from.id),
+                threadId,
+                runId: from.id,
+                occurredAt: now,
+                payload: { ...from, status: "completed", startedAt: now, completedAt: now },
+              },
+              {
+                type: "message.updated",
+                id: EventId.make("message:" + id),
+                threadId,
+                runId: id,
+                occurredAt: now,
+                payload: makeMessage(threadId, userMessageId, now, {
+                  role: "user",
+                  runId: id,
+                  createdBy: "agent",
+                  creationSource: "server",
+                  delegatedCompletion: restart
+                    ? undefined
+                    : { parentRunId: source, generation: 1, taskIds: [NodeId.make("reviewer")] },
+                }),
+              },
+              {
+                type: "run.created",
+                id: EventId.make("run:" + id),
+                threadId,
+                runId: id,
+                occurredAt: now,
+                payload: next,
+              },
+            ],
+          });
+          return next;
+        });
+      const first = yield* handoff(decision, path === "restart");
+      if (path === "restart-after-wake") yield* handoff(first, true);
+      const actual = yield* endChild(threadId, "completed", "DONE");
+      yield* engine.recoverDelegatedTasks;
+      yield* engine.recoverDelegatedTasks;
+      const receipt = (yield* snapshot).subagents[0]!.managerCompletionReceipt!;
+      if (path === "unrelated" || path === "cycle") {
+        assert.equal(receipt.status, "approval_pending");
+        assert.equal(receipt.followUpOwnership?.pausedRunId, pausedId);
+      } else {
+        assert.equal(receipt.status, "running");
+        assert.equal(receipt.followUpOwnership?.afterRunId, actual);
+        assert.equal(receipt.followUpOwnership?.index, 1);
+        yield* endChild(threadId, "completed", "PASS");
+        yield* engine.recoverDelegatedTasks;
+        assert.equal((yield* snapshot).subagents[0]!.managerCompletionReceipt?.status, "completed");
+      }
+      assert.equal((yield* snapshot).runs.length, 1);
+      assert.equal((yield* Ref.get(yield* Offers)).length, 0);
     }).pipe(Effect.provide(managerLayer)),
 );
