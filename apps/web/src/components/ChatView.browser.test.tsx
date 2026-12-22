@@ -5,6 +5,7 @@ import {
   RunId,
   ProviderInstanceId,
   type OrchestrationV2PlanArtifact,
+  type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
@@ -1630,6 +1631,10 @@ it.each(["manager", "ordinary", "legacy"] as const)(
         ...(mode !== "legacy" ? { silentReceipts: true as const } : {}),
       },
     });
+    const workflows = Promise.withResolvers<WorkflowRunsSnapshot>();
+    using _workflowStream = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+      Stream.fromEffect(Effect.promise(() => workflows.promise)).pipe(Stream.concat(Stream.never)),
+    );
     __setClientSettingsForTests({
       ...DEFAULT_CLIENT_SETTINGS,
       onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -1701,6 +1706,10 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       ).toBeLessThan(editor.element().getBoundingClientRect().top);
     });
 
+    const completed = document.querySelector<HTMLElement>("[data-manager-activity] details")!;
+    await act(() => completed.querySelector("summary")!.click());
+    expect(completed.querySelector("button")?.checkVisibility()).toBe(true);
+    await act(() => completed.querySelector("summary")!.click());
     await page.viewport(800, 900);
     await vi.waitFor(() =>
       expect(
@@ -1708,7 +1717,16 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       ).toBeLessThan(editor.element().getBoundingClientRect().top),
     );
 
+    const drawer = document.querySelector<HTMLElement>("[data-manager-activity]")!;
+    expect(getComputedStyle(drawer).borderBottomWidth).toBe("1px");
+    expect(getComputedStyle(drawer).borderBottomLeftRadius).toBe("12px");
+    const backdrop = document.querySelector<HTMLElement>("[data-manager-backdrop]")!;
+    const bounds = backdrop.getBoundingClientRect();
+    expect(document.elementFromPoint(bounds.left + 12, bounds.top + 80)).toBe(backdrop);
+    await act(() => backdrop.click());
+    expect(document.querySelector("[data-manager-activity]")).toBeNull();
     await page.viewport(1440, 900);
+    await act(() => toggle!.click());
     const pr = page.getByText("PR", { exact: true });
     await userEvent.click(pr);
     await expect
@@ -1718,6 +1736,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(document.querySelector("[data-manager-activity] summary")?.textContent).toContain(
       "真机联验",
     );
+    await userEvent.click(pr);
     await act(() => toggle!.click());
     expect(document.querySelector("[data-manager-activity]")).toBeNull();
 
@@ -1761,5 +1780,81 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     await expect.element(page.getByText(streamed.text)).toBeVisible();
     expect(document.activeElement).toBe(focus);
     expect(editor.element().textContent).toContain("先保留这份草稿");
+    // Keep following the same streaming row when a late receipt changes status at the end.
+    const distanceFromEnd = () =>
+      scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    await vi.waitFor(() => {
+      scroller.scrollTop = scroller.scrollHeight;
+      expect(distanceFromEnd()).toBeLessThan(2);
+    });
+    await send(notice("refresh", "running", "远端复查", 39));
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-manager-receipt="running"]')).toBeTruthy(),
+    );
+    const continued = {
+      ...streamed,
+      text: streamed.text + "\n\n" + "继续核对设备。\n\n".repeat(10),
+    };
+    const height = scroller.scrollHeight;
+    await act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload: continued }));
+    await vi.waitFor(() => {
+      expect(scroller.scrollHeight).toBeGreaterThan(height + 100);
+      expect(distanceFromEnd()).toBeLessThan(2);
+    });
+    expect(document.activeElement).toBe(focus);
+    expect(editor.element().textContent).toContain("先保留这份草稿");
+    const at = "2026-12-22T09:00:00.000Z";
+    const runIdForDecision = "decision";
+    const decision = "选择联验设备";
+    await act(() =>
+      workflows.resolve({
+        workflows: [],
+        runs: [
+          {
+            runId: runIdForDecision,
+            workflow: "guagua-review",
+            version: 1,
+            title: decision,
+            status: "waiting",
+            detail: null,
+            result: null,
+            pauses: 0,
+            retired: false,
+            resumesAt: null,
+            parentRunId: null,
+            parentStep: null,
+            tags: [],
+            startedAt: at,
+            updatedAt: at,
+            endedAt: null,
+          },
+        ],
+        questions: [
+          {
+            runId: runIdForDecision,
+            name: "device",
+            kind: "danger",
+            askedAt: at,
+            thread: null,
+            request: { title: decision, choices: ["Pixel 6", "Pixel 7"] },
+          },
+        ],
+      }),
+    );
+    const prompt = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>("[data-manager-pending]");
+      expect(button?.textContent).toContain(decision);
+      expect(button?.textContent).toContain("1");
+      return button!;
+    });
+    expect(document.querySelector("[data-manager-activity]")).toBeNull();
+    expect(document.activeElement).toBe(focus);
+    expect(editor.element().textContent).toContain("先保留这份草稿");
+    await userEvent.click(page.elementLocator(prompt));
+    expect(
+      document.querySelector("[data-manager-activity] [aria-pressed=true]")?.textContent,
+    ).toContain("待办");
+    await expect.element(page.getByRole("button", { name: "Pixel 7" })).toBeVisible();
+    expect(document.querySelector("[data-manager-pending]")).toBeNull();
   },
 );

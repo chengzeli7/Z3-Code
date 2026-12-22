@@ -46,6 +46,9 @@ export function collectManagerActivity(
     // Same identity as the server's durable subscription, independent of run retries.
     const id = receiptId(receipt);
     const previous = tasks.get(id);
+    // Replay order can differ from projection order. Keep the earliest slot
+    // even if this payload is stale and the previous status must win.
+    const position = previous ? Math.min(previous.row.position, row.position) : row.position;
     const updatedAt = DateTime.toEpochMillis(item.updatedAt);
     if (
       previous &&
@@ -53,8 +56,12 @@ export function collectManagerActivity(
         (previous.receipt.status !== "running" &&
           previous.receipt.status !== "approval_pending" &&
           (receipt.status === "running" || receipt.status === "approval_pending")))
-    )
+    ) {
+      if (position !== previous.row.position) {
+        tasks.set(id, { ...previous, row: { ...previous.row, position } });
+      }
       continue;
+    }
 
     const evidence =
       item.type === "system_notice"
@@ -73,9 +80,16 @@ export function collectManagerActivity(
       .split("\n")[0]!
       .split(receipt.childThreadId ? " · " + receipt.childThreadId : "\n")[0]!
       .trim();
-    tasks.set(id, { id, receipt, row, title, evidence, updatedAt });
+    tasks.set(id, {
+      id,
+      receipt,
+      row: position === row.position ? row : { ...row, position },
+      title,
+      evidence,
+      updatedAt,
+    });
   }
-  return [...tasks.values()];
+  return [...tasks.values()].sort((a, b) => a.row.position - b.row.position);
 }
 
 export function withoutManagerTasks(

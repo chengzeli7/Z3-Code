@@ -173,6 +173,7 @@ function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread 
             </span>
           </summary>
           <Evidence task={task} />
+          {!attention && <OpenTask task={task} open={open} />}
         </details>
         {attention && task.receipt.childThreadId && (
           <div className="mt-1">
@@ -246,7 +247,7 @@ export function GuaguaActivity({
   plan,
   inbox,
   relay,
-  close,
+  toggle,
   files,
   visible: shown,
 }: {
@@ -257,14 +258,19 @@ export function GuaguaActivity({
   plan: TaskListPlan | null;
   inbox: ReactNode;
   relay: GuaguaRelayViewModel;
-  close: () => void;
+  toggle: () => void;
   files: () => void;
   visible: boolean;
 }) {
   const gt = useGT();
   const openPr = useOpenPrLink(threadRef);
   const [tab, setTab] = useState<"activity" | "todo" | "pr">("activity");
-  const pending = relay.needs.length + relay.alerts.length + relay.counts.unlistedOpenQuestions;
+  // Unlisted questions are also classified into the model's card lists.
+  const pending = Math.max(
+    relay.needs.length + relay.alerts.length,
+    relay.counts.unlistedOpenQuestions,
+  );
+  const firstDecision = relay.needs[0] ?? relay.alerts[0];
   const urls = new Map(links.map((link) => [link.url, link.snapshot?.title ?? link.url]));
   if (shown && tab === "pr") {
     for (const card of relay.needs) {
@@ -325,14 +331,14 @@ export function GuaguaActivity({
     }
     visible.sort((a, b) => b.updatedAt - a.updatedAt);
   }
-  return (
+  const panel = (
     <aside
       hidden={!shown}
       data-manager-activity={shown ? "" : undefined}
       aria-label={gt`Background activity`}
-      className="min-h-0 overflow-y-auto overscroll-contain bg-background px-4 pb-6"
+      className="min-h-0 overflow-y-auto overscroll-contain bg-popover px-4 pb-6"
     >
-      <div className="sticky top-0 z-10 flex items-center gap-1 bg-background py-3">
+      <div className="sticky top-0 z-10 flex items-center gap-1 bg-popover py-3">
         {(
           [
             ["activity", gt`Activity`],
@@ -355,7 +361,7 @@ export function GuaguaActivity({
           type="button"
           className="cursor-pointer rounded-full px-2 py-1.5 text-sm text-muted-foreground hover:text-foreground"
           onClick={() => {
-            close();
+            toggle();
             files();
           }}
         >{gt`Files`}</button>
@@ -364,13 +370,14 @@ export function GuaguaActivity({
             size="icon-xs"
             variant="ghost-muted"
             aria-label={gt`Collapse background activity`}
-            onClick={close}
+            onClick={toggle}
           >
             <XIcon />
           </Button>
         </div>
       </div>
       <div hidden={tab !== "todo"}>
+        {inbox}
         {plan && (
           <ul className="mb-3 space-y-2 text-sm">
             {plan.steps.map((step) => (
@@ -390,7 +397,6 @@ export function GuaguaActivity({
             ))}
           </ul>
         )}
-        {inbox}
       </div>
       {!shown ? null : tab === "pr" ? (
         <ul>
@@ -445,5 +451,40 @@ export function GuaguaActivity({
         </>
       )}
     </aside>
+  );
+  return (
+    <>
+      {!shown && pending > 0 && (
+        <button
+          type="button"
+          data-manager-pending=""
+          className="manager-decision order-first mx-auto my-2 flex w-[calc(100%-1.5rem)] max-w-(--chat-content-max-width) shrink-0 cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-start text-xs focus-visible:outline-ring"
+          onClick={() => {
+            setTab("todo");
+            toggle();
+          }}
+        >
+          <CircleAlertIcon className="size-4 shrink-0 text-warning-foreground" aria-hidden />
+          <span className="shrink-0 font-medium text-warning-foreground">
+            {gt({ context: "manager activity status" })`Needs attention`} · {pending}
+          </span>
+          <span className="min-w-0 flex-1 truncate">
+            {firstDecision?.title || gt`Background task`}
+          </span>
+          <span className="shrink-0">{gt`Review request`}</span>
+        </button>
+      )}
+      {shown && (
+        <button
+          type="button"
+          data-manager-backdrop=""
+          aria-label={gt`Collapse background activity`}
+          tabIndex={-1}
+          onClick={toggle}
+          className="bg-background/60"
+        />
+      )}
+      {panel}
+    </>
   );
 }

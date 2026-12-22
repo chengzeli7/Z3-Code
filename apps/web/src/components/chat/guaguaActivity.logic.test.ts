@@ -138,3 +138,32 @@ it("retains the foreground reply after a historical task updates", () => {
   expect(before[0]?.id).toBe(after[0]?.id);
   expect(after[1]).toBe(reply);
 });
+
+it("keeps two subscriptions in place when updates replay across positions", () => {
+  const launched = { ...task("running"), position: 1 };
+  const delegate = { ...task("running", "delegate"), position: 3 };
+  const result = { ...task("completed", "launch", 2), position: 5 };
+  const reply = {
+    kind: "event" as const,
+    id: "foreground",
+    createdAt: "",
+    projectedItem: { ...launched, position: 2 },
+  };
+  for (const replay of [
+    [launched, delegate, result],
+    [result, delegate, launched],
+  ]) {
+    const tasks = collectManagerActivity(replay, owner);
+    expect(tasks.map(({ row, receipt }) => [row.position, receipt.source, receipt.status])).toEqual(
+      [
+        [1, "launch", "completed"],
+        [3, "delegate", "running"],
+      ],
+    );
+    expect(withManagerTasks([reply], tasks).map((row) => row.id)).toEqual([
+      tasks[0]!.id,
+      reply.id,
+      tasks[1]!.id,
+    ]);
+  }
+});

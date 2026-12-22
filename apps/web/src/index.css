@@ -3647,19 +3647,42 @@ code {
   container-type: inline-size;
 }
 
-[data-manager-chat] [data-manager-activity] {
+[data-manager-chat]:has(> [data-manager-pending]) {
+  flex-direction: column;
+}
+
+[data-manager-chat] > [data-manager-backdrop] {
+  display: none;
+}
+
+[data-manager-chat] > [data-manager-activity] {
   width: min(20rem, 88%);
   flex: none;
-  border-inline-start: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  border-inline-start: 1px solid var(--border);
 }
 
 @container (width < 54rem) {
+  [data-manager-chat] > [data-manager-backdrop] {
+    display: block;
+    position: absolute;
+    z-index: 29;
+    inset: 0 0 var(--manager-composer-height);
+  }
+
   [data-manager-chat] > [data-manager-activity] {
     position: absolute;
     z-index: 30;
     inset-block: 0 var(--manager-composer-height);
     inset-inline-end: 0;
-    box-shadow: -8px 0 30px color-mix(in srgb, var(--foreground) 7%, transparent);
+    border-block-end: 1px solid var(--border);
+    border-end-start-radius: 12px;
+    box-shadow: -8px 8px 32px color-mix(in srgb, var(--color-black) 24%, transparent);
+  }
+
+  @variant dark {
+    [data-manager-chat] > [data-manager-activity] {
+      box-shadow: -8px 8px 32px color-mix(in srgb, var(--color-black) 55%, transparent);
+    }
   }
 }
 

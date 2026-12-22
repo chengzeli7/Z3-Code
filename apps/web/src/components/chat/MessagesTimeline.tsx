@@ -1442,35 +1442,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     }
     handleScroll();
   });
-  // A receipt can land inside the end-follow threshold while the reader is looking back.
-  const taskVersion = managerTasks
-    ?.map((task) => [task.id, task.updatedAt, task.receipt.status].join("/"))
-    .join("\n");
-  const [lastActivity, setLastActivity] = useState({
-    taskVersion,
-    listIdentityKey,
-    paused: false,
-    tail: managerTasks ? rawRows.at(-1)?.id : undefined,
-  });
-  const tail = managerTasks ? rawRows.at(-1)?.id : undefined;
-  if (
-    lastActivity.taskVersion !== taskVersion ||
-    lastActivity.listIdentityKey !== listIdentityKey ||
-    lastActivity.tail !== tail
-  ) {
-    setLastActivity({
-      taskVersion,
-      listIdentityKey,
-      tail,
-      paused:
-        taskVersion !== undefined &&
-        lastActivity.listIdentityKey === listIdentityKey &&
-        lastActivity.taskVersion !== taskVersion &&
-        lastActivity.tail === tail,
-    });
-  }
   const maintainScrollAtEnd =
-    lastActivity.paused ||
     citationPositioning ||
     (restoringThreadPosition && opensAwayFromEnd) ||
     anchoredEndSpace ||
@@ -2048,7 +2020,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
                   ? false
                   : maintainVisibleContentPosition
               }
-              maintainScrollAtEndThreshold={1}
+              // Manager receipts may grow the list while reading history. Only re-arm
+              // at the bottom, leaving an already-following stream attached.
+              maintainScrollAtEndThreshold={managerTasks ? 0 : 1}
               onScroll={handleScroll}
               onLayout={pinEndOnViewportResize}
               onItemSizeChanged={handleItemSizeChanged}

@@ -4659,7 +4659,7 @@ export default function ChatView(props: ChatViewProps) {
                 files={addFilesSurfaceStable}
                 visible={activityOpen}
                 open={onOpenRelatedThreadStable}
-                close={toggleBackgroundRelayInlineCollapsedStable}
+                toggle={toggleBackgroundRelayInlineCollapsedStable}
                 threadRef={routeThreadRef}
                 plan={detailsTaskList}
                 links={visibleThreadPullRequests([
