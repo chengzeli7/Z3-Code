@@ -50,13 +50,14 @@ describe("generatePromptSuggestion", () => {
       readonly workspaceState?: string;
       readonly workspaceContext?: string;
     },
+    reply = "  Run the targeted tests  ",
   ) => {
     let prompt = "";
     const textGeneration = fromRunner(
       "test",
       (request) => {
         prompt = request.prompt;
-        return decodeJsonReply(request, "test", '{"suggestion":"  Run the targeted tests  "}');
+        return decodeJsonReply(request, "test", JSON.stringify({ suggestion: reply }));
       },
       options,
     );
@@ -74,6 +75,39 @@ describe("generatePromptSuggestion", () => {
       Effect.runPromise,
     );
   };
+
+  it.each([
+    "文档整理好了，这是链接: [动态开场技术方案](https://lark.com/docs/...), 请查阅。",
+    "文档整理好了",
+    "已为你完成修改",
+    "请查阅",
+    "已完成并提交",
+    "这是链接",
+    "检查 http://example.com",
+    "打开[方案](https://lark.com/docs/...)",
+    "打开[方案](...)",
+    "检查 https://example.com/abc",
+    "检查 https://example.com/a 和 https://example.com/b",
+  ])("drops unsafe suggestion %s", async (reply) => {
+    const result = await runSuggestion(
+      undefined,
+      { threadGoal: "检查 https://example.com/a" },
+      reply,
+    );
+    expect(result.suggestion).toBe("");
+  });
+
+  it.each(["跑一下单测", "把文档链接发我", "检查[方案](https://example.com/a)"])(
+    "keeps %s",
+    async (reply) => {
+      const result = await runSuggestion(
+        undefined,
+        { threadGoal: "检查 https://example.com/a" },
+        reply,
+      );
+      expect(result.suggestion).toBe(reply);
+    },
+  );
 
   it("builds a strict next-message prompt and omits optional sections when absent", async () => {
     const { suggestion, prompt } = await runSuggestion({ enforcesOutputSchema: true });

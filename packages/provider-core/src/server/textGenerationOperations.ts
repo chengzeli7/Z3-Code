@@ -6,6 +6,7 @@ import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
+import { isUnsafePromptSuggestion, USER_REPLY_RULE } from "./promptSuggestion.ts";
 import type { PromptSuggestionGenerationInput, ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
@@ -135,6 +136,7 @@ const buildPromptSuggestionPrompt = (
   return [
     "Predict the single next message the user would naturally send right now in this conversation, or return an empty string if none is clearly warranted.",
     "Rules:",
+    USER_REPLY_RULE,
     "- Only output a suggestion when the assistant asks for a decision, approval, or choice among options, OR when there is a clear, concrete next workflow step (such as running tests, fixing a specific issue, committing, or releasing).",
     "- Prioritize combining the latest assistant reply with unresolved tasks, open branches, or pending follow-ups across the conversation to predict the most natural, concrete next instruction.",
     "- Return an empty string when the assistant is already proceeding automatically or waiting on background work, when the task is finished with no clear follow-up, or during open-ended chat with no obvious next action. Prefer an empty string over a forced guess.",
@@ -308,7 +310,19 @@ export function fromRunner(
         modelSelection: input.modelSelection,
         prompt: buildPromptSuggestionPrompt(input, options),
         outputSchema: Schema.Struct({ suggestion: Schema.String }),
-      }).pipe(Effect.map(({ suggestion }) => suggestion.trim())),
+      }).pipe(
+        Effect.map(({ suggestion }) => {
+          const context = [
+            ...input.conversation.map(({ text }) => text),
+            input.threadGoal,
+            ...(input.userStyleSamples ?? []),
+            input.turnSummary,
+            input.workspaceState,
+            input.workspaceContext,
+          ].join("\n");
+          return isUnsafePromptSuggestion(suggestion, context) ? "" : suggestion.trim();
+        }),
+      ),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

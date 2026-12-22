@@ -7,9 +7,34 @@ import type * as Scope from "effect/Scope";
 
 import type { ProviderAdapterTurnInput } from "./ProviderAdapter.ts";
 
+export const USER_REPLY_RULE =
+  "Write only the human user's next short instruction or reply to the AI assistant. Never speak as the assistant or report delivery (文档整理好了, 已为你完成, 这是链接, 请查阅). Never invent URLs, Markdown links, or placeholder links.";
+
+function suggestionUrls(text: string): string[] {
+  return (text.match(/https?:\/\/[^\s<>"'`，。！？；、（）【】]*/gi) ?? []).map((url) =>
+    url.replace(/[)\]},;!]+$/u, ""),
+  );
+}
+
+export function isUnsafePromptSuggestion(text: string, context: string): boolean {
+  if (
+    /(?:文档|方案|报告)(?:已经|已)?(?:整理|写|准备)好了|已(?:经)?为[你您]|请查阅|已完成并|这是(?:文档|方案)?链接|\b(?:here(?:'s| is) the link|I(?:'ve| have) completed)\b/iu.test(
+      text,
+    ) ||
+    /\]\(\s*(?:\.{3}|…)/u.test(text)
+  )
+    return true;
+
+  const urls = suggestionUrls(text);
+  if (urls.length === 0) return false;
+  const known = new Set(suggestionUrls(context));
+  return urls.some((url) => /\.{3}|…|:\/\/$/u.test(url) || !known.has(url));
+}
+
 /** Instruction for providers that predict the next prompt by sampling a throwaway turn. */
 export const PROMPT_SUGGESTION_INSTRUCTION =
-  "Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools.";
+  USER_REPLY_RULE +
+  " Predict the human user's next message in their own words, under 20 words. Never mimic automatic notifications. If there's no clear follow-up, reply with nothing. Output only the message. Do not use tools.";
 
 const ATTACHMENT_PLACEHOLDER_OPENING = ATTACHMENT_ONLY_BOOTSTRAP_PROMPT.slice(
   0,
@@ -47,6 +72,7 @@ export function offerablePromptSuggestion(
     isDelegatedAppThread(turn.appThread) ||
     text.startsWith("Delegated task") ||
     /^Update on pull request #\d+(?: \(|[,:])/i.test(text) ||
+    isUnsafePromptSuggestion(text, turn.message.text) ||
     repeatsAttachmentPrompt(turn, text)
   ) {
     return null;
