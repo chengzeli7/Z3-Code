@@ -8,7 +8,7 @@ import {
 } from "./guaguaActivity.logic";
 import type { GuaguaWorkingItem } from "./guaguaRelayAdapter";
 
-export type WorkPhase = "decision" | "running" | "queued" | "waiting" | "done";
+type WorkPhase = "decision" | "running" | "queued" | "waiting" | "done";
 export type WorkStep = ManagerActivity | GuaguaWorkingItem;
 export interface WorkGoal {
   key: string;
@@ -16,6 +16,7 @@ export interface WorkGoal {
   phase: WorkPhase;
   status: string | null;
   todos: ManagerTodo[];
+  rounds: ManagerTodo[];
   steps: WorkStep[];
   threads: EnvironmentThreadShell[];
 }
@@ -23,16 +24,20 @@ export interface WorkGoal {
 export function readCompletedGoals(text: string): ManagerTodo[] {
   const entries: ManagerTodo[] = [];
   for (const line of text.split(/\r?\n/).reverse()) {
-    const body = /^-\s+\[[xX]\]\s+(T\d+\s+\|\s+.+)$/.exec(line)?.[1];
+    const body = /^-\s+\[[xX]\]\s+(.+)$/.exec(line)?.[1];
     if (!body) continue;
     const fields = body.split(/\s+\|\s+/);
+    // Historical ledgers used both "date T123 | category" and "date | T123".
+    const id = fields[0]?.replace(/^\d{4}-\d{2}-\d{2}\s+/, "") ?? "";
+    const key = /^\d{4}-\d{2}-\d{2}$/.test(id) ? fields[1] : id;
+    if (!key || !/^T\d+(?:\+T\d+)*(?:-R\d+)?$/.test(key)) continue;
     const target = /^threadId:([\w:.-]+)$/.exec(fields.at(-1) ?? "")?.[1];
     if (target) fields.pop();
     if (!fields[2]) continue;
     const status = fields.length > 3 ? fields.pop()! : null;
     entries.push({
       group: "working",
-      id: fields[0]!,
+      id: key,
       title: fields.slice(2).join(" | "),
       status,
       threadId: target ? ThreadId.make(target) : null,
@@ -43,7 +48,7 @@ export function readCompletedGoals(text: string): ManagerTodo[] {
 
 export function shortWorkTitle(raw: string) {
   const { heading } = splitTodoTitle(raw);
-  const clean = activitySummary(heading)
+  const clean = activitySummary(heading.replace(/\b([a-zA-Z_]\w*)\([^()]*\)/g, "$1"))
     .replace(/^[【[]?T\d+[】\]]?[ ·:：-]+/i, "")
     .replace(/^(?:请帮我|请你?|麻烦你|帮我)\s*/, "")
     .replace(/[：:]$/, "")
@@ -66,7 +71,7 @@ function todoPhase(todo: ManagerTodo): WorkPhase {
 }
 
 function newGoal(key: string, title: string, phase: WorkPhase, status: string | null): WorkGoal {
-  return { key, title, phase, status, todos: [], steps: [], threads: [] };
+  return { key, title, phase, status, todos: [], rounds: [], steps: [], threads: [] };
 }
 
 // The ledger owns goal identity. A subscription is a step, never proof of goal completion.
@@ -84,8 +89,20 @@ export function projectWork(input: {
     if (!bindings.has(id)) bindings.set(id, goal);
     else if (bindings.get(id) !== goal) bindings.set(id, null);
   };
+  // Numbering restarted in several legacy projects. An explicit project mismatch
+  // rules out a match, even if the two entries use the same ledger number.
+  function keyFor(todo: ManagerTodo) {
+    if (!todo.id) return "untracked:" + goals.size;
+    const previous = goals.get(todo.id);
+    if (!previous) return todo.id;
+    const project = splitTodoTitle(todo.title).project;
+    const priorProject = splitTodoTitle(previous.title).project;
+    return project && priorProject && project !== priorProject
+      ? JSON.stringify([todo.id, project])
+      : todo.id;
+  }
   for (const todo of input.todos) {
-    const key = todo.id ?? "untracked:" + goals.size;
+    const key = keyFor(todo);
     const goal = goals.get(key) ?? newGoal(key, todo.title, todoPhase(todo), todo.status);
     goal.todos.push(todo);
     if (todo.group === "decision") goal.phase = "decision";
@@ -93,11 +110,35 @@ export function projectWork(input: {
     if (todo.threadId) bind(todo.threadId, goal);
   }
   for (const todo of input.archive) {
-    if (!todo.id || goals.has(todo.id)) continue;
-    const goal = newGoal(todo.id, todo.title, "done", todo.status);
+    if (!todo.id || /-R\d+$/.test(todo.id)) continue;
+    const key = keyFor(todo);
+    const existing = goals.get(key);
+    if (existing) {
+      if (
+        existing.phase === "done" &&
+        !existing.todos.some(
+          (entry) => entry.title === todo.title && entry.threadId === todo.threadId,
+        )
+      ) {
+        existing.todos.push(todo);
+        if (todo.threadId) bind(todo.threadId, existing);
+      }
+      continue;
+    }
+    const goal = newGoal(key, todo.title, "done", todo.status);
     goal.todos.push(todo);
-    goals.set(todo.id, goal);
+    goals.set(key, goal);
     if (todo.threadId) bind(todo.threadId, goal);
+  }
+
+  // A round is evidence for its parent, never an independent outcome.
+  for (const entry of input.archive) {
+    const id = /^(T\d+)-R\d+$/.exec(entry.id ?? "")?.[1];
+    if (!id) continue;
+    const parent = goals.get(keyFor({ ...entry, id }));
+    if (!parent || parent.rounds.some((round) => round.id === entry.id)) continue;
+    parent.rounds.push(entry);
+    if (entry.threadId) bind(entry.threadId, parent);
   }
 
   const shells = new Map(
@@ -128,6 +169,23 @@ export function projectWork(input: {
     }
   }
   const tasks = [...input.tasks].sort((a, b) => b.updatedAt - a.updatedAt);
+  // A pending subscription can anchor its earlier steps even when the ledger is not yet mounted.
+  const markerOf = (task: ManagerActivity) => {
+    if (task.receipt.environmentId && task.receipt.environmentId !== input.environmentId)
+      return null;
+    const pattern = /^(?:【|\[)?(T\d+)(?=[】\]\s:：·])/;
+    const item = task.row.item;
+    return (
+      (item.type === "subagent" && pattern.exec(item.prompt)?.[1]) ||
+      pattern.exec(task.title)?.[1] ||
+      null
+    );
+  };
+  for (const task of tasks) {
+    if (task.receipt.status !== "running" && !needsAttention(task.receipt)) continue;
+    const id = markerOf(task);
+    if (id && !goals.has(id)) goals.set(id, newGoal(id, task.title, "running", null));
+  }
   for (const task of tasks) {
     const { childThreadId, environmentId, status, requestedRunId, resultRunId } = task.receipt;
     const local =
@@ -138,26 +196,17 @@ export function projectWork(input: {
     const current =
       !run || (!requestedRunId && !resultRunId) || run === (resultRunId ?? requestedRunId);
     const active = needsAttention(task.receipt) || status === "running";
-    const item = task.row.item;
-    const marker = /^(?:【|\[)?(T\d+)(?=[】\]\s:：·])/.exec(
-      item.type === "subagent" ? item.prompt : task.title,
-    )?.[1];
     const unambiguous =
       local &&
       current &&
       ((liveSubscriptions.get(local) ?? 0) <= 1 ||
         (run && run === (resultRunId ?? requestedRunId)));
-    const explicit =
-      marker && (!environmentId || environmentId === input.environmentId) ? marker : null;
-    let goal = explicit ? goals.get(explicit) : local && unambiguous ? owner(local) : undefined;
+    const explicit = markerOf(task);
+    const bound = local && unambiguous ? owner(local) : undefined;
+    let goal = explicit ? (bound?.todos[0]?.id === explicit ? bound : goals.get(explicit)) : bound;
     if (goal?.phase === "done" && active) goal = undefined;
     if (!goal && active) {
-      goal = newGoal(
-        explicit && !goals.has(explicit) ? explicit : task.id,
-        task.title,
-        "running",
-        null,
-      );
+      goal = newGoal(task.id, task.title, "running", null);
       goals.set(goal.key, goal);
     }
     if (!goal) continue;

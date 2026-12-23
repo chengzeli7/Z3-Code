@@ -450,7 +450,23 @@ function GoalRow({
                 {thread.title} · {thread.latestRun?.status ?? thread.source.status}
               </button>
             ))}
-          {goal.steps.length > 0 && <h4 className="font-medium">{gt`Steps and evidence`}</h4>}
+          {(goal.steps.length > 0 || goal.rounds.length > 0) && (
+            <h4 className="font-medium">{gt`Steps and evidence`}</h4>
+          )}
+          {goal.rounds.map((round) => (
+            <div key={round.id}>
+              <p className="whitespace-pre-wrap">
+                {round.title} {round.status}
+              </p>
+              {round.threadId && (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  onClick={() => round.threadId && open(round.threadId)}
+                >{gt`Open thread`}</Button>
+              )}
+            </div>
+          ))}
           {goal.steps.map((step) => {
             if ("receipt" in step) {
               const item = step.row.item;

@@ -301,3 +301,42 @@ it("selects a title clause instead of clipping a task prompt", () => {
   expect(shortWorkTitle("【Android】验证生图\n" + "只读".repeat(160))).toBe("验证生图");
   expect(shortWorkTitle("a".repeat(170))).toBe("");
 });
+
+it("reads dated and bundled completions and disambiguates reused IDs across projects", () => {
+  const archive = readCompletedGoals(
+    [
+      "- [x] 2026-12-15 T12 | Work | 【Mobile】Ship build",
+      "- [x] 2026-12-16 | T16 | 【Web】Document UI",
+      "- [x] T17+T18 | Work | 【Web】Ship stack",
+    ].join("\n"),
+  );
+  expect(projectWork({ ...base, archive }).done.map((goal) => goal.title)).toEqual([
+    "【Web】Ship stack",
+    "【Web】Document UI",
+    "【Mobile】Ship build",
+  ]);
+  expect(
+    shortWorkTitle("【Web】修复 launch(notifyOnCompletion:true) 子线程漏收唤醒通知（验证）"),
+  ).toBe("修复 launch 子线程漏收唤醒通知");
+});
+
+it("retains completed steps during reconnect before the live ledger appears", () => {
+  const tasks = [
+    step("done", "completed", "review", "T12 · Reviewed"),
+    step("fix", "running", "repair", "T12 · Fix"),
+  ];
+  for (const replay of [tasks, tasks.toReversed()]) {
+    const groups = projectWork({ ...base, todos: [], tasks: replay });
+    expect(groups.active).toHaveLength(1);
+    expect(groups.active[0]?.steps).toHaveLength(2);
+    expect(groups.done).toHaveLength(0);
+  }
+});
+
+it("attaches archived review rounds as evidence only, even if the goal is still running", () => {
+  const archive = readCompletedGoals("- [x] T12-R2 | Work | 【Web】Review passed | checked");
+  const groups = projectWork({ ...base, archive });
+  expect(groups.active[0]?.rounds[0]?.id).toBe("T12-R2");
+  expect(groups.done).toHaveLength(0);
+  expect(projectWork({ ...base, archive, todos: [] }).done).toHaveLength(0);
+});
