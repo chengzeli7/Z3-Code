@@ -605,13 +605,33 @@ it.effect("receives A once during streaming B even after manager rotation and re
 
 const here = EnvironmentId.make("here");
 const reconcile = reconcileManagerReceipts(here);
-const register = (child: { threadId: ThreadId; runId: RunId }, environmentId?: EnvironmentId) =>
+const register = (
+  child: { threadId: ThreadId; runId: RunId },
+  environmentId?: EnvironmentId,
+  send?: { messageId: MessageId; notifyOnCompletion: boolean | undefined },
+) =>
   registerCompletionNotice(
-    {
-      kind: "launch",
-      ...child,
-      projectId: ProjectId.make("project:remote-delegated-task"),
-    },
+    send
+      ? {
+          kind: "send",
+          ...child,
+          ...send,
+          sentAt: 0,
+          delivery: "started",
+          status: "running",
+          ...(send.notifyOnCompletion === undefined && {
+            delegatedFrom: {
+              threadId: ThreadId.make("thread:manager"),
+              environmentId: here,
+              title: "Manager",
+            },
+          }),
+        }
+      : {
+          kind: "launch",
+          ...child,
+          projectId: ProjectId.make("project:remote-delegated-task"),
+        },
     environmentId,
   ).pipe(
     Effect.provideService(McpInvocationContext, {
@@ -626,7 +646,6 @@ const register = (child: { threadId: ThreadId; runId: RunId }, environmentId?: E
       client: undefined,
       capabilities: new Set(["orchestration" as const]),
     }),
-    Effect.provide(Tracker.layer),
   );
 
 const endChild = (
@@ -814,6 +833,77 @@ it.effect.each(["completed", "failed"] as const)(
     }).pipe(Effect.provide(managerLayer)),
 );
 
+it.effect("wakes once per explicit launch and send across three runs of one thread", () =>
+  Effect.gen(function* () {
+    const { engine, parent, snapshot } = yield* managerFixture;
+    const child = yield* seedLiveThread("multi");
+    yield* register(child);
+    yield* endChild(parent.threadId, "completed");
+    yield* endChild(child.threadId, "completed");
+    yield* reconcile;
+    const ids = [child.runId];
+    for (const ordinal of [2, 3]) {
+      const messageId = MessageId.make("send:" + ordinal);
+      yield* engine.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send:" + ordinal),
+        threadId: child.threadId,
+        messageId,
+        text: "Continue",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: parent.threadId,
+        dispatchMode: { type: "start_immediately" },
+      });
+      const run = (yield* engine.getThreadProjection(child.threadId)).runs.at(-1)!;
+      assert.equal(run.ordinal, ordinal);
+      ids.push(run.id);
+      const watch = register({ threadId: child.threadId, runId: run.id }, undefined, {
+        messageId,
+        notifyOnCompletion: true,
+      });
+      yield* watch;
+      yield* watch;
+      yield* endChild(child.threadId, ordinal === 2 ? "failed" : "completed");
+    }
+    yield* reconcile;
+    yield* reconcile;
+    const view = yield* snapshot;
+    assert.equal(view.messages.length, 3);
+    assert.equal(view.runs.length, 4);
+    for (const [index, id] of ids.entries()) {
+      const notice = view.messages.find((m) => m.id.endsWith(":" + encodeURIComponent(id)));
+      assert.equal(notice?.notification?.outcome, index === 1 ? "failed" : "completed");
+      assert.include(notice!.text, index === 0 ? "launched" : "messaged");
+      assert.equal(view.runs.filter((r) => r.userMessageId === notice!.id).length, 1);
+    }
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect.each(["implicit", "muted", "explicit"] as const)(
+  "an %s send on a watched run respects the latest wake preference",
+  (preference) =>
+    Effect.gen(function* () {
+      const { snapshot } = yield* managerFixture;
+      const child = yield* seedLiveThread("steer");
+      const send = (id: string, notifyOnCompletion?: boolean) =>
+        register(child, undefined, { messageId: MessageId.make(id), notifyOnCompletion });
+      yield* send("implicit");
+      if (preference !== "implicit") {
+        yield* send("enable", true);
+        yield* send("mute", false);
+      }
+      if (preference === "explicit") yield* send("reenable", true);
+      yield* endChild(child.threadId, "completed");
+      yield* reconcile;
+      yield* reconcile;
+      const view = yield* snapshot;
+      assert.equal(view.messages.length, preference === "explicit" ? 1 : 0);
+      assert.equal(view.turnItems.filter((i) => i.type === "system_notice").length, 1);
+    }).pipe(Effect.provide(Layer.merge(Tracker.layer, managerLayer))),
+);
+
 it.effect("replays a launch dispatch without duplicating it if the receipt write was lost", () =>
   Effect.gen(function* () {
     const { parent, engine, snapshot } = yield* managerFixture;
@@ -891,22 +981,92 @@ it.effect("linked launches wake once for the answering run and preserve the envi
   }).pipe(Effect.provide(managerLayer)),
 );
 
+const receiptBoot = (sql: SqlClient.SqlClient, dot = true) => {
+  const db = Layer.succeed(SqlClient.SqlClient, sql);
+  return Layer.mergeAll(
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "receipt-restart" },
+      ProviderAdapterRegistry.layerFromAdapters([adapter]),
+      { databaseLayer: db, runEffectWorker: false },
+    ),
+    ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(db)),
+    ProjectStore.layer.pipe(Layer.provide(db)),
+    layerOffers,
+    NodeServices.layer,
+  ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, dot ? { Z3_GUAGUA_DOT: "1" } : {})));
+};
+
+it.effect.each([
+  { before: false, after: true },
+  { before: true, after: true },
+  { before: true, after: false },
+])(
+  "resumes an explicit send across a restart (Dot $before to $after) and a lost receipt write",
+  ({ before, after }) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { parent, child } = yield* Effect.gen(function* () {
+        const { parent } = yield* managerFixture;
+        const child = yield* seedLiveThread("resume-send");
+        yield* register(child, undefined, {
+          messageId: MessageId.make("message:seed-user:resume-send"),
+          notifyOnCompletion: true,
+        });
+        return { parent, child };
+      }).pipe(Effect.provide(receiptBoot(sql, before)));
+      const resumed = RunId.make("run:resumed");
+      yield* Effect.gen(function* () {
+        yield* endChild(child.threadId, "cancelled");
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const run = (yield* engine.getThreadProjection(child.threadId)).runs[0]!;
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make("resume"),
+              type: "run.updated",
+              threadId: child.threadId,
+              runId: resumed,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...run,
+                id: resumed,
+                ordinal: 2,
+                userMessageId: MessageId.make("resume"),
+                restartContinuationOfRunId: child.runId,
+                status: "running",
+                completedAt: null,
+              },
+            },
+          ],
+        });
+        yield* endChild(child.threadId, "completed");
+        const threads = yield* ThreadManagementService;
+        yield* reconcile.pipe(
+          Effect.provideService(ThreadManagementService, {
+            ...threads,
+            managerReceipts: { ...threads.managerReceipts!, publish: () => Effect.void },
+          }),
+        );
+        assert.equal((yield* engine.getThreadProjection(parent.threadId)).messages.length, 1);
+      }).pipe(Effect.provide(receiptBoot(sql, after)), Effect.scoped);
+      yield* Effect.gen(function* () {
+        yield* reconcile;
+        const view = yield* (yield* Orchestrator.OrchestratorV2).getThreadProjection(
+          parent.threadId,
+        );
+        assert.equal(view.messages.length, 1);
+        assert.isTrue(view.messages[0]!.id.endsWith(encodeURIComponent(resumed)));
+        assert.equal(view.runs.length, 2);
+        assert.equal(view.runs[1]?.status, "queued");
+        assert.equal(view.turnItems.find((i) => i.type === "system_notice")?.status, "completed");
+      }).pipe(Effect.provide(receiptBoot(sql, after)), Effect.scoped);
+    }).pipe(Effect.provide(layerDatabase)),
+);
+
 it.effect("recreates the server runtime over SQLite and reconciles a dropped launch result", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const db = Layer.succeed(SqlClient.SqlClient, sql);
-    const boot = () =>
-      Layer.mergeAll(
-        ProviderReplayHarness.layerWithRegistry(
-          { name: "receipt-restart" },
-          ProviderAdapterRegistry.layerFromAdapters([adapter]),
-          { databaseLayer: db, runEffectWorker: false },
-        ),
-        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(db)),
-        ProjectStore.layer.pipe(Layer.provide(db)),
-        layerOffers,
-        NodeServices.layer,
-      ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" })));
+    const boot = () => receiptBoot(sql);
     // Keep the manager identity file alive outside the per-boot service scopes.
     const parent = yield* Effect.gen(function* () {
       const f = yield* managerFixture;

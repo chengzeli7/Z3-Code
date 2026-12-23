@@ -170,6 +170,13 @@ const makeTracker = () => {
       });
       return start;
     },
+    unmute: (callerId: ThreadId, targetKey: string, runId: RunId, sentAt: number) => {
+      const key = readKey(callerId, targetKey, runId);
+      const watch = watches.get(key);
+      if (watch?.state === "muted" && (watch.latestSend?.sentAt ?? 0) <= sentAt) {
+        watches.delete(key);
+      }
+    },
     isMuted: (callerId: ThreadId, targetKey: string, runId: RunId) =>
       watches.get(readKey(callerId, targetKey, runId))?.state === "muted",
     latestSendAt: (callerId: ThreadId, targetKey: string, runId: RunId) =>
@@ -290,6 +297,7 @@ const noopTracker: LaunchCompletionNoticeTrackerShape = {
   rememberOwner: () => {},
   isOwner: () => false,
   watchRun: (_caller, _target, _run, _now, enabled) => enabled !== false,
+  unmute: () => {},
   isMuted: () => false,
   latestSendAt: () => undefined,
   endWait: () => {},

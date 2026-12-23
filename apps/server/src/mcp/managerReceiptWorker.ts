@@ -27,7 +27,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
 ) {
   const threads = yield* ThreadManagementService;
   const receipts = threads.managerReceipts;
-  if (!receipts?.enabled) return;
+  if (!receipts) return;
   const projections = yield* ProjectionStoreV2;
   const peer = yield* Effect.serviceOption(PeerForwarding);
   const reconcile = Effect.fn("ManagerReceipts.check")(function* (item: OrchestrationV2TurnItem) {
@@ -36,6 +36,10 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         ? item.managerCompletionReceipt
         : undefined;
     if (!receipt || receipt.parentThreadId !== item.threadId || !receipt.childThreadId) return;
+    if (!receipts.enabled) {
+      if (receipt.source !== "launch" || receipt.launchNoticeLink === undefined) return;
+      yield* receipts.wakePending.open;
+    }
     if (receipt.followUpOwnership?.pausedRunId) return;
     const { childThreadId: threadId, requestedRunId: runId, environmentId } = receipt;
     const progress = (requestId: string | undefined, title: string) => {
@@ -68,10 +72,15 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         if (
           parent &&
           parent.projectId === receipt.parentProjectId &&
-          (yield* receipts.owns(parent))
+          (yield* receipts.owns(parent, true))
         ) {
           yield* dispatchCompletionNotice({
-            target: { kind: "launch", threadId, link: receipt.launchNoticeLink },
+            target: {
+              kind: receipt.noticeSend ? "send" : "launch",
+              threadId,
+              link: receipt.launchNoticeLink,
+              ...(receipt.noticeSend && { sentAt: receipt.noticeSend.sentAt }),
+            },
             callerId: item.threadId,
             runId,
             environmentId,
@@ -234,9 +243,17 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
 
 export const startManagerReceipts = Effect.gen(function* () {
   const threads = yield* ThreadManagementService;
-  if (!threads.managerReceipts?.enabled) return;
+  const receipts = threads.managerReceipts;
+  if (!receipts) return;
   const here = yield* (yield* ServerEnvironment).getEnvironmentId;
-  yield* reconcileManagerReceipts(here).pipe(
+  // Without Dot, scan once on boot, then sleep until an explicit watch is registered.
+  yield* Effect.gen(function* () {
+    if (!receipts.enabled) {
+      yield* receipts.wakePending.await;
+      yield* receipts.wakePending.close;
+    }
+    yield* reconcileManagerReceipts(here).pipe(Effect.tapCause(() => receipts.wakePending.open));
+  }).pipe(
     Effect.ignoreCause({ log: true }),
     Effect.andThen(Effect.sleep("3 seconds")),
     Effect.forever,

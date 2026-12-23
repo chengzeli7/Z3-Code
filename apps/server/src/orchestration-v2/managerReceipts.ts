@@ -13,6 +13,7 @@ import { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Latch from "effect/Latch";
 import * as Option from "effect/Option";
 import { EventSinkV2 } from "./EventSink.ts";
 import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
@@ -95,9 +96,11 @@ export const makeManagerReceipts = Effect.gen(function* () {
   const locks = yield* ThreadCommandExecutor;
   const sink = yield* EventSinkV2;
   const ids = yield* IdAllocatorV2;
-  const owns = Effect.fn("ManagerReceipts.owns")(function* (parent: Parent) {
+  // Explicit watches must survive a restart that changes the bridge flag.
+  const wakePending = yield* Latch.make(true);
+  const owns = Effect.fn("ManagerReceipts.owns")(function* (parent: Parent, explicitWake = false) {
     if (
-      !enabled ||
+      (!enabled && !explicitWake) ||
       parent.pinnedAt == null ||
       parent.archivedAt != null ||
       parent.deletedAt != null
@@ -151,9 +154,10 @@ export const makeManagerReceipts = Effect.gen(function* () {
   const publish = Effect.fn("ManagerReceipts.publish")(function* (
     receipt: Receipt,
     detail: string,
-    itemId = receiptItemId(receipt),
+    existingItemId?: TurnItemId,
   ) {
-    if (!enabled) return;
+    if (!enabled && (receipt.source !== "launch" || receipt.launchNoticeLink === undefined)) return;
+    const itemId = existingItemId ?? receiptItemId(receipt);
     const threadId = receipt.parentThreadId;
     yield* locks.withLock(
       threadId,
@@ -166,6 +170,13 @@ export const makeManagerReceipts = Effect.gen(function* () {
           item?.type === "system_notice" || item?.type === "subagent"
             ? item.managerCompletionReceipt
             : undefined;
+        // Serialize upgrades with reconciliation. A stale worker must re-read the
+        // new delivery preference before it can close the pending item.
+        const upgrade =
+          existingItemId === undefined &&
+          receipt.noticeSend !== undefined &&
+          old?.noticeSend?.messageId !== receipt.noticeSend.messageId &&
+          (old?.noticeSend?.sentAt ?? 0) <= receipt.noticeSend.sentAt;
         if (
           item &&
           (!old ||
@@ -178,47 +189,54 @@ export const makeManagerReceipts = Effect.gen(function* () {
             old.requestedRunId !== receipt.requestedRunId ||
             old.environmentId !== receipt.environmentId ||
             (old.status !== "running" && old.status !== "approval_pending") ||
-            (old.status === receipt.status && old.requestId === receipt.requestId))
+            (!upgrade &&
+              (old.noticeSend?.messageId !== receipt.noticeSend?.messageId ||
+                (old.status === receipt.status && old.requestId === receipt.requestId))))
         )
           return;
         if (!item && receipt.source === "delegate") return;
         const now = yield* DateTime.now;
         const runId = old ? old.parentRunId : receipt.parentRunId;
+        const managerCompletionReceipt =
+          old && upgrade
+            ? { ...old, launchNoticeLink: receipt.launchNoticeLink, noticeSend: receipt.noticeSend }
+            : { ...receipt, parentRunId: runId };
         const waiting = receipt.status === "approval_pending";
         const active = waiting || receipt.status === "running";
-        const managerCompletionReceipt = { ...receipt, parentRunId: runId };
         const payload: OrchestrationV2TurnItem =
-          item?.type === "subagent"
-            ? {
-                ...item,
-                managerCompletionReceipt,
-                updatedAt: now,
-                progress: waiting || receipt.followUpOwnership ? detail : undefined,
-              }
-            : {
-                id: itemId,
-                threadId,
-                runId,
-                nodeId: null,
-                providerThreadId: null,
-                providerTurnId: null,
-                nativeItemRef: null,
-                parentItemId: null,
-                ordinal: item?.ordinal ?? 0,
-                status: waiting
-                  ? "waiting"
-                  : receipt.status === "updated"
-                    ? "completed"
-                    : receipt.status,
-                startedAt: item?.startedAt ?? now,
-                updatedAt: now,
-                completedAt: active ? null : now,
-                type: "system_notice",
-                title: "后台任务",
-                level: waiting || receipt.status === "failed" ? "warning" : "info",
-                message: "[" + labels[receipt.status] + "] " + detail,
-                managerCompletionReceipt,
-              };
+          item?.type === "system_notice" && upgrade
+            ? { ...item, managerCompletionReceipt, updatedAt: now }
+            : item?.type === "subagent"
+              ? {
+                  ...item,
+                  managerCompletionReceipt,
+                  updatedAt: now,
+                  progress: waiting || receipt.followUpOwnership ? detail : undefined,
+                }
+              : {
+                  id: itemId,
+                  threadId,
+                  runId,
+                  nodeId: null,
+                  providerThreadId: null,
+                  providerTurnId: null,
+                  nativeItemRef: null,
+                  parentItemId: null,
+                  ordinal: item?.ordinal ?? 0,
+                  status: waiting
+                    ? "waiting"
+                    : receipt.status === "updated"
+                      ? "completed"
+                      : receipt.status,
+                  startedAt: item?.startedAt ?? now,
+                  updatedAt: now,
+                  completedAt: active ? null : now,
+                  type: "system_notice",
+                  title: "后台任务",
+                  level: waiting || receipt.status === "failed" ? "warning" : "info",
+                  message: "[" + labels[receipt.status] + "] " + detail,
+                  managerCompletionReceipt,
+                };
         yield* sink.write({
           events: [
             {
@@ -231,6 +249,7 @@ export const makeManagerReceipts = Effect.gen(function* () {
             },
           ],
         });
+        if (!enabled && active) yield* wakePending.open;
       }),
     );
   });
@@ -250,6 +269,6 @@ export const makeManagerReceipts = Effect.gen(function* () {
     yield* publish({ ...receipt, status: "approval_pending", requestId }, detail, item.id);
     return true;
   });
-  return { enabled, owns, delegate, publish, question, registered };
+  return { enabled, wakePending, owns, delegate, publish, question, registered };
 });
 export type ManagerReceipts = Effect.Success<typeof makeManagerReceipts>;

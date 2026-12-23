@@ -85,13 +85,14 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
     const send = target.kind === "send" ? target : undefined;
     const threads = yield* ThreadManagement.ThreadManagementService;
     const receipts = threads.managerReceipts;
-    if (receipts?.enabled && send?.notifyOnCompletion !== false) {
+    const explicit = !send || send.notifyOnCompletion === true;
+    if (receipts && (receipts.enabled || explicit) && send?.notifyOnCompletion !== false) {
       const key = canonicalJsonDigest([environmentId ?? null, target.threadId, runId]);
       // Classify before making persistence mandatory. A replay on an old main must
       // never fall through to the foreground after a manager rotation.
       const route = yield* Effect.gen(function* () {
         const parent = yield* threads.getThreadShell(callerId);
-        if (parent && (yield* receipts.owns(parent))) return { parent };
+        if (parent && (yield* receipts.owns(parent, explicit))) return { parent };
         return (yield* receipts.registered(callerId, key))
           ? ("skip" as const)
           : ("legacy" as const);
@@ -106,7 +107,9 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
       if (route !== "legacy") {
         const { parent } = route;
         const register = Effect.gen(function* () {
-          if (send?.taskId !== undefined || (yield* receipts.registered(callerId, key))) return;
+          if (send?.taskId !== undefined) return;
+          // A later explicit steer can upgrade a silent watch on the same run.
+          if ((!send || !explicit) && (yield* receipts.registered(callerId, key))) return;
           const child =
             environmentId === undefined ? yield* threads.getThreadShell(target.threadId) : null;
           if (
@@ -130,11 +133,13 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
             )
               return;
           }
+          if (send && explicit) tracker.unmute(callerId, targetKey, runId, send.sentAt);
           yield* receipts.publish(
             {
               source: "launch",
-              launchNoticeLink:
-                target.kind === "launch" ? (target.link ?? target.threadId) : undefined,
+              launchNoticeLink: explicit ? (target.link ?? target.threadId) : undefined,
+              noticeSend:
+                send && explicit ? { messageId: send.messageId, sentAt: send.sentAt } : undefined,
               key,
               status: "running",
               parentThreadId: callerId,
