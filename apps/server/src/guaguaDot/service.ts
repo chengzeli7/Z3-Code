@@ -1,7 +1,7 @@
-import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { guaguaDotEnabled } from "./enabled.ts";
+import { guaguaDotEnabled, workRequestsEnabled } from "./enabled.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -13,6 +13,8 @@ import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
 import { makeGuaguaManagerRoleResolver } from "../orchestration-v2/guaguaManagerRole.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import { type Delivery, workMessage } from "./workDelegation.ts";
 import { ServerRuntimeStartup } from "../serverRuntimeStartup.ts";
 import { type Handoff, type Notice, startBridge } from "./bridge.ts";
 
@@ -152,6 +154,34 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
   uid: number,
 ) {
   const { manager, publish, resolveHandoffTarget, publishHandoff } = yield* makeNotices(root);
+  const enabled = yield* workRequestsEnabled;
+  const threads = yield* ThreadManagementService;
+  const projections = yield* ProjectionStoreV2;
+  const deliver = Effect.fn("GuaguaDot.deliver")(function* (delivery: Delivery) {
+    const threadId = ThreadId.make(delivery.threadId);
+    const key = `dot:voice:${delivery.workRequestId}`;
+    const messageId = MessageId.make(key);
+    // A restart can fall between the orchestration commit and the ledger update.
+    const prior = yield* projections.getThreadRecords(threadId, ["messages"], {
+      messageIds: [messageId],
+    });
+    if (prior.messages.some((message) => message.id === messageId)) return "delivered" as const;
+    const target = yield* manager;
+    if (target?.id !== threadId || target.projectId !== delivery.projectId)
+      return "blocked" as const;
+    yield* threads.sendToThread({
+      threadId,
+      projectId: ProjectId.make(delivery.projectId),
+      commandId: CommandId.make(key),
+      messageId,
+      mode: "queue",
+      createdBy: "agent",
+      creationSource: "server",
+      attachments: [],
+      text: workMessage(delivery),
+    });
+    return "delivered" as const;
+  });
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const inbox = yield* Effect.acquireRelease(
     Effect.tryPromise({
@@ -160,7 +190,11 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
           stateDir,
           root,
           uid,
-          workRequestsEnabled: false,
+          workRequestsEnabled: enabled,
+          work: {
+            resolveTarget: () => run(resolveHandoffTarget),
+            deliver: (delivery) => run(deliver(delivery)),
+          },
           ready: () => run(manager.pipe(Effect.map((thread) => thread !== null))),
           publish: (notice) => run(publish(notice)),
           handoff: {

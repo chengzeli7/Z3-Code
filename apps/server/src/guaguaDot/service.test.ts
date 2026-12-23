@@ -1,4 +1,5 @@
 import * as NodeNet from "node:net";
+import * as NodeSqlite from "node:sqlite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
@@ -13,12 +14,17 @@ import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 
 import {
+  TEST_PROVIDER_INSTANCE_ID,
+  TEST_PROVIDER_DRIVER,
   makePersistenceLayers,
   makeRun,
   makeThread,
   runEvent,
   threadCreatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
 import { planProjectCommand } from "../orchestration-v2/ProjectCommands.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -48,50 +54,68 @@ function sendFrame(file: string, frame: unknown) {
   });
 }
 
-const { layerAll } = makePersistenceLayers();
+const { layerAll, layerDatabase } = makePersistenceLayers();
+const runtime = ProviderReplayHarness.layerWithRegistry(
+  { name: "dot-voice" },
+  ProviderAdapterRegistry.layerSingle({
+    instanceId: TEST_PROVIDER_INSTANCE_ID,
+    driver: TEST_PROVIDER_DRIVER,
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
+    openSession: () => Effect.die("Dot tests must not contact a provider"),
+  }),
+  { databaseLayer: layerDatabase, runEffectWorker: false },
+);
 const layer = ProjectStore.layer.pipe(
-  Layer.provideMerge(layerAll),
+  Layer.provideMerge(Layer.merge(layerAll, runtime)),
   Layer.provideMerge(NodeServices.layer),
 );
+
+const setupManager = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const temp = yield* fs.makeTempDirectoryScoped();
+  const stateDir = yield* fs.realPath(temp);
+  const root = path.join(stateDir, ".z3-code-dot");
+  yield* fs.makeDirectory(path.join(root, "state"), { recursive: true });
+  const file = path.join(root, "state", "main_thread.json");
+  const sink = yield* EventSinkV2;
+  const projections = yield* ProjectionStoreV2;
+  const now = yield* DateTime.now;
+  const projectId = ProjectId.make("dot");
+  const commandId = CommandId.make("create-dot");
+  const planned = planProjectCommand({
+    command: {
+      type: "project.create",
+      commandId,
+      projectId,
+      title: "Z3 Dot",
+      workspaceRoot: root,
+    },
+    state: { project: undefined, workspaceOwner: undefined },
+    eventId: EventId.make("dot-created"),
+    now,
+  });
+  assert.isTrue(Result.isSuccess(planned));
+  if (!Result.isSuccess(planned)) return yield* Effect.die(planned.failure);
+  yield* sink.commitProjectCommand({
+    commandId,
+    projectId,
+    commandType: "project.create",
+    acceptedAt: now,
+    event: planned.success,
+  });
+  const id = ThreadId.make("manager");
+
+  return { fs, path, stateDir, root, file, sink, projections, now, projectId, id };
+});
 
 it.effect(
   "routes passive receipts and results to the current pinned manager without starting a turn",
   () =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const temp = yield* fs.makeTempDirectoryScoped();
-      const stateDir = yield* fs.realPath(temp);
-      const root = path.join(stateDir, ".z3-code-dot");
-      yield* fs.makeDirectory(path.join(root, "state"), { recursive: true });
-      const file = path.join(root, "state", "main_thread.json");
-      const sink = yield* EventSinkV2;
-      const projections = yield* ProjectionStoreV2;
-      const now = yield* DateTime.now;
-      const projectId = ProjectId.make("dot");
-      const commandId = CommandId.make("create-dot");
-      const planned = planProjectCommand({
-        command: {
-          type: "project.create",
-          commandId,
-          projectId,
-          title: "Z3 Dot",
-          workspaceRoot: root,
-        },
-        state: { project: undefined, workspaceOwner: undefined },
-        eventId: EventId.make("dot-created"),
-        now,
-      });
-      assert.isTrue(Result.isSuccess(planned));
-      if (!Result.isSuccess(planned)) return;
-      yield* sink.commitProjectCommand({
-        commandId,
-        projectId,
-        commandType: "project.create",
-        acceptedAt: now,
-        event: planned.success,
-      });
-      const id = ThreadId.make("manager");
+      const { fs, path, stateDir, root, file, sink, projections, now, projectId, id } =
+        yield* setupManager;
       const other = ThreadId.make("not-pinned");
       const run = makeRun(id, RunId.make("previous"), now);
       yield* sink.write({
@@ -307,4 +331,114 @@ it.live(
       );
       assert.deepEqual(result, { error: "forbidden" });
     }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.live("dispatches voice work through the real socket into one manager message and run", () =>
+  Effect.gen(function* () {
+    const { fs, path, stateDir, root, file, sink, projections, now, projectId, id } =
+      yield* setupManager;
+    const uid = yield* HostProcess.UserId;
+    if (uid === undefined) return;
+    yield* sink.write({
+      events: [
+        threadCreatedEvent("manager-created", makeThread(id, now, { projectId, pinnedAt: now })),
+      ],
+    });
+    yield* fs.writeFileString(file, JSON.stringify({ thread_id: id }));
+    yield* fs.writeFileString(
+      path.join(stateDir, "guagua-dot.json"),
+      JSON.stringify({ enabled: true, workRequestsEnabled: true }),
+    );
+    const dir = path.join(stateDir, "guagua-dot");
+    const connect = Effect.gen(function* () {
+      yield* openInbox(root, stateDir, uid).pipe(
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provide(GuaguaDotConfig.layer(stateDir)),
+      );
+      const auth = yield* fs.readFileString(path.join(dir, "auth"));
+      return (action: string, input: unknown) =>
+        sendFrame(path.join(dir, "api.sock"), { auth, action, input });
+    });
+    const input = {
+      requestId: "voice-1",
+      projectScope: "emochi-android",
+      goal: "修复聊天列表闪烁",
+      acceptanceCriteria: "回归测试通过",
+      explicitActions: [
+        "edit_code",
+        "run_tests",
+        "push_branch",
+        "open_pr",
+        "merge_pr",
+        "send_feishu",
+        "delete_files",
+        "build_dev",
+      ],
+      voiceConfirmedSummary: "已复述并确认",
+    };
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const send = yield* connect;
+        const bad = yield* Effect.promise(() =>
+          send("work_request", {
+            ...input,
+            explicitActions: ["open_pr", "modify_production_config"],
+          }),
+        );
+        assert.deepEqual(bad, { error: "production_blocked" });
+        const first = yield* Effect.promise(() => send("work_request", input));
+        expect(first).toMatchObject({
+          status: "accepted",
+          threadId: id,
+          workRequestId: expect.any(String),
+        });
+        yield* Effect.promise(async () => {
+          await expect
+            .poll(async () => (await send("status", { workRequestId: first.workRequestId })).status)
+            .toBe("delivered");
+          expect(await send("work_request", input)).toEqual({ ...first, status: "delivered" });
+          expect(await send("work_request", { ...input, explicitActions: [] })).toEqual({
+            error: "request_conflict",
+          });
+        });
+        const records = yield* projections.getThreadRecords(id, ["messages", "runs"]);
+        assert.lengthOf(records.messages, 1);
+        assert.lengthOf(records.runs, 1);
+        const text = records.messages[0]!.text;
+        assert.include(text, "生产/线上配置严格禁止");
+        assert.deepEqual(JSON.parse(text.split("\n").at(-1)!), {
+          workRequestId: first.workRequestId,
+          ...input,
+        });
+        assert.equal(records.messages[0]!.runId, records.runs[0]!.id);
+        assert.notEqual(records.runs[0]!.status, "queued");
+      }),
+    );
+
+    // Simulate shutdown after the orchestration commit but before recording delivery.
+    const ledger = new NodeSqlite.DatabaseSync(path.join(dir, "tasks.sqlite"));
+    try {
+      ledger.exec("UPDATE voice_work SET status='accepted'");
+    } finally {
+      ledger.close();
+    }
+    const send = yield* connect;
+    yield* Effect.promise(async () => {
+      await expect
+        .poll(async () => (await send("status", { requestId: input.requestId })).status)
+        .toBe("delivered");
+      const second = await send("work_request", { ...input, requestId: "voice-2" });
+      expect(second.status).toBe("accepted");
+      await expect
+        .poll(async () => (await send("status", { requestId: "voice-2" })).status)
+        .toBe("delivered");
+    });
+    const after = yield* projections.getThreadRecords(id, ["messages", "runs"]);
+    assert.lengthOf(after.messages, 2);
+    assert.lengthOf(after.runs, 2);
+    assert.lengthOf(
+      after.runs.filter((run) => run.status === "queued"),
+      1,
+    );
+  }).pipe(Effect.scoped, Effect.provide(layer)),
 );
