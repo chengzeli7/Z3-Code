@@ -122,6 +122,7 @@ export function ManagerReceipt({ task, open }: { task: ManagerActivity; open: Op
 function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread }) {
   const gt = useGT();
   const label = useStatusLabel(task.receipt.status);
+  const [expanded, setExpanded] = useState(false);
   const attention = needsAttention(task.receipt);
   const running = task.receipt.status === "running";
   const { childThreadId } = task.receipt;
@@ -151,7 +152,7 @@ function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread 
         </span>
       )}
       <div className="min-w-0 flex-1">
-        <details>
+        <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
           <summary className="cursor-pointer list-none rounded-md hover:underline focus-visible:outline-ring">
             <span className="block truncate text-sm font-medium">
               {activitySummary(task.title) || gt`Background task`}
@@ -172,8 +173,8 @@ function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread 
                 : ""}
             </span>
           </summary>
-          <Evidence task={task} />
-          {!attention && <OpenTask task={task} open={open} />}
+          {expanded && <Evidence task={task} />}
+          {expanded && !attention && <OpenTask task={task} open={open} />}
         </details>
         {attention && task.receipt.childThreadId && (
           <div className="mt-1">
@@ -263,6 +264,7 @@ export function GuaguaActivity({
   visible: boolean;
 }) {
   const gt = useGT();
+  const [limit, setLimit] = useState(20);
   const openPr = useOpenPrLink(threadRef);
   const [tab, setTab] = useState<"activity" | "todo" | "pr">("activity");
   // Unlisted questions are also classified into the model's card lists.
@@ -432,9 +434,9 @@ export function GuaguaActivity({
             <p className="py-4 text-sm text-muted-foreground">{gt`No recent activity`}</p>
           )}
           {[true, false].map((today) => {
-            const group = visible.filter(
-              (task) => (new Date(task.updatedAt).toDateString() === date) === today,
-            );
+            const group = visible
+              .slice(0, limit)
+              .filter((task) => (new Date(task.updatedAt).toDateString() === date) === today);
             return group.length ? (
               <section key={String(today)}>
                 <h3 className="mt-4 mb-1 text-xs font-medium text-muted-foreground">
@@ -448,6 +450,13 @@ export function GuaguaActivity({
               </section>
             ) : null;
           })}
+          {visible.length > limit && (
+            <Button
+              size="sm"
+              variant="ghost-muted"
+              onClick={() => setLimit(limit + 20)}
+            >{gt`Show more`}</Button>
+          )}
         </>
       )}
     </aside>

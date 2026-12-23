@@ -1718,7 +1718,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
 
     const completed = document.querySelector<HTMLElement>("[data-manager-activity] details")!;
     await act(() => completed.querySelector("summary")!.click());
-    expect(completed.querySelector("button")?.checkVisibility()).toBe(true);
+    await vi.waitFor(() => expect(completed.querySelector("button")?.checkVisibility()).toBe(true));
     await act(() => completed.querySelector("summary")!.click());
     await page.viewport(800, 900);
     await vi.waitFor(() =>
@@ -1882,6 +1882,27 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(pipelineRow()).toHaveLength(1);
     await vi.waitFor(() => expect(activityRows()[0]?.textContent).toContain("复审通过"));
     expect(activityRows()).toHaveLength(1);
+    await act(() => {
+      for (let index = 0; index < 60; index++) {
+        const payload = notice(
+          "archive-" + index,
+          "completed",
+          "Archive " + index + "\nfull evidence",
+          60 + index,
+        );
+        emitThreadEvent(thread.id, { type: "turn-item.updated", payload });
+      }
+    });
+    const activityList = document.querySelector("[data-manager-activity]")!;
+    await vi.waitFor(() => expect(activityList.textContent).toContain("Archive "));
+    expect(activityList.querySelectorAll("li summary")).toHaveLength(20);
+    expect(activityList.textContent).not.toContain("full evidence");
+    for (const count of [40, 60, 65]) {
+      await act(() =>
+        activityList.querySelector<HTMLButtonElement>(":scope > button:last-child")!.click(),
+      );
+      expect(activityList.querySelectorAll("li summary")).toHaveLength(count);
+    }
     await act(() => toggle!.click());
     expect(document.activeElement).toBe(focus);
     expect(editor.element().textContent).toContain("先保留这份草稿");
