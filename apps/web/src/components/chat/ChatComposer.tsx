@@ -2930,6 +2930,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           submissionTarget: capturedSubmissionTarget,
           event: undefined,
           onSend: (sendEvent) => {
+            dismissPromptSuggestion();
             capturedDetachedSend(sendEvent, resolvedDispatchMode, submissionIntent, undefined, {
               prompt: transcribedText,
               sendContext: {
@@ -3028,6 +3029,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
     setComposerSubmissionError(submission.validationMessage);
     if (!submission.didDispatch) return false;
+    dismissPromptSuggestion();
     onTypingGuardSend();
     if (shouldBlurMobileComposerOnSubmit()) {
       blurMobileComposerAfterSend();

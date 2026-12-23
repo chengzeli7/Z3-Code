@@ -5,7 +5,25 @@ import type { Thread } from "../../types";
 import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
-import { offeredPromptSuggestion } from "@t3tools/client-runtime/state/thread-activity-announcement";
+
+export function isCurrentSuggestion(
+  suggestionRunId: RunId,
+  thread: Pick<Thread, "latestRun" | "latestUserMessageAt"> | undefined,
+  runs: ReadonlyArray<Pick<OrchestrationV2Run, "id" | "status">>,
+): boolean {
+  const latest = thread?.latestRun;
+  const projected = runs.at(-1);
+  if (!thread || !latest || suggestionRunId !== latest.runId || latest.status !== "completed")
+    return false;
+  if (projected && (projected.id !== latest.runId || projected.status !== "completed"))
+    return false;
+  if (
+    thread.latestUserMessageAt &&
+    (!latest.completedAt || thread.latestUserMessageAt > latest.completedAt)
+  )
+    return false;
+  return true;
+}
 
 // Dismissed suggestions, keyed by environment and run, shared by every mounted composer and kept
 // across remounts. Run ids derive from thread ids, which can repeat across environments.
@@ -47,13 +65,14 @@ export function usePromptSuggestion(
       : null,
   );
   const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed);
-  const offered = offeredPromptSuggestion(data, thread?.latestRun, runs);
+  const offered = enabled && data && isCurrentSuggestion(data.runId, thread, runs) ? data : null;
   return {
     suggestion:
       offered && !dismissed.has(dismissKey(environmentId, offered.runId)) ? offered.text : null,
     dismiss: () => {
-      if (offered === null) return;
-      dismissedKeys = new Set(dismissedKeys).add(dismissKey(environmentId, offered.runId));
+      // A send can beat the first subscription result for this run.
+      if (!thread?.latestRun) return;
+      dismissedKeys = new Set(dismissedKeys).add(dismissKey(environmentId, thread.latestRun.runId));
       for (const listener of listeners) listener();
     },
   };
