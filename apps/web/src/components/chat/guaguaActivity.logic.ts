@@ -1,15 +1,16 @@
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import { isCompleteTurnItemRow } from "@t3tools/client-runtime/state/threads";
-import type {
-  ManagerCompletionReceipt,
-  OrchestrationV2ProjectedTurnItem,
-  ProjectId,
-  ThreadId,
+import {
+  isCompactionCommandMessage,
+  isThreadMoveMessage,
+  MessageId,
+  type ManagerCompletionReceipt,
+  type OrchestrationV2ProjectedTurnItem,
+  type ProjectId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
-import { isObject } from "effect/Predicate";
-import { workEntryDisplayIndicatesToolFailure } from "@t3tools/client-runtime/work-log/presentation";
+import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import type { TimelineEntry } from "../../session-logic";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
@@ -102,113 +103,130 @@ export function collectManagerActivity(
   return [...tasks.values()].sort((a, b) => a.row.position - b.row.position);
 }
 
-export function withoutManagerTasks(
-  entries: readonly TimelineEntry[],
-  tasks: readonly ManagerActivity[],
-) {
-  const ids = new Set(tasks.map((task) => task.id));
-  return entries.filter((entry) => {
-    if (entry.kind === "work" && entry.entry.toolLifecycleStatus === "completed") {
-      const work = entry.entry;
-      const item = work.projectedItem?.item ?? work.structuredPayload;
-      const data = isObject(work.toolData) ? work.toolData : undefined;
-      const name =
-        item?.type === "dynamic_tool"
-          ? item.toolName
-          : typeof data?.toolName === "string"
-            ? data.toolName
-            : typeof data?.tool === "string"
-              ? data.tool
-              : (work.toolTitle ?? work.label);
-      if (
-        resolveT3McpToolId(name) === "t3_thread_launch" &&
-        !workEntryDisplayIndicatesToolFailure(work)
-      )
-        return false;
-    }
-    const row =
+type EventRow = Extract<MessagesTimelineRow, { kind: "event" }>;
+
+export function dotDeliveryText({ item }: OrchestrationV2ProjectedTurnItem): string | null {
+  // Match the server's durable delivery IDs, never display labels or tool output.
+  if (
+    item.type === "system_notice" &&
+    /^dot:(?:handoff:[^:]+|[^:]+:(?:receipt|result))$/.test(item.id)
+  ) {
+    return item.message;
+  }
+  if (
+    item.type === "user_message" &&
+    item.createdBy === "agent" &&
+    item.creationSource === "server" &&
+    item.messageId.startsWith("dot:voice:")
+  ) {
+    return item.text;
+  }
+  return null;
+}
+
+// Extract deliveries before background routing and turn folding can swallow them.
+// Retain user-role relay markers until routing has removed their associated replies.
+export function managerTimeline(entries: readonly TimelineEntry[]) {
+  const conversation: TimelineEntry[] = [];
+  const deliveries: EventRow[] = [];
+  for (const entry of entries) {
+    const projectedItem =
       entry.kind === "work"
         ? entry.entry.projectedItem
-        : entry.kind === "event"
+        : entry.kind === "event" || entry.kind === "message"
           ? entry.projectedItem
           : undefined;
-    const item = row?.item;
-    // Server launch and follow-up notices can also appear inside interrupted runs.
-    if (
-      item?.type === "notification" &&
-      item.source.kind === "system" &&
-      (item.summary === `Launched thread ${item.outcome}` ||
-        item.summary === `Thread ${item.outcome}`)
-    ) {
-      return false;
+    if (projectedItem && dotDeliveryText(projectedItem) !== null) {
+      deliveries.push({ kind: "event", id: entry.id, createdAt: entry.createdAt, projectedItem });
+    } else if (entry.kind === "message" && !isCompactionCommandMessage(entry.message)) {
+      conversation.push(entry);
+    } else if (entry.kind === "sent-message") {
+      // send_to_user carries a delivered reply. Only its text belongs in the bubble.
+      conversation.push({
+        kind: "message",
+        ...(entry.attempt ? { attempt: entry.attempt } : {}),
+        id: entry.id,
+        createdAt: entry.createdAt,
+        message: {
+          role: "assistant",
+          id: MessageId.make(entry.id),
+          text: entry.text,
+          createdAt: entry.createdAt,
+          updatedAt: entry.createdAt,
+          runId: entry.runId,
+          streaming: false,
+        },
+      });
     }
-    if (item?.type !== "subagent" && item?.type !== "system_notice") return true;
-    const receipt = item.managerCompletionReceipt;
-    return (
-      !receipt || row?.sourceThreadId !== receipt.parentThreadId || !ids.has(receiptId(receipt))
-    );
-  });
+  }
+  return { conversation, deliveries };
 }
 
 // Keep the original projection position, even when a late result updates an older turn.
-export function withManagerTasks(rows: MessagesTimelineRow[], tasks: readonly ManagerActivity[]) {
-  if (!tasks.length) return rows;
+export function withManagerTasks(
+  rows: MessagesTimelineRow[],
+  tasks: readonly ManagerActivity[],
+  deliveries: readonly EventRow[] = [],
+) {
+  if (!tasks.length && !deliveries.length) return rows;
+  const events: EventRow[] = tasks.map((task) => ({
+    kind: "event",
+    id: task.id,
+    projectedItem: task.row,
+    createdAt: DateTime.formatIso(task.row.item.startedAt ?? task.row.item.updatedAt),
+    managerActivity: task,
+  }));
+  events.push(...deliveries);
+  events.sort((a, b) => a.projectedItem.position - b.projectedItem.position);
   const result: MessagesTimelineRow[] = [];
   let index = 0;
-  const insert = (task: ManagerActivity) =>
-    result.push({
-      kind: "event",
-      id: task.id,
-      projectedItem: task.row,
-      createdAt: DateTime.formatIso(task.row.item.startedAt ?? task.row.item.updatedAt),
-      managerActivity: task,
-    });
   for (const row of rows) {
     const position =
-      row.kind === "message" || row.kind === "event"
-        ? row.projectedItem?.position
-        : row.kind === "work"
-          ? row.groupedEntries[0]?.projectedItem?.position
-          : undefined;
-    while (position !== undefined && index < tasks.length && tasks[index]!.row.position < position)
-      insert(tasks[index++]!);
+      row.kind === "message" || row.kind === "event" ? row.projectedItem?.position : undefined;
+    while (
+      position !== undefined &&
+      index < events.length &&
+      events[index]!.projectedItem.position < position
+    )
+      result.push(events[index++]!);
     result.push(row);
   }
-  while (index < tasks.length) insert(tasks[index++]!);
-  return result;
+  return result.concat(events.slice(index));
 }
 
-// Steering and wake receipts can separate the turn header from live activity.
-// Keep the last interactive wait (and its disclosure) with the latest message.
-export function quietManagerRows(rows: MessagesTimelineRow[], preparing: boolean) {
-  const isWait = (row: MessagesTimelineRow) =>
-    (row.kind === "thinking" && !row.subagentWait) ||
-    (row.kind === "work-live" && row.active && !workEntryDisplayIndicatesToolFailure(row.entry));
-  const wait = rows.findLast(isWait);
-  const visible = rows.filter((row) => {
-    if (row.kind === "working") return preparing || row.compacting;
-    if (wait && isWait(row)) return row === wait;
-    if (row.kind === "work-toggle") {
-      return row.hasFailure || row.summaryKind !== "reasoning";
-    }
-    if (row.kind === "work-live" && !row.active) {
-      return !row.groupedEntries.every(
-        (entry) => !workEntryDisplayIndicatesToolFailure(entry) && entry.itemType === "reasoning",
-      );
-    }
-    return true;
-  });
+export function isManagerUserMessage(
+  message: Parameters<typeof resolveUserMessagePresentation>[0] & { readonly id: string },
+) {
+  return (
+    message.role === "user" &&
+    (message.createdBy === undefined || message.createdBy === "user") &&
+    !isThreadMoveMessage(message) &&
+    resolveUserMessagePresentation(message).attribution === null
+  );
+}
+
+export function isManagerConversationRow(row: MessagesTimelineRow) {
+  if (row.kind === "message") {
+    const { message } = row;
+    if (message.role === "assistant") return message.streaming || message.text.trim().length > 0;
+    return isManagerUserMessage(message) && !isCompactionCommandMessage(message);
+  }
+  return (
+    row.kind === "event" &&
+    (row.managerActivity !== undefined || dotDeliveryText(row.projectedItem) !== null)
+  );
+}
+
+export function quietManagerRows(rows: MessagesTimelineRow[]) {
+  const visible = rows.filter(isManagerConversationRow);
+  // Rebuild a single inert wait at the tail. No group, label, disclosure or tool payload.
+  const wait = rows.findLast((row) => row.kind === "thinking");
   if (wait) {
-    const index = visible.indexOf(wait);
-    const lastMessage = visible.findLastIndex(
-      (row) => row.kind === "message" || (row.kind === "event" && row.managerActivity),
-    );
-    if (index < lastMessage) {
-      const details = visible[index + 1];
-      const count = details?.kind === "work" && details.isExpandedToolGroup ? 2 : 1;
-      const moved = visible.splice(index, count);
-      visible.splice(lastMessage - count + 1, 0, ...moved);
-    }
+    visible.push({
+      kind: "thinking",
+      id: wait.id,
+      createdAt: wait.createdAt,
+    });
   }
   return visible;
 }

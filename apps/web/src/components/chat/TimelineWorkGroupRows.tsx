@@ -46,7 +46,6 @@ import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
 import { ChevronDownIcon, ChevronRightIcon, SquareIcon, Minimize2Icon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
-import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
   SUBAGENT_WAIT_GROUP_ID,
@@ -817,17 +816,10 @@ function SubagentWaitTimelineRow({
   );
 }
 
-function ManagerThinking({
-  row,
-  interruptible,
-}: {
-  row: Extract<TimelineRow, { kind: "thinking" | "work-live" }>;
-  interruptible: boolean;
-}) {
+export function ManagerThinking() {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const { latestRunId, managerWaitAvatarSrc } = use(TimelineRowActivityCtx);
-  const { groupId } = row;
   const bubble = (
     <span
       ref={observeVisibleAnimation}
@@ -861,30 +853,7 @@ function ManagerThinking({
           className="start-2.5 top-1/2 block -translate-y-1/2 in-data-[chat-avatars-fit=true]:-start-9 [&>span]:flex [&_[data-guagua-avatar]]:mt-0"
         />
       )}
-      {groupId === undefined ? (
-        bubble
-      ) : (
-        <SharedTooltipTrigger
-          label={gt`Details`}
-          render={
-            <button
-              type="button"
-              className="cursor-pointer rounded-full hover:bg-foreground/5 focus-visible:outline-ring aria-expanded:bg-foreground/5"
-              aria-label={gt`Details`}
-              aria-expanded={row.expanded === true}
-              onClick={() => ctx.onToggleWorkGroup(groupId, row.id)}
-            />
-          }
-        >
-          {bubble}
-        </SharedTooltipTrigger>
-      )}
-      {interruptible && ctx.canOperateThread && ctx.onInterrupt && (
-        <ThinkingInterruptHint
-          onInterrupt={ctx.onInterrupt}
-          canOperateThread={ctx.canOperateThread}
-        />
-      )}
+      {bubble}
     </div>
   );
 }
@@ -912,10 +881,6 @@ function ActiveThinkingTimelineRow({
     displayStartedAt: row.phaseStartedAt ?? row.createdAt,
     environmentId: ctx.activeThreadEnvironmentId,
   });
-
-  if (ctx.managerChat && live && providerStartingLabel === null) {
-    return <ManagerThinking row={row} interruptible={stall.phase === "interruptible"} />;
-  }
 
   const resolvedLabel =
     providerStartingLabel !== null
@@ -1180,9 +1145,6 @@ function ActiveLiveWorkEntryTimelineRow({
   });
 
   const showInterruptHint = isActiveReasoning && reasoningStall.phase === "interruptible";
-  if (ctx.managerChat && row.active && !failed) {
-    return <ManagerThinking row={row} interruptible={showInterruptHint} />;
-  }
   const statusLabel: ReactNode = thoughtIsStatus ? (
     row.active ? (
       reasoningStall.phase !== "normal" ? (

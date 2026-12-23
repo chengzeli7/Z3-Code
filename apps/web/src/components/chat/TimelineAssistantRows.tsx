@@ -126,7 +126,8 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               />
             </AssistantCitationSource>
           </div>
-          {!row.showAssistantMeta &&
+          {!ctx.managerChat &&
+          !row.showAssistantMeta &&
           !row.assistantMetaBelow &&
           row.projectedItem?.item.status === "interrupted" ? (
             <div className="mt-1.5 flex">
@@ -301,7 +302,7 @@ function AssistantMessageMeta({
         className,
       )}
     >
-      {projectedItem && projectedItem.item.status !== "completed" ? (
+      {!ctx.managerChat && projectedItem && projectedItem.item.status !== "completed" ? (
         <AssistantStatusBadge status={projectedItem.item.status} />
       ) : null}
       <AssistantCopyButton

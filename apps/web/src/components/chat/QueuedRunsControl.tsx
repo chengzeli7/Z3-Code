@@ -1,3 +1,4 @@
+import { isManagerUserMessage } from "./guaguaActivity.logic";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
@@ -27,10 +28,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
-import {
-  isBackgroundInboundMessage,
-  resolveUserMessagePresentation,
-} from "@t3tools/client-runtime/user-message";
+import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowUpIcon,
@@ -122,7 +120,6 @@ export function QueuedRunsControl({
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
   readonly onImageExpand: (preview: ExpandedImagePreview) => void;
   readonly hideBackgroundRelayTurns?: boolean;
-  readonly coveredBackgroundSenderCutoffs?: ReadonlyMap<ThreadId, number> | undefined;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -149,23 +146,11 @@ export function QueuedRunsControl({
     queuedImageAttachmentResources,
   );
   const workflow = projection ? deriveThreadQueueWorkflowState(projection, messages) : null;
-  const queued = (workflow?.queuedRuns ?? []).filter((entry) => {
-    if (!props.hideBackgroundRelayTurns || entry.message === undefined) return true;
-    if (!isBackgroundInboundMessage(entry.message)) return true;
-    if (props.coveredBackgroundSenderCutoffs === undefined) return false;
-    const senderId = entry.message.senderThreadId ?? entry.message.linkedSender?.threadId;
-    if (senderId === undefined) return true;
-    const cutoffMs = props.coveredBackgroundSenderCutoffs.get(senderId);
-    if (cutoffMs === undefined) return true;
-    const rawCreatedAt: unknown = entry.message.createdAt;
-    const createdMs = DateTime.isDateTime(rawCreatedAt)
-      ? DateTime.toEpochMillis(rawCreatedAt)
-      : typeof rawCreatedAt === "string"
-        ? Date.parse(rawCreatedAt)
-        : Number.NaN;
-    if (!Number.isFinite(createdMs)) return true;
-    return createdMs > cutoffMs;
-  });
+  const queued = (workflow?.queuedRuns ?? []).filter(
+    (entry) =>
+      !props.hideBackgroundRelayTurns ||
+      (entry.message !== undefined && isManagerUserMessage(entry.message)),
+  );
   const activeRun = workflow?.activeRun ?? null;
   const canSendRun = (startsOwnTurn: boolean, stopBlocksPromotion = false) =>
     !props.workspaceMissing &&

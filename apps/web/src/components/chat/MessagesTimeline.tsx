@@ -2,7 +2,9 @@ import { ManagerReceipt } from "./GuaguaActivity";
 import {
   quietManagerRows,
   withManagerTasks,
-  withoutManagerTasks,
+  managerTimeline,
+  dotDeliveryText,
+  isManagerConversationRow,
   type ManagerActivity,
 } from "./guaguaActivity.logic";
 import type { CSSProperties } from "react";
@@ -152,6 +154,7 @@ import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts
 import {
   WorkGroupSection,
   WorkingTimelineRow,
+  ManagerThinking,
   WorkDisclosure,
   ThinkingTimelineRow,
   LiveWorkEntryTimelineRow,
@@ -804,10 +807,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   // Silent receipts depend on the server launch environment. Chat presentation follows identity.
   const managerChat = hideBackgroundRelayTurns || managerTasks !== undefined;
+  const manager = managerChat ? managerTimeline(timelineEntries) : null;
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
-    timelineEntries: managerChat
-      ? withoutManagerTasks(timelineEntries, managerTasks ?? [])
-      : timelineEntries,
+    timelineEntries: manager?.conversation ?? timelineEntries,
     pendingApprovalRequestIds,
     latestRun,
     runningRunId,
@@ -835,13 +837,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     hideBackgroundRelayTurns,
     ...(coveredBackgroundSenderCutoffs !== undefined ? { coveredBackgroundSenderCutoffs } : {}),
   });
-  const projectedRows = managerTasks ? withManagerTasks(rawRows, managerTasks) : rawRows;
-  const visibleRows = managerChat
-    ? quietManagerRows(
-        projectedRows,
-        isPreparingWorktree || isCompacting || worktreeSetup?.phase === "running",
-      )
-    : projectedRows;
+  const visibleRows = manager
+    ? quietManagerRows(withManagerTasks(rawRows, managerTasks ?? [], manager.deliveries))
+    : rawRows;
   const expressions = useGuaguaExpressions(
     listIdentityKey,
     visibleRows,
@@ -1309,11 +1307,18 @@ const ConversationTimeline = memo(function ConversationTimeline({
       leadingItemId,
       gaps,
     };
-    const next = transitionThreadHistoryAutoLoad(historyAutoLoadRef.current, {
-      type,
-      viewport,
-      boundary,
-    });
+    // The manager has no inline retry banner. A fresh upward gesture at the
+    // top can retry a failed page without arming a background retry loop.
+    const retry =
+      managerChat && type === "intent-up" && boundary.error !== null && !boundary.loading;
+    const next = transitionThreadHistoryAutoLoad(
+      retry ? INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE : historyAutoLoadRef.current,
+      {
+        type,
+        viewport,
+        boundary: retry ? { ...boundary, error: null } : boundary,
+      },
+    );
     historyAutoLoadRef.current = next.state;
     if (next.effect?.type === "load" && historyControls) {
       if (next.effect.target.kind === "top") {
@@ -1710,7 +1715,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
       runStatus={announcedRun?.status ?? null}
       detailBehind={detailBehindShell}
       level={screenReaderAnnouncements}
-      entries={screenReaderAnnouncements === "status" ? EMPTY_TIMELINE_ENTRIES : timelineEntries}
+      entries={
+        managerChat || screenReaderAnnouncements === "status"
+          ? EMPTY_TIMELINE_ENTRIES
+          : timelineEntries
+      }
       workspaceRoot={workspaceRoot}
       windowsHost={windowsHost}
     />
@@ -1752,7 +1761,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
         </div>
       </div>
     );
-  const listHeader = (
+  const listHeader = managerChat ? (
+    topFadeEnabled ? (
+      TIMELINE_LIST_FADE_HEADER
+    ) : (
+      TIMELINE_LIST_HEADER
+    )
+  ) : (
     <>
       {parentThreadLink === null ? listHeaderLeadingContent : null}
       {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
@@ -1925,7 +1940,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   });
   const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
-  const onLoadGap = historyControls?.onLoadGap;
+  const onLoadGap = managerChat ? undefined : historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
     onLoadGap
       ? gapSeamsByRow
@@ -1955,7 +1970,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             "chat-content-lane",
             item.kind === "message" ||
               item.kind === "working" ||
-              (managerChat && (item.kind === "thinking" || item.kind === "work-live"))
+              (managerChat && item.kind === "thinking")
               ? "relative"
               : item.kind !== "html-render" && "overflow-x-clip",
           )}
@@ -1979,11 +1994,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
     <TimelineListFooter
       composerInset={anchoredEndSpace ? 0 : contentInsetEndAdjustment}
       onGrow={onFooterGrow}
-      status={footerStatus}
+      status={managerChat ? null : footerStatus}
     >
       {gapControls(null)}
-      {footer}
-      {unmatchedPendingApprovals.length > 0 ? (
+      {managerChat ? null : footer}
+      {!managerChat && unmatchedPendingApprovals.length > 0 ? (
         <TimelineRowCtx value={sharedState}>
           <div className="messages-timeline-row-frame">
             <div className="chat-content-lane overflow-x-clip" data-timeline-root="true">
@@ -2013,13 +2028,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
           data-timeline-loading={hideEmptyPlaceholder ? "true" : undefined}
           style={{ paddingBottom: hideEmptyPlaceholder ? undefined : emptyPlaceholderInset }}
         >
-          {footerStatus === null ? null : (
+          {managerChat || footerStatus === null ? null : (
             <div className="chat-composer-lane pointer-events-none absolute inset-x-0 top-0">
               {listHeaderLeadingContent}
               {footerStatus}
             </div>
           )}
-          {hideEmptyPlaceholder ? null : (
+          {managerChat || hideEmptyPlaceholder ? null : (
             <Empty size="compact">
               <EmptyMedia variant="icon">
                 <MessageSquareIcon />
@@ -2317,10 +2332,31 @@ function getItemType(item: MessagesTimelineRow) {
 }
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+  const ctx = use(TimelineRowCtx);
+  if (ctx.managerChat) {
+    if (row.kind === "thinking") {
+      return (
+        <div data-timeline-row-id={row.id} data-timeline-row-kind="thinking">
+          <ManagerThinking />
+        </div>
+      );
+    }
+    if (!isManagerConversationRow(row)) return null;
+    if (row.kind === "event" && !row.managerActivity) {
+      return (
+        <div
+          data-timeline-row-id={row.id}
+          data-timeline-row-kind="dot"
+          className="pb-2 whitespace-pre-wrap wrap-anywhere"
+        >
+          {dotDeliveryText(row.projectedItem)}
+        </div>
+      );
+    }
+  }
   if (row.kind === "event" && row.managerActivity) {
-    const ctx = use(TimelineRowCtx);
     return (
-      <div data-timeline-row-id={row.id} className="pb-2">
+      <div data-timeline-row-id={row.id} data-timeline-row-kind="manager-receipt" className="pb-2">
         <ManagerReceipt key={row.id} task={row.managerActivity} open={ctx.onOpenThread} />
       </div>
     );

@@ -2446,6 +2446,41 @@ describe("MessagesTimeline thread find", () => {
     }
     expect(onLoadGap.mock.calls).toEqual([["hidden-row"], ["after-gap"]]);
   });
+  it("retries manager history on upward intent without exposing error or sync rows", async () => {
+    setup();
+    const props = baseProps();
+    const onLoadEarlier = vi.fn();
+    const history = Array.from({ length: 32 }, (_, i) =>
+      message("Read history " + i, {}, "history-" + i),
+    );
+    await using screen = await renderTimeline(history, {
+      ...props,
+      hideBackgroundRelayTurns: true,
+      syncing: true,
+      footer: <div>hidden-footer</div>,
+      footerStatus: <div>hidden-sync</div>,
+      historyControls: {
+        hasMoreHistory: true,
+        loading: false,
+        error: "hidden-error",
+        onLoadEarlier,
+      },
+    });
+    const scroller = await vi.waitFor(() => {
+      const node = screen.container.querySelector<HTMLElement>(".messages-timeline-scroll");
+      expect(node?.scrollTop).toBeGreaterThan(0);
+      expect(node?.querySelector('[data-message-role="user"]')?.checkVisibility()).toBe(true);
+      return node!;
+    });
+    await new Promise<void>((resolve) => {
+      scroller.addEventListener("scrollend", () => resolve(), { once: true });
+      scroller.scrollTop = 0;
+    });
+    expect(scroller.textContent).not.toMatch(/hidden-|Load earlier turns/);
+    expect(onLoadEarlier).not.toHaveBeenCalled();
+    await act(() => scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 })));
+    await vi.waitFor(() => expect(onLoadEarlier).toHaveBeenCalledTimes(1));
+  });
   it("prefetches earlier turns when scrolling up toward the top without clicking Load earlier turns", async () => {
     setup();
     const replies = Array.from({ length: 16 }, (_, index) =>
@@ -3528,7 +3563,7 @@ describe("P0 thinking status row and subagent aggregation", () => {
         managerTasks: quiet ? [] : undefined,
         latestRun: { runId, status: "interrupted", startedAt: CREATED_AT, completedAt: CREATED_AT },
       });
-      expect(screen.text()).toContain("Stopped by user");
+      expect(screen.text().includes("Stopped by user")).toBe(!quiet);
       expect(screen.text().includes(summary.replace(" completed", ""))).toBe(!quiet);
     },
   );
@@ -3677,9 +3712,15 @@ describe("P0 thinking status row and subagent aggregation", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(80_000);
     });
-    await screen.getByRole("button", { name: "中断当前思考" }).click();
-    expect(onInterrupt).toHaveBeenCalledTimes(1);
+    expect(indicator()?.closest("button")).toBeNull();
+    await userEvent.click(indicator()!);
+    expect(onInterrupt).not.toHaveBeenCalled();
 
+    await screen.rerender(
+      ui([message("/compact", { runId, createdBy: "agent", creationSource: "server" })]),
+    );
+    expect(indicator()).toBeTruthy();
+    expect(screen.container.textContent).not.toContain("/compact");
     const thought = work("manager-reason", {
       runId,
       label: "Thinking",
@@ -3689,13 +3730,9 @@ describe("P0 thinking status row and subagent aggregation", () => {
       toolLifecycleStatus: "inProgress",
     });
     await screen.rerender(ui([thought]));
-    const details = screen.getByRole("button", { name: "详情" });
-    expect(details.element().contains(indicator())).toBe(true);
-    await details.click();
-    expect(details.element().getAttribute("aria-expanded")).toBe("true");
-    expect(screen.container.textContent).toContain("Inspecting the local changes.");
-    await details.click();
-    expect(details.element().getAttribute("aria-expanded")).toBe("false");
+    expect(indicator()).toBeTruthy();
+    expect(screen.container.textContent).not.toContain("Inspecting the local changes.");
+    expect(screen.container.querySelector('[aria-label="详情"]')).toBeNull();
     const command = (toolLifecycleStatus: string) =>
       work("manager-command", {
         runId,
@@ -3709,9 +3746,26 @@ describe("P0 thinking status row and subagent aggregation", () => {
       await screen.rerender(ui([command(status)]));
       expect(screen.container.querySelectorAll("[data-manager-thinking]")).toHaveLength(1);
       expect(screen.container.textContent).not.toContain("进行中");
-      expect(details.element().contains(indicator())).toBe(true);
+      expect(screen.container.textContent).not.toContain("rg toolCall");
       expect(screen.container.querySelectorAll('[data-chat-avatar="assistant"]')).toHaveLength(1);
     }
+    const steered = [
+      command("completed"),
+      work("manager-edit", {
+        runId,
+        label: "Edited file",
+        itemType: "file_change",
+        changedFiles: ["index.ts"],
+        tone: "tool",
+        toolLifecycleStatus: "completed",
+      }),
+      message("Follow up", { runId, inputIntent: "steer" }, "steer"),
+    ];
+    await screen.rerender(ui(steered));
+    expect(screen.container.textContent).toContain("Follow up");
+    expect(screen.container.textContent).not.toMatch(/已运行|rg toolCall|index.ts|详情/);
+    expect(screen.container.querySelectorAll("[data-manager-thinking]")).toHaveLength(1);
+    expect(screen.container.querySelector('[data-timeline-row-kind^="work"]')).toBeNull();
     await screen.rerender(
       ui([thought, message("Done", { role: "assistant", runId, streaming: true }, "reply")]),
     );

@@ -4277,7 +4277,6 @@ export default function ChatView(props: ChatViewProps) {
           onOpenThread={onOpenRelatedThreadStable}
           onImageExpand={onExpandDraftImage}
           hideBackgroundRelayTurns={hideBackgroundRelayTurns}
-          coveredBackgroundSenderCutoffs={coveredBackgroundSenderCutoffs}
         />
       </>
     ) : null;
@@ -4996,6 +4995,7 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
+                    {hideBackgroundRelayTurns && hasQueuedTurns ? queuedRunsControl : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     {composerTaskProgress !== null && (
                       <ComposerTaskProgress key={routeThreadKey} progress={composerTaskProgress} />

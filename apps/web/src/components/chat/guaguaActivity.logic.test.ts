@@ -1,7 +1,9 @@
 import { projectWork, readCompletedGoals, shortWorkTitle } from "./guaguaWork";
 import {
   EnvironmentId,
+  MessageId,
   ProjectId,
+  RuntimeRequestId,
   ThreadId,
   TurnItemId,
   NodeId,
@@ -12,6 +14,9 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { expect, it } from "vite-plus/test";
+import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic";
+import { makeStreamingTimelineFixture } from "../../test-fixtures";
+import { deriveMessagesTimelineRows } from "./MessagesTimeline.logic";
 import {
   activitySummary,
   collectManagerActivity,
@@ -19,7 +24,7 @@ import {
   quietManagerRows,
   splitTodoTitle,
   withManagerTasks,
-  withoutManagerTasks,
+  managerTimeline,
 } from "./guaguaActivity.logic";
 
 const owner = { threadId: ThreadId.make("parent"), projectId: ProjectId.make("dot") };
@@ -93,10 +98,8 @@ it("keeps one result per subscription through replay, including when the request
   expect(tasks[1]?.evidence).toContain("433cad55f5");
   expect(withManagerTasks([], tasks)).toHaveLength(2);
   expect(
-    withoutManagerTasks(
-      [{ kind: "event", id: "old", createdAt: "", projectedItem: tasks[1]!.row }],
-      tasks,
-    ),
+    managerTimeline([{ kind: "event", id: "old", createdAt: "", projectedItem: tasks[1]!.row }])
+      .conversation,
   ).toEqual([]);
 });
 it("rejects foreign parent, project and inherited thread data", () => {
@@ -364,7 +367,92 @@ it("shows link labels in work headings and binds auto-collected children to the 
   }
 });
 
-it("keeps only the last wait with its details after a completed wake receipt", () => {
+it("allows only conversation bubbles, a task and one plain wait through repeated steers", () => {
+  const { base, runId, visibleTurnItems } = makeStreamingTimelineFixture();
+  const tasks = collectManagerActivity([task("running", "delegate")], owner);
+  const requestId = RuntimeRequestId.make("approve");
+  const command = (ordinal: number) => ({
+    ...base("command-" + ordinal, runId, ordinal),
+    type: "command_execution" as const,
+    input: "pwd",
+    output: "/repo",
+    exitCode: 0,
+  });
+  const steer = (ordinal: number) => ({
+    ...base("steer-" + ordinal, runId, ordinal),
+    type: "user_message" as const,
+    messageId: MessageId.make("steer-" + ordinal),
+    inputIntent: "steer" as const,
+    text: "Update?",
+    attachments: [],
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+  });
+  const items: OrchestrationV2ProjectedTurnItem["item"][] = [
+    visibleTurnItems[3]!.item,
+    command(6),
+    command(7),
+    steer(8),
+    command(9),
+    { ...steer(10), inputIntent: "promoted_queued_to_steer" },
+  ];
+  const rows = (quiet: boolean) => {
+    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: items.map((item, position) => ({
+        ...visibleTurnItems[3]!,
+        position,
+        item,
+        sourceItemId: item.id,
+      })),
+      optimisticMessages: [],
+    });
+    const raw = deriveMessagesTimelineRows({
+      timelineEntries: quiet ? managerTimeline(timelineEntries).conversation : timelineEntries,
+      isWorking: true,
+      runningRunId: runId,
+      hideReplyFoldHeaders: quiet,
+      pendingApprovalRequestIds: new Set(
+        items.some((item) => item.type === "approval_request") ? [requestId] : [],
+      ),
+      expandedWorkGroupIds: new Set(["work:command-6"]),
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    return quiet ? quietManagerRows(withManagerTasks(raw, tasks)) : raw;
+  };
+  const ordinary = rows(false);
+  expect(ordinary.map((row) => row.kind)).toContain("work-toggle");
+  expect(quietManagerRows(ordinary).map((row) => row.kind)).toEqual([
+    "message",
+    "message",
+    "message",
+    "thinking",
+  ]);
+  const visible = rows(true);
+  expect(visible.map((row) => row.kind)).toEqual([
+    "message",
+    "event",
+    "message",
+    "message",
+    "thinking",
+  ]);
+  expect(visible[1]).toMatchObject({ managerActivity: tasks[0] });
+  expect(visible.at(-1)).not.toHaveProperty("groupId");
+  items.push(command(11));
+  expect(rows(true).map((row) => row.kind)).toEqual(visible.map((row) => row.kind));
+  items.push({
+    ...base("approval", runId, 12),
+    type: "approval_request",
+    status: "waiting",
+    requestId,
+    requestKind: "command",
+    prompt: "Allow pwd?",
+  });
+  items.push(command(13));
+  expect(rows(true).filter((row) => row.kind.startsWith("work"))).toEqual([]);
+});
+
+it("strips expanded details and keeps only the last wait after a completed wake receipt", () => {
   const tasks = collectManagerActivity([task("completed")], owner);
   const projected = withManagerTasks(
     [
@@ -381,15 +469,13 @@ it("keeps only the last wait with its details after a completed wake receipt", (
     ],
     tasks,
   );
-  expect(quietManagerRows(projected, false).map((row) => row.id)).toEqual([
-    tasks[0]!.id,
-    "current",
-    "group:details",
-  ]);
+  expect(quietManagerRows(projected).map((row) => row.id)).toEqual([tasks[0]!.id, "current"]);
 });
 
 it.each(["completed", "interrupted"] as const)("hides system thread wakes in %s runs", (status) => {
   const row = task("completed");
+  const item = row.item;
+  if (item.type !== "system_notice") throw new Error("Expected a launch notice");
   const notice = (summary: string) => ({
     kind: "work" as const,
     id: summary,
@@ -403,7 +489,7 @@ it.each(["completed", "interrupted"] as const)("hides system thread wakes in %s 
       projectedItem: {
         ...row,
         item: {
-          ...row.item,
+          ...item,
           type: "notification" as const,
           status,
           source: { kind: "system" as const },
@@ -415,9 +501,61 @@ it.each(["completed", "interrupted"] as const)("hides system thread wakes in %s 
   });
   const other = notice("Build completed");
   expect(
-    withoutManagerTasks(
-      [notice("Thread completed"), notice("Launched thread completed"), other],
-      [],
+    managerTimeline([notice("Thread completed"), notice("Launched thread completed"), other])
+      .conversation,
+  ).toEqual([]);
+});
+
+it("keeps Dot deliveries in history without admitting generic system notices or failed tools", () => {
+  const { base, runId, visibleTurnItems } = makeStreamingTimelineFixture();
+  const items: OrchestrationV2ProjectedTurnItem["item"][] = [
+    ...visibleTurnItems.slice(0, 3).map((row) => row.item),
+    ...["other", "dot:unknown", "dot:job:receipt", "dot:job:result", "dot:handoff:plan"].map(
+      (id, i) => ({
+        ...base(id, runId, i + 5),
+        type: "system_notice" as const,
+        message: "Dot · same label",
+        level: "info" as const,
+      }),
     ),
-  ).toEqual([other]);
+    ...["other-agent", "dot:voice:job"].map((id, i) => ({
+      ...base(id, runId, i + 10),
+      type: "user_message" as const,
+      messageId: MessageId.make(id),
+      createdBy: "agent" as const,
+      creationSource: "server" as const,
+      text: "voice",
+      inputIntent: "turn_start" as const,
+      attachments: [],
+    })),
+  ];
+  const projected = managerTimeline(
+    deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: items.map((item, position) => ({
+        ...visibleTurnItems[0]!,
+        item,
+        position,
+        sourceItemId: item.id,
+      })),
+      optimisticMessages: [],
+    }),
+  );
+  for (const expanded of [true, false]) {
+    const raw = deriveMessagesTimelineRows({
+      timelineEntries: projected.conversation,
+      isWorking: false,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+      expandedRunIds: new Set(expanded ? [runId] : []),
+    });
+    const rows = quietManagerRows(withManagerTasks(raw, [], projected.deliveries));
+    expect(rows.map((row) => row.id)).toEqual([
+      "history-user",
+      "history-assistant",
+      "dot:job:receipt",
+      "dot:job:result",
+      "dot:handoff:plan",
+      "dot:voice:job",
+    ]);
+  }
 });

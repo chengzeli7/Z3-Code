@@ -397,7 +397,7 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
   const modelSwitch = item?.type === "user_message" ? item.modelSwitch : undefined;
   const note = useModelSwitchNote(ctx.activeThreadEnvironmentId, modelSwitch);
   const presentation = resolveUserMessagePresentation(row.message);
-  const gt = useGT();
+  if (ctx.managerChat) return <UserTimelineRow row={row} note={null} />;
   const specialRow =
     ctx.workflowOpening?.messageId === row.message.id ? (
       <WorkflowOpeningBlock
@@ -421,19 +421,6 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
           {specialRow}
           {note ? <div className="flex justify-end pe-1 pt-1">{note}</div> : null}
         </>
-      ) : ctx.managerChat &&
-        !ctx.findActive &&
-        (presentation.attribution === "automation" || presentation.attribution === "t3code") ? (
-        <details className="text-xs text-muted-foreground">
-          <summary className="cursor-pointer truncate">
-            {gt`Background activity`} · {gt`Details`}
-          </summary>
-          {presentation.attribution === "automation" ? (
-            <AutomationMessageRow row={row} note={note} />
-          ) : (
-            <UserTimelineRow row={row} note={note} />
-          )}
-        </details>
       ) : presentation.attribution === "automation" ? (
         <AutomationMessageRow row={row} note={note} />
       ) : (
@@ -1402,7 +1389,7 @@ function UserTimelineRow({
           </div>
         ) : null}
       </div>
-      <UserMessageProjectedStatus row={row} />
+      {!ctx.managerChat && <UserMessageProjectedStatus row={row} />}
       {note ? (
         <div className="flex w-full max-w-[80%] min-w-0 flex-wrap-reverse items-center justify-end gap-x-2 pe-1">
           {footerActions}

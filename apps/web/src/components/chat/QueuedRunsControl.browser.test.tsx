@@ -205,14 +205,26 @@ it("keeps the send shortcut without sending while editing the first queued messa
   await expect.element(moveDown).not.toBeInTheDocument();
 });
 
-it("hides only pre-cutoff covered background queued runs and keeps post-cutoff and unparseable follow-ups visible", async () => {
+it("shows only personal queued messages in manager chat regardless of relay timestamps", async () => {
   setup();
   const childSender = ThreadId.make("thread:child-covered");
-  const cutoffMs = Date.parse("2026-12-08T10:00:00.000Z");
   state.workflow = {
     activeRun: { id: "run:active" },
     canPromoteToSteer: true,
     queuedRuns: [
+      {
+        run: { id: RunId.make("run:owner"), userMessageId: "message:owner" },
+        text: "My own question",
+        attachments: [],
+        message: {
+          id: "message:owner",
+          role: "user",
+          text: "My own question",
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: DateTime.makeUnsafe("2026-12-08T10:05:00.000Z"),
+        },
+      },
       {
         run: { id: RunId.make("run:bg-old"), userMessageId: "message:bg-old" },
         text: "Covered old handoff ping",
@@ -260,18 +272,15 @@ it("hides only pre-cutoff covered background queued runs and keeps post-cutoff a
 
   await using _screen = await renderQueue({
     hideBackgroundRelayTurns: true,
-    coveredBackgroundSenderCutoffs: new Map([[childSender, cutoffMs]]),
   });
-
-  await expect
-    .element(page.getByText("Covered old handoff ping", { exact: true }))
-    .not.toBeInTheDocument();
-  await expect
-    .element(page.getByText("Post-cutoff follow-up receipt", { exact: true }))
-    .toBeVisible();
-  await expect
-    .element(page.getByText("Unparseable timestamp receipt", { exact: true }))
-    .toBeVisible();
+  await expect.element(page.getByText("My own question", { exact: true })).toBeVisible();
+  for (const text of [
+    "Covered old handoff ping",
+    "Post-cutoff follow-up receipt",
+    "Unparseable timestamp receipt",
+  ]) {
+    await expect.element(page.getByText(text, { exact: true })).not.toBeInTheDocument();
+  }
 });
 
 it("shows a queued code fragment with its first line's indentation", async () => {

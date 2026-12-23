@@ -1,5 +1,8 @@
 import {
+  MessageId,
   NodeId,
+  TurnItemId,
+  type OrchestrationV2TurnItem,
   ProjectId,
   PlanId,
   RunId,
@@ -1602,6 +1605,124 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   expect(focusedKeys).toEqual([]);
 });
 
+it("keeps the manager timeline allowlisted during tool bursts, steering and replay", async () => {
+  await page.viewport(1280, 900);
+  const projectId = ProjectId.make("dot-quiet");
+  const history = threadWithHistory("quiet-manager", 2);
+  const run = history.runs[1]!;
+  const prompt = history.items[2]!;
+  if (prompt.type !== "user_message") throw new Error("Expected a user message");
+  const base = (id: string, ordinal: number) => assistantItem(history.id, run.id, id, ordinal, "");
+  const command = (ordinal: number) => ({
+    ...base("command-" + ordinal, ordinal),
+    type: "command_execution" as const,
+    input: "echo hidden-input",
+    output: "hidden-output",
+    exitCode: 0,
+  });
+  const thread = {
+    ...history,
+    title: "总管",
+    pinned: true as const,
+    projectId,
+    runs: [history.runs[0]!, { ...run, status: "running" as const, completedAt: null }],
+    items: [...history.items.slice(0, 3), command(3), command(4), command(5)],
+  };
+  using _environment = installFakeEnvironment([thread], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: { projectId, threadId: thread.id, silentReceipts: true },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  const list = () =>
+    document.querySelector<HTMLElement>("[data-manager-chat] .messages-timeline-scroll")!;
+  const send = (payload: OrchestrationV2TurnItem) =>
+    act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload }));
+  const verify = (waiting: boolean) => {
+    const root = list();
+    expect(root.querySelectorAll("[data-manager-thinking]")).toHaveLength(waiting ? 1 : 0);
+    expect(root.textContent).not.toMatch(/已运行|hidden-|系统提示|执行命令|已思考/);
+    for (const row of root.querySelectorAll("[data-timeline-row-id]")) {
+      expect(["message", "manager-receipt", "dot", "thinking"]).toContain(
+        row.getAttribute("data-timeline-row-kind"),
+      );
+    }
+  };
+  await vi.waitFor(() => verify(true));
+  await send({
+    ...base("task", 6),
+    type: "system_notice",
+    message: "[进行中] 整合 APP-18734",
+    managerCompletionReceipt: {
+      parentThreadId: thread.id,
+      parentProjectId: projectId,
+      parentRunId: run.id,
+      source: "launch",
+      key: "task",
+      status: "running",
+    },
+  });
+  const dot = {
+    ...base("dot:handoff:brief", 7),
+    type: "system_notice" as const,
+    level: "info" as const,
+    message: "Dot 转交 · 定时报告",
+  };
+  await send(dot);
+  await send({ ...base("unrelated", 8), type: "system_notice", message: "系统提示" });
+  await send({
+    ...prompt,
+    id: TurnItemId.make("steer"),
+    messageId: MessageId.make("steer"),
+    ordinal: 9,
+    inputIntent: "steer",
+    text: "插话继续",
+  });
+  await expect.element(page.getByText("插话继续")).toBeVisible();
+  await vi.waitFor(() => {
+    expect(list().querySelector("[data-manager-receipt=running]")?.textContent).toContain(
+      "整合 APP-18734",
+    );
+    expect(list().querySelector('[data-timeline-row-kind="dot"]')?.textContent).toBe(dot.message);
+    for (const selector of [
+      "[data-manager-receipt=running]",
+      '[data-timeline-row-kind="dot"]',
+      "[data-manager-thinking]",
+    ]) {
+      expect(list().querySelector(selector)?.checkVisibility()).toBe(true);
+    }
+    verify(true);
+  });
+  await send(command(10));
+  await send({
+    ...prompt,
+    id: TurnItemId.make("queued"),
+    messageId: MessageId.make("queued"),
+    ordinal: 11,
+    inputIntent: "promoted_queued_to_steer",
+    text: "排队后插话",
+  });
+  await expect.element(page.getByText("排队后插话")).toBeVisible();
+  verify(true);
+  await send(assistantItem(thread.id, run.id, "answer", 12, "已经处理"));
+  await act(() => emitThreadEvent(thread.id, { type: "run.updated", payload: run }));
+  await send(dot);
+  await expect.element(page.getByText("已经处理")).toBeVisible();
+  await vi.waitFor(() => {
+    verify(false);
+    expect(list().querySelectorAll('[data-timeline-row-kind="dot"]')).toHaveLength(1);
+    expect(list().querySelectorAll("[data-manager-receipt]")).toHaveLength(1);
+  });
+});
+
 it.each(["manager", "ordinary", "legacy"] as const)(
   "isolates manager activity and preserves a draft during receipt replay (%s)",
   async (mode) => {
@@ -1879,7 +2000,16 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     });
     expect(scroller.scrollTop).toBeGreaterThan(0);
     expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(500);
-    const offset = scroller.scrollTop;
+    // scrollend can precede measurement of the newly mounted history rows.
+    // Require stable list geometry before replaying receipts.
+    let previousGeometry: number[] | undefined;
+    const offset = await vi.waitFor(() => {
+      const geometry = [scroller.scrollTop, scroller.scrollHeight];
+      const previous = previousGeometry;
+      previousGeometry = geometry;
+      expect(geometry).toEqual(previous);
+      return scroller.scrollTop;
+    });
     const streamed = assistantItem(
       history.id,
       runId,
