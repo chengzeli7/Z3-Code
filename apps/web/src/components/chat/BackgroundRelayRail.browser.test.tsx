@@ -2451,6 +2451,26 @@ describe("manager inbox", () => {
   });
 });
 
+function expectExpandedWorkCard(row: HTMLElement) {
+  const card = row.getBoundingClientRect();
+  const style = getComputedStyle(row);
+  expect(style.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(style.backgroundColor).not.toBe(getComputedStyle(row.closest("aside")!).backgroundColor);
+  expect(parseFloat(style.borderRadius)).toBeGreaterThan(0);
+  for (const width of [
+    style.borderTopWidth,
+    style.borderRightWidth,
+    style.borderBottomWidth,
+    style.borderLeftWidth,
+  ]) {
+    expect(width).toBe("1px");
+  }
+  expect(style.borderTopColor).not.toBe("rgba(0, 0, 0, 0)");
+  expect(row.querySelector("button")!.getBoundingClientRect().top).toBeGreaterThan(card.top);
+  expect(row.textContent).toContain("Steps and evidence");
+  expect(row.lastElementChild!.getBoundingClientRect().bottom).toBeLessThan(card.bottom);
+}
+
 it.each([false, true])(
   "guards stop inside expanded work details (permission %s)",
   async (allowed) => {
@@ -2518,9 +2538,9 @@ it.each([false, true])(
     await act(() =>
       root.querySelector<HTMLButtonElement>('[data-manager-todos="waiting"] button')!.click(),
     );
-    await act(() =>
-      root.querySelector<HTMLButtonElement>('[data-work-phase="waiting"] button')!.click(),
-    );
+    const row = root.querySelector<HTMLElement>('[data-work-phase="waiting"]')!;
+    await userEvent.click(row.querySelector("button")!);
+    expectExpandedWorkCard(row);
     const button = Array.from(root.querySelectorAll("button")).find(
       (node) => node.textContent === "Stop",
     );
@@ -2582,8 +2602,11 @@ it.each(["light", "dark", "reduced"])(
       );
       expect(a!.querySelector("[data-work-title]")!.textContent).toBe("Clean up worktrees");
       const button = b!.querySelector("button")!;
+      const collapsedHeight = b!.getBoundingClientRect().height;
+      const collapsedBackground = getComputedStyle(b!).backgroundColor;
       await act(() => button.click());
       expect(button.ariaExpanded).toBe("true");
+      expectExpandedWorkCard(b!);
       const start = b!.getBoundingClientRect().top;
       const height = a!.getBoundingClientRect().height;
       await screen.rerender(ui(false));
@@ -2612,6 +2635,8 @@ it.each(["light", "dark", "reduced"])(
       expect(button.ariaExpanded).toBe("true");
       await act(() => button.click());
       expect(button.ariaExpanded).toBe("false");
+      expect(getComputedStyle(b!).backgroundColor).toBe(collapsedBackground);
+      expect(b!.getBoundingClientRect().height).toBe(collapsedHeight);
     } finally {
       document.documentElement.classList.toggle("dark", original);
       await cdp().send("Emulation.setEmulatedMedia", { features: [] });

@@ -273,7 +273,7 @@ function GoalList({
     }));
   });
   const list = (
-    <ul className="divide-y divide-border/50">
+    <ul>
       {snapshot.displayed.map((goal) => (
         <GoalRow
           key={goal.key}
@@ -386,15 +386,22 @@ function GoalRow({
   }
   const todo = goal.todos[0];
   const direct = goal.phase === "decision";
+  const framed = direct || expanded;
+  const innerDividerClass = direct ? "border-warning/20" : "border-border/70";
   return (
     <li
       ref={onExit ? animateExit : undefined}
       inert={!!onExit}
       data-work-phase={goal.phase}
+      data-work-card={framed ? "" : undefined}
       className={cn(
         "min-w-0",
         onExit && "overflow-hidden",
-        direct && "manager-decision my-1.5 rounded-xl",
+        direct
+          ? "manager-decision my-1.5 rounded-xl"
+          : expanded
+            ? "my-1.5 rounded-xl border border-border bg-card dark:border-input dark:bg-message"
+            : "border-b border-border/50 last:border-b-0 has-[+[data-work-card]]:border-b-0",
       )}
     >
       <div className="flex items-center">
@@ -402,7 +409,15 @@ function GoalRow({
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-start hover:bg-foreground/5 focus-visible:outline-ring"
+          className={cn(
+            "flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-start focus-visible:outline-ring",
+            expanded
+              ? cn(
+                  "px-3 py-2.5 hover:bg-foreground/4",
+                  direct && todo ? "rounded-ss-xl" : "rounded-t-xl",
+                )
+              : "rounded-lg px-2 py-2 hover:bg-foreground/5",
+          )}
         >
           <span className="flex min-w-0 flex-1 flex-col gap-1 text-2xs leading-4 wrap-anywhere text-muted-foreground">
             <span data-work-project="">{project || gt`No project`}</span>
@@ -431,11 +446,14 @@ function GoalRow({
           </span>
           <ChevronRightIcon
             aria-hidden
-            className={cn("size-3.5 shrink-0 text-muted-foreground", expanded && "rotate-90")}
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
+              expanded && "rotate-90",
+            )}
           />
         </button>
         {direct && todo && (
-          <div className="pe-1">
+          <div className={cn(expanded ? "pe-2" : "pe-1")}>
             <Button
               size="micro"
               variant="ghost-muted"
@@ -447,47 +465,68 @@ function GoalRow({
       {direct &&
         goal.steps.map((step) =>
           "receipt" in step && needsAttention(step.receipt) && step.receipt.childThreadId ? (
-            <div key={step.id} className="px-2 pb-2">
+            <div key={step.id} className={cn(expanded ? "px-3 pb-2.5" : "px-2 pb-2")}>
               <OpenTask task={step} open={open} />
             </div>
           ) : null,
         )}
       {expanded && (
-        <div className="mx-2 space-y-2 border-t border-border/60 py-2 text-2xs leading-relaxed wrap-anywhere select-text">
-          <h4 className="font-medium">{gt`Original goal`}</h4>
-          <p className="whitespace-pre-wrap">{goal.title}</p>
+        <div
+          className={cn(
+            "space-y-2.5 border-t px-3 py-2.5 text-2xs leading-relaxed wrap-anywhere select-text",
+            innerDividerClass,
+          )}
+        >
+          <h4 className="font-medium text-muted-foreground">{gt`Original goal`}</h4>
+          <p className="whitespace-pre-wrap text-foreground">{goal.title}</p>
           {goal.todos.slice(1).map((entry) => (
-            <p key={entry.threadId ?? entry.title} className="whitespace-pre-wrap">
+            <p
+              key={entry.threadId ?? entry.title}
+              className="whitespace-pre-wrap text-muted-foreground"
+            >
               {entry.title} · {entry.status}
             </p>
           ))}
-          {goal.status && <p>{goal.status}</p>}
+          {goal.status && <p className="text-muted-foreground">{goal.status}</p>}
           {Array.from(prs).map((url) => (
-            <a key={url} className="block underline" target="_blank" rel="noreferrer" href={url}>
+            <a
+              key={url}
+              className="block text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground"
+              target="_blank"
+              rel="noreferrer"
+              href={url}
+            >
               {url}
             </a>
           ))}
-          {goal.todos.map((entry, index) => (
-            <div key={JSON.stringify([entry.id, index])} className="flex flex-wrap gap-1">
-              {!direct && goal.phase !== "done" && (
-                <Button
-                  variant="ghost-muted"
-                  size="micro"
-                  onClick={() => onBringToChat(buildManagerTodoQuote(entry))}
-                >{gt`Quote`}</Button>
-              )}
-              {entry.threadId && (
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => entry.threadId && open(entry.threadId)}
-                >
-                  {gt`Open thread`}
-                  <ArrowUpRightIcon />
-                </Button>
-              )}
-            </div>
-          ))}
+          {goal.todos.map((entry, index) => {
+            const showQuote = !direct && goal.phase !== "done";
+            if (!showQuote && !entry.threadId) return null;
+            return (
+              <div
+                key={JSON.stringify([entry.id, index])}
+                className="flex flex-wrap items-center gap-1.5"
+              >
+                {showQuote && (
+                  <Button
+                    variant="ghost-muted"
+                    size="micro"
+                    onClick={() => onBringToChat(buildManagerTodoQuote(entry))}
+                  >{gt`Quote`}</Button>
+                )}
+                {entry.threadId && (
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    onClick={() => entry.threadId && open(entry.threadId)}
+                  >
+                    {gt`Open thread`}
+                    <ArrowUpRightIcon />
+                  </Button>
+                )}
+              </div>
+            );
+          })}
           {goal.threads
             .filter(
               (thread) =>
@@ -502,18 +541,22 @@ function GoalRow({
               <button
                 key={thread.id}
                 type="button"
-                className="block w-full cursor-pointer text-start hover:underline"
+                className="block w-full cursor-pointer text-start text-muted-foreground hover:text-foreground hover:underline"
                 onClick={() => open(thread.id, thread.environmentId)}
               >
                 {workLinkLabels(thread.title)} · {thread.latestRun?.status ?? thread.source.status}
               </button>
             ))}
           {(goal.steps.length > 0 || goal.rounds.length > 0) && (
-            <h4 className="font-medium">{gt`Steps and evidence`}</h4>
+            <h4
+              className={cn("border-t pt-2.5 font-medium text-muted-foreground", innerDividerClass)}
+            >
+              {gt`Steps and evidence`}
+            </h4>
           )}
           {goal.rounds.map((round) => (
-            <div key={round.id}>
-              <p className="whitespace-pre-wrap">
+            <div key={round.id} className="space-y-1">
+              <p className="whitespace-pre-wrap text-foreground">
                 {workLinkLabels(round.title)} {round.status}
               </p>
               {round.threadId && (
@@ -529,10 +572,12 @@ function GoalRow({
             if ("receipt" in step) {
               const item = step.row.item;
               return (
-                <div key={step.id}>
+                <div key={step.id} className="space-y-1">
                   {item.type === "subagent" && item.prompt && (
-                    <p className="whitespace-pre-wrap">
-                      <strong>{gt`Instructions and constraints`}</strong>
+                    <p className="whitespace-pre-wrap text-muted-foreground">
+                      <strong className="font-medium text-foreground">
+                        {gt`Instructions and constraints`}
+                      </strong>
                       {"\n"}
                       {item.prompt}
                     </p>
@@ -542,7 +587,7 @@ function GoalRow({
               );
             }
             return (
-              <div key={step.key}>
+              <div key={step.key} className="space-y-1">
                 <RelayItem item={step} open={open} review={() => {}} />
                 {step.kind === "workflow-run" && relay.stop && (
                   <Button
