@@ -4754,7 +4754,7 @@ export default function ChatView(props: ChatViewProps) {
         )}
 
         <div
-          data-manager-chat={managerTasks ? "" : undefined}
+          data-manager-chat={hideBackgroundRelayTurns ? "" : undefined}
           style={
             managerTasks
               ? ({ "--manager-composer-height": composerReservedHeight + "px" } as CSSProperties)
