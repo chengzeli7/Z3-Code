@@ -11,6 +11,7 @@ import {
   useGuaguaAvatarStore,
   useGuaguaDefaultDisplayName,
   useGuaguaDisplayName,
+  xiaomiStillSrc,
   type GuaguaAvatarPreset,
 } from "~/guaguaAvatarStore";
 import { saveGuaguaCustomName } from "~/guaguaNameSync";
@@ -424,6 +425,8 @@ export function GuaguaDetailsPopover(props: {
             {GUAGUA_AVATAR_PRESETS.map((entry) => {
               const selected = customImage === null && preset === entry.id;
               const label = m(entry.label);
+              const src = resolveStaticAvatarImageSrc(entry.src);
+              const still = xiaomiStillSrc(src);
               return (
                 <SharedTooltipTrigger
                   key={entry.id}
@@ -437,22 +440,31 @@ export function GuaguaDetailsPopover(props: {
                       data-guagua-avatar-preset={entry.id}
                       onClick={() => handleSelectPreset(entry.id)}
                       className={cn(
-                        "relative aspect-square cursor-pointer overflow-hidden rounded-xl border-2 bg-card transition-colors outline-hidden focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-ring",
+                        "relative aspect-square cursor-pointer overflow-hidden rounded-xl border-2 transition-colors outline-hidden focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-ring",
+                        still ? "bg-transparent hover:bg-accent/50" : "bg-card",
                         selected
-                          ? "border-primary p-0.5"
+                          ? "border-primary"
                           : "border-transparent hover:border-foreground/30",
+                        (still || selected) && "p-0.5",
                       )}
                     />
                   }
                 >
-                  <img
-                    src={resolveStaticAvatarImageSrc(entry.src)}
-                    alt={label}
-                    width={64}
-                    height={64}
-                    decoding="async"
-                    className="block size-full rounded-lg object-cover"
-                  />
+                  <picture className="contents">
+                    {still && <source media="(prefers-reduced-motion: reduce)" srcSet={still} />}
+                    <img
+                      src={src}
+                      alt={label}
+                      width={64}
+                      height={64}
+                      decoding="async"
+                      className={cn(
+                        "block size-full",
+                        still ? "object-contain" : "rounded-lg object-cover",
+                        entry.id === "xiaomi-dynamic" && "pb-4",
+                      )}
+                    />
+                  </picture>
                   {entry.id === "xiaomi-dynamic" && (
                     <span
                       aria-hidden="true"

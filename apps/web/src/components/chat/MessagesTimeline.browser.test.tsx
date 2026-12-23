@@ -3675,18 +3675,31 @@ describe("timeline avatar ownership", () => {
     const verify = async (name: string) => {
       await vi.waitFor(() =>
         expect(avatars().map((img) => img.src)).toEqual([
-          expect.stringContaining("xiaomi-wink"),
+          expect.stringContaining("xiaomi-wink-still"),
           expect.stringContaining("xiaomi-" + name),
         ]),
       );
       await Promise.all(avatars().map((img) => img.decode()));
       expect(avatars().every((img) => img.naturalWidth === 256)).toBe(true);
+      expect(avatars()[1]!.src).not.toContain("-still");
+      for (const image of avatars()) {
+        const frame = image.closest("[data-guagua-avatar]")!;
+        const style = getComputedStyle(frame);
+        expect(style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+        expect(style.borderWidth).toBe("0px");
+        expect(style.borderRadius).toBe("0px");
+        expect(style.width).toBe("40px");
+      }
     };
     await verify("coffee");
     await screen.rerender(ui("running", "Checking"));
     await verify("coffee");
     await screen.rerender(ui("completed", "Here is the answer."));
     await verify("headphones");
+    await screen.rerender(ui("completed", "承泽，刚对过了。\n这波稳了！"));
+    await verify("wink");
+    await screen.rerender(ui("completed", "先别合并，注意风险。"));
+    await verify("arms");
     await screen.rerender(ui("failed", "No response"));
     await verify("blush");
     await screen.rerender(ui("interrupted", "Stopped"));

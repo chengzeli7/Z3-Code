@@ -2,6 +2,7 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell
 import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { createRef } from "react";
+import "~/index.css";
 
 import {
   DEFAULT_GUAGUA_AVATAR_PRESET,
@@ -73,6 +74,7 @@ describe("Guagua standalone console UI", () => {
     expect(entry).not.toBeNull();
     expect(entry?.getAttribute("aria-current")).toBe("page");
     expect(entry?.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
+    expect(entry?.querySelector("img")?.src).toContain("xiaomi-headphones-still");
     expect(entry?.textContent).toContain("Guagua");
     expect(entry?.getAttribute("aria-label")).toBe("Guagua (⌘0)");
     expect(entry?.querySelector('[data-guagua-shortcut-hint="true"]')).toBeNull();
@@ -143,7 +145,7 @@ describe("Guagua standalone console UI", () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
-  it("renders the two-tab Guagua details popover with 9 presets and custom name editor", async () => {
+  it("renders the two-tab Guagua details popover with 15 presets and custom name editor", async () => {
     using _reset = resetAvatarStore();
     const onOpenThread = vi.fn();
     const onClose = vi.fn();
@@ -232,6 +234,19 @@ describe("Guagua standalone console UI", () => {
       const image = button.querySelector("img")!;
       await image.decode();
       expect(image.naturalWidth).toBe(256);
+      expect(getComputedStyle(image).objectFit).toBe("contain");
+      expect(image.closest("picture")?.querySelector("source")?.srcset).toContain("-still");
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 256;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const alpha = (x: number, y: number) => context.getImageData(x, y, 1, 1).data[3];
+      expect([alpha(0, 0), alpha(255, 0), alpha(0, 255), alpha(255, 255)]).toEqual([0, 0, 0, 0]);
+      expect(alpha(128, 118)).toBe(255);
+      if (id === "coffee") {
+        expect(alpha(173, 206)).toBe(255);
+        expect(alpha(122, 228)).toBe(255);
+      }
       await screen.getByRole("button", { name: button.getAttribute("aria-label")! }).click();
       expect(selected()).toHaveLength(1);
       expect(button.getAttribute("aria-pressed")).toBe("true");
@@ -417,6 +432,9 @@ describe("Guagua standalone console UI", () => {
     expect(screen.container.textContent).not.toContain("Z3 Dot");
     expect(screen.container.textContent).toContain("Guagua");
     expect(screen.container.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
+    expect(
+      screen.container.querySelector<HTMLImageElement>("[data-guagua-avatar] img")?.src,
+    ).toContain("xiaomi-headphones-still");
 
     useGuaguaAvatarStore.getState().setCustomName("大老板");
     await expect

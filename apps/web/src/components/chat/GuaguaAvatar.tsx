@@ -1,8 +1,9 @@
 import type { ProviderDriverKind } from "@t3tools/contracts";
 import type { ChatAvatarShape } from "@t3tools/contracts/settings";
 import { BotIcon } from "lucide-react";
+import { useRef } from "react";
 
-import { useGuaguaAvatarSrc } from "~/guaguaAvatarStore";
+import { useGuaguaAvatarSrc, xiaomiStillSrc } from "~/guaguaAvatarStore";
 import { cn } from "~/lib/utils";
 import { ANTIGRAVITY_ICON_DATA_URL, ClaudeAI, OpenAI } from "../Icons";
 import { resolveStaticAvatarImageSrc, type ChatAvatarBrand } from "./chatAvatar.logic";
@@ -19,17 +20,23 @@ export function GuaguaAvatar({
   size = "sm",
   shape = "circle",
   src,
+  animate = false,
   className,
 }: {
   readonly size?: "xs" | "sm" | "md" | "lg";
   readonly shape?: ChatAvatarShape;
   /** Optional override for previews; defaults to the persisted Guagua avatar. */
   readonly src?: string | undefined;
+  readonly animate?: boolean;
   readonly className?: string | undefined;
 }) {
   const storeSrc = useGuaguaAvatarSrc();
-  const resolvedSrc = src ?? storeSrc;
-  const dims = GUAGUA_AVATAR_DIMENSIONS[size];
+  const asset = src ?? storeSrc;
+  const still = xiaomiStillSrc(asset);
+  const resolvedSrc = animate ? asset : (still ?? asset);
+  const previous = useRef(resolvedSrc);
+  const chat = still && size === "md";
+  const dims = chat ? { className: "size-10", px: 40 } : GUAGUA_AVATAR_DIMENSIONS[size];
   const radiusClass =
     shape === "circle"
       ? "rounded-full"
@@ -41,21 +48,48 @@ export function GuaguaAvatar({
     <span
       data-guagua-avatar="true"
       className={cn(
-        "inline-flex shrink-0 select-none items-center justify-center overflow-hidden border border-border/80 bg-card",
+        "inline-flex shrink-0 select-none items-center justify-center",
         dims.className,
-        radiusClass,
+        !still && ["overflow-hidden border border-border/80 bg-card", radiusClass],
         className,
+        still && "ring-0",
+        chat && "-ms-2.5 -mt-1",
       )}
     >
-      <img
-        src={resolvedSrc}
-        alt=""
-        width={dims.px}
-        height={dims.px}
-        decoding="async"
-        loading="lazy"
-        className="block size-full object-cover"
-      />
+      <picture className="contents">
+        {still && resolvedSrc !== still && (
+          <source media="(prefers-reduced-motion: reduce)" srcSet={still} />
+        )}
+        <img
+          src={resolvedSrc}
+          alt=""
+          width={dims.px}
+          height={dims.px}
+          decoding="async"
+          loading="lazy"
+          className={cn("block size-full", still ? "object-contain" : "object-cover")}
+          onLoad={(event) => {
+            const changed = previous.current !== resolvedSrc;
+            previous.current = resolvedSrc;
+            const image = event.currentTarget;
+            if (
+              !changed ||
+              !chat ||
+              resolvedSrc === still ||
+              image.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)")
+                .matches
+            )
+              return;
+            image.animate(
+              [
+                { opacity: 0.65, transform: "scale(0.96)" },
+                { opacity: 1, transform: "scale(1)" },
+              ],
+              { duration: 160, easing: "ease-out" },
+            );
+          }}
+        />
+      </picture>
     </span>
   );
 }
@@ -142,7 +176,7 @@ export function GuaguaAvatarWithModelBadge({
   const large = size === "lg";
   return (
     <span className={cn("relative inline-flex shrink-0", className)}>
-      <GuaguaAvatar size={size} shape={shape} src={src} />
+      <GuaguaAvatar size={size} shape={shape} src={src} animate />
       <span
         data-guagua-model-badge="true"
         data-guagua-model-brand={brand ?? driverKind ?? "unknown"}
