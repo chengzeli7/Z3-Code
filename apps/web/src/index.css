@@ -3647,6 +3647,10 @@ code {
   container-type: inline-size;
 }
 
+[data-manager-chat] .messages-timeline-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
 [data-manager-chat]:has(> [data-manager-pending]) {
   flex-direction: column;
 }
