@@ -43,15 +43,26 @@ export function makeDelegation(
     CREATE INDEX IF NOT EXISTS work_pending ON work_jobs(published) WHERE published=0;
     UPDATE work_jobs SET status='interrupted' WHERE status='running';
   `);
-  const config = sandbox && Object.freeze({ ...sandbox });
+  const policyOf = (candidate: WorkSandbox) => {
+    try {
+      return sandboxId(candidate);
+    } catch {
+      return undefined;
+    }
+  };
+  // Missing provisioning disables only execution. The old inbox must remain reachable.
+  const config = sandbox && policyOf(sandbox) ? Object.freeze({ ...sandbox }) : undefined;
   const current = () =>
-    db.prepare("SELECT id,publicKey,policy FROM work_grant").get() as Grant | undefined;
+    stopped
+      ? undefined
+      : (db.prepare("SELECT id,publicKey,policy FROM work_grant").get() as Grant | undefined);
   let lifetime = new AbortController();
   let stopped = false;
   let busy = false;
 
   // In-process owner capability only. Never expose these methods through the socket.
   const revoke = () => {
+    if (stopped) return;
     db.exec("DELETE FROM work_grant");
     lifetime.abort();
     lifetime = new AbortController();
@@ -93,7 +104,7 @@ export function makeDelegation(
         active.publicKey,
         Buffer.from(signature, "base64url"),
       ) ||
-      sandboxId(config) !== active.policy
+      policyOf(config) !== active.policy
     )
       return;
     return active.id;
@@ -106,62 +117,74 @@ export function makeDelegation(
 
   // Serialize execution. An ambiguous claim after interruption is terminal, never relaunched.
   async function drain() {
-    while (!stopped) {
-      const job = db
-        .prepare(`SELECT j.*, w.request_id AS requestId,w.goal,w.acceptance_criteria AS acceptanceCriteria
+    try {
+      while (!stopped) {
+        const job = db
+          .prepare(`SELECT j.*, w.request_id AS requestId,w.goal,w.acceptance_criteria AS acceptanceCriteria
         FROM work_jobs j JOIN work_requests w ON w.work_request_id=j.taskId
         WHERE j.published=0 ORDER BY j.rowid LIMIT 1`)
-        .get() as Job | undefined;
-      if (!job) return;
-      const { taskId, grantId } = job;
-      const notice = { taskId, projectScope: "z3-code", goal: "隔离修改与本地测试", summary: null };
-      if (job.status === "accepted") {
-        const signal = lifetime.signal;
-        await publish({ ...notice, status: "accepted" });
-        if (stopped) return;
-        let status = "cancelled";
-        try {
-          const active = current();
-          if (
-            !signal.aborted &&
-            active?.id === grantId &&
-            config &&
-            active.policy === sandboxId(config)
-          ) {
-            db.prepare("UPDATE work_jobs SET status='running' WHERE taskId=?").run(taskId);
-            await runIsolatedWork(config, job, signal, active.policy);
-            status = "completed";
+          .get() as Job | undefined;
+        if (!job) return;
+        const { taskId, grantId } = job;
+        const notice = {
+          taskId,
+          projectScope: "z3-code",
+          goal: "隔离修改与本地测试",
+          summary: null,
+        };
+        if (job.status === "accepted") {
+          const signal = lifetime.signal;
+          await publish({ ...notice, status: "accepted" });
+          if (stopped) return;
+          let status = "cancelled";
+          try {
+            const active = current();
+            if (
+              !signal.aborted &&
+              active?.id === grantId &&
+              config &&
+              active.policy === sandboxId(config)
+            ) {
+              db.prepare("UPDATE work_jobs SET status='running' WHERE taskId=?").run(taskId);
+              await runIsolatedWork(config, job, signal, active.policy);
+              status = "completed";
+            }
+          } catch {
+            status = signal.aborted ? "cancelled" : "failed";
           }
-        } catch {
-          status = signal.aborted ? "cancelled" : "failed";
+          if (stopped) return;
+          db.prepare("UPDATE work_jobs SET status=? WHERE taskId=?").run(status, taskId);
+          continue;
         }
-        if (stopped) return;
-        db.prepare("UPDATE work_jobs SET status=? WHERE taskId=?").run(status, taskId);
-        continue;
+        await publish({
+          ...notice,
+          status: job.status,
+          summary: job.status === "completed" ? "隔离修改与本地校验通过" : "未确认完成，未自动重试",
+        });
+        if (!stopped) db.prepare("UPDATE work_jobs SET published=1 WHERE taskId=?").run(taskId);
       }
-      await publish({
-        ...notice,
-        status: job.status,
-        summary: job.status === "completed" ? "隔离修改与本地校验通过" : "未确认完成，未自动重试",
-      });
-      if (!stopped) db.prepare("UPDATE work_jobs SET published=1 WHERE taskId=?").run(taskId);
+    } finally {
+      busy = false;
     }
   }
   function schedule() {
     if (busy || stopped) return;
     busy = true;
-    void drain()
-      .catch(retry)
-      .finally(() => {
-        busy = false;
-      });
+    void drain().catch(retry);
   }
   return {
     authorize,
     enqueue,
     receipt,
     schedule,
-    owner: { grant, revoke, current },
+    owner: {
+      grant,
+      revoke,
+      current,
+      get available() {
+        return !stopped && !!config && !!policyOf(config);
+      },
+    },
     close: () => {
       stopped = true;
       lifetime.abort();

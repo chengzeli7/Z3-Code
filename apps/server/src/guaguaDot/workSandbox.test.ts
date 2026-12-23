@@ -12,6 +12,37 @@ import { startBridge, type Notice } from "./bridge.ts";
 import { workStatement } from "./workDelegation.ts";
 import { type WorkSandbox, sandboxId } from "./workSandbox.ts";
 
+it("disables missing offline provisioning without disabling the inbox", async () => {
+  const root = NodeFS.realpathSync(NodeFS.mkdtempSync(NodeOS.tmpdir() + "/dot-off-"));
+  try {
+    const bridge = await startBridge({
+      root,
+      stateDir: root,
+      uid: NodeOS.userInfo().uid,
+      ready: async () => true,
+      publish: async () => {},
+      workSandbox: {
+        mirror: root + "/z3-code.git",
+        base: "a".repeat(40),
+        source: "apps/web/src/example.ts",
+        worker: root + "/edit",
+        verifier: root + "/test",
+      },
+    });
+    try {
+      expect(bridge.owner.available).toBe(false);
+      expect(() => bridge.owner.grant("invalid")).toThrow("No offline executor");
+      expect(NodeFS.existsSync(root + "/guagua-dot/api.sock")).toBe(true);
+    } finally {
+      bridge.close();
+    }
+    expect(bridge.owner.current()).toBeUndefined();
+    expect(() => bridge.owner.revoke()).not.toThrow();
+  } finally {
+    NodeFS.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 describe.runIf(NodeFS.existsSync("/usr/bin/sandbox-exec"))("offline work delegation", () => {
   let root: string;
   let config: WorkSandbox;
@@ -99,6 +130,7 @@ describe.runIf(NodeFS.existsSync("/usr/bin/sandbox-exec"))("offline work delegat
     const base = git("rev-parse", "HEAD");
     const mirror = root + "/z3-code.git";
     git("clone", "--bare", "--no-local", "-q", ".", mirror);
+    NodeFS.chmodSync(mirror, 0o700);
     const compile = (name: string, body: string) => {
       const file = root + "/" + name;
       command(
@@ -221,6 +253,7 @@ int main(void) {
     );
     expect(NodeFS.readFileSync(root + "/" + source, "utf8")).toBe("old");
     expect(NodeFS.existsSync(root + "/escape")).toBe(false);
+    expect(NodeFS.statSync(mirror + "." + receipt.taskId).mode & 0o777).toBe(0o700);
     expect(NodeFS.readdirSync(mirror + "/worktrees")).toHaveLength(1);
     expect(NodeFS.readFileSync(mirror + "." + receipt.taskId + "/.git", "utf8")).toContain(
       mirror + "/worktrees/",
@@ -250,6 +283,54 @@ int main(void) {
     expect(NodeFS.existsSync(config.mirror + "." + receipt.taskId)).toBe(false);
     NodeFS.appendFileSync(config.worker, "changed");
     expect(await send(signed("two"))).toEqual({ error: "forbidden" });
+  });
+
+  it("refuses unsafe file modes, hard links, shared objects and changed mirror settings", async () => {
+    const { worker, mirror } = config;
+    for (const [path, mode] of [
+      [worker, 0o4755],
+      [worker, 0o2755],
+      [worker, 0o775],
+      [mirror, 0o755],
+      [root, 0o755],
+    ] as const) {
+      const original = NodeFS.statSync(path).mode & 0o777;
+      NodeFS.chmodSync(path, mode);
+      expect(() => sandboxId(config)).toThrow();
+      NodeFS.chmodSync(path, original);
+    }
+    NodeFS.linkSync(worker, root + "/extra-link");
+    expect(() => sandboxId(config)).toThrow();
+    NodeFS.unlinkSync(root + "/extra-link");
+    const alt = mirror + "/objects/info/alternates";
+    NodeFS.writeFileSync(alt, root + "/.git/objects");
+    expect(() => sandboxId(config)).toThrow();
+    NodeFS.unlinkSync(alt);
+    await open();
+    id = bridge.owner.grant(publicKey);
+    NodeFS.appendFileSync(mirror + "/config", "\n# changed\n");
+    expect(await send(signed("one"))).toEqual({ error: "forbidden" });
+    NodeFS.unlinkSync(worker);
+    expect(await send(signed("two"))).toEqual({ error: "forbidden" });
+    bridge.close();
+    await open();
+    expect(bridge.owner.available).toBe(false);
+    expect(await send(signed("three"))).toEqual({ error: "forbidden" });
+  });
+
+  it("cancels a running hold without writing or relaunching", async () => {
+    const reports: Notice[] = [];
+    await open(async (n) => {
+      reports.push(n);
+    });
+    id = bridge.owner.grant(publicKey);
+    const receipt = await send(signed("live", "开工", 60, keys.privateKey, "hold"));
+    const read = async () => (await send({ taskId: receipt.taskId }, "status")).status;
+    await vi.waitFor(async () => expect(await read()).toBe("running"));
+    bridge.owner.revoke();
+    await vi.waitFor(async () => expect(await read()).toBe("cancelled"));
+    expect(reports.map((n) => n.status)).toEqual(["accepted", "cancelled"]);
+    expect(NodeFS.existsSync(config.mirror + "." + receipt.taskId)).toBe(false);
   });
 
   it("revokes queued work before the claim and never revives it under a replacement grant", async () => {

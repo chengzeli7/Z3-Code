@@ -300,13 +300,13 @@ export async function startBridge(options: {
         !boundedWorkText(acceptanceCriteria)
       )
         return { error: "invalid_request" };
-      if (find(requestId, true) || findHandoff(requestId, true))
-        return { error: "request_conflict" };
       const grantId =
         options.workSandbox && record(input.proof)
           ? delegation.authorize({ requestId, goal, acceptanceCriteria }, input.proof)
           : undefined;
       if (options.workSandbox && !grantId) return { error: "forbidden" };
+      if (find(requestId, true) || findHandoff(requestId, true))
+        return { error: "request_conflict" };
       const existing = findWorkRequest(requestId, true);
       if (existing) {
         if (existing.goal !== goal || existing.acceptanceCriteria !== acceptanceCriteria)
