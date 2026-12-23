@@ -263,6 +263,11 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
   animated: true,
 } as const satisfies MaintainScrollAtEndOptions;
 
+const MANAGER_STREAM_FOLLOW = {
+  ...TIMELINE_MAINTAIN_SCROLL_AT_END,
+  on: { ...TIMELINE_MAINTAIN_SCROLL_AT_END.on, itemLayout: false },
+} as const satisfies MaintainScrollAtEndOptions;
+
 const CITED_HISTORY_LOADING: CitedHistory = { _tag: "loading" };
 
 export interface MessagesTimelineHistoryControls {
@@ -1454,7 +1459,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
           !prefersReducedMotion &&
           settlingListIdentity === null &&
           !insetSettling
-        ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
+        ? managerTasks
+          ? MANAGER_STREAM_FOLLOW
+          : TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
         : TIMELINE_MAINTAIN_SCROLL_AT_END;
   // Legend animates every end pin of an animated list and queues resize pins behind a running
   // smooth scroll, so narrowing the timeline or shrinking its height pushes the live end away.
@@ -1478,7 +1485,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   };
   const pinEndOnResize = useStableCallback((previousHeight?: number) => {
-    if (maintainScrollAtEnd !== TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH) return;
+    if (
+      maintainScrollAtEnd !== TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH &&
+      maintainScrollAtEnd !== MANAGER_STREAM_FOLLOW
+    )
+      return;
     const list = listRef.current;
     if (!list) return;
     const state = list.getState();
@@ -1507,9 +1518,45 @@ const ConversationTimeline = memo(function ConversationTimeline({
       pinEndOnResize(previous.height);
     },
   );
+  // Follow the latest measured end with one frame loop instead of queuing a
+  // native smooth scroll for every line wrap. Legend still owns navigation.
+  const followFrame = useRef<number | null>(null);
+  const canFollowManagerStream = useStableCallback(
+    () => maintainScrollAtEnd === MANAGER_STREAM_FOLLOW,
+  );
   const handleItemSizeChanged = useStableCallback(() => {
     scheduleMinimapRefresh();
-    if (layoutResizedRef.current) pinEndOnResize();
+    if (layoutResizedRef.current) {
+      pinEndOnResize();
+      return;
+    }
+    if (!canFollowManagerStream() || followFrame.current !== null) return;
+    const list = listRef.current;
+    const node = list?.getScrollableNode();
+    if (!list || !node) return;
+    let previousTop = node.scrollTop;
+    // At the first wrap after scrolling back down, Legend can still report
+    // released while the viewport is exactly at the previous measured end.
+    if (!list.getState().isFollowingEnd && node.scrollHeight - node.clientHeight - previousTop > 1)
+      return;
+    let previousTime = performance.now();
+    const advance = (now: number) => {
+      followFrame.current = null;
+      if (!canFollowManagerStream() || listRef.current !== list) return;
+      // Input can move the viewport before Legend receives the scroll event.
+      const top = node.scrollTop;
+      if (top < previousTop - 1) return;
+      const remaining = node.scrollHeight - node.clientHeight - top;
+      if (remaining <= 0) return;
+      // Normalize easing across refresh rates and cap catch-up after a slow frame.
+      const elapsed = Math.max(1, Math.min(20, now - previousTime));
+      const step = Math.min(remaining, Math.ceil(remaining * (1 - Math.exp(-elapsed / 64))));
+      previousTime = now;
+      previousTop = top + step;
+      node.scrollTop = previousTop;
+      if (step < remaining) followFrame.current = requestAnimationFrame(advance);
+    };
+    followFrame.current = requestAnimationFrame(advance);
   });
   // The content lane only moves or changes width with the viewport, the chat
   // width setting or the canvas insets (which resize its row frame), never with
@@ -1775,6 +1822,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       if (layoutResizeResetFrameRef.current !== null) {
         cancelAnimationFrame(layoutResizeResetFrameRef.current);
         layoutResizeResetFrameRef.current = null;
+      }
+      if (followFrame.current !== null) {
+        cancelAnimationFrame(followFrame.current);
+        followFrame.current = null;
       }
       listViewportSizeRef.current = null;
       laneWidthRef.current = null;

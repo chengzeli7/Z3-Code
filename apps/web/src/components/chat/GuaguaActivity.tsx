@@ -13,8 +13,11 @@ import {
   splitTodoTitle,
   type ManagerActivity,
 } from "./guaguaActivity.logic";
+import { buildManagerTodoQuote, type GuaguaBringToChatInput } from "./guaguaCardQuote";
 import type { GuaguaRelayViewModel, GuaguaWorkingItem } from "./guaguaRelayAdapter";
 import type { TimelineRowSharedState } from "./timelineRowContext";
+
+type BringToChat = (card: GuaguaBringToChatInput) => void;
 
 type OpenThread = TimelineRowSharedState["onOpenThread"];
 
@@ -237,7 +240,13 @@ function RelayItem({
   );
 }
 
-function TodoList({ threadRef, open }: { threadRef: ScopedThreadRef; open: OpenThread }) {
+function TodoList({
+  threadRef,
+  onBringToChat,
+}: {
+  threadRef: ScopedThreadRef;
+  onBringToChat: BringToChat;
+}) {
   const gt = useGT();
   const query = useEnvironmentQuery(
     serverEnvironment.managerTodos({
@@ -275,7 +284,7 @@ function TodoList({ threadRef, open }: { threadRef: ScopedThreadRef; open: OpenT
         </h3>
         <ul className="mt-1.5 space-y-1.5">
           {rows.map((item) => (
-            <TodoItem key={item.id ?? item.title} item={item} open={open} threadRef={threadRef} />
+            <TodoItem key={item.id ?? item.title} item={item} onBringToChat={onBringToChat} />
           ))}
         </ul>
       </section>
@@ -283,41 +292,26 @@ function TodoList({ threadRef, open }: { threadRef: ScopedThreadRef; open: OpenT
   });
 }
 
-function TodoItem({
-  item,
-  open,
-  threadRef,
-}: {
-  item: ManagerTodo;
-  open: OpenThread;
-  threadRef: ScopedThreadRef;
-}) {
+function TodoItem({ item, onBringToChat }: { item: ManagerTodo; onBringToChat: BringToChat }) {
   const gt = useGT();
-  const { id, status, threadId } = item;
+  const { status } = item;
   const { project, heading, detail } = splitTodoTitle(item.title);
-  const target = threadId !== threadRef.threadId ? threadId : null;
   return (
     <li className="space-y-1.5 rounded-xl border border-foreground/10 bg-card/80 px-2.5 py-2 wrap-anywhere select-text hover:border-foreground/20 hover:bg-card focus-within:border-ring dark:bg-foreground/5 dark:hover:bg-foreground/9">
-      {(id || project || target) && (
-        <header className="flex items-center gap-1.5 text-2xs text-foreground/75">
-          {id && <span className="shrink-0 font-mono tabular-nums">{id}</span>}
-          {project && (
-            <span className="min-w-0 rounded-xl bg-foreground/7 px-1.5 py-0.5">{project}</span>
-          )}
-          {target && (
-            <div className="ms-auto shrink-0">
-              <Button
-                variant="ghost-muted"
-                size="icon-xs"
-                aria-label={gt`Open thread` + " · " + (id ?? item.title)}
-                onClick={() => open(target, threadRef.environmentId)}
-              >
-                <ArrowUpRightIcon />
-              </Button>
-            </div>
-          )}
-        </header>
-      )}
+      <header className="flex items-center gap-1.5 text-2xs text-foreground/75">
+        {project && (
+          <span className="min-w-0 rounded-xl bg-foreground/7 px-1.5 py-0.5">{project}</span>
+        )}
+        <div className="ms-auto shrink-0">
+          <Button
+            variant="ghost-muted"
+            size="micro"
+            onClick={() => onBringToChat(buildManagerTodoQuote(item))}
+          >
+            {gt`Quote`}
+          </Button>
+        </div>
+      </header>
       <p className="text-xs leading-4.5">
         <span className="font-medium">{heading}</span>
         {detail && <span className="text-2xs text-foreground/75">{detail}</span>}
@@ -345,6 +339,7 @@ function TodoItem({
 export function GuaguaActivity({
   tasks,
   open,
+  onBringToChat,
   threadRef,
   inbox,
   relay,
@@ -352,6 +347,7 @@ export function GuaguaActivity({
   visible: shown,
 }: {
   tasks: readonly ManagerActivity[];
+  onBringToChat: BringToChat;
   open: OpenThread;
   threadRef: ScopedThreadRef;
   inbox: ReactNode;
@@ -446,7 +442,7 @@ export function GuaguaActivity({
                   ))}
                 </section>
               )}
-              <TodoList threadRef={threadRef} open={open} />
+              <TodoList threadRef={threadRef} onBringToChat={onBringToChat} />
             </>
           )}
         </div>

@@ -202,7 +202,7 @@ vi.mock(import("../hooks/useTheme"), async (original) => {
   };
 });
 
-const settingsOverrides = vi.hoisted(() => ({ mathRenderingEnabled: false }));
+const settingsOverrides = vi.hoisted(() => ({ mathRenderingEnabled: false, wordWrap: false }));
 vi.mock(import("../hooks/useSettings"), async (original) => {
   const actual = await original();
   type Settings = ReturnType<typeof actual.getClientSettings>;
@@ -663,6 +663,24 @@ describe("Markdown fence previews", () => {
 });
 
 describe("ChatMarkdown code block language", () => {
+  it("wraps plain drafts by default without changing the code wrap preference", async () => {
+    setup();
+    const labels = ["text", "txt", "plain", "plaintext", "", "ts"];
+    const line = "long".repeat(60);
+    await using screen = await renderText(
+      labels.map((language) => "```" + language + "\n" + line + "\n```").join("\n\n"),
+    );
+    const blocks = screen.container.querySelectorAll("[data-wrap]");
+    expect([...blocks].map((block) => block.getAttribute("data-wrap"))).toEqual([
+      "true",
+      "true",
+      "true",
+      "true",
+      "true",
+      "false",
+    ]);
+  });
+
   it("labels a gitignore fence as gitignore while it highlights as ini", async () => {
     setup();
     await using screen = await render(

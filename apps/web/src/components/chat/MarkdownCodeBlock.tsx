@@ -168,7 +168,9 @@ export function MarkdownCodeBlock({
   });
   const defaultWrapped = useClientSettings((settings) => settings.wordWrap);
   const [wrapOverride, setWrapOverride] = useState<boolean | null>(null);
-  const wrapped = wrapOverride ?? defaultWrapped;
+  // Unlabelled fences also resolve to text. A local toggle still wins over the initial mode.
+  const wrapped =
+    wrapOverride ?? (defaultWrapped || /^(?:text|txt|plain|plaintext)$/i.test(language));
   const wrapLabel = wrapped ? gt`Disable line wrap` : gt`Wrap lines`;
   const copyLabel = copied ? gt`Copied` : gt`Copy code`;
   const command = code.trim();

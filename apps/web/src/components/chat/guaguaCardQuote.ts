@@ -1,5 +1,6 @@
 import {
   ComposerContextId,
+  ManagerTodo,
   type ComposerContextRecord,
   type UnknownContextRecord,
 } from "@t3tools/contracts";
@@ -8,6 +9,8 @@ import {
   sanitizeComposerContextLabel,
 } from "@t3tools/shared/composerContextReferences";
 import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
+import * as Schema from "effect/Schema";
+import { splitTodoTitle } from "./guaguaActivity.logic";
 import type { GuaguaExecutionReceipt, GuaguaTrackedSubmission } from "../../backgroundRelayStore";
 import {
   resolveGuaguaExecutionOutcome,
@@ -21,7 +24,12 @@ const MAX_BODY_CHARS = 12_000;
 const MAX_FIELD_CHARS = 2_000;
 const MAX_CHOICES = 12;
 
+const QuotedTodo = Schema.Struct({ ...ManagerTodo.fields, project: Schema.NullOr(Schema.String) });
+
+const isQuotedTodo = Schema.is(QuotedTodo);
+
 export interface GuaguaBringToChatInput {
+  readonly todo?: typeof QuotedTodo.Type;
   readonly code: string;
   readonly cardKind?: GuaguaCardKind | undefined;
   readonly title: string;
@@ -46,6 +54,18 @@ function fnv1aHex(value: string): string {
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
   return hash.toString(16).padStart(8, "0");
+}
+
+export function buildManagerTodoQuote(item: ManagerTodo): GuaguaBringToChatInput {
+  const { project, heading, detail } = splitTodoTitle(item.title);
+  const summary = heading.replace(/[：:]$/, "") || heading;
+  return {
+    runId: "manager-todo",
+    questionName: fnv1aHex(item.id ?? JSON.stringify(item)),
+    code: item.id ?? "todo",
+    title: [project, summary].filter(Boolean).join(" · "),
+    todo: { ...item, project, title: heading + detail },
+  };
 }
 
 function sanitizeContextIdSegment(value: string, maxLength: number): string {
@@ -81,7 +101,11 @@ export function buildGuaguaCardContextRecord(card: GuaguaBringToChatInput): Unkn
   const contextId = buildGuaguaCardContextId(card);
   const compactTitle = formatGuaguaCardBannerSummary(card);
   const label = sanitizeComposerContextLabel(
-    compactTitle.length > 0 ? `卡片 ${card.code} · ${compactTitle}` : `卡片 ${card.code}`,
+    card.todo
+      ? compactTitle
+      : compactTitle.length > 0
+        ? `卡片 ${card.code} · ${compactTitle}`
+        : `卡片 ${card.code}`,
     GUAGUA_CARD_CONTEXT_KIND,
   );
   const targetLabel = trimBounded(card.targetLabel, MAX_FIELD_CHARS);
@@ -102,6 +126,7 @@ export function buildGuaguaCardContextRecord(card: GuaguaBringToChatInput): Unkn
     label,
     payload: {
       code: card.code,
+      ...(card.todo ? { todo: card.todo } : {}),
       ...(card.cardKind !== undefined ? { cardKind: card.cardKind } : {}),
       title: compactTitle || card.title,
       runId: card.runId,
@@ -162,6 +187,7 @@ export function parseGuaguaCardContextRecord(
     : undefined;
   return {
     code,
+    ...(isQuotedTodo(data.todo) ? { todo: data.todo } : {}),
     ...(typeof data.cardKind === "string" ? { cardKind: data.cardKind as GuaguaCardKind } : {}),
     title,
     runId,

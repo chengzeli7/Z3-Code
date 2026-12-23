@@ -544,7 +544,12 @@ describe("MessagesTimeline work rows", () => {
     const viewport = props.listRef.current!.getScrollableNode()!;
     const distanceFromEnd = () =>
       viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
-    await vi.waitFor(() => expect(distanceFromEnd()).toBeLessThan(2));
+    // The estimated layout can report a zero distance before the first end pin.
+    await vi.waitFor(() => {
+      expect(props.listRef.current!.getState().isFollowingEnd).toBe(true);
+      expect(viewport.scrollTop).toBeGreaterThan(0);
+      expect(distanceFromEnd()).toBeLessThan(2);
+    });
     using scrollTo = vi.spyOn(viewport, "scrollTo");
     const pinnedEnd = (behavior: ScrollBehavior) =>
       vi.waitFor(() => {

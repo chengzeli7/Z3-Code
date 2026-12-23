@@ -102,6 +102,18 @@ export function guaguaCardQuoteBannerItem(
   onDismiss: () => void,
   resolve: MessageResolver,
 ): ComposerBannerStackItem {
+  if (card.todo) {
+    return {
+      id: "guagua-card-quote",
+      variant: "default",
+      icon: <ListTodoIcon />,
+      title: resolve(msg`To do`),
+      separator: true,
+      description: card.title,
+      dismissLabel: resolve(msg`Remove quoted card`),
+      onDismiss,
+    };
+  }
   return {
     id: "guagua-card-quote",
     variant: "default",
@@ -141,6 +153,7 @@ export function UserMessageGuaguaCardBlock({
     record?.kind === GUAGUA_CARD_CONTEXT_KIND && "payload" in record && isObject(record.payload)
       ? record.payload
       : undefined;
+  const managerTodo = reference.contextId.startsWith("guagua-card_manager-todo_");
   const label = reference.label.replace(/^卡片\s+/u, "");
   const separator = label.indexOf("·");
   const labelCode =
@@ -150,10 +163,18 @@ export function UserMessageGuaguaCardBlock({
         ? label
         : undefined;
   const idCode = /(?:^|[_-])([PFT]\d+)(?:[_-]|$)/iu.exec(reference.contextId)?.[1];
-  const code = (typeof payload?.code === "string" && payload.code.trim()) || labelCode || idCode;
+  const code = managerTodo
+    ? undefined
+    : (typeof payload?.code === "string" && payload.code.trim()) || labelCode || idCode;
   const title =
     (typeof payload?.title === "string" && payload.title.trim()) ||
-    (separator > 0 ? label.slice(separator + 1).trim() : labelCode ? "" : label);
+    (managerTodo
+      ? label
+      : separator > 0
+        ? label.slice(separator + 1).trim()
+        : labelCode
+          ? ""
+          : label);
   const atoll =
     payload?.runId === "atoll" ||
     (!payload?.runId && reference.contextId.startsWith("guagua-card_atoll_"));
@@ -162,7 +183,7 @@ export function UserMessageGuaguaCardBlock({
       ? quoteStyles.pr
       : payload?.cardKind === "feishu" || /^F\d+$/iu.test(code ?? "")
         ? quoteStyles.feishu
-        : atoll || /^T\d+$/iu.test(code ?? "")
+        : managerTodo || atoll || /^T\d+$/iu.test(code ?? "")
           ? quoteStyles.todo
           : quoteStyles.other;
 

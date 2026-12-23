@@ -7,6 +7,7 @@ import { snapshotComposerSend } from "../ChatView.logic";
 import {
   buildGuaguaCardContextId,
   buildGuaguaCardContextRecord,
+  buildManagerTodoQuote,
   dismissQuotedGuaguaCardAfterSend,
   formatGuaguaCardBannerSummary,
   GUAGUA_CARD_CONTEXT_KIND,
@@ -103,6 +104,29 @@ describe("guaguaCardQuote", () => {
 
     store.clearQuotedCard("thread-a");
     expect(useGuaguaRailStore.getState().quotedCardByThreadKey["thread-a"]).toBeUndefined();
+  });
+
+  it("keeps a todo snapshot distinct from actionable workflow cards, even without an ID", () => {
+    const item = {
+      id: null,
+      group: "waiting" as const,
+      title: "【Android】检查发布时间：12:30 https://example.org",
+      status: null,
+      threadId: null,
+    };
+    const quote = buildManagerTodoQuote(item);
+    const record = decodeUnknownContextRecord(buildGuaguaCardContextRecord(quote));
+    expect(record.label).toBe("Android · 检查发布时间");
+    expect(parseGuaguaCardContextRecord(record)).toEqual(quote);
+    expect(quote.todo).toEqual({
+      ...item,
+      project: "Android",
+      title: "检查发布时间：12:30 https://example.org",
+    });
+    expect(resolveGuaguaAutoDismissChoice(quote)).toBeNull();
+    expect(
+      buildGuaguaCardContextId(buildManagerTodoQuote({ ...item, title: "另一个任务" })),
+    ).not.toBe(record.contextId);
   });
 
   it("auto-dismisses a quoted card after front-desk send succeeds, triggering exit before answering", async () => {

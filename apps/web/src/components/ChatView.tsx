@@ -2733,7 +2733,11 @@ export default function ChatView(props: ChatViewProps) {
     return result;
   };
 
-  const [activityOpen, setActivityOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useLocalStorage(
+    `t3code:manager-activity-open:${routeThreadKey}`,
+    true,
+    Schema.Boolean,
+  );
   const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
   const [guaguaDetailsPopoverOpen, setGuaguaDetailsPopoverOpen] = useState(false);
   const [backgroundRelayLastThreadKey, setBackgroundRelayLastThreadKey] = useState<string | null>(
@@ -2741,7 +2745,6 @@ export default function ChatView(props: ChatViewProps) {
   );
   if (backgroundRelayLastThreadKey !== activeThreadKey) {
     setBackgroundRelayLastThreadKey(activeThreadKey);
-    setActivityOpen(false);
     setGuaguaDetailsPopoverOpen(false);
   }
   const guaguaWorkflowsLive = useEnvironmentQuery(
@@ -2874,6 +2877,7 @@ export default function ChatView(props: ChatViewProps) {
     attachTimelineViewport,
     attachComposerOverlay: attachFollowComposerOverlay,
   } = useTimelineFollow({
+    followNewTurnsAtEnd: managerMode,
     legendListRef,
     loadOldestHistory: serverThreadHistory.hasMoreHistory ? loadOldestTimelineHistory : undefined,
     composerTimelineInset,
@@ -4657,6 +4661,7 @@ export default function ChatView(props: ChatViewProps) {
                 key={activeThreadKey}
                 tasks={managerTasks}
                 visible={activityOpen}
+                onBringToChat={bringGuaguaCardToChatStable}
                 open={onOpenRelatedThreadStable}
                 toggle={toggleBackgroundRelayInlineCollapsedStable}
                 threadRef={routeThreadRef}

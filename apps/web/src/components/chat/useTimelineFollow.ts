@@ -149,6 +149,7 @@ function sameRunObservation(
 }
 
 interface TimelineFollowInput {
+  readonly followNewTurnsAtEnd?: boolean;
   readonly legendListRef: RefObject<LegendListRef | null>;
   readonly loadOldestHistory?: ((signal: AbortSignal) => Promise<unknown> | undefined) | undefined;
   readonly composerTimelineInset: number;
@@ -211,6 +212,7 @@ async function scrollToTimelineBoundary(
  */
 export function useTimelineFollow(input: TimelineFollowInput) {
   const {
+    followNewTurnsAtEnd = false,
     legendListRef,
     loadOldestHistory,
     composerTimelineInset,
@@ -334,7 +336,12 @@ export function useTimelineFollow(input: TimelineFollowInput) {
   if (!sameRunObservation(runObservation.observation, observedRun)) {
     setObservedRun(runObservation.observation);
     const startedRunAnchor = runObservation.anchorMessageId;
-    if (startedRunAnchor !== null && !anchorPending && timelineLiveFollowEnabled) {
+    if (
+      !followNewTurnsAtEnd &&
+      startedRunAnchor !== null &&
+      !anchorPending &&
+      timelineLiveFollowEnabled
+    ) {
       setShowScrollToBottom(false);
       setTimelineAnchor({ threadKey: activeThreadKey, messageId: startedRunAnchor });
     }
@@ -641,8 +648,13 @@ export function useTimelineFollow(input: TimelineFollowInput) {
     timelineLiveFollowEnabled,
   ]);
 
-  /** Arms the anchor for a message the user just sent, before its run exists. */
-  const anchorNewTurn = (threadKey: string, messageId: MessageId) => {
+  /** Only a composer send can reclaim a released manager timeline, including a queued send. */
+  const anchorNewTurn = (threadKey: string, messageId: MessageId, queued: boolean) => {
+    if (followNewTurnsAtEnd) {
+      if (threadKey === activeThreadKey && readCurrentVisit() === visit) scrollToEndStable();
+      return;
+    }
+    if (queued) return;
     if (boundaryScrollRef.current?.visit === visit) cancelBoundaryScroll();
     followStore.dispatch(visit, { type: "followEnd" });
     visitScroll().showScrollDebouncer.cancel();

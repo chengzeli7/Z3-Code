@@ -3695,13 +3695,20 @@ code {
   width: fit-content;
   max-width: 88%;
   padding: 11px 15px;
-  border-radius: 20px 20px 20px 6px;
+  border-radius: 20px;
   background: color-mix(in srgb, var(--card) 92%, var(--foreground));
   overflow-wrap: anywhere;
 }
 
+[data-manager-chat]
+  [data-message-role="assistant"]
+  [data-thread-find-text]:has(.chat-markdown-codeblock),
+[data-manager-chat] [data-timeline-row-kind="sent-message"] > div:has(.chat-markdown-codeblock) {
+  width: 100%;
+}
+
 [data-manager-chat] [data-message-role="user"] [data-user-message-bubble].bg-message {
-  border-radius: 20px 20px 6px;
+  border-radius: 20px;
   max-width: 86%;
   background: color-mix(in srgb, var(--primary) 14%, var(--card));
   color: var(--foreground);
