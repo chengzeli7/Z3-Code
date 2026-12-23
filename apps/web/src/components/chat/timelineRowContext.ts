@@ -118,6 +118,7 @@ export interface TimelineRowSharedState {
 }
 
 export interface TimelineRowActivityState {
+  managerWaitAvatarRowId: string | null;
   isWorking: boolean;
   isCompacting: boolean;
   isRevertingCheckpoint: boolean;

@@ -3754,6 +3754,39 @@ code {
   font-size: 0.75rem;
 }
 
+[data-manager-thinking] > span > span {
+  width: 0.375rem;
+  height: 0.375rem;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.6;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: manager-thinking-dot 1.5s ease-in-out infinite;
+    animation-play-state: var(--visible-animation-state, paused);
+
+    &:nth-child(2) {
+      animation-delay: 220ms;
+    }
+    &:nth-child(3) {
+      animation-delay: 440ms;
+    }
+  }
+}
+
+@keyframes manager-thinking-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 0.4;
+    transform: translateY(0);
+  }
+  30% {
+    opacity: 0.92;
+    transform: translateY(-2px);
+  }
+}
+
 [data-manager-chat] .manager-decision,
 [data-manager-chat] [data-v2-item-type="approval_request"][role="group"] {
   background: color-mix(in srgb, var(--warning) 8%, var(--card));

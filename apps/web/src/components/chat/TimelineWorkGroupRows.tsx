@@ -11,6 +11,7 @@ import {
   formatLongThinkingStageLabel,
   INITIAL_THROTTLED_STAGE_STATE,
   LONG_THINKING_HINT_THRESHOLD_SECONDS,
+  LONG_THINKING_INTERRUPT_THRESHOLD_SECONDS,
   nextThrottledStageState,
   resolveReasoningStageTitle,
   type SubagentWaitSummary,
@@ -43,8 +44,16 @@ import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import { ChevronDownIcon, ChevronRightIcon, SquareIcon, Minimize2Icon, XIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  HourglassIcon,
+  SquareIcon,
+  Minimize2Icon,
+  XIcon,
+} from "lucide-react";
 import { Button } from "../ui/button";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
   SUBAGENT_WAIT_GROUP_ID,
@@ -587,11 +596,13 @@ const NORMAL_THINKING_STALL_STATE: ThinkingStallState = {
 function useThinkingStallState(input: {
   readonly active: boolean;
   readonly progressKey: string;
+  readonly showElapsed: boolean;
   readonly phaseStartedAt: string | null | undefined;
   readonly displayStartedAt: string | null | undefined;
   readonly environmentId: EnvironmentId;
 }): ThinkingStallState {
-  const { active, progressKey, phaseStartedAt, displayStartedAt, environmentId } = input;
+  const { active, progressKey, phaseStartedAt, displayStartedAt, environmentId, showElapsed } =
+    input;
   const [stall, setStall] = useState<ThinkingStallState>(NORMAL_THINKING_STALL_STATE);
   const trackerRef = useRef<{
     progressKey: string;
@@ -664,13 +675,20 @@ function useThinkingStallState(input: {
       if (!tracker) return;
       const serverNow = toServerClock(environmentId, Date.now());
       const stallMs = serverNow - tracker.stallSinceMs;
-      const thresholdMs = LONG_THINKING_HINT_THRESHOLD_SECONDS * 1_000;
+      // The manager only needs to wake when interruption becomes available.
+      const thresholdMs =
+        (showElapsed
+          ? LONG_THINKING_HINT_THRESHOLD_SECONDS
+          : LONG_THINKING_INTERRUPT_THRESHOLD_SECONDS) * 1_000;
       if (stallMs < thresholdMs) {
         unsubscribeTick?.();
         unsubscribeTick = undefined;
         if (wakeTimer !== undefined) window.clearTimeout(wakeTimer);
         if (fromEventOrTimer) {
           publish(serverNow);
+        } else if (!showElapsed) {
+          // New progress invalidates a previous interrupt hint immediately.
+          setStall(NORMAL_THINKING_STALL_STATE);
         }
         wakeTimer = window.setTimeout(
           () => {
@@ -693,6 +711,7 @@ function useThinkingStallState(input: {
           publish(toServerClock(environmentId, Date.now()));
         }, 0);
       }
+      if (!showElapsed) return;
       unsubscribeTick =
         unsubscribeTick ??
         secondTick.subscribe(() => {
@@ -711,7 +730,7 @@ function useThinkingStallState(input: {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       clearSchedules();
     };
-  }, [active, progressKey, phaseStartedAt, displayStartedAt, environmentId]);
+  }, [active, progressKey, phaseStartedAt, displayStartedAt, environmentId, showElapsed]);
 
   return active ? stall : NORMAL_THINKING_STALL_STATE;
 }
@@ -804,6 +823,77 @@ function SubagentWaitTimelineRow({
   );
 }
 
+function ManagerThinking({
+  row,
+  interruptible,
+}: {
+  row: Extract<TimelineRow, { kind: "thinking" | "work-live" }>;
+  interruptible: boolean;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const gt = useGT();
+  const { managerWaitAvatarRowId, latestRunId } = use(TimelineRowActivityCtx);
+  const { groupId } = row;
+  const bubble = (
+    <span
+      ref={observeVisibleAnimation}
+      data-manager-thinking=""
+      role="img"
+      aria-label={gt`Thinking`}
+      className="flex h-9 w-fit shrink-0 items-center gap-2.5 rounded-full bg-foreground/7 ps-3.5 pe-4 text-muted-foreground dark:bg-foreground/12"
+    >
+      <HourglassIcon
+        aria-hidden
+        className="size-3.5 fill-warning/40 text-foreground/70"
+        strokeWidth={1.75}
+      />
+      <span aria-hidden className="flex gap-1.25">
+        <span />
+        <span />
+        <span />
+      </span>
+    </span>
+  );
+  return (
+    <div className="relative flex items-center gap-2 ps-1">
+      {ctx.chatAvatars && managerWaitAvatarRowId === row.id && (
+        <AssistantTurnAvatar
+          environmentId={ctx.activeThreadEnvironmentId}
+          runId={latestRunId}
+          runs={ctx.runs}
+          isGuaguaManager
+          avatarShape={ctx.chatAvatars.shape}
+          className="top-1"
+        />
+      )}
+      {groupId === undefined ? (
+        bubble
+      ) : (
+        <SharedTooltipTrigger
+          label={gt`Details`}
+          render={
+            <button
+              type="button"
+              className="cursor-pointer rounded-full hover:bg-foreground/5 focus-visible:outline-ring aria-expanded:bg-foreground/5"
+              aria-label={gt`Details`}
+              aria-expanded={row.expanded === true}
+              onClick={() => ctx.onToggleWorkGroup(groupId, row.id)}
+            />
+          }
+        >
+          {bubble}
+        </SharedTooltipTrigger>
+      )}
+      {interruptible && (
+        <ThinkingInterruptHint
+          onInterrupt={ctx.onInterrupt}
+          canOperateThread={ctx.canOperateThread}
+        />
+      )}
+    </div>
+  );
+}
+
 function ActiveThinkingTimelineRow({
   row,
   live,
@@ -820,12 +910,17 @@ function ActiveThinkingTimelineRow({
     providerStartingLabel !== null ? "" : (row.label ?? liveAnswerPreview ?? "");
   const throttledStageLabel = useThrottledStageLabel(rawStageLabel);
   const stall = useThinkingStallState({
+    showElapsed: !ctx.managerChat,
     active: live && providerStartingLabel === null,
     progressKey: `${row.groupId ?? ""}\0${rawStageLabel}`,
     phaseStartedAt: row.phaseStartedAt ?? row.createdAt,
     displayStartedAt: row.phaseStartedAt ?? row.createdAt,
     environmentId: ctx.activeThreadEnvironmentId,
   });
+
+  if (ctx.managerChat && live && providerStartingLabel === null) {
+    return <ManagerThinking row={row} interruptible={stall.phase === "interruptible"} />;
+  }
 
   const resolvedLabel =
     providerStartingLabel !== null
@@ -1081,6 +1176,7 @@ function ActiveLiveWorkEntryTimelineRow({
       ? DateTime.formatIso(projectedItem.updatedAt)
       : row.entry.createdAt;
   const reasoningStall = useThinkingStallState({
+    showElapsed: !ctx.managerChat,
     active: isActiveReasoning,
     progressKey: `${row.entry.id}\0${rawThoughtLine}\0${(row.entry.detail ?? "").length}`,
     phaseStartedAt: reasoningUpdatedAt,
@@ -1089,6 +1185,9 @@ function ActiveLiveWorkEntryTimelineRow({
   });
 
   const showInterruptHint = isActiveReasoning && reasoningStall.phase === "interruptible";
+  if (ctx.managerChat && isActiveReasoning) {
+    return <ManagerThinking row={row} interruptible={showInterruptHint} />;
+  }
   const statusLabel: ReactNode = thoughtIsStatus ? (
     row.active ? (
       reasoningStall.phase !== "normal" ? (

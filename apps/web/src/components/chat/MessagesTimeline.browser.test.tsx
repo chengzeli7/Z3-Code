@@ -3337,6 +3337,65 @@ describe("P0 thinking status row and subagent aggregation", () => {
     expect(onInterrupt).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps manager thinking quiet while preserving details and interruption", async () => {
+    setup();
+    const startedAt = "2026-12-16T06:50:00Z";
+    using _timers = fakeTimers({ now: new Date(startedAt) });
+    const props = baseProps();
+    const onInterrupt = vi.fn();
+    const ui = (entries: Entry[]) => (
+      <div data-manager-chat="" style={{ height: 420, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          isWorking
+          canOperateThread
+          onInterrupt={onInterrupt}
+          managerTasks={[]}
+          hideBackgroundRelayTurns
+          runningRunId={runId}
+          latestRun={{ runId, status: "running", startedAt, completedAt: null }}
+          activeTurnStartedAt={startedAt}
+          timelineEntries={entries}
+        />
+      </div>
+    );
+    await using screen = await render(ui([]), { locale: "zh" });
+    const indicator = () => screen.container.querySelector("[data-manager-thinking]");
+    expect(indicator()).toBeTruthy();
+    expect(screen.container.textContent).not.toContain("进行中");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(41_000);
+    });
+    expect(indicator()).toBeTruthy();
+    expect(screen.container.textContent).not.toContain("41 秒");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(80_000);
+    });
+    await screen.getByRole("button", { name: "中断当前思考" }).click();
+    expect(onInterrupt).toHaveBeenCalledTimes(1);
+
+    const thought = work("manager-reason", {
+      runId,
+      label: "Thinking",
+      tone: "thinking",
+      itemType: "reasoning",
+      detail: "Inspecting the local changes.",
+      toolLifecycleStatus: "inProgress",
+    });
+    await screen.rerender(ui([thought]));
+    const details = screen.getByRole("button", { name: "详情" });
+    expect(details.element().contains(indicator())).toBe(true);
+    await details.click();
+    expect(details.element().getAttribute("aria-expanded")).toBe("true");
+    expect(screen.container.textContent).toContain("Inspecting the local changes.");
+    await details.click();
+    expect(details.element().getAttribute("aria-expanded")).toBe("false");
+    await screen.rerender(
+      ui([thought, message("Done", { role: "assistant", runId, streaming: true }, "reply")]),
+    );
+    expect(indicator()).toBeNull();
+  });
+
   it("auto-collapses reasoning into elapsed summary on first reply text unless manually expanded", async () => {
     setup();
     const thoughtEntry = {

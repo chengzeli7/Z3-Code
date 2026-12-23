@@ -828,8 +828,27 @@ const ConversationTimeline = memo(function ConversationTimeline({
     hideBackgroundRelayTurns,
     ...(coveredBackgroundSenderCutoffs !== undefined ? { coveredBackgroundSenderCutoffs } : {}),
   });
+  const projectedRows = managerTasks ? withManagerTasks(rawRows, managerTasks) : rawRows;
+  // A plain working header and the immediately following manager wait convey
+  // the same status. Keep the interactive row and its original disclosure key.
+  const workingIndex =
+    managerTasks && isWorking ? projectedRows.findLastIndex((row) => row.kind === "working") : -1;
+  const working = projectedRows[workingIndex];
+  const next = projectedRows[workingIndex + 1];
+  const mergeWait =
+    working?.kind === "working" &&
+    !working.agents &&
+    !working.compacting &&
+    !isPreparingWorktree &&
+    !isCompacting &&
+    worktreeSetup?.phase !== "running" &&
+    providerStartingLabel === null &&
+    pendingApprovalRequestIds.size === 0 &&
+    ((next?.kind === "thinking" && !next.subagentWait) ||
+      (next?.kind === "work-live" && next.active && next.entry.itemType === "reasoning"));
+  const managerWaitAvatarRowId = mergeWait && working.showAssistantAvatar ? next.id : null;
   const rows = useStableRows(
-    managerTasks ? withManagerTasks(rawRows, managerTasks) : rawRows,
+    mergeWait ? projectedRows.toSpliced(workingIndex, 1) : projectedRows,
     listIdentityKey,
   );
   // A long turn can page its user message out; that thread opens at the end like any other.
@@ -1666,6 +1685,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? worktreeSetup
       : null;
   const activityState: TimelineRowActivityState = {
+    managerWaitAvatarRowId,
     isWorking,
     isCompacting: compactionAwaitingRow,
     isRevertingCheckpoint,
@@ -1931,7 +1951,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
           // Message and working rows anchor gutter avatars outside this lane; their inner bodies clip overflow.
           className={cn(
             "chat-content-lane",
-            item.kind === "message" || item.kind === "working"
+            item.kind === "message" || item.kind === "working" || item.id === managerWaitAvatarRowId
               ? "relative"
               : item.kind !== "html-render" && "overflow-x-clip",
           )}
