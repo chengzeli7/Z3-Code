@@ -1,6 +1,7 @@
 import { RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
 import { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { guaguaDotEnabled } from "./enabled.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -159,6 +160,7 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
           stateDir,
           root,
           uid,
+          workRequestsEnabled: false,
           ready: () => run(manager.pipe(Effect.map((thread) => thread !== null))),
           publish: (notice) => run(publish(notice)),
           handoff: {
@@ -178,7 +180,7 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
 });
 
 export const serve = Effect.gen(function* () {
-  if ((yield* HostProcess.Environment).Z3_GUAGUA_DOT !== "1") return;
+  if (!(yield* guaguaDotEnabled)) return;
   const uid = yield* HostProcess.UserId;
   if (uid === undefined) return;
   const path = yield* Path.Path;

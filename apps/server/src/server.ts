@@ -44,6 +44,7 @@ import * as KeepAwake from "./background/KeepAwake.ts";
 import * as ServerConfig from "./config.ts";
 import * as LaunchCompletionNoticeTracker from "./mcp/LaunchCompletionNoticeTracker.ts";
 import { startManagerReceipts } from "./mcp/managerReceiptWorker.ts";
+import * as GuaguaDotConfig from "./guaguaDot/enabled.ts";
 import * as GuaguaDot from "./guaguaDot/service.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
@@ -1540,6 +1541,7 @@ const layerMakeServer = Layer.unwrap(
       Layer.provideMerge(layerPlatformServices),
       Layer.provideMerge(FeatureFlags.layer),
       Layer.provide(Layer.succeed(HostProcess.InvokedAs, invokedAs)),
+      Layer.provide(GuaguaDotConfig.layer(config.stateDir)),
     );
   }),
 ).pipe(Layer.provide(ProcessRunner.layer));

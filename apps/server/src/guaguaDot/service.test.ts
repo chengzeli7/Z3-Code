@@ -1,7 +1,7 @@
 import * as NodeNet from "node:net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 import { CommandId, EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -23,7 +23,30 @@ import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
 import { planProjectCommand } from "../orchestration-v2/ProjectCommands.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
-import { makeNotices, openInbox } from "./service.ts";
+import { ServerConfig } from "../config.ts";
+import { ServerRuntimeStartup } from "../serverRuntimeStartup.ts";
+import * as GuaguaDotConfig from "./enabled.ts";
+import { makeNotices, openInbox, serve } from "./service.ts";
+
+function sendFrame(file: string, frame: unknown) {
+  return new Promise<Record<string, unknown>>((resolve, reject) => {
+    const socket = NodeNet.createConnection(file);
+    socket.once("error", reject);
+    socket.once("connect", () => socket.write(JSON.stringify(frame) + "\n"));
+    let data = "";
+    socket.setEncoding("utf8");
+    socket.on("data", (chunk) => {
+      data += chunk;
+    });
+    socket.once("end", () => {
+      try {
+        resolve(JSON.parse(data));
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+}
 
 const { layerAll } = makePersistenceLayers();
 const layer = ProjectStore.layer.pipe(
@@ -222,34 +245,16 @@ it.effect(
       // Exercise the real socket -> durable ledger -> authenticated service ->
       // timeline projection path, not only the bridge and service in isolation.
       const send = (action: string, input: unknown) =>
-        Effect.promise(
-          () =>
-            new Promise<{ status: string; handoffId: string; deliveryToken: string }>(
-              (resolve, reject) => {
-                const socket = NodeNet.createConnection(path.join(dir, "api.sock"));
-                socket.once("error", reject);
-                socket.once("connect", () =>
-                  socket.write(JSON.stringify({ auth, action, input }) + "\n"),
-                );
-                let data = "";
-                socket.setEncoding("utf8");
-                socket.on("data", (chunk) => {
-                  data += chunk;
-                });
-                socket.once("end", () => resolve(JSON.parse(data)));
-              },
-            ),
-        );
+        sendFrame(path.join(dir, "api.sock"), { auth, action, input });
       const payload = { requestId: "socket-handoff", kind: "suggestion", text: "多行\n只记录" };
-      const receipt = yield* send("handoff", payload);
+      const receipt = yield* Effect.promise(() => send("handoff", payload));
       assert.isString(receipt.handoffId);
-      let status = receipt.status;
-      for (let i = 0; i < 30 && status !== "delivered"; i++) {
-        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
-        status = (yield* send("status", { requestId: payload.requestId })).status;
-      }
-      assert.equal(status, "delivered");
-      const duplicate = yield* send("handoff", payload);
+      yield* Effect.promise(async () => {
+        await expect
+          .poll(async () => (await send("status", { requestId: payload.requestId })).status)
+          .toBe("delivered");
+      });
+      const duplicate = yield* Effect.promise(() => send("handoff", payload));
       assert.equal(duplicate.deliveryToken, receipt.deliveryToken);
       const socketRecords = yield* projections.getThreadRecords(other, [
         "turnItems",
@@ -263,4 +268,43 @@ it.effect(
       assert.equal(socketItem?.type, "system_notice");
       if (socketItem?.type === "system_notice") assert.include(socketItem.message, payload.text);
     }).pipe(Effect.provide(layer)),
+);
+
+it.live(
+  "opens the passive socket from the home opt-in without launchd and honors a forced stop",
+  () =>
+    Effect.gen(function* () {
+      if ((yield* HostProcess.UserId) === undefined) return;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped());
+      const root = path.join(home, ".z3-code-dot");
+      yield* fs.makeDirectory(path.join(root, "state"), { recursive: true });
+      const config = yield* ServerConfig.pipe(Effect.provide(ServerConfig.layerTest(home, home)));
+      const socket = path.join(config.stateDir, "guagua-dot", "api.sock");
+      yield* fs.writeFileString(path.join(config.stateDir, "guagua-dot.json"), '{"enabled":true}');
+      const run = (env: NodeJS.ProcessEnv) =>
+        serve.pipe(
+          Effect.provideService(HostProcess.HomeDirectory, home),
+          Effect.provideService(HostProcess.Environment, env),
+          Effect.provideService(ServerConfig, config),
+          Effect.provideService(ServerRuntimeStartup, {
+            awaitCommandReady: Effect.void,
+            markHttpListening: Effect.void,
+            enqueueCommand: (command) => command,
+          }),
+          Effect.provide(GuaguaDotConfig.layer(config.stateDir)),
+        );
+      yield* run({ Z3_GUAGUA_DOT: "0" }).pipe(Effect.timeout("1 second"));
+      assert.isFalse(yield* fs.exists(socket));
+      yield* Effect.forkScoped(run({}));
+      yield* Effect.promise(async () => {
+        await expect.poll(() => sendFrame(socket, {})).toEqual({ error: "unauthorized" });
+      });
+      const auth = yield* fs.readFileString(path.join(config.stateDir, "guagua-dot", "auth"));
+      const result = yield* Effect.promise(() =>
+        sendFrame(socket, { auth, action: "work_request", input: {} }),
+      );
+      assert.deepEqual(result, { error: "forbidden" });
+    }).pipe(Effect.scoped, Effect.provide(layer)),
 );

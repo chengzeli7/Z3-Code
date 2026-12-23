@@ -10,7 +10,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { guaguaDotEnabled } from "../guaguaDot/enabled.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Latch from "effect/Latch";
@@ -89,7 +89,7 @@ const labels = {
   updated: "有更新",
 };
 export const makeManagerReceipts = Effect.gen(function* () {
-  const enabled = (yield* HostProcess.Environment).Z3_GUAGUA_DOT === "1";
+  const enabled = yield* guaguaDotEnabled;
   const projects = yield* ProjectStoreV2;
   const projections = yield* ProjectionStoreV2;
   const roles = yield* makeGuaguaManagerRoleResolver;

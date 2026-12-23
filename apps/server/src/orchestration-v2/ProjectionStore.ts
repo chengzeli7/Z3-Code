@@ -11,7 +11,7 @@ import {
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Stream from "effect/Stream";
-import * as HostProcess from "@t3tools/shared/HostProcess";
+import { guaguaDotEnabled } from "../guaguaDot/enabled.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
@@ -11936,7 +11936,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         AND link.type = 'link_request' AND link.status = 'waiting'
     ) THEN ${latestUserAuthoredMessageAt} END`;
 
-    const receiptProjectionEnabled = (yield* HostProcess.Environment).Z3_GUAGUA_DOT === "1";
+    const receiptProjectionEnabled = yield* guaguaDotEnabled;
     const decodeReceipt = Schema.decodeUnknownEffect(
       Schema.fromJsonString(ManagerCompletionReceipt),
     );

@@ -1,5 +1,6 @@
 import { ThreadId, type ManagerTodo } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { guaguaDotEnabled } from "./enabled.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -46,7 +47,7 @@ export function parseManagerTodos(text: string) {
 }
 
 export const makeManagerTodos = Effect.gen(function* () {
-  const enabled = (yield* HostProcess.Environment).Z3_GUAGUA_DOT === "1";
+  const enabled = yield* guaguaDotEnabled;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = path.join(yield* HostProcess.HomeDirectory, ".z3-code-dot", "memory");
