@@ -1,5 +1,6 @@
 import { ManagerReceipt } from "./GuaguaActivity";
 import {
+  quietManagerRows,
   withManagerTasks,
   withoutManagerTasks,
   type ManagerActivity,
@@ -81,11 +82,7 @@ import {
   type LegendListRef,
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
-import {
-  type PendingApproval,
-  type TimelineEntry,
-  workEntryDisplayIndicatesToolFailure,
-} from "../../session-logic";
+import { type PendingApproval, type TimelineEntry } from "../../session-logic";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import {
@@ -806,8 +803,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // Silent receipts depend on the server launch environment. Chat presentation follows identity.
   const managerChat = hideBackgroundRelayTurns || managerTasks !== undefined;
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
-    timelineEntries: managerTasks
-      ? withoutManagerTasks(timelineEntries, managerTasks)
+    timelineEntries: managerChat
+      ? withoutManagerTasks(timelineEntries, managerTasks ?? [])
       : timelineEntries,
     pendingApprovalRequestIds,
     latestRun,
@@ -837,37 +834,20 @@ const ConversationTimeline = memo(function ConversationTimeline({
     ...(coveredBackgroundSenderCutoffs !== undefined ? { coveredBackgroundSenderCutoffs } : {}),
   });
   const projectedRows = managerTasks ? withManagerTasks(rawRows, managerTasks) : rawRows;
-  // A plain working header and the immediately following manager wait convey
-  // the same status. Keep the interactive row and its original disclosure key.
-  const workingIndex =
-    managerChat && isWorking ? projectedRows.findLastIndex((row) => row.kind === "working") : -1;
-  const working = projectedRows[workingIndex];
-  const next = projectedRows[workingIndex + 1];
-  const mergeWait =
-    working?.kind === "working" &&
-    !working.agents &&
-    !working.compacting &&
-    !isPreparingWorktree &&
-    !isCompacting &&
-    worktreeSetup?.phase !== "running" &&
-    providerStartingLabel === null &&
-    pendingApprovalRequestIds.size === 0 &&
-    ((next?.kind === "thinking" && !next.subagentWait) ||
-      (next?.kind === "work-live" &&
-        next.active &&
-        !workEntryDisplayIndicatesToolFailure(next.entry)));
-  const managerWaitAvatarRowId = mergeWait && working.showAssistantAvatar ? next.id : null;
+  const visibleRows = managerChat
+    ? quietManagerRows(
+        projectedRows,
+        isPreparingWorktree || isCompacting || worktreeSetup?.phase === "running",
+      )
+    : projectedRows;
   const expressions = useGuaguaExpressions(
     listIdentityKey,
-    projectedRows,
+    visibleRows,
     hideBackgroundRelayTurns && chatAvatarSettings.enabled,
     latestRun,
     awaitingUser === "approval" || pendingApprovalRequestIds.size > 0,
   );
-  const rows = useStableRows(
-    mergeWait ? expressions.rows.toSpliced(workingIndex, 1) : expressions.rows,
-    listIdentityKey,
-  );
+  const rows = useStableRows(expressions.rows, listIdentityKey);
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
@@ -1702,7 +1682,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? worktreeSetup
       : null;
   const activityState: TimelineRowActivityState = {
-    managerWaitAvatarRowId,
     managerWaitAvatarSrc: expressions.waitSrc,
     isWorking,
     isCompacting: compactionAwaitingRow,
@@ -1969,7 +1948,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
           // Message and working rows anchor gutter avatars outside this lane; their inner bodies clip overflow.
           className={cn(
             "chat-content-lane",
-            item.kind === "message" || item.kind === "working" || item.id === managerWaitAvatarRowId
+            item.kind === "message" ||
+              item.kind === "working" ||
+              (managerChat && (item.kind === "thinking" || item.kind === "work-live"))
               ? "relative"
               : item.kind !== "html-render" && "overflow-x-clip",
           )}

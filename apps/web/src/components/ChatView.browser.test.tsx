@@ -1812,12 +1812,16 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     });
     await act(() => update.resolve());
     await vi.waitFor(() => expect(todos("waiting")?.textContent).toContain("等待回复"));
-    expect(todos("working")?.querySelector("li")).toBeNull();
+    await vi.waitFor(() => expect(todos("working")?.querySelector("li")).toBeNull());
     expect(todos("working")?.querySelector("h3")?.textContent).toBe("进行中0");
     const waitToggle = todos("waiting")!.querySelector("button")!;
+    expect(waitToggle.textContent).toContain("等待中");
     expect(waitToggle.getAttribute("aria-expanded")).toBe("false");
     await act(() => waitToggle.click());
     expect(todos("waiting")?.querySelectorAll("li")).toHaveLength(1);
+    expect(todos("waiting")?.querySelector("[data-work-status]")?.textContent).toBe(
+      "等待中 · 等待回复",
+    );
     const showActivity = () =>
       act(() => document.querySelector<HTMLButtonElement>("[data-work-log] > button")!.click());
     await showActivity();

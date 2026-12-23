@@ -826,7 +826,7 @@ function ManagerThinking({
 }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
-  const { managerWaitAvatarRowId, latestRunId, managerWaitAvatarSrc } = use(TimelineRowActivityCtx);
+  const { latestRunId, managerWaitAvatarSrc } = use(TimelineRowActivityCtx);
   const { groupId } = row;
   const bubble = (
     <span
@@ -844,8 +844,13 @@ function ManagerThinking({
     </span>
   );
   return (
-    <div className="relative flex items-center gap-2 ps-1">
-      {ctx.chatAvatars && managerWaitAvatarRowId === row.id && (
+    <div
+      className={cn(
+        "relative flex items-center gap-2 ps-1",
+        ctx.chatAvatars && "ps-12 in-data-[chat-avatars-fit=true]:ps-1",
+      )}
+    >
+      {ctx.chatAvatars && (
         <AssistantTurnAvatar
           guaguaAvatarSrc={managerWaitAvatarSrc}
           environmentId={ctx.activeThreadEnvironmentId}
@@ -853,7 +858,7 @@ function ManagerThinking({
           runs={ctx.runs}
           isGuaguaManager
           avatarShape={ctx.chatAvatars.shape}
-          className="top-1/2 -translate-y-1/2 [&>span]:flex [&_[data-guagua-avatar]]:mt-0"
+          className="start-2.5 top-1/2 block -translate-y-1/2 in-data-[chat-avatars-fit=true]:-start-9 [&>span]:flex [&_[data-guagua-avatar]]:mt-0"
         />
       )}
       {groupId === undefined ? (
@@ -874,7 +879,7 @@ function ManagerThinking({
           {bubble}
         </SharedTooltipTrigger>
       )}
-      {interruptible && (
+      {interruptible && ctx.canOperateThread && ctx.onInterrupt && (
         <ThinkingInterruptHint
           onInterrupt={ctx.onInterrupt}
           canOperateThread={ctx.canOperateThread}

@@ -1,6 +1,11 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { ThreadId, type EnvironmentId, type ManagerTodo } from "@t3tools/contracts";
-import { needsAttention, splitTodoTitle, type ManagerActivity } from "./guaguaActivity.logic";
+import {
+  needsAttention,
+  splitTodoTitle,
+  workLinkLabels,
+  type ManagerActivity,
+} from "./guaguaActivity.logic";
 import type { GuaguaWorkingItem } from "./guaguaRelayAdapter";
 
 type WorkPhase = "decision" | "running" | "queued" | "waiting" | "done";
@@ -43,7 +48,7 @@ export function readCompletedGoals(text: string): ManagerTodo[] {
 
 export function shortWorkTitle(raw: string) {
   // The ledger keeps the brief after a colon and prompts after the first line.
-  return splitTodoTitle(raw)
+  return splitTodoTitle(workLinkLabels(raw))
     .heading.split("\n")[0]!
     .replace(/^[【[]?T\d+[】\]]?[ ·:：-]+/i, "")
     .replace(/[：:]$/, "")
@@ -242,6 +247,7 @@ export function projectWork(input: {
         represented.has(item.threadId)
       )
         continue;
+      represented.add(item.threadId);
       goal = owner(item.threadId);
       const shell = shells.get(item.threadId);
       if (shell?.blockedOnThreadWait) phase = "waiting";

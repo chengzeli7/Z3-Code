@@ -118,7 +118,6 @@ export interface TimelineRowSharedState {
 }
 
 export interface TimelineRowActivityState {
-  managerWaitAvatarRowId: string | null;
   managerWaitAvatarSrc?: string | undefined;
   isWorking: boolean;
   isCompacting: boolean;

@@ -1,6 +1,8 @@
 import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import * as Schema from "effect/Schema";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { GUAGUA_EXIT_COLLAPSE_MS } from "./guaguaCardExit.logic";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   useProject,
@@ -38,6 +40,7 @@ import {
   activitySummary,
   needsAttention,
   splitTodoTitle,
+  workLinkLabels,
   type ManagerActivity,
 } from "./guaguaActivity.logic";
 import { buildManagerTodoQuote, type GuaguaBringToChatInput } from "./guaguaCardQuote";
@@ -203,7 +206,7 @@ function RelayItem({
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-xs leading-4.5 font-medium">
-          {item.title || gt`Background task`}
+          {workLinkLabels(item.title ?? "") || gt`Background task`}
         </span>
         <span className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground wrap-anywhere">
           {completed ? (
@@ -238,19 +241,99 @@ function RelayItem({
   );
 }
 
+type GoalActions = Pick<WorkProps, "relay" | "open" | "onBringToChat">;
+
+function GoalList({
+  items,
+  decision,
+  ...actions
+}: GoalActions & {
+  items: WorkGoal[];
+  decision?: { count: number; inbox: ReactNode };
+}) {
+  const gt = useGT();
+  const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const [snapshot, setSnapshot] = useState({ items, displayed: items });
+  const live = new Set(items.map((item) => item.key));
+  // Keep removed keys in their previous slots until their own animation finishes.
+  // Reappearing keys immediately reclaim their mounted row and its disclosure state.
+  if (items !== snapshot.items || (reduced && snapshot.displayed.length !== items.length)) {
+    const displayed = items.slice();
+    if (!reduced) {
+      snapshot.displayed.forEach((item, index) => {
+        if (!live.has(item.key)) displayed.splice(index, 0, item);
+      });
+    }
+    setSnapshot({ items, displayed });
+  }
+  const finish = useStableCallback((key: string) => {
+    setSnapshot((current) => ({
+      ...current,
+      displayed: current.displayed.filter((item) => item.key !== key),
+    }));
+  });
+  const list = (
+    <ul className="divide-y divide-border/50">
+      {snapshot.displayed.map((goal) => (
+        <GoalRow
+          key={goal.key}
+          goal={goal}
+          {...actions}
+          onExit={live.has(goal.key) ? null : finish}
+        />
+      ))}
+    </ul>
+  );
+  if (!decision) return list;
+  if (!decision.count && !snapshot.displayed.length) return decision.inbox;
+  return (
+    <section data-manager-todos="decision">
+      <h3
+        className={cn(
+          "flex items-center justify-between overflow-hidden px-2 text-2xs font-medium text-warning-foreground tabular-nums transition-[height,margin,opacity] duration-200 ease-out motion-reduce:transition-none",
+          decision.count ? "mt-2 h-7" : "h-0 opacity-0",
+        )}
+      >
+        {gt({ context: "work panel" })`Needs your attention`}
+        <span>{decision.count}</span>
+      </h3>
+      {decision.inbox}
+      {list}
+    </section>
+  );
+}
+
 function GoalRow({
   goal,
   open,
   onBringToChat,
   relay,
-}: {
-  relay: WorkRelay;
+  onExit,
+}: GoalActions & {
   goal: WorkGoal;
-  open: OpenThread;
-  onBringToChat: BringToChat;
+  onExit: ((key: string) => void) | null;
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
+  const animateExit = useStableCallback((node: HTMLLIElement | null) => {
+    if (!node || !onExit) return;
+    const animation = node.animate(
+      [
+        { height: node.getBoundingClientRect().height + "px", opacity: 1 },
+        { height: "0px", opacity: 0, marginBlock: "0px", borderBottomWidth: "0px" },
+      ],
+      {
+        duration: GUAGUA_EXIT_COLLAPSE_MS,
+        easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        fill: "forwards",
+      },
+    );
+    animation.onfinish = () => onExit(goal.key);
+    return () => {
+      animation.onfinish = null;
+      animation.cancel();
+    };
+  });
   const projects = useProjects();
   const shell = goal.threads[0];
   const project =
@@ -305,8 +388,14 @@ function GoalRow({
   const direct = goal.phase === "decision";
   return (
     <li
+      ref={onExit ? animateExit : undefined}
+      inert={!!onExit}
       data-work-phase={goal.phase}
-      className={cn("min-w-0", direct && "manager-decision my-1.5 rounded-xl")}
+      className={cn(
+        "min-w-0",
+        onExit && "overflow-hidden",
+        direct && "manager-decision my-1.5 rounded-xl",
+      )}
     >
       <div className="flex items-center">
         <button
@@ -416,7 +505,7 @@ function GoalRow({
                 className="block w-full cursor-pointer text-start hover:underline"
                 onClick={() => open(thread.id, thread.environmentId)}
               >
-                {thread.title} · {thread.latestRun?.status ?? thread.source.status}
+                {workLinkLabels(thread.title)} · {thread.latestRun?.status ?? thread.source.status}
               </button>
             ))}
           {(goal.steps.length > 0 || goal.rounds.length > 0) && (
@@ -425,7 +514,7 @@ function GoalRow({
           {goal.rounds.map((round) => (
             <div key={round.id}>
               <p className="whitespace-pre-wrap">
-                {round.title} {round.status}
+                {workLinkLabels(round.title)} {round.status}
               </p>
               {round.threadId && (
                 <Button
@@ -571,19 +660,8 @@ function WorkPanel({
   const decisionCount = pending + groups.decisions.length;
   const outcomes = groups.done.slice(0, 5);
   const past = groups.done.slice(recent ? outcomes.length : 0);
-  const rows = (items: WorkGoal[]) => (
-    <ul className="divide-y divide-border/50">
-      {items.map((goal) => (
-        <GoalRow
-          key={goal.key}
-          goal={goal}
-          relay={relay}
-          open={open}
-          onBringToChat={onBringToChat}
-        />
-      ))}
-    </ul>
-  );
+  const actions = { relay, open, onBringToChat };
+  const rows = (items: WorkGoal[]) => <GoalList items={items} {...actions} />;
   const today = new Date(useNowMinute(log) + "Z").toDateString();
   const auditItems = [...relay.working, ...(relay.results ?? [])].filter((item) => {
     if (item.kind !== "child-thread") return true;
@@ -626,18 +704,11 @@ function WorkPanel({
         ref={contentRef}
         className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-6 wrap-anywhere"
       >
-        {decisionCount > 0 ? (
-          <section data-manager-todos="decision">
-            <h3 className="mt-2 flex min-h-7 items-center justify-between px-2 text-2xs font-medium text-warning-foreground tabular-nums">
-              {gt({ context: "work panel" })`Needs your attention`}
-              <span>{decisionCount}</span>
-            </h3>
-            {inbox}
-            {rows(groups.decisions)}
-          </section>
-        ) : (
-          inbox
-        )}
+        <GoalList
+          items={groups.decisions}
+          decision={{ count: decisionCount, inbox }}
+          {...actions}
+        />
         {query.error || query.data?.items === null ? (
           <div className="flex items-center justify-between py-2 text-2xs text-muted-foreground">
             {gt`To-do list unavailable`}
@@ -759,7 +830,7 @@ export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
             {gt({ context: "manager activity status" })`Needs attention`} · {pending}
           </span>
           <span className="min-w-0 flex-1 truncate">
-            {firstDecision?.title || gt`Background task`}
+            {workLinkLabels(firstDecision?.title ?? "") || gt`Background task`}
           </span>
           <span className="shrink-0">{gt`Review request`}</span>
         </button>
@@ -774,7 +845,7 @@ export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
           className="bg-background/60"
         />
       )}
-      {shown && <WorkPanel {...props} pending={pending} />}
+      {shown && <WorkPanel key={scopedThreadKey(props.threadRef)} {...props} pending={pending} />}
     </>
   );
 }

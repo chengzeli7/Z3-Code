@@ -1,6 +1,7 @@
+import "~/index.css";
 import { GuaguaActivity } from "./GuaguaActivity";
 import { EnvironmentId, ThreadId, type WorkflowRunsSnapshot } from "@t3tools/contracts";
-import { userEvent } from "vite-plus/test/browser";
+import { cdp, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { act, fakeTimers, render } from "../../../test/render";
 import { guaguaDraftQuestionPrefix, useGuaguaRailStore } from "../../backgroundRelayStore";
@@ -2529,5 +2530,91 @@ it.each([false, true])(
       expect(stop).toHaveBeenCalledExactlyOnceWith("follow");
       await vi.waitFor(() => expect(root.querySelector('[data-work-phase="waiting"]')).toBeNull());
     } else expect(stop).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["light", "dark", "reduced"])(
+  "collapses removed manager goals in place (%s)",
+  async (theme) => {
+    const model = makeViewModel();
+    const first = {
+      kind: "child-thread" as const,
+      key: "first",
+      code: "R1",
+      environmentId: ENV_ID,
+      threadId: WORKING_THREAD_ID,
+      title: "[Clean up worktrees](t3-thread://v2/env/one)",
+      updatedAt: "2026-12-23T02:00:00Z",
+    };
+    const next = { ...first, key: "next", threadId: CHILD_THREAD_ID, title: "Verify changes" };
+    const open = vi.fn();
+    const ui = (show: boolean) => (
+      <div className="bg-background text-foreground" style={{ width: 360 }}>
+        <GuaguaActivity
+          visible
+          tasks={[]}
+          open={open}
+          toggle={vi.fn()}
+          onBringToChat={vi.fn()}
+          threadRef={{ environmentId: ENV_ID, threadId: ThreadId.make("exit") }}
+          inbox={null}
+          relay={{
+            ...model,
+            needs: [],
+            alerts: [],
+            counts: { ...model.counts, unlistedOpenQuestions: 0 },
+            working: show ? [first, next] : [next],
+          }}
+        />
+      </div>
+    );
+    const original = document.documentElement.classList.contains("dark");
+    document.documentElement.classList.toggle("dark", theme === "dark");
+    await cdp().send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-reduced-motion", value: theme === "reduced" ? "reduce" : "no-preference" },
+      ],
+    });
+    try {
+      await using screen = await render(ui(true), { locale: "en" });
+      const [a, b] = Array.from(
+        screen.container.querySelectorAll<HTMLElement>('[data-work-phase="running"]'),
+      );
+      expect(a!.querySelector("[data-work-title]")!.textContent).toBe("Clean up worktrees");
+      const button = b!.querySelector("button")!;
+      await act(() => button.click());
+      expect(button.ariaExpanded).toBe("true");
+      const start = b!.getBoundingClientRect().top;
+      const height = a!.getBoundingClientRect().height;
+      await screen.rerender(ui(false));
+      if (theme !== "reduced") {
+        expect(a!.inert).toBe(true);
+        if (theme === "dark") {
+          await screen.rerender(ui(true));
+          expect(a!.inert).toBe(false);
+          expect(a!.getAnimations()).toHaveLength(0);
+          await screen.rerender(ui(false));
+        }
+        const animation = a!.getAnimations()[0]!;
+        animation.pause();
+        animation.currentTime = Number(animation.effect!.getTiming().duration) / 3;
+        const opacity = Number(getComputedStyle(a!).opacity);
+        expect(opacity).toBeGreaterThan(0);
+        expect(opacity).toBeLessThan(1);
+        const middle = b!.getBoundingClientRect().top;
+        expect(middle).toBeLessThan(start);
+        expect(middle).toBeGreaterThan(start - height);
+        expect(a!.getBoundingClientRect().height).toBeLessThan(height);
+        animation.play();
+        await vi.waitFor(() => expect(a!.isConnected).toBe(false));
+      } else expect(a!.isConnected).toBe(false);
+      expect(b!.getBoundingClientRect().top).toBeCloseTo(start - height, 0);
+      expect(button.ariaExpanded).toBe("true");
+      await act(() => button.click());
+      expect(button.ariaExpanded).toBe("false");
+    } finally {
+      document.documentElement.classList.toggle("dark", original);
+      await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+    }
   },
 );

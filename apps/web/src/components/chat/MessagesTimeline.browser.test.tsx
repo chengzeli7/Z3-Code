@@ -3371,6 +3371,98 @@ describe("P0 thinking status row and subagent aggregation", () => {
     expect(onInterrupt).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["steer", "wake"])(
+    "keeps a single quiet manager wait below the last message on %s",
+    async (scenario) => {
+      setup();
+      __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
+      onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
+      const props = baseProps();
+      const startedAt = CREATED_AT;
+      const dark = scenario === "wake";
+      const original = document.documentElement.classList.contains("dark");
+      document.documentElement.classList.toggle("dark", dark);
+      onTestFinished(() => {
+        document.documentElement.classList.toggle("dark", original);
+      });
+      await page.viewport(dark ? 1280 : 414, 800);
+      const thought = work("earlier-thought", {
+        runId,
+        label: "Thought",
+        tone: "thinking",
+        itemType: "reasoning",
+        detail: "Inspecting changes",
+        toolLifecycleStatus: "completed",
+      });
+      const launch = work("launch", {
+        runId,
+        label: "Launched thread",
+        toolData: { toolName: "t3_thread_launch" },
+        itemType: "dynamic_tool",
+        tone: "tool",
+        toolLifecycleStatus: "completed",
+      });
+      const entries =
+        scenario === "steer"
+          ? [
+              message("Start", { runId }),
+              thought,
+              message("Follow up", { runId, inputIntent: "steer" }, "steer"),
+            ]
+          : [
+              message("Start", { runId }),
+              launch,
+              message("Acknowledged", { runId, role: "assistant" }, "reply"),
+            ];
+      const ui = (quiet: boolean) => (
+        <div
+          className="bg-background text-foreground"
+          data-manager-chat={quiet ? "" : undefined}
+          style={{ height: 600, display: "flex", flexDirection: "column" }}
+        >
+          <MessagesTimeline
+            {...props}
+            resolvedTheme={dark ? "dark" : "light"}
+            isWorking
+            hideBackgroundRelayTurns={quiet}
+            managerTasks={quiet ? [] : undefined}
+            runningRunId={runId}
+            latestRun={{ runId, status: "running", startedAt, completedAt: null }}
+            activeTurnStartedAt={startedAt}
+            timelineEntries={entries}
+          />
+        </div>
+      );
+      await using screen = await render(ui(true), { locale: "zh" });
+      const root = screen.container;
+      expect(root.textContent).not.toMatch(/进行中|已思考|已启动项目会话|Launched thread/);
+      expect(root.querySelectorAll("[data-manager-thinking]")).toHaveLength(1);
+      const bubble = root.querySelector("[data-manager-thinking]")!;
+      const wait = bubble.closest("[data-timeline-row-kind]")!;
+      const avatar = wait.querySelector("[data-guagua-avatar]")!;
+      expect(avatar.checkVisibility()).toBe(true);
+      expect(avatar.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
+      expect(avatar.getBoundingClientRect().right).toBeLessThan(
+        bubble.getBoundingClientRect().left,
+      );
+      expect(avatar.getBoundingClientRect().width).toBe(40);
+      const center = (element: Element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      };
+      expect(center(avatar)).toBeCloseTo(center(bubble));
+      expect(bubble.querySelectorAll(":scope > span > span")).toHaveLength(3);
+      expect(center(bubble.firstElementChild!)).toBeCloseTo(center(bubble));
+      expect(bubble.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        [...root.querySelectorAll("[data-message-role]")].at(-1)!.getBoundingClientRect().bottom,
+      );
+      await screen.rerender(ui(false));
+      expect(root.querySelector("[data-manager-thinking]")).toBeNull();
+      expect(root.querySelector('[data-timeline-row-kind="working"]')).toBeTruthy();
+      expect(root.textContent).toMatch(scenario === "steer" ? /已思考/ : /已启动项目会话/);
+    },
+  );
+
   it.each([true, false])("quiet manager, receipts %s", async (receipts) => {
     setup();
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
@@ -3632,6 +3724,8 @@ describe("timeline avatar ownership", () => {
 
   it("changes only the active manager avatar across work, warnings, errors and fixed presets", async () => {
     setup();
+    // Keep the earlier reply outside the viewport so only the active avatar plays.
+    await page.viewport(1200, 800);
     const previous = useGuaguaAvatarStore.getState();
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
     useGuaguaAvatarStore.setState({ preset: "xiaomi-dynamic", customImage: null });
@@ -3648,7 +3742,7 @@ describe("timeline avatar ownership", () => {
       message("Next", { runId }, "user-next"),
     ];
     const ui = (status: "running" | "completed" | "failed" | "interrupted", text?: string) => (
-      <div data-manager-chat="" style={{ height: 600, display: "flex", flexDirection: "column" }}>
+      <div data-manager-chat="" style={{ height: 140, display: "flex", flexDirection: "column" }}>
         <MessagesTimeline
           {...props}
           managerTasks={[]}
@@ -3687,7 +3781,7 @@ describe("timeline avatar ownership", () => {
       await vi.waitFor(() =>
         expect(avatars().map((img) => img.src)).toEqual([
           expect.stringContaining("xiaomi-wink-still"),
-          expect.stringContaining("xiaomi-" + name),
+          expect.stringContaining("xiaomi-" + name + ".webp"),
         ]),
       );
       await Promise.all(avatars().map((img) => img.decode()));

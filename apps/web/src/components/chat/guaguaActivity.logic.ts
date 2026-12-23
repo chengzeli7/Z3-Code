@@ -7,6 +7,9 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
+import { isObject } from "effect/Predicate";
+import { workEntryDisplayIndicatesToolFailure } from "@t3tools/client-runtime/work-log/presentation";
 import type { TimelineEntry } from "../../session-logic";
 import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
 
@@ -103,9 +106,26 @@ export function withoutManagerTasks(
   entries: readonly TimelineEntry[],
   tasks: readonly ManagerActivity[],
 ) {
-  if (!tasks.length) return entries;
   const ids = new Set(tasks.map((task) => task.id));
   return entries.filter((entry) => {
+    if (entry.kind === "work" && entry.entry.toolLifecycleStatus === "completed") {
+      const work = entry.entry;
+      const item = work.projectedItem?.item ?? work.structuredPayload;
+      const data = isObject(work.toolData) ? work.toolData : undefined;
+      const name =
+        item?.type === "dynamic_tool"
+          ? item.toolName
+          : typeof data?.toolName === "string"
+            ? data.toolName
+            : typeof data?.tool === "string"
+              ? data.tool
+              : (work.toolTitle ?? work.label);
+      if (
+        resolveT3McpToolId(name) === "t3_thread_launch" &&
+        !workEntryDisplayIndicatesToolFailure(work)
+      )
+        return false;
+    }
     const row =
       entry.kind === "work"
         ? entry.entry.projectedItem
@@ -149,9 +169,47 @@ export function withManagerTasks(rows: MessagesTimelineRow[], tasks: readonly Ma
   return result;
 }
 
+// Steering and wake receipts can separate the turn header from live activity.
+// Keep the last interactive wait (and its disclosure) with the latest message.
+export function quietManagerRows(rows: MessagesTimelineRow[], preparing: boolean) {
+  const isWait = (row: MessagesTimelineRow) =>
+    (row.kind === "thinking" && !row.subagentWait) ||
+    (row.kind === "work-live" && row.active && !workEntryDisplayIndicatesToolFailure(row.entry));
+  const wait = rows.findLast(isWait);
+  const visible = rows.filter((row) => {
+    if (row.kind === "working") return preparing || row.compacting;
+    if (wait && isWait(row)) return row === wait;
+    if (row.kind === "work-toggle") {
+      return row.hasFailure || row.summaryKind !== "reasoning";
+    }
+    if (row.kind === "work-live" && !row.active) {
+      return !row.groupedEntries.every(
+        (entry) => !workEntryDisplayIndicatesToolFailure(entry) && entry.itemType === "reasoning",
+      );
+    }
+    return true;
+  });
+  if (wait) {
+    const index = visible.indexOf(wait);
+    const lastMessage = visible.findLastIndex(
+      (row) => row.kind === "message" || (row.kind === "event" && row.managerActivity),
+    );
+    if (index < lastMessage) {
+      const details = visible[index + 1];
+      const count = details?.kind === "work" && details.isExpandedToolGroup ? 2 : 1;
+      const moved = visible.splice(index, count);
+      visible.splice(lastMessage - count + 1, 0, ...moved);
+    }
+  }
+  return visible;
+}
+
+export function workLinkLabels(text: string) {
+  return text.replace(/\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\((?:[^()\n]|\([^()\n]*\))+\)/g, "$1");
+}
+
 export function activitySummary(text: string) {
-  return text
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+  return workLinkLabels(text)
     .replace(/https?:\/\/\S+|\b[0-9a-f]{9,64}\b/gi, "")
     .replace(/[*#`]/g, "")
     .trim();

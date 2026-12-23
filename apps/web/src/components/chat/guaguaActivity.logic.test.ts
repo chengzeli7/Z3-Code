@@ -16,6 +16,7 @@ import {
   activitySummary,
   collectManagerActivity,
   needsAttention,
+  quietManagerRows,
   splitTodoTitle,
   withManagerTasks,
   withoutManagerTasks,
@@ -339,4 +340,50 @@ it("attaches archived review rounds as evidence only, even if the goal is still 
   expect(groups.active[0]?.rounds[0]?.id).toBe("T12-R2");
   expect(groups.done).toHaveLength(0);
   expect(projectWork({ ...base, archive, todos: [] }).done).toHaveLength(0);
+});
+
+it("shows link labels in work headings and binds auto-collected children to the ledger once", () => {
+  const title = "[清理 5 个旧 worktree](t3-thread://v2/env/build)";
+  expect(shortWorkTitle(title)).toBe("清理 5 个旧 worktree");
+  expect(
+    shortWorkTitle("【Web】T12 · [Fix](https://example.org/a_(b)) and [test](url)：details"),
+  ).toBe("Fix and test");
+  const child = {
+    kind: "child-thread" as const,
+    key: "child",
+    code: "R1",
+    title,
+    threadId: target.threadId,
+    environmentId: env,
+    updatedAt: "2026-12-23T00:00:00Z",
+  };
+  for (const tasks of [[], [step("receipt", "running", "build", title)]]) {
+    const groups = projectWork({ ...base, tasks, working: [child, { ...child, key: "replayed" }] });
+    expect(groups.active.map((goal) => goal.key)).toEqual(["T12"]);
+    expect(groups.active[0]?.steps).toHaveLength(1);
+  }
+});
+
+it("keeps only the last wait with its details after a completed wake receipt", () => {
+  const tasks = collectManagerActivity([task("completed")], owner);
+  const projected = withManagerTasks(
+    [
+      { kind: "working", id: "header", createdAt: null },
+      { kind: "thinking", id: "prior", createdAt: null },
+      { kind: "thinking", id: "current", createdAt: null, groupId: "group", expanded: true },
+      {
+        kind: "work",
+        id: "group:details",
+        createdAt: "",
+        groupedEntries: [],
+        isExpandedToolGroup: true,
+      },
+    ],
+    tasks,
+  );
+  expect(quietManagerRows(projected, false).map((row) => row.id)).toEqual([
+    tasks[0]!.id,
+    "current",
+    "group:details",
+  ]);
 });
