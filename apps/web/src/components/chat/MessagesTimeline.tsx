@@ -1600,7 +1600,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
-    chatAvatars: !managerTasks && chatAvatarSettings.enabled ? chatAvatarSettings : null,
+    chatAvatars: chatAvatarSettings.enabled ? chatAvatarSettings : null,
     isGuaguaManager: hideBackgroundRelayTurns,
     managerChat: managerTasks !== undefined,
   };

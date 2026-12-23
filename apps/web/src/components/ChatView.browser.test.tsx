@@ -1638,11 +1638,11 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       },
     });
     const update = Promise.withResolvers<void>();
+    const progress = "保留完整进展和线程跳转入口，包含长标识符 " + "a".repeat(90);
     const todo = {
       group: "working" as const,
       id: "T270",
-      title:
-        "验证后台任务切换分组时，长标题依然能够完整展开，并且不会挤走右侧的线程跳转按钮，收起后保留当前处理状态",
+      title: "【z3-code】验证后台任务切换分组：" + progress,
       status: "正在验证",
       threadId: ThreadId.make("child-build"),
     };
@@ -1694,6 +1694,10 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       "[data-manager-chat] [data-message-role=assistant] [data-thread-find-text]",
     )!;
     expect(getComputedStyle(bubble).borderBottomLeftRadius).toBe("6px");
+    const avatar = (role: "assistant" | "user") =>
+      document.querySelector<HTMLElement>(`[data-manager-chat] [data-chat-avatar="${role}"]`);
+    expect(avatar("assistant")?.querySelector("[data-guagua-avatar]")).toBeTruthy();
+    expect(avatar("user")).toBeTruthy();
     const send = async (payload: typeof result) =>
       act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload }));
     await userEvent.click(editor);
@@ -1735,11 +1739,18 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(rail.textContent).not.toContain("文件");
     expect(rail.textContent).not.toContain("PR");
     expect(todos("working")?.querySelector("button")?.getAttribute("aria-label")).toContain("T270");
-    const summary = todos("working")!.querySelector("summary")!;
-    const collapsedHeight = summary.getBoundingClientRect().height;
-    await act(() => summary.click());
-    expect(summary.getBoundingClientRect().height).toBeGreaterThan(collapsedHeight);
-    await act(() => summary.click());
+    const card = todos("working")!.querySelector("li")!;
+    expect(card.textContent).not.toContain("【");
+    expect(card.querySelector("header")?.textContent).toContain("z3-code");
+    expect(card.querySelector("p")?.textContent).toBe("验证后台任务切换分组：" + progress);
+    expect(card.querySelector("footer")?.textContent).toBe(todo.status);
+    const body = card.querySelector("p")!;
+    expect(body.scrollHeight).toBeLessThanOrEqual(body.clientHeight);
+    expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+    await vi.waitFor(() => {
+      expect(avatar("assistant")?.checkVisibility()).toBe(true);
+      expect(avatar("user")?.checkVisibility()).toBe(true);
+    });
     await act(() => update.resolve());
     await vi.waitFor(() => expect(todos("waiting")?.textContent).toContain("等待回复"));
     expect(todos("working")?.textContent).not.toContain("T270");
@@ -1940,7 +1951,9 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(activityList.textContent).not.toContain("full evidence");
     for (const count of [40, 60, 65]) {
       await act(() =>
-        activityList.querySelector<HTMLButtonElement>(":scope > button:last-child")!.click(),
+        (
+          page.getByRole("button", { name: "显示更多", exact: true }).element() as HTMLButtonElement
+        ).click(),
       );
       expect(activityList.querySelectorAll("li summary")).toHaveLength(count);
     }

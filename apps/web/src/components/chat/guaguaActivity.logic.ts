@@ -152,3 +152,13 @@ export function activitySummary(text: string) {
     .replace(/[*#`]/g, "")
     .trim();
 }
+
+export function splitTodoTitle(title: string) {
+  const prefix = /^【([^【】]+)】\s*(?=\S)/.exec(title);
+  const project = prefix?.[1]?.trim() || null;
+  const body = project && prefix ? title.slice(prefix[0].length) : title;
+  // Keep the delimiter with the title and leave URLs, times and port numbers intact.
+  const split = body.search(/：|:\s/);
+  if (split <= 0) return { project, heading: body, detail: "" };
+  return { project, heading: body.slice(0, split + 1), detail: body.slice(split + 1) };
+}

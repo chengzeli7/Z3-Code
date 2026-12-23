@@ -14,6 +14,7 @@ import {
   activitySummary,
   collectManagerActivity,
   needsAttention,
+  splitTodoTitle,
   withManagerTasks,
   withoutManagerTasks,
 } from "./guaguaActivity.logic";
@@ -165,5 +166,21 @@ it("keeps two subscriptions in place when updates replay across positions", () =
       reply.id,
       tasks[1]!.id,
     ]);
+  }
+});
+
+it("extracts only a leading project and preserves the rest of the todo verbatim", () => {
+  expect(splitTodoTitle("【 Z3 Code 】 发布：构建完成：待验证")).toEqual({
+    project: "Z3 Code",
+    heading: "发布：",
+    detail: "构建完成：待验证",
+  });
+  expect(splitTodoTitle("Build: see 【logs】")).toEqual({
+    project: null,
+    heading: "Build:",
+    detail: " see 【logs】",
+  });
+  for (const title of ["【only】", "【 】正文", "重试 12:30 https://example.org:9000"]) {
+    expect(splitTodoTitle(title)).toEqual({ project: null, heading: title, detail: "" });
   }
 });

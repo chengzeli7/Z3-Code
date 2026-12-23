@@ -1,13 +1,18 @@
 import type { ManagerCompletionReceipt, ScopedThreadRef, ManagerTodo } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { CheckIcon, CircleAlertIcon, Clock3Icon, XIcon, ArrowUpRightIcon } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
-import { activitySummary, needsAttention, type ManagerActivity } from "./guaguaActivity.logic";
+import {
+  activitySummary,
+  needsAttention,
+  splitTodoTitle,
+  type ManagerActivity,
+} from "./guaguaActivity.logic";
 import type { GuaguaRelayViewModel, GuaguaWorkingItem } from "./guaguaRelayAdapter";
 import type { TimelineRowSharedState } from "./timelineRowContext";
 
@@ -257,17 +262,18 @@ function TodoList({ threadRef, open }: { threadRef: ScopedThreadRef; open: OpenT
   return groups.map(([group, label]) => {
     const rows = items.filter((item) => item.group === group);
     return (
-      <section key={group} data-manager-todos={group} className="mt-4">
+      <section key={group} data-manager-todos={group} className="mt-5 first:mt-4">
         <h3
           className={cn(
-            "flex items-center justify-between text-xs font-medium text-muted-foreground",
+            "flex items-center justify-between px-1 text-xs font-medium text-foreground/75",
             group === "decision" && rows.length > 0 && "text-warning-foreground",
+            group === "working" && rows.length > 0 && "text-info-foreground",
           )}
         >
           {label}
           <span className="tabular-nums">{rows.length}</span>
         </h3>
-        <ul className="divide-y divide-border/50">
+        <ul className="mt-2 space-y-2">
           {rows.map((item) => (
             <TodoItem key={item.id ?? item.title} item={item} open={open} threadRef={threadRef} />
           ))}
@@ -287,31 +293,50 @@ function TodoItem({
   threadRef: ScopedThreadRef;
 }) {
   const gt = useGT();
-  const { threadId } = item;
+  const { id, status, threadId } = item;
+  const { project, heading, detail } = splitTodoTitle(item.title);
+  const target = threadId !== threadRef.threadId ? threadId : null;
   return (
-    <li className="flex items-start gap-1 py-2">
-      <details className="group/todo min-w-0 flex-1">
-        <summary className="cursor-pointer list-none rounded-md text-sm leading-snug wrap-anywhere hover:underline focus-visible:outline-ring">
-          <span className="line-clamp-2 group-open/todo:line-clamp-none">
-            {item.id && (
-              <span className="me-1 text-xs text-muted-foreground tabular-nums">{item.id}</span>
-            )}
-            {item.title}
-          </span>
-          {item.status && (
-            <span className="mt-1 block text-xs text-muted-foreground">{item.status}</span>
+    <li className="space-y-2 rounded-xl border border-foreground/10 bg-card/80 px-3 py-2.5 wrap-anywhere select-text hover:border-foreground/20 hover:bg-card focus-within:border-ring dark:bg-foreground/5 dark:hover:bg-foreground/9">
+      {(id || project || target) && (
+        <header className="flex items-center gap-2 text-xs text-foreground/75">
+          {id && <span className="shrink-0 font-mono tabular-nums">{id}</span>}
+          {project && (
+            <span className="min-w-0 rounded-xl bg-foreground/7 px-2 py-0.5">{project}</span>
           )}
-        </summary>
-      </details>
-      {threadId && threadId !== threadRef.threadId && (
-        <Button
-          variant="ghost-muted"
-          size="icon-xs"
-          aria-label={gt`Open thread` + " · " + (item.id ?? item.title)}
-          onClick={() => open(threadId, threadRef.environmentId)}
-        >
-          <ArrowUpRightIcon />
-        </Button>
+          {target && (
+            <div className="ms-auto shrink-0">
+              <Button
+                variant="ghost-muted"
+                size="icon-xs"
+                aria-label={gt`Open thread` + " · " + (id ?? item.title)}
+                onClick={() => open(target, threadRef.environmentId)}
+              >
+                <ArrowUpRightIcon />
+              </Button>
+            </div>
+          )}
+        </header>
+      )}
+      <p className="text-sm leading-relaxed">
+        <span className="font-medium">{heading}</span>
+        {detail && <span className="text-foreground/75">{detail}</span>}
+      </p>
+      {status && (
+        <footer className="flex items-start gap-2 border-t border-border/70 pt-1.5 text-xs leading-relaxed text-foreground/70">
+          <span
+            aria-hidden
+            className={cn(
+              "mt-1.5 size-1.5 shrink-0 rounded-full",
+              item.group === "decision"
+                ? "bg-warning"
+                : item.group === "working"
+                  ? "bg-info"
+                  : "bg-muted-foreground",
+            )}
+          />
+          <span>{status}</span>
+        </footer>
       )}
     </li>
   );
@@ -335,6 +360,7 @@ export function GuaguaActivity({
   visible: boolean;
 }) {
   const gt = useGT();
+  const contentRef = useRef<HTMLDivElement>(null);
   const [limit, setLimit] = useState(20);
   const [tab, setTab] = useState<"activity" | "todo">("todo");
   // Unlisted questions are also classified into the model's card lists.
@@ -373,9 +399,9 @@ export function GuaguaActivity({
     <aside
       data-manager-activity=""
       aria-label={gt`Background activity`}
-      className="min-h-0 overflow-y-auto overscroll-contain bg-popover px-4 pb-6"
+      className="glass-backdrop flex min-h-0 flex-col overflow-hidden bg-sidebar/60"
     >
-      <div className="sticky top-0 z-10 flex items-center gap-1 border-b border-border/60 bg-popover py-2">
+      <div className="flex shrink-0 items-center gap-1 border-b border-border px-3 py-2">
         {(
           [
             ["todo", gt`To do`],
@@ -386,9 +412,9 @@ export function GuaguaActivity({
             key={id}
             type="button"
             aria-pressed={tab === id}
-            className="cursor-pointer rounded-full px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
-            onClick={(event) => {
-              event.currentTarget.closest("aside")?.scrollTo(0, 0);
+            className="cursor-pointer rounded-full px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground aria-pressed:bg-foreground/8 aria-pressed:text-foreground"
+            onClick={() => {
+              contentRef.current?.scrollTo(0, 0);
               setTab(id);
             }}
           >
@@ -407,69 +433,71 @@ export function GuaguaActivity({
           </Button>
         </div>
       </div>
-      <div hidden={tab !== "todo"}>
-        {inbox}
-        {tab === "todo" && (
+      <div ref={contentRef} className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-6">
+        <div hidden={tab !== "todo"}>
+          {inbox}
+          {tab === "todo" && (
+            <>
+              {requests.length > 0 && (
+                <section className="border-b border-border/60 py-2">
+                  <h3 className="text-xs font-medium text-muted-foreground">{gt`Background activity`}</h3>
+                  {requests.map((task) => (
+                    <ActivityItem key={task.id} task={task} open={open} />
+                  ))}
+                </section>
+              )}
+              <TodoList threadRef={threadRef} open={open} />
+            </>
+          )}
+        </div>
+        {showHistory && (
           <>
-            {requests.length > 0 && (
-              <section className="border-b border-border/60 py-2">
-                <h3 className="text-xs font-medium text-muted-foreground">{gt`Background activity`}</h3>
-                {requests.map((task) => (
-                  <ActivityItem key={task.id} task={task} open={open} />
-                ))}
-              </section>
+            {pending > 0 && (
+              <button
+                type="button"
+                onClick={() => setTab("todo")}
+                className="manager-decision w-full cursor-pointer rounded-xl p-3 text-start text-sm"
+              >
+                {gt({ context: "manager activity status" })`Needs attention`} · {pending} ·{" "}
+                {gt`Review request`}
+              </button>
             )}
-            <TodoList threadRef={threadRef} open={open} />
+            {!visible.length && !pending && (
+              <p className="py-4 text-sm text-muted-foreground">{gt`No recent activity`}</p>
+            )}
+            {[true, false].map((today) => {
+              const group = page.filter(
+                (task) => (new Date(task.updatedAt).toDateString() === date) === today,
+              );
+              return group.length ? (
+                <section key={String(today)}>
+                  <h3 className="mt-4 mb-1 text-xs font-medium text-muted-foreground">
+                    {today ? gt`Today` : gt`Earlier`}
+                  </h3>
+                  <ul className="divide-y divide-border/50">
+                    {group.map((task) => (
+                      <li key={task.key}>
+                        {"receipt" in task.item ? (
+                          <ActivityItem task={task.item} open={open} />
+                        ) : (
+                          <RelayItem item={task.item} open={open} review={() => setTab("todo")} />
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : null;
+            })}
+            {visible.length > limit && (
+              <Button
+                size="sm"
+                variant="ghost-muted"
+                onClick={() => setLimit(limit + 20)}
+              >{gt`Show more`}</Button>
+            )}
           </>
         )}
       </div>
-      {showHistory && (
-        <>
-          {pending > 0 && (
-            <button
-              type="button"
-              onClick={() => setTab("todo")}
-              className="manager-decision w-full cursor-pointer rounded-xl p-3 text-start text-sm"
-            >
-              {gt({ context: "manager activity status" })`Needs attention`} · {pending} ·{" "}
-              {gt`Review request`}
-            </button>
-          )}
-          {!visible.length && !pending && (
-            <p className="py-4 text-sm text-muted-foreground">{gt`No recent activity`}</p>
-          )}
-          {[true, false].map((today) => {
-            const group = page.filter(
-              (task) => (new Date(task.updatedAt).toDateString() === date) === today,
-            );
-            return group.length ? (
-              <section key={String(today)}>
-                <h3 className="mt-4 mb-1 text-xs font-medium text-muted-foreground">
-                  {today ? gt`Today` : gt`Earlier`}
-                </h3>
-                <ul className="divide-y divide-border/50">
-                  {group.map((task) => (
-                    <li key={task.key}>
-                      {"receipt" in task.item ? (
-                        <ActivityItem task={task.item} open={open} />
-                      ) : (
-                        <RelayItem item={task.item} open={open} review={() => setTab("todo")} />
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null;
-          })}
-          {visible.length > limit && (
-            <Button
-              size="sm"
-              variant="ghost-muted"
-              onClick={() => setLimit(limit + 20)}
-            >{gt`Show more`}</Button>
-          )}
-        </>
-      )}
     </aside>
   );
   return (

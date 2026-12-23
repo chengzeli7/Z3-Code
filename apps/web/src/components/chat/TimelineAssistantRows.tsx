@@ -64,6 +64,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             runs={ctx.runs}
             isGuaguaManager={ctx.isGuaguaManager === true}
             avatarShape={ctx.chatAvatars.shape}
+            className={ctx.managerChat ? "top-2" : undefined}
           />
         ) : null}
         <div className="min-w-0 overflow-x-clip">
