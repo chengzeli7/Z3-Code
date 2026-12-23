@@ -1,7 +1,7 @@
 import type { ProviderDriverKind } from "@t3tools/contracts";
 import type { ChatAvatarShape } from "@t3tools/contracts/settings";
 import { BotIcon } from "lucide-react";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 
 import { useGuaguaAvatarSrc, xiaomiStillSrc } from "~/guaguaAvatarStore";
 import { cn } from "~/lib/utils";
@@ -15,6 +15,47 @@ const GUAGUA_AVATAR_DIMENSIONS = {
   md: { className: "size-7", px: 28 },
   lg: { className: "size-11", px: 44 },
 } as const;
+
+function createPlaybackGroup(doc: Document, view: Window & typeof globalThis) {
+  const motion = view.matchMedia("(prefers-reduced-motion: reduce)");
+  const targets = new Map<Element, (playing: boolean) => void>();
+  const visible = new Set<Element>();
+  const allowed = () => doc.visibilityState === "visible" && !motion.matches;
+  const refresh = () => {
+    for (const target of visible) targets.get(target)?.(allowed());
+  };
+  const observer = new view.IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        const update = targets.get(entry.target);
+        if (!update) continue;
+        const inside = entry.isIntersecting && entry.intersectionRatio > 0;
+        if (inside) visible.add(entry.target);
+        else visible.delete(entry.target);
+        update(inside && allowed());
+      }
+    },
+    { threshold: 0.001 },
+  );
+  doc.addEventListener("visibilitychange", refresh);
+  motion.addEventListener("change", refresh);
+  return (target: Element, update: (playing: boolean) => void) => {
+    targets.set(target, update);
+    observer.observe(target);
+    return () => {
+      observer.unobserve(target);
+      targets.delete(target);
+      visible.delete(target);
+      if (targets.size) return;
+      observer.disconnect();
+      doc.removeEventListener("visibilitychange", refresh);
+      motion.removeEventListener("change", refresh);
+      playbackGroups.delete(doc);
+    };
+  };
+}
+
+const playbackGroups = new WeakMap<Document, ReturnType<typeof createPlaybackGroup>>();
 
 export function GuaguaAvatar({
   size = "sm",
@@ -33,8 +74,18 @@ export function GuaguaAvatar({
   const storeSrc = useGuaguaAvatarSrc();
   const asset = src ?? storeSrc;
   const still = xiaomiStillSrc(asset);
-  const resolvedSrc = animate ? asset : (still ?? asset);
-  const previous = useRef(resolvedSrc);
+  const [playing, setPlaying] = useState(false);
+  const eligible = animate && !!still && still !== asset;
+  const wrapper = (target: HTMLSpanElement | null) => {
+    const doc = target?.ownerDocument;
+    const view = doc?.defaultView;
+    if (!eligible || !target || !doc || !view?.IntersectionObserver) return;
+    const subscribe = playbackGroups.get(doc) ?? createPlaybackGroup(doc, view);
+    playbackGroups.set(doc, subscribe);
+    return subscribe(target, setPlaying);
+  };
+  const resolvedSrc = eligible && playing ? asset : (still ?? asset);
+  const previous = useRef(asset);
   const chat = still && size === "md";
   const dims = chat ? { className: "size-10", px: 40 } : GUAGUA_AVATAR_DIMENSIONS[size];
   const radiusClass =
@@ -46,6 +97,7 @@ export function GuaguaAvatar({
 
   return (
     <span
+      ref={wrapper}
       data-guagua-avatar="true"
       className={cn(
         "inline-flex shrink-0 select-none items-center justify-center",
@@ -69,8 +121,8 @@ export function GuaguaAvatar({
           loading="lazy"
           className={cn("block size-full", still ? "object-contain" : "object-cover")}
           onLoad={(event) => {
-            const changed = previous.current !== resolvedSrc;
-            previous.current = resolvedSrc;
+            const changed = previous.current !== asset;
+            previous.current = asset;
             const image = event.currentTarget;
             if (
               !changed ||

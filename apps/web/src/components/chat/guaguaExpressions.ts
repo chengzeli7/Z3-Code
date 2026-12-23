@@ -2,7 +2,6 @@ import type { OrchestrationV2RunStatus, OrchestrationV2TurnItemStatus } from "@t
 import { useState } from "react";
 import {
   guaguaAvatarPresetMeta,
-  xiaomiStillSrc,
   useGuaguaAvatarStore,
   type GuaguaExpression,
 } from "~/guaguaAvatarStore";
@@ -115,7 +114,7 @@ export function useGuaguaExpressions(
       if (!changed) changed = new Map(previous);
       changed.set(row.id, avatar);
     }
-    output[index] = { ...row, guaguaAvatarSrc: live ? avatar : (xiaomiStillSrc(avatar) ?? avatar) };
+    output[index] = { ...row, guaguaAvatarSrc: avatar };
     current = false;
     last = undefined;
   }
