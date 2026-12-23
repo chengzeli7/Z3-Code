@@ -806,6 +806,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     latestRun,
     runningRunId,
     expandedRunIds: visibleExpandedRunIds,
+    hideReplyFoldHeaders: managerTasks !== undefined,
     subagentRequests,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds: paintedExpandedWorkGroupIds,

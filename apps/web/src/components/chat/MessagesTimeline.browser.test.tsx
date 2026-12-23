@@ -1717,6 +1717,13 @@ it.each(["ordinary", "manager"] as const)(
     await using screen = await renderTimeline(
       [
         message("First question", { runId: first }, "question"),
+        work("first-tool", {
+          runId: first,
+          label: "Ran checks",
+          tone: "tool",
+          itemType: "command_execution",
+          toolLifecycleStatus: "completed",
+        }),
         message("First answer", { role: "assistant", runId: first }, "answer"),
         message("Check again", { runId: followUp }, "follow-up"),
         message("Checking.", { role: "assistant", runId: followUp }, "progress"),
@@ -1734,12 +1741,20 @@ it.each(["ordinary", "manager"] as const)(
           : []),
       ],
       {
+        managerTasks: manager ? [] : undefined,
         hideBackgroundRelayTurns: manager,
         isWorking: manager,
         runningRunId: manager ? background : null,
       },
     );
     expect(screen.text()).not.toContain("Hidden response");
+    const header = screen.container.querySelector('[data-timeline-row-id="turn-fold:first"]');
+    if (manager) {
+      expect(header).toBeNull();
+      expect(screen.text()).not.toContain("Ran checks");
+    } else {
+      expect(header?.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
+    }
     for (const id of ["latest", "answer"]) {
       const row = screen.container.querySelector(`[data-message-id="${id}"]`);
       const bar = row?.querySelector('[aria-label="Copy message"]')?.closest(".tabular-nums");

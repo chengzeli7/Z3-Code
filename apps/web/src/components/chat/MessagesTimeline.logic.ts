@@ -872,6 +872,7 @@ function deriveTerminalAssistantMessageIds(timelineEntries: ReadonlyArray<Timeli
 
 interface TurnFold {
   runId: RunId;
+  hasReply: boolean;
   anchorEntryId: string;
   createdAt: string;
   hiddenEntryIds: ReadonlySet<string>;
@@ -1601,6 +1602,7 @@ function deriveTurnFolds(input: {
     const firstSegment = group.entries.slice(0, group.steerSegments[0]?.startIndex);
     foldsByAnchorEntryId.set(group.anchorEntryId, {
       runId,
+      hasReply: terminalEntry !== undefined,
       anchorEntryId: group.anchorEntryId,
       createdAt: group.startBoundary ?? firstEntry.createdAt,
       hiddenEntryIds: segmentHiddenIds(firstSegment),
@@ -1622,6 +1624,7 @@ function deriveTurnFolds(input: {
           ) ?? steer.createdAt,
       );
       foldsByAnchorEntryId.set(anchorEntry.id, {
+        hasReply: terminalEntry !== undefined,
         runId: RunId.make(`${runId}:steer:${steer.id}`),
         anchorEntryId: anchorEntry.id,
         createdAt: steer.createdAt,
@@ -2267,6 +2270,7 @@ export function deriveMessagesTimelineRows(
     worktreeSetup?: WorktreeSetupSnapshot | null;
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
+    hideReplyFoldHeaders?: boolean;
     /** Route background/subthread inbound turns to the right rail instead of the main chat. */
     hideBackgroundRelayTurns?: boolean;
     /** When provided, only hide background inbound messages from sender threads with createdAt <= cutoffMs. */
@@ -2754,8 +2758,10 @@ export function deriveMessagesTimelineRows(
     }
 
     const turnFold = foldsByAnchorEntryId.get(timelineEntry.id);
-    if (turnFold) {
-      const expanded = input.expandedRunIds?.has(turnFold.runId) ?? false;
+    // Keep the fold itself so work stays hidden and find/citation can still reveal it.
+    const turnExpanded =
+      turnFold !== undefined && input.expandedRunIds?.has(turnFold.runId) === true;
+    if (turnFold && (turnExpanded || !input.hideReplyFoldHeaders || !turnFold.hasReply)) {
       const deferredWorkItemIds = [...turnFold.entryIds].flatMap((entryId) => {
         const entry = timelineEntryById.get(entryId);
         return entry?.kind === "work" &&
@@ -2769,7 +2775,7 @@ export function deriveMessagesTimelineRows(
         id: `turn-fold:${turnFold.runId}`,
         ...(deferredWorkItemIds.length > 0 ? { deferredWorkItemIds } : {}),
         createdAt: turnFold.createdAt,
-        historyEndOrdinal: expanded
+        historyEndOrdinal: turnExpanded
           ? timelineEntryHistoryOrdinal(timelineEntry)
           : timelineEntryHistoryOrdinal(
               timelineEntryById.get([...turnFold.hiddenEntryIds].at(-1)!),
@@ -2777,7 +2783,7 @@ export function deriveMessagesTimelineRows(
         runId: turnFold.runId,
         label: turnFold.label,
         agents: agentsByRun.get(turnFold.runId),
-        expanded,
+        expanded: turnExpanded,
       });
     }
 
