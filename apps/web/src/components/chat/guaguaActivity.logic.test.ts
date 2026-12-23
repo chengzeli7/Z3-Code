@@ -387,3 +387,37 @@ it("keeps only the last wait with its details after a completed wake receipt", (
     "group:details",
   ]);
 });
+
+it.each(["completed", "interrupted"] as const)("hides system thread wakes in %s runs", (status) => {
+  const row = task("completed");
+  const notice = (summary: string) => ({
+    kind: "work" as const,
+    id: summary,
+    createdAt: "",
+    entry: {
+      id: summary,
+      createdAt: "",
+      label: summary,
+      tone: "info" as const,
+      toolLifecycleStatus: status === "interrupted" ? ("stopped" as const) : ("completed" as const),
+      projectedItem: {
+        ...row,
+        item: {
+          ...row.item,
+          type: "notification" as const,
+          status,
+          source: { kind: "system" as const },
+          outcome: "completed" as const,
+          summary,
+        },
+      },
+    },
+  });
+  const other = notice("Build completed");
+  expect(
+    withoutManagerTasks(
+      [notice("Thread completed"), notice("Launched thread completed"), other],
+      [],
+    ),
+  ).toEqual([other]);
+});

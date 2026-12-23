@@ -133,6 +133,15 @@ export function withoutManagerTasks(
           ? entry.projectedItem
           : undefined;
     const item = row?.item;
+    // Server launch and follow-up notices can also appear inside interrupted runs.
+    if (
+      item?.type === "notification" &&
+      item.source.kind === "system" &&
+      (item.summary === `Launched thread ${item.outcome}` ||
+        item.summary === `Thread ${item.outcome}`)
+    ) {
+      return false;
+    }
     if (item?.type !== "subagent" && item?.type !== "system_notice") return true;
     const receipt = item.managerCompletionReceipt;
     return (

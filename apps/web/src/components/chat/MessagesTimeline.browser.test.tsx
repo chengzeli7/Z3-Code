@@ -3496,6 +3496,43 @@ describe("P0 thinking status row and subagent aggregation", () => {
     expect(onInterrupt).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    [true, "Thread completed"],
+    [false, "Thread completed"],
+    [true, "Launched thread completed"],
+    [false, "Launched thread completed"],
+  ] as const)(
+    "filters interrupted thread wakes only in quiet manager mode %s for %s",
+    async (quiet, summary) => {
+      setup();
+      const wake = work(summary, {
+        runId,
+        label: summary,
+        tone: "info",
+        itemType: "notification",
+        projectedItem: v2Item("notification", {
+          id: summary,
+          runId,
+          source: { kind: "system" },
+          outcome: "completed",
+          summary,
+        }),
+      });
+      const stop = {
+        id: "stop",
+        kind: "event",
+        createdAt: CREATED_AT,
+        projectedItem: v2Item("run_interrupt_result", { runId, message: "Stopped by user" }),
+      } as Entry;
+      await using screen = await renderTimeline([message("Start", { runId }), wake, stop], {
+        managerTasks: quiet ? [] : undefined,
+        latestRun: { runId, status: "interrupted", startedAt: CREATED_AT, completedAt: CREATED_AT },
+      });
+      expect(screen.text()).toContain("Stopped by user");
+      expect(screen.text().includes(summary.replace(" completed", ""))).toBe(!quiet);
+    },
+  );
+
   it.each(["steer", "wake"])(
     "keeps a single quiet manager wait below the last message on %s",
     async (scenario) => {
