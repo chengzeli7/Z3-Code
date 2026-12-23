@@ -853,7 +853,7 @@ function ManagerThinking({
           runs={ctx.runs}
           isGuaguaManager
           avatarShape={ctx.chatAvatars.shape}
-          className="top-1"
+          className="top-1/2 -translate-y-1/2 [&>span]:flex [&_[data-guagua-avatar]]:mt-0"
         />
       )}
       {groupId === undefined ? (

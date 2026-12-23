@@ -3381,6 +3381,7 @@ describe("P0 thinking status row and subagent aggregation", () => {
     const onInterrupt = vi.fn();
     const ui = (entries: Entry[]) => (
       <div
+        data-chat-avatars-fit="true"
         data-manager-chat={receipts ? "" : undefined}
         style={{ height: 420, display: "flex", flexDirection: "column" }}
       >
@@ -3402,6 +3403,16 @@ describe("P0 thinking status row and subagent aggregation", () => {
     const indicator = () => screen.container.querySelector("[data-manager-thinking]");
     expect(indicator()?.querySelectorAll(":scope > span > span")).toHaveLength(3);
     expect(indicator()?.querySelector("svg")).toBeNull();
+    if (receipts) {
+      const bubble = indicator()!;
+      const avatar = bubble.parentElement!.querySelector("[data-guagua-avatar]")!;
+      const centerY = (element: Element) => {
+        const rect = element.getBoundingClientRect();
+        return rect.top + rect.height / 2;
+      };
+      expect(centerY(avatar)).toBeCloseTo(centerY(bubble));
+      expect(centerY(bubble.firstElementChild!)).toBeCloseTo(centerY(bubble));
+    }
     expect(indicator()).toBeTruthy();
     expect(screen.container.textContent).not.toContain("进行中");
     await act(async () => {

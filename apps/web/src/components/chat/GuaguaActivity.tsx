@@ -343,12 +343,12 @@ function GoalRow({
           onClick={() => setExpanded(!expanded)}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-start hover:bg-foreground/5 focus-visible:outline-ring"
         >
-          <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-2xs leading-4 wrap-anywhere text-muted-foreground">
+          <span className="flex min-w-0 flex-1 flex-col gap-1 text-2xs leading-4 wrap-anywhere text-muted-foreground">
             <span data-work-project="">{project || gt`No project`}</span>
             <span data-work-title="" className="text-xs leading-4.5 font-semibold text-foreground">
               {title}
             </span>
-            <span className="flex items-start gap-1.5">
+            <span className="mt-0.5 flex items-start gap-1.5">
               <span
                 aria-hidden
                 className={cn(

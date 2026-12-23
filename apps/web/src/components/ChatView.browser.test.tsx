@@ -2419,8 +2419,8 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   expect(project.textContent).toBe(longProject);
   expect(title.textContent).toBe(longTitle);
   expect(status.textContent).toContain(longStatus);
-  expect(project.getBoundingClientRect().bottom).toBeLessThan(title.getBoundingClientRect().top);
-  expect(title.getBoundingClientRect().bottom).toBeLessThan(status.getBoundingClientRect().top);
+  expect(title.getBoundingClientRect().top - project.getBoundingClientRect().bottom).toBe(4);
+  expect(status.getBoundingClientRect().top - title.getBoundingClientRect().bottom).toBe(6);
   for (const line of [project, title, status]) {
     const style = getComputedStyle(line);
     expect(style.textOverflow).not.toBe("ellipsis");
