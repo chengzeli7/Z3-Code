@@ -343,19 +343,16 @@ function GoalRow({
           onClick={() => setExpanded(!expanded)}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-start hover:bg-foreground/5 focus-visible:outline-ring"
         >
-          <span className="min-w-0 flex-1">
-            <span
-              data-work-title=""
-              className="line-clamp-2 text-xs leading-4.5 font-medium wrap-anywhere"
-            >
-              {project && <span className="text-muted-foreground">{project} · </span>}
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5 text-2xs leading-4 wrap-anywhere text-muted-foreground">
+            <span data-work-project="">{project || gt`No project`}</span>
+            <span data-work-title="" className="text-xs leading-4.5 font-semibold text-foreground">
               {title}
             </span>
-            <span className="mt-0.5 flex items-center gap-1.5 text-2xs leading-4 text-muted-foreground">
+            <span className="flex items-start gap-1.5">
               <span
                 aria-hidden
                 className={cn(
-                  "size-1.5 shrink-0 rounded-full",
+                  "mt-1.25 size-1.5 shrink-0 rounded-full",
                   direct
                     ? "bg-warning"
                     : goal.phase === "done"
@@ -365,9 +362,9 @@ function GoalRow({
                         : "bg-muted-foreground",
                 )}
               />
-              <span className="truncate">
+              <span data-work-status="" className="min-w-0 whitespace-pre-line">
                 {label}
-                {status && status !== label ? " · " + activitySummary(status.split("\n")[0]!) : ""}
+                {status && status !== label ? " · " + status : ""}
               </span>
             </span>
           </span>
@@ -557,7 +554,6 @@ function WorkPanel({
   threadRef,
   inbox,
   relay,
-  toggle,
   pending,
 }: WorkProps & { pending: number }) {
   const gt = useGT();
@@ -600,6 +596,9 @@ function WorkPanel({
     working: relay.working,
     shells,
   });
+  const decisionCount = pending + groups.decisions.length;
+  const outcomes = groups.done.slice(0, 5);
+  const past = groups.done.slice(recent ? outcomes.length : 0);
   const rows = (items: WorkGoal[]) => (
     <ul className="divide-y divide-border/50">
       {items.map((goal) => (
@@ -635,7 +634,7 @@ function WorkPanel({
     ...new Set(
       groups.waiting.map(
         (goal) =>
-          goal.status ||
+          goal.status?.split("\n", 1)[0]?.trim() ||
           (goal.steps.some(
             (step) =>
               "kind" in step && step.kind === "workflow-run" && step.workflowKind === "pr_watch",
@@ -651,52 +650,38 @@ function WorkPanel({
       aria-label={gt`Work`}
       className="glass-backdrop flex min-h-0 min-w-0 flex-col overflow-hidden bg-sidebar/60"
     >
-      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
-        <h2 className="text-xs font-semibold">{gt`Work`}</h2>
-        <Button
-          size="icon-xs"
-          variant="ghost-muted"
-          aria-label={gt`Collapse background activity`}
-          onClick={toggle}
-        >
-          <XIcon />
-        </Button>
-      </div>
       <div
         ref={contentRef}
         className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-6 wrap-anywhere"
       >
-        <section data-manager-todos="decision">
-          <h3
-            className={cn(
-              "mt-2 flex h-7 items-center justify-between px-1 text-2xs font-medium tabular-nums",
-              pending + groups.decisions.length
-                ? "text-warning-foreground"
-                : "text-muted-foreground",
-            )}
-          >
-            {gt({ context: "work panel" })`Needs your attention`}
-            <span>{pending + groups.decisions.length}</span>
-          </h3>
-          {inbox}
-          {rows(groups.decisions)}
-          {query.error || query.data?.items === null ? (
-            <div className="flex items-center justify-between py-2 text-2xs text-muted-foreground">
-              {gt`To-do list unavailable`}
-              <Button size="xs" variant="outline" onClick={query.refresh}>{gt`Retry`}</Button>
-            </div>
-          ) : (
-            !query.data && <p className="py-2 text-xs text-muted-foreground">{gt`Loading…`}</p>
-          )}
-        </section>
+        {decisionCount > 0 ? (
+          <section data-manager-todos="decision">
+            <h3 className="mt-2 flex min-h-7 items-center justify-between px-2 text-2xs font-medium text-warning-foreground tabular-nums">
+              {gt({ context: "work panel" })`Needs your attention`}
+              <span>{decisionCount}</span>
+            </h3>
+            {inbox}
+            {rows(groups.decisions)}
+          </section>
+        ) : (
+          inbox
+        )}
+        {query.error || query.data?.items === null ? (
+          <div className="flex items-center justify-between py-2 text-2xs text-muted-foreground">
+            {gt`To-do list unavailable`}
+            <Button size="xs" variant="outline" onClick={query.refresh}>{gt`Retry`}</Button>
+          </div>
+        ) : (
+          !query.data && <p className="py-2 text-xs text-muted-foreground">{gt`Loading…`}</p>
+        )}
         <section data-manager-todos="working">
-          <h3 className="mt-2 flex h-7 items-center justify-between px-1 text-2xs font-medium tabular-nums">
-            {gt`Unfinished`}
-            <span>{groups.active.length + groups.waiting.length}</span>
+          <h3 className="mt-2 flex min-h-7 items-center justify-between px-2 text-2xs font-medium tabular-nums">
+            {gt`In progress`}
+            <span>{groups.active.length}</span>
           </h3>
           {rows(groups.active)}
         </section>
-        <div data-manager-todos="waiting">
+        <section data-manager-todos="waiting">
           <Disclosure
             label={gt`Waiting externally`}
             count={groups.waiting.length}
@@ -705,11 +690,11 @@ function WorkPanel({
             toggle={() => setWaiting(!waiting)}
           />
           {waiting && rows(groups.waiting)}
-        </div>
+        </section>
         <section data-work-results="">
           <Disclosure
             label={gt`Recent outcomes`}
-            count={Math.min(5, groups.done.length)}
+            count={outcomes.length}
             expanded={recent}
             toggle={() => setRecent(!recent)}
           />
@@ -719,15 +704,17 @@ function WorkPanel({
               <Button size="xs" variant="outline" onClick={archive.refresh}>{gt`Retry`}</Button>
             </div>
           )}
-          {recent && rows(groups.done.slice(0, 5))}
+          {recent && rows(outcomes)}
+        </section>
+        <section data-work-history="">
           <Disclosure
             secondary
             label={gt`Completed history`}
-            count={Math.max(0, groups.done.length - (recent ? 5 : 0))}
+            count={past.length}
             expanded={history}
             toggle={() => setHistory(!history)}
           />
-          {history && rows(groups.done.slice(recent ? 5 : 0))}
+          {history && rows(past)}
         </section>
         <section data-work-log="">
           <Disclosure

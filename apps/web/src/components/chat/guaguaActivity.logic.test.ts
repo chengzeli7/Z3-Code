@@ -294,12 +294,12 @@ it("keeps waiting reasons through step completion and does not claim unrelated r
   expect(groups.active.map((g) => g.key)).toEqual(["remote"]);
 });
 
-it("selects a title clause instead of clipping a task prompt", () => {
+it("keeps the whole heading while leaving the brief in goal details", () => {
   expect(shortWorkTitle("【Z3 Code】修复回执（等待外部验收）：" + "说明".repeat(160))).toBe(
-    "修复回执",
+    "修复回执（等待外部验收）",
   );
   expect(shortWorkTitle("【Android】验证生图\n" + "只读".repeat(160))).toBe("验证生图");
-  expect(shortWorkTitle("a".repeat(170))).toBe("");
+  expect(shortWorkTitle("a".repeat(170))).toBe("a".repeat(170));
 });
 
 it("reads dated and bundled completions and disambiguates reused IDs across projects", () => {
@@ -317,7 +317,7 @@ it("reads dated and bundled completions and disambiguates reused IDs across proj
   ]);
   expect(
     shortWorkTitle("【Web】修复 launch(notifyOnCompletion:true) 子线程漏收唤醒通知（验证）"),
-  ).toBe("修复 launch 子线程漏收唤醒通知");
+  ).toBe("修复 launch(notifyOnCompletion:true) 子线程漏收唤醒通知（验证）");
 });
 
 it("retains completed steps during reconnect before the live ledger appears", () => {

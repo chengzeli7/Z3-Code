@@ -1,11 +1,6 @@
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { ThreadId, type EnvironmentId, type ManagerTodo } from "@t3tools/contracts";
-import {
-  activitySummary,
-  needsAttention,
-  splitTodoTitle,
-  type ManagerActivity,
-} from "./guaguaActivity.logic";
+import { needsAttention, splitTodoTitle, type ManagerActivity } from "./guaguaActivity.logic";
 import type { GuaguaWorkingItem } from "./guaguaRelayAdapter";
 
 type WorkPhase = "decision" | "running" | "queued" | "waiting" | "done";
@@ -47,16 +42,12 @@ export function readCompletedGoals(text: string): ManagerTodo[] {
 }
 
 export function shortWorkTitle(raw: string) {
-  const { heading } = splitTodoTitle(raw);
-  const clean = activitySummary(heading.replace(/\b([a-zA-Z_]\w*)\([^()]*\)/g, "$1"))
+  // The ledger keeps the brief after a colon and prompts after the first line.
+  return splitTodoTitle(raw)
+    .heading.split("\n")[0]!
     .replace(/^[【[]?T\d+[】\]]?[ ·:：-]+/i, "")
-    .replace(/^(?:请帮我|请你?|麻烦你|帮我)\s*/, "")
     .replace(/[：:]$/, "")
     .trim();
-  const clause = clean.split(/[（。；\n]|[.!;]\s|\s+\(/)[0]!.trim() || clean;
-  if (clause.length <= 44) return clause;
-  const phrase = clause.split(/[，、,]|\s+[—–-]\s+/)[0]!;
-  return phrase.length <= 44 ? phrase : "";
 }
 
 export function stepTime(item: WorkStep) {
