@@ -476,6 +476,131 @@ describe("MessagesTimeline work rows", () => {
     },
   );
 
+  it.each(["following", "matching the estimate", "streaming", "reading history", "scrolling up"])(
+    "lands a manager reply while %s",
+    async (mode) => {
+      const props = baseProps();
+      const runId = RunId.make("manager-run");
+      const reply = "Here are the results.\n\n".repeat(7);
+      const entries = Array.from({ length: 24 }, (_, i) =>
+        message(`Earlier ${i}`, {}, `past-${i}`),
+      );
+      // Legend estimates a new assistant row from earlier replies of the same type.
+      if (mode === "matching the estimate") {
+        entries.push(
+          message(reply, { role: "assistant", runId: RunId.make("past-run") }, "past-reply"),
+        );
+      }
+      entries.push(
+        message("Current request", { runId }, "request"),
+        work("launch", {
+          runId,
+          label: "Launched thread",
+          toolData: { toolName: "t3_thread_launch" },
+          itemType: "dynamic_tool",
+          tone: "tool",
+          toolLifecycleStatus: "completed",
+        }),
+      );
+      const ui = (status: "waiting" | "streaming" | "completed") => {
+        const running = status !== "completed";
+        return (
+          <div
+            data-manager-chat=""
+            style={{ height: 480, width: 760, display: "flex", flexDirection: "column" }}
+          >
+            <MessagesTimeline
+              {...props}
+              managerTasks={[]}
+              hideBackgroundRelayTurns
+              isWorking={running}
+              runningRunId={running ? runId : null}
+              latestRun={{
+                runId,
+                status: running ? "running" : "completed",
+                startedAt: CREATED_AT,
+                completedAt: running ? null : CREATED_AT,
+              }}
+              activeTurnStartedAt={running ? CREATED_AT : null}
+              timelineEntries={
+                status === "waiting"
+                  ? entries
+                  : [
+                      ...entries,
+                      message(reply, { role: "assistant", runId, streaming: running }, "reply"),
+                    ]
+              }
+            />
+          </div>
+        );
+      };
+      await using screen = await render(ui("waiting"));
+      const viewport = props.listRef.current!.getScrollableNode()!;
+      const gap = () => viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop;
+      await vi.waitFor(() => {
+        expect(props.listRef.current!.getState().isFollowingEnd).toBe(true);
+        expect(gap()).toBeLessThan(2);
+        expect(viewport.querySelector("[data-manager-thinking]")).toBeTruthy();
+      });
+      await expect.element(screen.getByRole("img", { name: "Thinking" })).toBeVisible();
+      // Exercise follow release and re-entry after the opening scroll has settled.
+      viewport.scrollTop -= 350;
+      const following = () => props.listRef.current!.getState().isFollowingEnd;
+      await vi.waitFor(() => expect(following()).toBe(false));
+      const reading = mode === "reading history";
+      if (!reading) {
+        viewport.scrollTop = viewport.scrollHeight;
+        await vi.waitFor(() => expect(following()).toBe(true));
+      }
+      const anchor = screen.getByText(reading ? "Earlier 16" : "Current request").element();
+      const position = () => anchor.getBoundingClientRect().top;
+      const initialHeight = viewport.scrollHeight;
+      const initialTop = viewport.scrollTop;
+      const positions = [position()];
+      let interruptedAt: number | undefined;
+      viewport.addEventListener("scroll", () => {
+        positions.push(position());
+        if (
+          mode === "scrolling up" &&
+          viewport.scrollTop > initialTop &&
+          interruptedAt === undefined
+        ) {
+          viewport.scrollTop -= 75;
+          interruptedAt = viewport.scrollTop;
+        }
+      });
+      if (mode === "streaming") {
+        await screen.rerender(ui("streaming"));
+        await vi.waitFor(() => expect(positions.length).toBeGreaterThan(1));
+      }
+      await screen.rerender(ui("completed"));
+      await vi.waitFor(() => {
+        expect(viewport.querySelector("[data-manager-thinking]")).toBeNull();
+        expect(viewport.scrollHeight - initialHeight).toBeGreaterThan(150);
+        if (reading || mode === "scrolling up") {
+          expect(following()).toBe(false);
+          expect(viewport.scrollTop).toBe(reading ? initialTop : interruptedAt);
+        } else {
+          expect(gap()).toBeLessThan(2);
+        }
+      });
+      expect(anchor.checkVisibility()).toBe(true);
+      positions.push(position());
+      if (reading) {
+        expect(new Set(positions).size).toBe(1);
+      } else if (mode === "scrolling up") {
+        expect(gap()).toBeGreaterThan(75);
+      } else {
+        const growth = viewport.scrollHeight - initialHeight;
+        for (let i = 1; i < positions.length; i++) {
+          const step = positions[i - 1]! - positions[i]!;
+          expect(step).toBeGreaterThanOrEqual(-1);
+          expect(step).toBeLessThan(growth / 2);
+        }
+      }
+    },
+  );
+
   it("keeps following a streaming turn after a heading is expanded at the bottom", async () => {
     const props = { ...baseProps(), isWorking: true };
     const runId = RunId.make("live-run");

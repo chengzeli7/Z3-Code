@@ -265,9 +265,11 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
   animated: true,
 } as const satisfies MaintainScrollAtEndOptions;
 
+// Replacing a wait row fires both a data change and a measurement. Leave
+// both to the same frame loop, even if the run completed in that commit.
 const MANAGER_STREAM_FOLLOW = {
-  ...TIMELINE_MAINTAIN_SCROLL_AT_END,
-  on: { ...TIMELINE_MAINTAIN_SCROLL_AT_END.on, itemLayout: false },
+  animated: false,
+  on: { layout: true },
 } as const satisfies MaintainScrollAtEndOptions;
 
 const CITED_HISTORY_LOADING: CitedHistory = { _tag: "loading" };
@@ -1470,7 +1472,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     !liveFollowEnabled ||
     fullscreenAppRowId !== null
       ? false
-      : isWorking &&
+      : (isWorking || managerTasks !== undefined) &&
           !syncing &&
           !prefersReducedMotion &&
           settlingListIdentity === null &&
@@ -1542,11 +1544,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   const handleItemSizeChanged = useStableCallback(() => {
     scheduleMinimapRefresh();
-    if (layoutResizedRef.current) {
-      pinEndOnResize();
+    if (layoutResizedRef.current) pinEndOnResize();
+  });
+  // A row matching its estimated height never fires onItemSizeChanged.
+  // The list's total size covers both row replacement and later measurements.
+  const scheduleManagerFollow = useStableCallback(() => {
+    if (!canFollowManagerStream() || layoutResizedRef.current || followFrame.current !== null)
       return;
-    }
-    if (!canFollowManagerStream() || followFrame.current !== null) return;
     const list = listRef.current;
     const node = list?.getScrollableNode();
     if (!list || !node) return;
@@ -1812,9 +1816,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
         handleContentSizeChanged(laidOutData);
       });
     };
-    const stopListeningToContentSize = list
-      ?.getState()
-      .listen("totalSize", () => scheduleContentSizeChanged());
+    const stopListeningToContentSize = list?.getState().listen("totalSize", () => {
+      scheduleContentSizeChanged();
+      scheduleManagerFollow();
+    });
     const stopListeningToHeaderSize = list?.getState().listen("headerSize", (size) => {
       headerSizeRef.current = Number.isFinite(size) ? size : 0;
     });
