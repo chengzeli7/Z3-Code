@@ -16,6 +16,7 @@ import { observeResize } from "~/lib/observeResize";
 import { threadSyncLabel } from "../../threadSync";
 import { cn } from "~/lib/utils";
 import { useMessages } from "gt-react";
+import { ManagerStatusPill } from "./ManagerStatusPill";
 
 interface ThreadNowDisclosureState {
   readonly open: boolean;
@@ -41,6 +42,7 @@ export interface ThreadNowItem {
   readonly actions?: ReactNode;
   readonly details?: ReactNode;
   readonly active?: boolean;
+  readonly managerPill?: boolean;
 }
 
 /** Matches ThreadStatusLine, so every line at the end of the timeline reads as one family. */
@@ -72,6 +74,24 @@ function ThreadNowLine({
     measure();
     return observeResize(text, measure);
   });
+  if (item.managerPill) {
+    return (
+      <ThreadNowDisclosureContext value={{ open, setOpen, panelId }}>
+        <div className="mx-auto w-full max-w-(--chat-content-max-width) pb-2">
+          <ManagerStatusPill
+            data-thread-now-line="true"
+            summary={item.title}
+            expanded={open}
+            onToggle={() => setOpen(!open)}
+            panelId={panelId}
+            actions={item.actions}
+          >
+            {item.details}
+          </ManagerStatusPill>
+        </div>
+      </ThreadNowDisclosureContext>
+    );
+  }
   return (
     <ThreadNowDisclosureContext value={{ open, setOpen, panelId }}>
       <div className="mx-auto w-full max-w-(--chat-content-max-width)">

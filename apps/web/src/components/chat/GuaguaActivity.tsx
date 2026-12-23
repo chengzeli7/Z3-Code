@@ -33,6 +33,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import { ManagerStatusPill } from "./ManagerStatusPill";
 import {
   activitySummary,
   needsAttention,
@@ -97,54 +98,25 @@ function Evidence({ task }: { task: ManagerActivity }) {
 }
 
 export function ManagerReceipt({ task, open }: { task: ManagerActivity; open: OpenThread }) {
-  const gt = useGT();
-  const label = useStatusLabel(task.receipt.status);
+  const { status } = task.receipt;
+  const label = useStatusLabel(status);
   const [expanded, setExpanded] = useState(false);
   const decision = needsAttention(task.receipt);
   const title = activitySummary(task.title);
   return (
-    <div
-      data-manager-receipt={task.receipt.status}
-      className={cn(
-        "my-1 rounded-xl px-3 text-xs",
-        decision ? "manager-decision space-y-2 py-3" : "bg-foreground/4 py-1 text-muted-foreground",
-      )}
+    <ManagerStatusPill
+      data-manager-receipt={status}
+      tone={
+        decision ? "warning" : status === "completed" || status === "running" ? "success" : "muted"
+      }
+      summary={!decision && title ? label + " · " + title : label}
+      expanded={expanded}
+      onToggle={() => setExpanded(!expanded)}
     >
-      <div className="flex items-center gap-2">
-        {decision ? (
-          <CircleAlertIcon className="size-4 shrink-0 text-warning-foreground" />
-        ) : (
-          <span
-            className={cn(
-              "size-1.5 shrink-0 rounded-full",
-              task.receipt.status === "completed" || task.receipt.status === "running"
-                ? "bg-success"
-                : "bg-muted-foreground",
-            )}
-          />
-        )}
-        <span
-          className={cn(
-            "min-w-0 flex-1",
-            decision ? "font-medium text-warning-foreground" : "truncate",
-          )}
-        >
-          {label}
-          {!decision && title ? " · " + title : ""}
-        </span>
-        <Button
-          variant="ghost-muted"
-          size="micro"
-          aria-expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? gt`Collapse` : gt`Details`}
-        </Button>
-      </div>
       {decision && <p className="leading-relaxed wrap-anywhere">{title || task.evidence}</p>}
       {expanded && <Evidence task={task} />}
       {(decision || expanded) && <OpenTask task={task} open={open} />}
-    </div>
+    </ManagerStatusPill>
   );
 }
 

@@ -101,6 +101,7 @@ it.each([
 
 function RestoreBranchHarness(props: {
   readonly thread: ThreadInput;
+  readonly managerMode?: boolean;
   readonly currentRouteThreadKeyRef: { readonly current: string | null };
   readonly refreshGitStatus: () => void;
   readonly focusComposer: () => void;
@@ -124,6 +125,7 @@ function RestoreBranchHarness(props: {
     runtimeMode: "full-access" as never,
     isWorking: false,
     runIsLive: false,
+    managerMode: props.managerMode ?? false,
     pendingBackgroundTasks: [{ taskId: "background-command", kind: "command" }] as never,
     turnItems: [],
     activePendingApproval: null as never,
@@ -256,6 +258,7 @@ it.each(["Success", "Failure"] as const)(
     const currentRouteThreadKeyRef = { current: threadA.routeThreadKey };
     const harness = (thread: ThreadInput) => (
       <RestoreBranchHarness
+        managerMode={thread === threadA}
         thread={thread}
         currentRouteThreadKeyRef={currentRouteThreadKeyRef}
         refreshGitStatus={() => undefined}

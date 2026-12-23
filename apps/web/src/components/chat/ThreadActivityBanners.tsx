@@ -250,6 +250,7 @@ export function backgroundWorkNowItems(
 }
 
 interface BackgroundWorkNowInput {
+  readonly managerMode?: boolean;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly tasks: ReadonlyArray<OrchestrationV2PendingBackgroundTask>;
@@ -272,6 +273,48 @@ function backgroundWorkNowItem(
   const { onOpenThread } = input;
   const presentation = presentPendingBackgroundWork(input.tasks, resolve);
   if (presentation === null) return null;
+  const id = `${forUser ? "user-action" : "background-work"}:${input.threadId}`;
+  const details = (lineLabel: string | undefined) => (
+    <BackgroundWorkDetailsPanel
+      environmentId={input.environmentId}
+      threadId={input.threadId}
+      tasks={input.tasks}
+      turnItems={input.turnItems}
+      onOpenThread={onOpenThread}
+      lineLabel={lineLabel}
+    />
+  );
+  const stopLabel = input.stopping ? (
+    <T>Stopping...</T>
+  ) : (
+    <T context="verb, stops background work">Stop</T>
+  );
+  if (input.managerMode && !forUser && input.tasks.some((task) => task.kind === "command")) {
+    // A single task's normal title contains its full command. Group titles only contain counts.
+    const summary =
+      presentation.items.length > 1
+        ? presentation.title
+        : presentation.waiting
+          ? resolve(msg("Waiting on a command"))
+          : resolve(msg("Running a command"));
+    return {
+      id,
+      managerPill: true,
+      icon: null,
+      title: resolve(msg("Background work")) + " · " + summary,
+      actions: (
+        <Button
+          variant="ghost-destructive"
+          size="micro"
+          disabled={input.stopDisabled}
+          onClick={() => void input.onStop()}
+        >
+          {stopLabel}
+        </Button>
+      ),
+      details: details(undefined),
+    };
+  }
   const rows = presentation.items.map((task) => {
     const itemKey =
       input.tasks.find((pending) => pending.taskId === task.taskId)?.nativeItemId ?? task.taskId;
@@ -306,7 +349,7 @@ function backgroundWorkNowItem(
   const isCommand = (row: (typeof rows)[number]) => row.task.kind !== "subagent";
   const startedAtMs = only?.startedAtMs ?? null;
   return {
-    id: `${forUser ? "user-action" : "background-work"}:${input.threadId}`,
+    id,
     active: !forUser && presentation.waiting,
     icon: forUser ? (
       <UserExclamationIcon className="text-info-foreground" />
@@ -367,25 +410,12 @@ function backgroundWorkNowItem(
         />
         {input.showStop ? (
           <InlineButton disabled={input.stopDisabled} onClick={() => void input.onStop()}>
-            {input.stopping ? (
-              <T>Stopping...</T>
-            ) : (
-              <T context="verb, stops background work">Stop</T>
-            )}
+            {stopLabel}
           </InlineButton>
         ) : null}
       </>
     ),
-    details: (
-      <BackgroundWorkDetailsPanel
-        environmentId={input.environmentId}
-        threadId={input.threadId}
-        tasks={input.tasks}
-        turnItems={input.turnItems}
-        onOpenThread={onOpenThread}
-        lineLabel={forUser ? undefined : only?.task.label}
-      />
-    ),
+    details: details(forUser ? undefined : only?.task.label),
   };
 }
 
