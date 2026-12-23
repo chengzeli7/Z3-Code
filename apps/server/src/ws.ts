@@ -13,6 +13,7 @@ import {
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { guaguaDotEnabled } from "./guaguaDot/enabled.ts";
 import * as HttpObservability from "@t3tools/shared/httpObservability";
 import {
   KEYBINDINGS_DEFAULTS_DIGEST,
@@ -2266,6 +2267,7 @@ export const layerServerConfigWsRpc = (options: {
       const config = yield* ServerConfig.ServerConfig;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const hostEnvironment = yield* HostProcess.Environment;
+      const silentReceipts = yield* guaguaDotEnabled;
       const secretResolver = yield* SecretResolver.SecretResolver;
       const projectService = yield* ProjectService.ProjectService;
       const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
@@ -2315,7 +2317,7 @@ export const layerServerConfigWsRpc = (options: {
               return {
                 projectId: project.id,
                 threadId: ThreadId.make(identity.threadId),
-                ...(hostEnvironment.Z3_GUAGUA_DOT === "1" ? { silentReceipts: true as const } : {}),
+                ...(silentReceipts ? { silentReceipts: true as const } : {}),
               };
             }
           }

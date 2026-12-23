@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 
 import {
   DEV_ELECTRON_OWNER_FILE,
@@ -56,7 +57,8 @@ const watchedDirectories = [
   },
   { directory: "../server/dist", files: new Set(["bin.mjs"]) },
 ];
-const forcedShutdownTimeoutMs = 1_500;
+// DesktopBackendManager gives a backend up to seven seconds to stop.
+const dailyShutdownTimeoutMs = 8_000;
 const restartDebounceMs = 120;
 // An app that exits on its own this soon after starting (a crash, or a copy that lost the
 // single-instance lock to a window still running) is retried with backoff, then left stopped
@@ -75,12 +77,16 @@ const hostPlatform = NodeOS.platform();
 const parentPid = process.ppid;
 const parentWatchIntervalMs = 1_000;
 
+const homeDirectory = typeof NodeOS.homedir === "function" ? NodeOS.homedir() : "";
 const { stateDir } = resolveDevElectronStateDir({
   env: process.env,
-  homeDirectory: typeof NodeOS.homedir === "function" ? NodeOS.homedir() : "",
+  homeDirectory,
   pathModule: NodePath,
   pathExists: typeof NodeFS.existsSync === "function" ? NodeFS.existsSync : undefined,
 });
+const dailyMac =
+  hostPlatform === "darwin" &&
+  process.env.T3CODE_HOME === NodePath.join(homeDirectory, ".z3-code-dot/state/z3-daily");
 const ownerRecordPath = NodePath.join(stateDir, DEV_ELECTRON_OWNER_FILE);
 
 NodeChildProcess.execFileSync(
@@ -298,6 +304,30 @@ function readBundleFingerprint() {
   return hash.digest("hex");
 }
 
+// A pack rebuild can replace the entire supervisor. Wait for the old server's
+// exclusive transaction even if its Electron and owner record already disappeared.
+// Bound the wait so DesktopBackendRecovery can still recover a stuck orphan.
+async function waitForDailyBackend() {
+  if (!dailyMac) return;
+  const lock = NodePath.join(stateDir, "server-owner.sqlite");
+  for (let attempt = 0; !shuttingDown && attempt < 80; attempt++) {
+    try {
+      const db = new NodeSqlite.DatabaseSync(lock, { readOnly: true });
+      try {
+        db.exec("PRAGMA busy_timeout = 0");
+        db.prepare("SELECT count(*) FROM sqlite_master").get();
+        return;
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      if (error?.errcode !== 5) return;
+    }
+    if (attempt === 0) log("Waiting for previous daily backend to release its home");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+}
+
 function startApp() {
   if (shuttingDown || currentApp !== null) {
     return;
@@ -471,14 +501,17 @@ async function stopApp() {
     app.once("exit", finish);
     signalVerifiedAppRecord(record, "SIGTERM");
 
-    setTimeout(() => {
-      if (settled) {
-        return;
-      }
+    setTimeout(
+      () => {
+        if (settled) {
+          return;
+        }
 
-      signalVerifiedAppRecord(record, "SIGKILL");
-      finish();
-    }, forcedShutdownTimeoutMs).unref();
+        signalVerifiedAppRecord(record, "SIGKILL");
+        finish();
+      },
+      dailyMac ? dailyShutdownTimeoutMs : 1_500,
+    ).unref();
   });
 }
 
@@ -506,6 +539,7 @@ function scheduleRestart(reason = "rebuild", { force = false, delayMs = restartD
           return;
         }
         await stopApp();
+        await waitForDailyBackend();
         if (!shuttingDown && request === restartRequest) {
           startApp();
           console.info(`[dev-electron] Relaunched Electron: ${reason}`);
@@ -518,6 +552,15 @@ function scheduleRestart(reason = "rebuild", { force = false, delayMs = restartD
 }
 
 function startWatchers() {
+  if (dailyMac) {
+    watchers.push(
+      NodeFS.watch(stateDir, { persistent: true }, (_event, filename) => {
+        if (filename === "dev-electron-reopen" && !currentApp && !restartTimer) {
+          scheduleRestart("LaunchServices reopen");
+        }
+      }),
+    );
+  }
   for (const { directory, files } of watchedDirectories) {
     const watcher = NodeFS.watch(
       NodePath.join(desktopDir, directory),
@@ -600,9 +643,6 @@ async function shutdown(exitCode) {
 
 // Reconcile verified stale owner records before starting watchers/app so a rebuild cannot race startup.
 reconcileStaleDevElectronRecord();
-startApp();
-startWatchers();
-
 process.once("SIGINT", () => {
   void shutdown(130);
 });
@@ -622,4 +662,10 @@ if (hostPlatform !== "win32") {
       void shutdown(129);
     }
   }, parentWatchIntervalMs).unref();
+}
+
+await waitForDailyBackend();
+if (!shuttingDown) {
+  startApp();
+  startWatchers();
 }

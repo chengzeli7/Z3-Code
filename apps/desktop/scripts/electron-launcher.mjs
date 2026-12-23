@@ -111,6 +111,7 @@ export function makeDevelopmentEnvironmentScript(environment) {
   const envEntries = [
     ["VITE_DEV_SERVER_URL", environment.VITE_DEV_SERVER_URL],
     ["T3CODE_PORT", environment.T3CODE_PORT],
+    ["Z3_GUAGUA_DOT", environment.Z3_GUAGUA_DOT],
     ["T3CODE_HOME", environment.T3CODE_HOME],
     ["T3CODE_HOME_EXPLICIT", environment.T3CODE_HOME_EXPLICIT],
     ["T3CODE_COMMIT_HASH", environment.T3CODE_COMMIT_HASH],
@@ -138,6 +139,12 @@ export function makeDevelopmentLauncherScript({
   return [
     "#!/bin/sh",
     `if [ -f ${shellSingleQuote(environmentFilePath)} ]; then . ${shellSingleQuote(environmentFilePath)}; fi`,
+    // LaunchServices bypasses the dev runner during a Dock reopen. The daily home has
+    // exactly one supervisor, including while its previous Electron is still quitting.
+    'if [ "${1:-}" != "--t3code-dev-supervised" ] && [ "${T3CODE_HOME:-}" = "$HOME/.z3-code-dot/state/z3-daily" ]; then',
+    '  /usr/bin/touch "$T3CODE_HOME/userdata/dev-electron-reopen"',
+    "  exit $?",
+    "fi",
     `exec ${shellSingleQuote(electronBinaryPath)} --t3code-dev-root=${shellSingleQuote(desktopRoot)} ${shellSingleQuote(mainEntryPath)} "$@"`,
     "",
   ].join("\n");

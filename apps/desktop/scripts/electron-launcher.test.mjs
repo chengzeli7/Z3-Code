@@ -987,3 +987,109 @@ it
     );
   }
 });
+
+it.skipIf(!NodeFS.existsSync("/bin/sh") || !NodeFS.existsSync("/usr/bin/touch"))(
+  "hands a daily Dock launch to the supervisor without starting a lock competitor",
+  () => {
+    const home = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "daily-launch-"));
+    try {
+      const daily = NodePath.join(home, ".z3-code-dot/state/z3-daily");
+      const state = NodePath.join(daily, "userdata");
+      NodeFS.mkdirSync(state, { recursive: true });
+      const environmentFilePath = NodePath.join(home, "dev-environment.sh");
+      NodeFS.writeFileSync(
+        environmentFilePath,
+        makeDevelopmentEnvironmentScript({
+          T3CODE_HOME: daily,
+          Z3_GUAGUA_DOT: "1",
+        }),
+      );
+      const script = makeDevelopmentLauncherScript({
+        electronBinaryPath: "/bin/echo",
+        mainEntryPath: "/repo/main.cjs",
+        desktopRoot: "/repo",
+        environmentFilePath,
+      });
+      const launch = (args, overrides = {}) =>
+        NodeChildProcess.execFileSync("/bin/sh", ["-c", script, "launcher", ...args], {
+          env: { HOME: home, ...overrides },
+          encoding: "utf8",
+        });
+      assert.equal(launch([]), "");
+      assert.isTrue(NodeFS.existsSync(NodePath.join(state, "dev-electron-reopen")));
+      assert.include(
+        launch(["--t3code-dev-supervised", "--t3code-dev-instance=test"]),
+        "--t3code-dev-instance=test",
+      );
+      assert.include(launch([], { T3CODE_HOME: "/tmp/other" }), "/repo/main.cjs");
+      assert.equal(
+        NodeChildProcess.execFileSync(
+          "/bin/sh",
+          ["-c", '. "$1"; echo "$Z3_GUAGUA_DOT"', "test", environmentFilePath],
+          { env: { Z3_GUAGUA_DOT: "0" }, encoding: "utf8" },
+        ).trim(),
+        "0",
+      );
+    } finally {
+      NodeFS.rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+it("waits out a slow daily backend and coalesces Dock reopen requests after a clean exit", async () => {
+  const clock = makeFakeClock();
+  const daily = "/home/dev/.z3-code-dot/state/z3-daily";
+  const apps = [];
+  let busy = true;
+  let reopen;
+  const startup = runDevElectronStartup({
+    ...clock,
+    NodeOS: { platform: () => "darwin", homedir: () => "/home/dev" },
+    NodeSqlite: {
+      DatabaseSync: class {
+        exec() {}
+        prepare() {
+          return {
+            get() {
+              if (busy) throw Object.assign(new Error("locked"), { errcode: 5 });
+            },
+          };
+        }
+        close() {}
+      },
+    },
+    process: {
+      pid: 12,
+      ppid: 11,
+      execPath: "node",
+      once() {},
+      env: { VITE_DEV_SERVER_URL: "http://localhost:1234", T3CODE_HOME: daily, Z3_GUAGUA_DOT: "1" },
+    },
+    NodeFS: {
+      watch(dir, _options, callback) {
+        if (dir === daily + "/userdata") reopen = () => callback("change", "dev-electron-reopen");
+        return { close() {} };
+      },
+    },
+    spawn(_path, args, options) {
+      assert.include(args, "--t3code-dev-supervised");
+      assert.equal(options.env.Z3_GUAGUA_DOT, "1");
+      const app = new NodeEvents.EventEmitter();
+      apps.push(app);
+      return app;
+    },
+  });
+  await clock.advance(12_000);
+  assert.isEmpty(apps);
+  busy = false;
+  await clock.advance(300);
+  await startup;
+  reopen();
+  await clock.advance(500);
+  assert.lengthOf(apps, 1);
+  apps[0].emit("exit", 0, null);
+  reopen();
+  reopen();
+  await clock.advance(500);
+  assert.lengthOf(apps, 2);
+});

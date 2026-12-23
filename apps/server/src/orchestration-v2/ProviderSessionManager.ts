@@ -71,6 +71,7 @@ import {
   type McpProviderSessionTools,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { guaguaDotEnabled } from "../guaguaDot/enabled.ts";
 import * as McpGateway from "../mcp/McpGateway.ts";
 import { agentTools, resolveAgentTools } from "../mcp/resolveAgentTools.ts";
 import {
@@ -1013,7 +1014,7 @@ export const layerWithOptions = (
             Effect.orElseSucceed(() => "off" as const),
           );
       const guaguaRole = yield* makeGuaguaManagerRoleResolver;
-      const companyManagerEnabled = (yield* HostProcess.Environment).Z3_GUAGUA_DOT === "1";
+      const companyManagerEnabled = yield* guaguaDotEnabled;
       const localDotRoot = path.join(yield* HostProcess.HomeDirectory, ".z3-code-dot");
       const lastInjectedGuaguaCustomNameByThread = new Map<ThreadId, string>();
       const initialSenderThreadIdByThread = new Map<ThreadId, ThreadId | null>();
