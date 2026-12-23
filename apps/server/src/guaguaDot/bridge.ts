@@ -45,6 +45,31 @@ type Task = Notice & {
   readonly updatedAt: string;
 };
 
+type WorkRequest = {
+  readonly workRequestId: string;
+  readonly requestId: string;
+  readonly deliveryToken: string;
+  readonly projectScope: "z3-code";
+  readonly goal: string;
+  readonly acceptanceCriteria: string;
+  readonly status: "awaiting_owner_approval";
+  readonly createdAt: string;
+};
+const selectWorkRequest = `SELECT work_request_id AS workRequestId,request_id AS requestId,
+  delivery_token AS deliveryToken,project_scope AS projectScope,goal,
+  acceptance_criteria AS acceptanceCriteria,status,created_at AS createdAt FROM work_requests`;
+const workRequestReceipt = ({
+  goal: _goal,
+  acceptanceCriteria: _criteria,
+  ...receipt
+}: WorkRequest) => receipt;
+const boundedWorkText = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.trim().length > 0 &&
+  Buffer.byteLength(value, "utf8") <= 1500 &&
+  value === value.toWellFormed() &&
+  !/[\p{Cc}\p{Cf}]/u.test(value.replace(/[\n\t]/g, ""));
+
 const selectTask = `SELECT task_id AS taskId, request_id AS requestId, project_scope AS projectScope, goal, status, summary,
   delivery_token AS deliveryToken, created_at AS createdAt, updated_at AS updatedAt FROM tasks`;
 const now = "strftime('%Y-%m-%dT%H:%M:%fZ','now')";
@@ -72,6 +97,13 @@ function initialize(db: NodeSqlite.DatabaseSync) {
       created_at TEXT NOT NULL DEFAULT (${now}), updated_at TEXT NOT NULL DEFAULT (${now})
     );
     CREATE INDEX IF NOT EXISTS handoffs_pending ON handoffs(status) WHERE status='accepted';
+    CREATE TABLE IF NOT EXISTS work_requests(
+      work_request_id TEXT PRIMARY KEY NOT NULL, request_id TEXT UNIQUE NOT NULL,
+      delivery_token TEXT UNIQUE NOT NULL, project_scope TEXT NOT NULL CHECK(project_scope='z3-code'),
+      goal TEXT NOT NULL, acceptance_criteria TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'awaiting_owner_approval' CHECK(status='awaiting_owner_approval'),
+      created_at TEXT NOT NULL DEFAULT (${now})
+    );
 `);
   if (
     !db
@@ -89,6 +121,8 @@ export async function startBridge(options: {
   uid: number;
   root: string;
   reads?: ReadOptions;
+  // Deliberately disabled in live service. Intake is not an execution capability.
+  workRequestsEnabled?: boolean;
   ready: () => Promise<boolean>;
   publish: (notice: Notice) => Promise<void>;
   handoff?: {
@@ -140,6 +174,11 @@ export async function startBridge(options: {
     const { threadId, projectId, runId, ...handoff } = row;
     return { ...handoff, target: { threadId, projectId, runId } };
   };
+
+  const findWorkRequest = (id: string, byRequest = false): WorkRequest | undefined =>
+    db
+      .prepare(`${selectWorkRequest} WHERE ${byRequest ? "request_id" : "work_request_id"}=?`)
+      .get(id) as WorkRequest | undefined;
 
   async function advanceHandoff(id: string) {
     const handoff = findHandoff(id);
@@ -235,7 +274,39 @@ export async function startBridge(options: {
       const task = find(id, requestId !== undefined);
       if (task) return task;
       const handoff = findHandoff(id, requestId !== undefined);
-      return handoff ? handoffReceipt(handoff) : { error: "not_found" };
+      if (handoff) return handoffReceipt(handoff);
+      const work = findWorkRequest(id, requestId !== undefined);
+      return work ? workRequestReceipt(work) : { error: "not_found" };
+    }
+    if (frame.action === "work_request") {
+      if (!options.workRequestsEnabled) return { error: "forbidden" };
+      if (
+        Object.keys(input).length !== 5 ||
+        typeof requestId !== "string" ||
+        !identifier.test(requestId) ||
+        projectScope !== "z3-code" ||
+        !Array.isArray(allowedActions) ||
+        allowedActions.length !== 1 ||
+        allowedActions[0] !== "isolated_code_and_test" ||
+        !boundedWorkText(goal) ||
+        !boundedWorkText(acceptanceCriteria)
+      )
+        return { error: "invalid_request" };
+      if (find(requestId, true) || findHandoff(requestId, true))
+        return { error: "request_conflict" };
+      db.prepare(`INSERT INTO work_requests(work_request_id,request_id,delivery_token,project_scope,goal,acceptance_criteria)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(request_id) DO NOTHING`).run(
+        SecureRandom.uuidV4Unsafe(),
+        requestId,
+        SecureRandom.uuidV4Unsafe(),
+        projectScope,
+        goal,
+        acceptanceCriteria,
+      );
+      const work = findWorkRequest(requestId, true);
+      return work?.goal === goal && work.acceptanceCriteria === acceptanceCriteria
+        ? workRequestReceipt(work)
+        : { error: "request_conflict" };
     }
     if (frame.action === "handoff") {
       if (!options.handoff) return { error: "forbidden" };
@@ -252,12 +323,14 @@ export async function startBridge(options: {
         /[\p{Cc}\p{Cf}]/u.test(text.replace(/[\n\t]/g, ""))
       )
         return { error: "invalid_request" };
-      if (find(requestId, true)) return { error: "request_conflict" };
+      if (find(requestId, true) || findWorkRequest(requestId, true))
+        return { error: "request_conflict" };
       if (!findHandoff(requestId, true)) {
         const target = await options.handoff.resolveTarget();
         if (!target || stopped) return { error: "service_unavailable" };
         // Re-check after await. No other request can interleave the synchronous INSERT.
-        if (find(requestId, true)) return { error: "request_conflict" };
+        if (find(requestId, true) || findWorkRequest(requestId, true))
+          return { error: "request_conflict" };
         const id = SecureRandom.uuidV4Unsafe();
         const inserted = db
           .prepare(`INSERT INTO handoffs(handoff_id,request_id,delivery_token,
@@ -295,10 +368,12 @@ export async function startBridge(options: {
     )
       return { error: "forbidden" };
     // Scope and goal uniquely determine the accepted contract.
-    if (findHandoff(requestId, true)) return { error: "request_conflict" };
+    if (findHandoff(requestId, true) || findWorkRequest(requestId, true))
+      return { error: "request_conflict" };
     if (!find(requestId, true)) {
       if (!(await options.ready()) || stopped) return { error: "service_unavailable" };
-      if (findHandoff(requestId, true)) return { error: "request_conflict" };
+      if (findHandoff(requestId, true) || findWorkRequest(requestId, true))
+        return { error: "request_conflict" };
       const id = SecureRandom.uuidV4Unsafe();
       const inserted = db
         .prepare(`INSERT INTO tasks(task_id,request_id,delivery_token,project_scope,goal)

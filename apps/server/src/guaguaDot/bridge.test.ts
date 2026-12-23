@@ -54,6 +54,7 @@ function fixture() {
   const open = async (
     reads: ReadOptions = {},
     handoff?: Parameters<typeof startBridge>[0]["handoff"],
+    workRequestsEnabled = false,
   ) => {
     const bridge = await startBridge({
       stateDir: root,
@@ -61,6 +62,7 @@ function fixture() {
       uid: NodeOS.userInfo().uid,
       reads: { home: root, inspectionMs: 0, ...reads },
       ready: async () => true,
+      workRequestsEnabled,
       ...(handoff ? { handoff } : {}),
       publish: async (notice) => {
         notices.push(notice);
@@ -461,4 +463,56 @@ it("handoff with no manager is unaccepted; unavailable frozen target is blocked,
     deliveryToken: first.deliveryToken,
   });
   expect(publish).toHaveBeenCalledTimes(1);
+});
+
+it("work request is default-off and authenticated intake cannot attest user authorization", async () => {
+  const { open, send, notices } = fixture();
+  const run = vi.fn(async () => snapshot);
+  const input = {
+    requestId: "work-one",
+    projectScope: "z3-code",
+    goal: "本地修改样例",
+    allowedActions: ["isolated_code_and_test"],
+    acceptanceCriteria: "假测试通过",
+  };
+  const off = await open({ run });
+  expect(await send(input, "work_request")).toEqual({ error: "forbidden" });
+  off.close();
+  const on = await open({ run }, undefined, true);
+  expect(await send(input, "work_request", "bad")).toEqual({ error: "unauthorized" });
+  for (const extra of [
+    { authorized: true },
+    { ownerConsent: "approved" },
+    { projectScope: "android-pr-review-bot" },
+    { allowedActions: ["deploy"] },
+    { allowedActions: ["isolated_code_and_test", "push"] },
+    { goal: "字".repeat(501) },
+    { acceptanceCriteria: "" },
+  ])
+    expect(await send({ ...input, ...extra }, "work_request")).toEqual({
+      error: "invalid_request",
+    });
+  const receipt = await send(input, "work_request");
+  expect(receipt).toMatchObject({
+    status: "awaiting_owner_approval",
+    deliveryToken: expect.any(String),
+    workRequestId: expect.any(String),
+  });
+  expect(await send(input, "work_request")).toEqual(receipt);
+  expect(await send({ ...input, goal: "改变目标" }, "work_request")).toEqual({
+    error: "request_conflict",
+  });
+  expect(await send({ ...inspection, requestId: input.requestId })).toEqual({
+    error: "request_conflict",
+  });
+  expect(await send({ requestId: input.requestId }, "status")).toEqual(receipt);
+  expect(await send({ requestId: input.requestId }, "approve_work")).toEqual({
+    error: "forbidden",
+  });
+  on.close();
+  await open({ run }, undefined, true);
+  expect(await send({ requestId: input.requestId }, "status")).toEqual(receipt);
+  expect(await send(input, "work_request")).toEqual(receipt);
+  expect(run).not.toHaveBeenCalled();
+  expect(notices).toEqual([]);
 });
