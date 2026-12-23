@@ -38,13 +38,21 @@ const bounded = (value: unknown, limit: number): value is string =>
   value === value.toWellFormed() &&
   !/[\p{Cc}\p{Cf}]/u.test(value.replace(/[\n\t]/g, ""));
 
-// Action identifiers are machine-readable. Treat production aliases and Air Core
-// configuration as protected even when the caller varies case or separators.
-function protectedAction(action: string) {
-  const name = action
+function normalizeName(value: string) {
+  return value
     .normalize("NFKC")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1_$2")
     .replace(/([a-z])([A-Z])/g, "$1_$2")
     .toLowerCase();
+}
+
+// Digits may identify an environment. Only match joined suffixes that describe
+// operational targets, so words such as "product" and "deliver" stay unrelated.
+const environment =
+  /(?:^|[^a-z])(?:prod|live)(?=$|[^a-z]|config|env|setting|growthbook|flag|deploy|release|rollout|server|cluster|service|database|traffic|switch)/;
+
+function protectedAction(action: string) {
+  const name = normalizeName(action);
   if (
     /^(?:read|inspect|query|check|list|get)_(?:production|prod|online|live|air_core)_(?:config|growthbook|logs|status|metrics)$/.test(
       name,
@@ -54,29 +62,25 @@ function protectedAction(action: string) {
   const compact = name.replace(/[^a-z]/g, "");
   return (
     /(?<!re)production|online/.test(name) ||
-    (compact.includes("aircore") &&
-      /config|setting|modify|update|deploy|rollout|write|change/.test(compact)) ||
-    /(?:^|[^a-z])(?:prod|live)(?:$|[^a-z])|生产|线上|正式环境/.test(name)
+    compact.includes("aircore") ||
+    environment.test(name) ||
+    /生产|线上|正式环境/.test(name)
   );
 }
 
 // Descriptive fields cannot add permissions. Screen direct write instructions
 // there as well, without treating a read-only incident report as a write.
 function productionWrite(text: string) {
-  const normalized = text
-    .normalize("NFKC")
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .toLowerCase()
-    .replace(/_/g, " ");
-  const target = /生产|线上|正式环境|\b(?:production|prod|online|live)\b|air[ -]*core/;
+  const normalized = normalizeName(text).replace(/_/g, " ");
+  const target = /生产|线上|正式环境|(?:^|[^a-z])(?:production|online)(?:$|[^a-z])|air[\s-]*core/;
   const write =
-    /改|调整|调到|调至|变更|更新|设置|写入|部署|发布|上线|放量|切换|打开|开启|关闭|删除|回滚|重启|推送|\b(?:deploy|modify|update|set|change|delete|enable|disable|restart|release|rollout|publish|push|write|edit|rollback)\b/;
+    /改|调整|调到|调至|变更|更新|设置|写入|部署|发布|上线|放量|切换|打开|开启|关闭|删除|回滚|重启|推送|启用|停用|新增|添加|创建|灰度|全量|切量|下线|覆盖|\b(?:deploy|modify|update|set|change|delete|enable|disable|restart|release|rollout|publish|push|write|edit|rollback|toggle|patch|apply|promote|switch|create|remove|reset|override)\b/;
   return normalized.split(/[。；;，,]/).some((part) => {
     const words = part.replace(
       /(?:不要|禁止|不得|严禁|不允许|do not|never)\s*(?:修改|改动|变更|部署|发布|deploy|modify|change)/g,
       "",
     );
-    return target.test(words) && write.test(words);
+    return (target.test(words) || environment.test(words)) && write.test(words);
   });
 }
 
@@ -123,6 +127,16 @@ export function parseWork(input: Record<string, unknown>): Work | { error: strin
     ...(explicitActions === undefined ? {} : { explicitActions }),
     ...(voiceConfirmedSummary === undefined ? {} : { voiceConfirmedSummary }),
   };
+}
+
+function readPayload(payload: string): Work | undefined {
+  try {
+    const work = parseWork(JSON.parse(payload));
+    return "error" in work ? undefined : work;
+  } catch {
+    // Corrupt ledger rows cannot be repaired by retrying the same payload.
+    return undefined;
+  }
 }
 
 export function workMessage({ workRequestId, work }: Delivery) {
@@ -186,14 +200,15 @@ export function makeDelegation(
   };
   let stopped = false;
   let busy = false;
-  async function drain(channel: WorkChannel) {
+  let rerun = false;
+  async function drain(channel: WorkChannel, deferRetry: () => void) {
     const row = db.prepare("SELECT * FROM voice_work WHERE status='accepted'").get() as
       | Row
       | undefined;
     if (!row) return;
-    const work = parseWork(JSON.parse(row.payload));
+    const work = readPayload(row.payload);
     let status: string;
-    if ("error" in work) status = "blocked";
+    if (!work) status = "blocked";
     else {
       try {
         status = await channel.deliver({
@@ -208,7 +223,7 @@ export function makeDelegation(
           db.prepare("UPDATE voice_work SET attempts=attempts+1 WHERE workRequestId=?").run(
             row.workRequestId,
           );
-          retry();
+          deferRetry();
           return;
         }
         status = "failed";
@@ -221,12 +236,24 @@ export function makeDelegation(
       );
   }
   function schedule() {
-    if (busy || stopped || !channel) return;
+    if (stopped || !channel) return;
+    if (busy) {
+      // Another row can be accepted after the terminal write but before finally.
+      rerun = true;
+      return;
+    }
     busy = true;
-    void drain(channel)
-      .catch(retry)
+    rerun = false;
+    let deferred = false;
+    const deferRetry = () => {
+      deferred = true;
+      retry();
+    };
+    void drain(channel, deferRetry)
+      .catch(deferRetry)
       .finally(() => {
         busy = false;
+        if (rerun && !deferred) schedule();
       });
   }
   async function accept(input: Record<string, unknown>, taken: (id: string) => boolean) {
