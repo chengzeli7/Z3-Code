@@ -608,7 +608,12 @@ const reconcile = reconcileManagerReceipts(here);
 const register = (
   child: { threadId: ThreadId; runId: RunId },
   environmentId?: EnvironmentId,
-  send?: { messageId: MessageId; notifyOnCompletion: boolean | undefined },
+  send?: {
+    messageId: MessageId;
+    notifyOnCompletion: boolean | undefined;
+    sentAt?: number;
+    taskId?: NodeId;
+  },
 ) =>
   registerCompletionNotice(
     send
@@ -616,7 +621,7 @@ const register = (
           kind: "send",
           ...child,
           ...send,
-          sentAt: 0,
+          sentAt: send.sentAt ?? 0,
           delivery: "started",
           status: "running",
           ...(send.notifyOnCompletion === undefined && {
@@ -902,6 +907,156 @@ it.effect.each(["implicit", "muted", "explicit"] as const)(
       assert.equal(view.messages.length, preference === "explicit" ? 1 : 0);
       assert.equal(view.turnItems.filter((i) => i.type === "system_notice").length, 1);
     }).pipe(Effect.provide(Layer.merge(Tracker.layer, managerLayer))),
+);
+
+it.effect("a manager send retry preserves approval and the original reply boundary", () =>
+  Effect.gen(function* () {
+    const { engine, snapshot } = yield* managerFixture;
+    const child = yield* seedLiveThread("approval-retry");
+    const send = { messageId: MessageId.make("retry"), notifyOnCompletion: true };
+    yield* register(child, undefined, send);
+    const item = (yield* snapshot).turnItems.find((i) => i.type === "system_notice")!;
+    const approval = {
+      ...item.managerCompletionReceipt!,
+      status: "approval_pending" as const,
+      requestId: "pending",
+    };
+    yield* engine.managerReceipts!.publish(approval, "Pending", item.id);
+    yield* register(child, undefined, { ...send, sentAt: 20 });
+    const current = (yield* snapshot).turnItems.find((i) => i.type === "system_notice")!;
+    assert.equal(current.status, "waiting");
+    assert.equal(current.managerCompletionReceipt?.requestId, "pending");
+    assert.equal(current.managerCompletionReceipt?.noticeSend?.sentAt, 0);
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect.each(["completed", "failed"] as const)(
+  "a manager send upgrades a silent receipt already closed as %s",
+  (status) =>
+    Effect.gen(function* () {
+      const { snapshot } = yield* managerFixture;
+      const child = yield* seedLiveThread("late-steer");
+      yield* register(child, undefined, {
+        messageId: MessageId.make("silent"),
+        notifyOnCompletion: undefined,
+      });
+      yield* endChild(child.threadId, status);
+      yield* reconcile;
+      assert.equal((yield* snapshot).messages.length, 0);
+      const explicit = register(child, undefined, {
+        messageId: MessageId.make("explicit"),
+        notifyOnCompletion: true,
+      });
+      yield* explicit;
+      yield* reconcile;
+      yield* explicit;
+      yield* reconcile;
+      const view = yield* snapshot;
+      assert.equal(view.messages.length, 1);
+      assert.equal(view.messages[0]?.notification?.outcome, status);
+      assert.equal(view.turnItems.filter((i) => i.type === "system_notice").length, 1);
+    }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("a manager send ignores replies before its steer despite an older in-memory wait", () =>
+  Effect.gen(function* () {
+    const { parent, snapshot } = yield* managerFixture;
+    const child = yield* seedLiveThread("reply-boundary");
+    const now = yield* DateTime.now;
+    const ms = DateTime.toEpochMillis(now);
+    const tracker = yield* Tracker.LaunchCompletionNoticeTracker;
+    tracker.watchRun(
+      parent.threadId,
+      Tracker.launchTargetKey(undefined, child.threadId),
+      child.runId,
+      ms,
+      undefined,
+      {
+        messageId: MessageId.make("earlier"),
+        sentAt: ms,
+      },
+    );
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          type: "message.updated",
+          id: EventId.make("reply"),
+          threadId: parent.threadId,
+          runId: parent.runId,
+          occurredAt: now,
+          payload: makeMessage(parent.threadId, MessageId.make("reply"), now, {
+            role: "user",
+            runId: parent.runId,
+            senderThreadId: child.threadId,
+          }),
+        },
+      ],
+    });
+    yield* register(child, undefined, {
+      messageId: MessageId.make("later"),
+      sentAt: ms + 1,
+      notifyOnCompletion: true,
+    });
+    yield* endChild(child.threadId, "completed");
+    yield* reconcile;
+    assert.equal((yield* snapshot).messages.filter((m) => m.notification).length, 1);
+  }).pipe(Effect.provide(Layer.merge(Tracker.layer, managerLayer))),
+);
+
+it.effect.each(["peer", "disposed", "active"] as const)(
+  "a manager send checks the actual delivery owner for a %s task",
+  (owner) =>
+    Effect.gen(function* () {
+      const { engine, parent, snapshot } = yield* managerFixture;
+      if (owner !== "peer") {
+        yield* engine.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("ownership"),
+          parentThreadId: parent.threadId,
+          parentRunId: parent.runId,
+          parentNodeId: parent.rootNodeId,
+          task: "A",
+          driver: ProviderDriverKind.make("remote"),
+          modelSelection,
+          remoteChild,
+          completionWake: "always",
+        });
+        if (owner === "disposed") {
+          const task = (yield* snapshot).subagents[0]!;
+          yield* (yield* EventSink.EventSinkV2).write({
+            events: [
+              {
+                type: "subagent.updated",
+                id: EventId.make("disposed"),
+                threadId: parent.threadId,
+                runId: parent.runId,
+                occurredAt: yield* DateTime.now,
+                payload: {
+                  ...task,
+                  status: "cancelled",
+                  completionDelivery: { state: "disposed", observedByRunId: null },
+                },
+              },
+            ],
+          });
+        }
+      }
+      const runId = RunId.make("remote-send");
+      yield* register({ threadId: remoteChild.threadId, runId }, remoteChild.environmentId, {
+        messageId: MessageId.make("remote"),
+        notifyOnCompletion: true,
+        ...(owner === "peer" && { taskId: NodeId.make("peer-task") }),
+      });
+      const check = reconcile.pipe(
+        Effect.provideService(PeerForwarding, {
+          readThread: () => Effect.succeed({ thread: { title: "Remote", pendingRequestCount: 0 } }),
+          waitForThread: () => Effect.succeed({ runId, timedOut: false, status: "completed" }),
+        } as unknown as PeerForwarding["Service"]),
+      );
+      yield* check;
+      yield* check;
+      assert.equal((yield* snapshot).messages.length, owner === "active" ? 0 : 1);
+    }).pipe(Effect.provide(managerLayer)),
 );
 
 it.effect("replays a launch dispatch without duplicating it if the receipt write was lost", () =>

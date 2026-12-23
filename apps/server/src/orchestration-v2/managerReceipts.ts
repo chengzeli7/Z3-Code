@@ -172,11 +172,18 @@ export const makeManagerReceipts = Effect.gen(function* () {
             : undefined;
         // Serialize upgrades with reconciliation. A stale worker must re-read the
         // new delivery preference before it can close the pending item.
+        const registration = existingItemId === undefined && receipt.source === "launch";
         const upgrade =
-          existingItemId === undefined &&
+          registration &&
           receipt.noticeSend !== undefined &&
           old?.noticeSend?.messageId !== receipt.noticeSend.messageId &&
           (old?.noticeSend?.sentAt ?? 0) <= receipt.noticeSend.sentAt;
+        // The worker can finish a silent run while the explicit steer is in transit.
+        // Only a previously silent result can be reopened for delivery.
+        const reopen =
+          upgrade &&
+          old?.launchNoticeLink === undefined &&
+          (old?.status === "completed" || old?.status === "failed");
         if (
           item &&
           (!old ||
@@ -188,9 +195,10 @@ export const makeManagerReceipts = Effect.gen(function* () {
             old.childThreadId !== receipt.childThreadId ||
             old.requestedRunId !== receipt.requestedRunId ||
             old.environmentId !== receipt.environmentId ||
-            (old.status !== "running" && old.status !== "approval_pending") ||
+            (!reopen && old.status !== "running" && old.status !== "approval_pending") ||
             (!upgrade &&
-              (old.noticeSend?.messageId !== receipt.noticeSend?.messageId ||
+              (registration ||
+                old.noticeSend?.messageId !== receipt.noticeSend?.messageId ||
                 (old.status === receipt.status && old.requestId === receipt.requestId))))
         )
           return;
@@ -198,13 +206,13 @@ export const makeManagerReceipts = Effect.gen(function* () {
         const now = yield* DateTime.now;
         const runId = old ? old.parentRunId : receipt.parentRunId;
         const managerCompletionReceipt =
-          old && upgrade
+          old && upgrade && !reopen
             ? { ...old, launchNoticeLink: receipt.launchNoticeLink, noticeSend: receipt.noticeSend }
             : { ...receipt, parentRunId: runId };
         const waiting = receipt.status === "approval_pending";
         const active = waiting || receipt.status === "running";
         const payload: OrchestrationV2TurnItem =
-          item?.type === "system_notice" && upgrade
+          item?.type === "system_notice" && upgrade && !reopen
             ? { ...item, managerCompletionReceipt, updatedAt: now }
             : item?.type === "subagent"
               ? {

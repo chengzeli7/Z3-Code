@@ -107,20 +107,22 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
       if (route !== "legacy") {
         const { parent } = route;
         const register = Effect.gen(function* () {
-          if (send?.taskId !== undefined) return;
           // A later explicit steer can upgrade a silent watch on the same run.
           if ((!send || !explicit) && (yield* receipts.registered(callerId, key))) return;
           const child =
             environmentId === undefined ? yield* threads.getThreadShell(target.threadId) : null;
-          if (
-            send &&
-            (child?.lineage.relationshipToParent === "subagent" || environmentId !== undefined)
-          ) {
+          // A task ID from another parent or peer does not deliver to this caller.
+          const ownChild =
+            child?.lineage.relationshipToParent === "subagent" &&
+            child.lineage.parentThreadId === callerId;
+          if (ownChild && send?.taskId !== undefined) return;
+          if (send && (ownChild || environmentId !== undefined)) {
             const { subagents } = yield* threads.getThreadRecords(callerId, ["subagents"]);
             if (
               subagents.some(
                 (task) =>
                   task.origin === "app_owned" &&
+                  task.completionDelivery?.state !== "disposed" &&
                   (environmentId === undefined
                     ? task.childThreadId === target.threadId
                     : task.remoteChild?.environmentId === environmentId &&
@@ -397,7 +399,8 @@ export const dispatchCompletionNotice = Effect.fn("mcp.dispatchCompletionNotice"
       replySince: () =>
         Math.max(
           startedAt,
-          tracker.latestSendAt(callerId, targetKey, runId) ?? target.sentAt ?? 0,
+          tracker.latestSendAt(callerId, targetKey, runId) ?? 0,
+          target.sentAt ?? 0,
           tracker.latestSendAt(callerId, targetKey, finalRunId) ?? 0,
         ),
     }))
