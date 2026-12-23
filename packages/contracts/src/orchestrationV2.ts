@@ -1190,6 +1190,8 @@ export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChi
 
 // A receipt belongs to the thread which requested the work, even after a manager rotation.
 export const ManagerCompletionReceipt = Schema.Struct({
+  /** Only explicit launch watches request a wake. Older receipts and implicit sends stay silent. */
+  launchNoticeLink: Schema.optional(Schema.String),
   followUpOwnership: Schema.optional(
     Schema.Struct({
       index: Schema.Int,

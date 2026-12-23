@@ -133,6 +133,8 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
           yield* receipts.publish(
             {
               source: "launch",
+              launchNoticeLink:
+                target.kind === "launch" ? (target.link ?? target.threadId) : undefined,
               key,
               status: "running",
               parentThreadId: callerId,
@@ -187,7 +189,7 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
   const { scope, threads } = yield* loadCaller();
   const forwarding = yield* Effect.serviceOption(PeerForwarding.PeerForwarding);
   const tracker = yield* LaunchCompletionNoticeTracker.LaunchCompletionNoticeTracker;
-  const { threadId, link } = target;
+  const { threadId } = target;
   const wait = { threadId, runId };
   const targetKey = LaunchCompletionNoticeTracker.launchTargetKey(environmentId, threadId);
   let projectId: ProjectId | undefined;
@@ -314,21 +316,7 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
   const { caller } = yield* loadCaller();
   if (caller === undefined || caller.archivedAt !== null) return;
 
-  const nowMs = yield* Clock.currentTimeMillis;
-  if (environmentId === undefined) {
-    const childShell = yield* threads.getThreadShell(threadId);
-    if (
-      childShell === null ||
-      childShell.deletedAt !== null ||
-      childShell.archivedAt !== null ||
-      childShell.settledOverride === "settled" ||
-      childShell.settledAt !== null ||
-      (childShell.settledOverride !== "active" &&
-        tracker.hasPendingSettle(threadId, finalRunId, nowMs))
-    ) {
-      return;
-    }
-  } else if (Option.isSome(forwarding)) {
+  if (environmentId !== undefined && Option.isSome(forwarding)) {
     const needStart = target.kind === "send" && target.delivery === "queued" && startedAt === 0;
     const remoteChild = yield* forwarding.value
       .readThread(scope, environmentId, {
@@ -344,6 +332,54 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
     }
   }
 
+  yield* dispatchCompletionNotice({
+    target,
+    callerId,
+    runId,
+    environmentId,
+    finalRunId,
+    status,
+    startedAt,
+    durable: false,
+  });
+});
+
+interface CompletionNotice {
+  readonly target: Pick<NoticeTarget, "kind" | "threadId" | "link"> & {
+    readonly sentAt?: number;
+  };
+  readonly callerId: ThreadId;
+  readonly runId: RunId;
+  readonly environmentId: EnvironmentId | undefined;
+  readonly finalRunId: RunId;
+  readonly status: "completed" | "failed";
+  readonly startedAt: number;
+  readonly durable: boolean;
+}
+
+export const dispatchCompletionNotice = Effect.fn("mcp.dispatchCompletionNotice")(function* (
+  input: CompletionNotice,
+) {
+  const { target, callerId, runId, environmentId, finalRunId, status, startedAt } = input;
+  const { threadId, link } = target;
+  const threads = yield* ThreadManagement.ThreadManagementService;
+  const tracker = yield* LaunchCompletionNoticeTracker.LaunchCompletionNoticeTracker;
+  const targetKey = LaunchCompletionNoticeTracker.launchTargetKey(environmentId, threadId);
+  const nowMs = yield* Clock.currentTimeMillis;
+  if (environmentId === undefined) {
+    const childShell = yield* threads.getThreadShell(threadId);
+    if (
+      childShell === null ||
+      childShell.deletedAt !== null ||
+      childShell.archivedAt !== null ||
+      childShell.settledOverride === "settled" ||
+      childShell.settledAt !== null ||
+      (childShell.settledOverride !== "active" &&
+        tracker.hasPendingSettle(threadId, finalRunId, nowMs))
+    ) {
+      return;
+    }
+  }
   if (tracker.hasReadTerminalRun(callerId, targetKey, finalRunId, nowMs)) return;
 
   if (
@@ -356,8 +392,7 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
       replySince: () =>
         Math.max(
           startedAt,
-          tracker.latestSendAt(callerId, targetKey, runId) ??
-            (target.kind === "send" ? target.sentAt : 0),
+          tracker.latestSendAt(callerId, targetKey, runId) ?? target.sentAt ?? 0,
           tracker.latestSendAt(callerId, targetKey, finalRunId) ?? 0,
         ),
     }))
@@ -365,8 +400,20 @@ const notifyWhenRunEnds = Effect.fn("mcp.notifyWhenRunEnds")(function* (
     return;
   }
 
-  if (!tracker.claimNotice(callerId, targetKey, runId, finalRunId, yield* Clock.currentTimeMillis))
+  // A durable receipt must retry failed dispatches. Its stable command ID, not a
+  // process-local claim taken before dispatch, deduplicates replays across restarts.
+  if (input.durable) {
+    if (
+      tracker.hasReadTerminalRun(callerId, targetKey, finalRunId, yield* Clock.currentTimeMillis) ||
+      tracker.isMuted(callerId, targetKey, runId) ||
+      tracker.isMuted(callerId, targetKey, finalRunId)
+    )
+      return;
+  } else if (
+    !tracker.claimNotice(callerId, targetKey, runId, finalRunId, yield* Clock.currentTimeMillis)
+  ) {
     return;
+  }
   const key = [callerId, environmentId ?? "", threadId, finalRunId]
     .map(encodeURIComponent)
     .join(":");
