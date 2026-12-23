@@ -803,6 +803,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
+  // Silent receipts depend on the server launch environment. Chat presentation follows identity.
+  const managerChat = hideBackgroundRelayTurns || managerTasks !== undefined;
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries: managerTasks
       ? withoutManagerTasks(timelineEntries, managerTasks)
@@ -811,7 +813,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     latestRun,
     runningRunId,
     expandedRunIds: visibleExpandedRunIds,
-    hideReplyFoldHeaders: managerTasks !== undefined,
+    hideReplyFoldHeaders: managerChat,
     subagentRequests,
     expandedAttemptIds: visibleExpandedAttemptIds,
     expandedWorkGroupIds: paintedExpandedWorkGroupIds,
@@ -838,7 +840,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // A plain working header and the immediately following manager wait convey
   // the same status. Keep the interactive row and its original disclosure key.
   const workingIndex =
-    managerTasks && isWorking ? projectedRows.findLastIndex((row) => row.kind === "working") : -1;
+    managerChat && isWorking ? projectedRows.findLastIndex((row) => row.kind === "working") : -1;
   const working = projectedRows[workingIndex];
   const next = projectedRows[workingIndex + 1];
   const mergeWait =
@@ -1683,7 +1685,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     workGroupViewState,
     chatAvatars: chatAvatarSettings.enabled ? chatAvatarSettings : null,
     isGuaguaManager: hideBackgroundRelayTurns,
-    managerChat: managerTasks !== undefined,
+    managerChat,
   };
   const compactionAwaitingRow =
     isCompacting &&

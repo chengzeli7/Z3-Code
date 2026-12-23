@@ -1705,7 +1705,7 @@ describe("MessagesTimeline agent messages", () => {
   });
 });
 
-it.each(["ordinary", "manager"] as const)(
+it.each(["ordinary", "manager", "without-receipts"] as const)(
   "shows completed response actions without hovering (%s thread)",
   async (mode) => {
     setup();
@@ -1713,7 +1713,7 @@ it.each(["ordinary", "manager"] as const)(
     const first = RunId.make("first");
     const followUp = RunId.make("follow-up");
     const background = RunId.make("background");
-    const manager = mode === "manager";
+    const manager = mode !== "ordinary";
     await using screen = await renderTimeline(
       [
         message("First question", { runId: first }, "question"),
@@ -1741,7 +1741,7 @@ it.each(["ordinary", "manager"] as const)(
           : []),
       ],
       {
-        managerTasks: manager ? [] : undefined,
+        managerTasks: mode === "manager" ? [] : undefined,
         hideBackgroundRelayTurns: manager,
         isWorking: manager,
         runningRunId: manager ? background : null,
@@ -3352,7 +3352,7 @@ describe("P0 thinking status row and subagent aggregation", () => {
     expect(onInterrupt).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps manager thinking quiet while preserving details and interruption", async () => {
+  it.each([true, false])("quiet manager, receipts %s", async (receipts) => {
     setup();
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
     onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
@@ -3361,13 +3361,16 @@ describe("P0 thinking status row and subagent aggregation", () => {
     const props = baseProps();
     const onInterrupt = vi.fn();
     const ui = (entries: Entry[]) => (
-      <div data-manager-chat="" style={{ height: 420, display: "flex", flexDirection: "column" }}>
+      <div
+        data-manager-chat={receipts ? "" : undefined}
+        style={{ height: 420, display: "flex", flexDirection: "column" }}
+      >
         <MessagesTimeline
           {...props}
           isWorking
           canOperateThread
           onInterrupt={onInterrupt}
-          managerTasks={[]}
+          managerTasks={receipts ? [] : undefined}
           hideBackgroundRelayTurns
           runningRunId={runId}
           latestRun={{ runId, status: "running", startedAt, completedAt: null }}
