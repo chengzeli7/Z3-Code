@@ -47,7 +47,6 @@ import { assetMediaActionsSource } from "./ChatMarkdownMedia";
 import {
   ChevronDownIcon,
   ChevronRightIcon,
-  HourglassIcon,
   SquareIcon,
   Minimize2Icon,
   XIcon,
@@ -840,13 +839,8 @@ function ManagerThinking({
       data-manager-thinking=""
       role="img"
       aria-label={gt`Thinking`}
-      className="flex h-9 w-fit shrink-0 items-center gap-2.5 rounded-full bg-foreground/7 ps-3.5 pe-4 text-muted-foreground dark:bg-foreground/12"
+      className="flex h-9 w-fit shrink-0 items-center rounded-full bg-foreground/7 px-4 text-muted-foreground dark:bg-foreground/12"
     >
-      <HourglassIcon
-        aria-hidden
-        className="size-3.5 fill-warning/40 text-foreground/70"
-        strokeWidth={1.75}
-      />
       <span aria-hidden className="flex gap-1.25">
         <span />
         <span />
@@ -1185,7 +1179,7 @@ function ActiveLiveWorkEntryTimelineRow({
   });
 
   const showInterruptHint = isActiveReasoning && reasoningStall.phase === "interruptible";
-  if (ctx.managerChat && isActiveReasoning) {
+  if (ctx.managerChat && row.active && !failed) {
     return <ManagerThinking row={row} interruptible={showInterruptHint} />;
   }
   const statusLabel: ReactNode = thoughtIsStatus ? (

@@ -81,7 +81,11 @@ import {
   type LegendListRef,
   type MaintainScrollAtEndOptions,
 } from "@legendapp/list/react";
-import { type PendingApproval, type TimelineEntry } from "../../session-logic";
+import {
+  type PendingApproval,
+  type TimelineEntry,
+  workEntryDisplayIndicatesToolFailure,
+} from "../../session-logic";
 import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
 import { type ChatFileAttachment, type TurnDiffSummary } from "../../types";
 import {
@@ -846,7 +850,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
     providerStartingLabel === null &&
     pendingApprovalRequestIds.size === 0 &&
     ((next?.kind === "thinking" && !next.subagentWait) ||
-      (next?.kind === "work-live" && next.active && next.entry.itemType === "reasoning"));
+      (next?.kind === "work-live" &&
+        next.active &&
+        !workEntryDisplayIndicatesToolFailure(next.entry)));
   const managerWaitAvatarRowId = mergeWait && working.showAssistantAvatar ? next.id : null;
   const rows = useStableRows(
     mergeWait ? projectedRows.toSpliced(workingIndex, 1) : projectedRows,

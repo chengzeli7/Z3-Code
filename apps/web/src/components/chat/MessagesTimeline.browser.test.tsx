@@ -3354,6 +3354,8 @@ describe("P0 thinking status row and subagent aggregation", () => {
 
   it("keeps manager thinking quiet while preserving details and interruption", async () => {
     setup();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
+    onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
     const startedAt = "2026-12-16T06:50:00Z";
     using _timers = fakeTimers({ now: new Date(startedAt) });
     const props = baseProps();
@@ -3376,6 +3378,8 @@ describe("P0 thinking status row and subagent aggregation", () => {
     );
     await using screen = await render(ui([]), { locale: "zh" });
     const indicator = () => screen.container.querySelector("[data-manager-thinking]");
+    expect(indicator()?.querySelectorAll(":scope > span > span")).toHaveLength(3);
+    expect(indicator()?.querySelector("svg")).toBeNull();
     expect(indicator()).toBeTruthy();
     expect(screen.container.textContent).not.toContain("进行中");
     await act(async () => {
@@ -3405,6 +3409,22 @@ describe("P0 thinking status row and subagent aggregation", () => {
     expect(screen.container.textContent).toContain("Inspecting the local changes.");
     await details.click();
     expect(details.element().getAttribute("aria-expanded")).toBe("false");
+    const command = (toolLifecycleStatus: string) =>
+      work("manager-command", {
+        runId,
+        label: "Running rg",
+        command: "rg toolCall",
+        requestKind: "command",
+        tone: "tool",
+        toolLifecycleStatus,
+      });
+    for (const status of ["inProgress", "completed"]) {
+      await screen.rerender(ui([command(status)]));
+      expect(screen.container.querySelectorAll("[data-manager-thinking]")).toHaveLength(1);
+      expect(screen.container.textContent).not.toContain("进行中");
+      expect(details.element().contains(indicator())).toBe(true);
+      expect(screen.container.querySelectorAll('[data-chat-avatar="assistant"]')).toHaveLength(1);
+    }
     await screen.rerender(
       ui([thought, message("Done", { role: "assistant", runId, streaming: true }, "reply")]),
     );
