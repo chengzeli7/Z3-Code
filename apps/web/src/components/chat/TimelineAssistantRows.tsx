@@ -60,6 +60,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         {ctx.chatAvatars && row.showAssistantAvatar ? (
           <AssistantTurnAvatar
             environmentId={ctx.activeThreadEnvironmentId}
+            guaguaAvatarSrc={row.guaguaAvatarSrc}
             runId={row.message.runId}
             runs={ctx.runs}
             isGuaguaManager={ctx.isGuaguaManager === true}

@@ -22,6 +22,11 @@ import ragdollAvatarUrl from "./assets/guagua-avatars/ragdoll.gif";
 import samoyedAvatarUrl from "./assets/guagua-avatars/samoyed.gif";
 import tiboAvatarUrl from "./assets/guagua-avatars/tibo.webp";
 import trumpAvatarUrl from "./assets/guagua-avatars/trump.webp";
+import headphonesAvatarUrl from "./assets/guagua-avatars/xiaomi-headphones.webp";
+import coffeeAvatarUrl from "./assets/guagua-avatars/xiaomi-coffee.webp";
+import winkAvatarUrl from "./assets/guagua-avatars/xiaomi-wink.webp";
+import blushAvatarUrl from "./assets/guagua-avatars/xiaomi-blush.webp";
+import armsAvatarUrl from "./assets/guagua-avatars/xiaomi-arms.webp";
 import { resolveStaticAvatarImageSrc } from "./components/chat/chatAvatar.logic";
 import { m, type MessageResolver } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
@@ -33,7 +38,10 @@ export const DEFAULT_GUAGUA_DISPLAY_NAME_MSG = msg("Guagua");
 const VALID_GUAGUA_AVATAR_DATA_URL_PATTERN =
   /^data:(image\/(?:webp|jpeg|png|gif));base64,([A-Za-z0-9+/=]+)$/;
 
+export type GuaguaExpression = "headphones" | "coffee" | "wink" | "blush" | "arms";
 export type GuaguaAvatarPreset =
+  | "xiaomi-dynamic"
+  | `xiaomi-${GuaguaExpression}`
   | "dachshund"
   | "arctic-fox"
   | "samoyed"
@@ -44,7 +52,7 @@ export type GuaguaAvatarPreset =
   | "trump"
   | "tibo";
 
-export const DEFAULT_GUAGUA_AVATAR_PRESET: GuaguaAvatarPreset = "dachshund";
+export const DEFAULT_GUAGUA_AVATAR_PRESET: GuaguaAvatarPreset = "xiaomi-dynamic";
 
 export interface GuaguaAvatarPresetMeta {
   readonly id: GuaguaAvatarPreset;
@@ -53,6 +61,16 @@ export interface GuaguaAvatarPresetMeta {
 }
 
 export const GUAGUA_AVATAR_PRESETS: ReadonlyArray<GuaguaAvatarPresetMeta> = [
+  {
+    id: "xiaomi-dynamic",
+    label: msg("Xiaomizhou · Dynamic expressions (default, follows chat status)"),
+    src: headphonesAvatarUrl,
+  },
+  { id: "xiaomi-headphones", label: msg("Xiaomizhou · Headphones"), src: headphonesAvatarUrl },
+  { id: "xiaomi-coffee", label: msg("Xiaomizhou · Coffee"), src: coffeeAvatarUrl },
+  { id: "xiaomi-wink", label: msg("Xiaomizhou · Wink"), src: winkAvatarUrl },
+  { id: "xiaomi-blush", label: msg("Xiaomizhou · Blushing"), src: blushAvatarUrl },
+  { id: "xiaomi-arms", label: msg("Xiaomizhou · Folded arms"), src: armsAvatarUrl },
   { id: "dachshund", label: msg("Black & Tan Dachshund"), src: dachshundAvatarUrl },
   { id: "arctic-fox", label: msg("Snow Arctic Fox"), src: arcticFoxAvatarUrl },
   { id: "samoyed", label: msg("White Samoyed"), src: samoyedAvatarUrl },
@@ -65,17 +83,7 @@ export const GUAGUA_AVATAR_PRESETS: ReadonlyArray<GuaguaAvatarPresetMeta> = [
 ];
 
 export function isGuaguaAvatarPreset(value: unknown): value is GuaguaAvatarPreset {
-  return (
-    value === "dachshund" ||
-    value === "arctic-fox" ||
-    value === "samoyed" ||
-    value === "ragdoll" ||
-    value === "musk" ||
-    value === "altman" ||
-    value === "jensen" ||
-    value === "trump" ||
-    value === "tibo"
-  );
+  return GUAGUA_AVATAR_PRESETS.some((entry) => entry.id === value);
 }
 
 export function guaguaAvatarPresetMeta(preset: GuaguaAvatarPreset): GuaguaAvatarPresetMeta {

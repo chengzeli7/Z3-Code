@@ -306,7 +306,7 @@ export function GuaguaDetailsPopover(props: {
       role="dialog"
       aria-label={gt`${{ name: guaguaDisplayName }} details`}
       data-guagua-details-popover="true"
-      className="pointer-events-auto fixed top-[calc(var(--workspace-topbar-height)+0.5rem)] right-3 z-40 flex w-[min(20.5rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover text-foreground shadow-lg"
+      className="pointer-events-auto fixed top-[calc(var(--workspace-topbar-height)+0.5rem)] right-3 z-40 flex max-h-[calc(100dvh-var(--workspace-topbar-height)-1rem)] w-[min(20.5rem,calc(100vw-1.5rem))] flex-col overflow-hidden rounded-2xl border border-border/80 bg-popover text-foreground shadow-lg"
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-2">
         <div
@@ -364,7 +364,7 @@ export function GuaguaDetailsPopover(props: {
           onClose={props.onClose}
         />
       ) : (
-        <div role="tabpanel" data-guagua-details-panel="avatar" className="p-3">
+        <div role="tabpanel" data-guagua-details-panel="avatar" className="overflow-y-auto p-3">
           <div className="flex items-center gap-2.5">
             <GuaguaAvatarWithModelBadge size="lg" brand={props.previewBrand ?? "gemini"} />
             <input
@@ -437,10 +437,10 @@ export function GuaguaDetailsPopover(props: {
                       data-guagua-avatar-preset={entry.id}
                       onClick={() => handleSelectPreset(entry.id)}
                       className={cn(
-                        "aspect-square cursor-pointer overflow-hidden rounded-xl border bg-card transition-all outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        "relative aspect-square cursor-pointer overflow-hidden rounded-xl border-2 bg-card transition-colors outline-hidden focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-ring",
                         selected
-                          ? "border-primary ring-2 ring-inset ring-primary/80"
-                          : "border-border/80 hover:border-foreground/30",
+                          ? "border-primary p-0.5"
+                          : "border-transparent hover:border-foreground/30",
                       )}
                     />
                   }
@@ -451,8 +451,16 @@ export function GuaguaDetailsPopover(props: {
                     width={64}
                     height={64}
                     decoding="async"
-                    className="block size-full object-cover"
+                    className="block size-full rounded-lg object-cover"
                   />
+                  {entry.id === "xiaomi-dynamic" && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute inset-x-1 bottom-1 rounded-md bg-primary text-3xs leading-4 font-medium text-primary-foreground"
+                    >
+                      {gt({ context: "avatar changes with chat status" })`Dynamic`}
+                    </span>
+                  )}
                 </SharedTooltipTrigger>
               );
             })}

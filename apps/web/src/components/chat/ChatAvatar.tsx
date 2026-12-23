@@ -236,6 +236,7 @@ function AssistantTurnAvatarWithProvider({
   environmentId,
   providerInstanceId,
   modelSlug,
+  guaguaAvatarSrc,
   isGuaguaManager = false,
   avatarShape = "circle",
   className,
@@ -243,6 +244,7 @@ function AssistantTurnAvatarWithProvider({
   readonly environmentId: EnvironmentId;
   readonly providerInstanceId: ProviderInstanceId;
   readonly modelSlug: string;
+  readonly guaguaAvatarSrc?: string | undefined;
   readonly isGuaguaManager?: boolean;
   readonly avatarShape?: ChatAvatarShape;
   readonly className?: string | undefined;
@@ -301,6 +303,7 @@ function AssistantTurnAvatarWithProvider({
       >
         {isGuaguaManager ? (
           <GuaguaAvatarWithModelBadge
+            src={guaguaAvatarSrc}
             size="md"
             shape={avatarShape}
             brand={brand}
@@ -325,6 +328,7 @@ export function AssistantTurnAvatar({
   environmentId,
   runId,
   runs,
+  guaguaAvatarSrc,
   isGuaguaManager = false,
   avatarShape = "circle",
   className,
@@ -332,6 +336,7 @@ export function AssistantTurnAvatar({
   readonly environmentId: EnvironmentId;
   readonly runId: RunId | null;
   readonly runs: ReadonlyArray<HandoffTimelineRun>;
+  readonly guaguaAvatarSrc?: string | undefined;
   readonly isGuaguaManager?: boolean;
   readonly avatarShape?: ChatAvatarShape;
   readonly className?: string | undefined;
@@ -348,7 +353,12 @@ export function AssistantTurnAvatar({
         data-chat-avatar="assistant"
       >
         {isGuaguaManager ? (
-          <GuaguaAvatarWithModelBadge size="md" shape={avatarShape} brand={null} />
+          <GuaguaAvatarWithModelBadge
+            src={guaguaAvatarSrc}
+            size="md"
+            shape={avatarShape}
+            brand={null}
+          />
         ) : (
           <ModelAvatar brand={null} />
         )}
@@ -360,6 +370,7 @@ export function AssistantTurnAvatar({
       environmentId={environmentId}
       providerInstanceId={run.providerInstanceId}
       modelSlug={run.modelSelection.model}
+      guaguaAvatarSrc={guaguaAvatarSrc}
       isGuaguaManager={isGuaguaManager}
       avatarShape={avatarShape}
       className={className}

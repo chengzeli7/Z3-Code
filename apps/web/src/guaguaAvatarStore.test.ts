@@ -29,8 +29,14 @@ describe("guaguaAvatarStore", () => {
     });
   });
 
-  it("defaults to dachshund preset and exposes 9 built-in presets in exact order", () => {
+  it("defaults to dynamic headphones and preserves the original presets", () => {
     expect(GUAGUA_AVATAR_PRESETS.map((entry) => entry.id)).toEqual([
+      "xiaomi-dynamic",
+      "xiaomi-headphones",
+      "xiaomi-coffee",
+      "xiaomi-wink",
+      "xiaomi-blush",
+      "xiaomi-arms",
       "dachshund",
       "arctic-fox",
       "samoyed",
@@ -42,10 +48,10 @@ describe("guaguaAvatarStore", () => {
       "tibo",
     ]);
     const state = useGuaguaAvatarStore.getState();
-    expect(state.preset).toBe("dachshund");
+    expect(state.preset).toBe("xiaomi-dynamic");
     expect(state.customImage).toBeNull();
     expect(state.customName).toBeNull();
-    expect(resolveGuaguaAvatarSrc(state)).toContain("dachshund");
+    expect(resolveGuaguaAvatarSrc(state)).toContain("xiaomi-headphones");
   });
 
   it("falls back safely when legacy storage contains removed presets", async () => {
@@ -62,7 +68,7 @@ describe("guaguaAvatarStore", () => {
       const state = useGuaguaAvatarStore.getState();
       expect(state.preset).toBe(DEFAULT_GUAGUA_AVATAR_PRESET);
       expect(state.customImage).toBeNull();
-      expect(resolveGuaguaAvatarSrc(state)).toContain("dachshund");
+      expect(resolveGuaguaAvatarSrc(state)).toContain("xiaomi-headphones");
     }
   });
 

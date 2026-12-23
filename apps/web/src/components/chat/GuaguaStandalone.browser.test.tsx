@@ -187,7 +187,7 @@ describe("Guagua standalone console UI", () => {
     expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("ops-air"), EnvironmentId.make("air"));
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Switch to Profile tab and inspect all 9 presets in order + custom name input.
+    // Switch to Profile tab and inspect all 15 presets in order + custom name input.
     const avatarTab = screen.container.querySelector<HTMLButtonElement>(
       '[data-guagua-details-tab="avatar"]',
     );
@@ -199,12 +199,18 @@ describe("Guagua standalone console UI", () => {
         '[data-guagua-details-panel="avatar"] [data-guagua-model-badge="true"]',
       ),
     ).not.toBeNull();
-    expect(screen.container.querySelectorAll("[data-guagua-avatar-preset]").length).toBe(9);
+    expect(screen.container.querySelectorAll("[data-guagua-avatar-preset]").length).toBe(15);
     expect(
       Array.from(screen.container.querySelectorAll<HTMLElement>("[data-guagua-avatar-preset]")).map(
         (el) => el.dataset.guaguaAvatarPreset,
       ),
     ).toEqual([
+      "xiaomi-dynamic",
+      "xiaomi-headphones",
+      "xiaomi-coffee",
+      "xiaomi-wink",
+      "xiaomi-blush",
+      "xiaomi-arms",
       "dachshund",
       "arctic-fox",
       "samoyed",
@@ -215,6 +221,24 @@ describe("Guagua standalone console UI", () => {
       "trump",
       "tibo",
     ]);
+    const selected = () =>
+      screen.container.querySelectorAll('[data-guagua-avatar-preset][aria-pressed="true"]');
+    expect(selected()).toHaveLength(1);
+    expect(selected()[0]?.getAttribute("data-guagua-avatar-preset")).toBe("xiaomi-dynamic");
+    for (const id of ["headphones", "coffee", "wink", "blush", "arms", "dynamic"]) {
+      const button = screen.container.querySelector<HTMLButtonElement>(
+        `[data-guagua-avatar-preset="xiaomi-${id}"]`,
+      )!;
+      const image = button.querySelector("img")!;
+      await image.decode();
+      expect(image.naturalWidth).toBe(256);
+      await screen.getByRole("button", { name: button.getAttribute("aria-label")! }).click();
+      expect(selected()).toHaveLength(1);
+      expect(button.getAttribute("aria-pressed")).toBe("true");
+      expect(screen.container.querySelector("[data-guagua-avatar] img")?.getAttribute("src")).toBe(
+        image.getAttribute("src"),
+      );
+    }
     const uploadTile = screen.container.querySelector<HTMLButtonElement>(
       '[data-guagua-avatar-upload-tile="true"]',
     );

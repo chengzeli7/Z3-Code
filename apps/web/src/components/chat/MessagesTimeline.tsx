@@ -187,6 +187,7 @@ import {
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
+import { useGuaguaExpressions } from "./guaguaExpressions";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import { resolveTimelineAvatarGutterVisible, selectChatAvatarSettings } from "./chatAvatar.logic";
@@ -854,8 +855,15 @@ const ConversationTimeline = memo(function ConversationTimeline({
         next.active &&
         !workEntryDisplayIndicatesToolFailure(next.entry)));
   const managerWaitAvatarRowId = mergeWait && working.showAssistantAvatar ? next.id : null;
+  const expressions = useGuaguaExpressions(
+    listIdentityKey,
+    projectedRows,
+    hideBackgroundRelayTurns && chatAvatarSettings.enabled,
+    latestRun,
+    awaitingUser === "approval" || pendingApprovalRequestIds.size > 0,
+  );
   const rows = useStableRows(
-    mergeWait ? projectedRows.toSpliced(workingIndex, 1) : projectedRows,
+    mergeWait ? expressions.rows.toSpliced(workingIndex, 1) : expressions.rows,
     listIdentityKey,
   );
   // A long turn can page its user message out; that thread opens at the end like any other.
@@ -1693,6 +1701,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       : null;
   const activityState: TimelineRowActivityState = {
     managerWaitAvatarRowId,
+    managerWaitAvatarSrc: expressions.waitSrc,
     isWorking,
     isCompacting: compactionAwaitingRow,
     isRevertingCheckpoint,

@@ -44,13 +44,7 @@ import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import {
-  ChevronDownIcon,
-  ChevronRightIcon,
-  SquareIcon,
-  Minimize2Icon,
-  XIcon,
-} from "lucide-react";
+import { ChevronDownIcon, ChevronRightIcon, SquareIcon, Minimize2Icon, XIcon } from "lucide-react";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
@@ -424,7 +418,7 @@ export function WorkDisclosure({
 export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
   const ctx = use(TimelineRowCtx);
   const { onToggleWorkGroup } = ctx;
-  const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
+  const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup, managerWaitAvatarSrc } =
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
   const shimmer = isPreparingWorktree || compacting;
@@ -446,6 +440,7 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
     <div className="relative border-b border-border/60 pb-2 pt-1">
       {ctx.chatAvatars && row.showAssistantAvatar && !compacting ? (
         <AssistantTurnAvatar
+          guaguaAvatarSrc={managerWaitAvatarSrc}
           environmentId={ctx.activeThreadEnvironmentId}
           runId={row.runId ?? null}
           runs={ctx.runs}
@@ -831,7 +826,7 @@ function ManagerThinking({
 }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
-  const { managerWaitAvatarRowId, latestRunId } = use(TimelineRowActivityCtx);
+  const { managerWaitAvatarRowId, latestRunId, managerWaitAvatarSrc } = use(TimelineRowActivityCtx);
   const { groupId } = row;
   const bubble = (
     <span
@@ -852,6 +847,7 @@ function ManagerThinking({
     <div className="relative flex items-center gap-2 ps-1">
       {ctx.chatAvatars && managerWaitAvatarRowId === row.id && (
         <AssistantTurnAvatar
+          guaguaAvatarSrc={managerWaitAvatarSrc}
           environmentId={ctx.activeThreadEnvironmentId}
           runId={latestRunId}
           runs={ctx.runs}

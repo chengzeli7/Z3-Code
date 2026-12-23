@@ -733,6 +733,7 @@ type MessagesTimelineRowContent =
       groupedWithPrevious?: boolean;
       /** Set when the message above is a steer too, so the label shows once. */
       continuesSteer?: boolean;
+      guaguaAvatarSrc?: string;
       /** Anchors the model brand avatar once per assistant turn at the start of its visible body. */
       showAssistantAvatar?: boolean;
     }
@@ -3981,6 +3982,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&
         a.continuesSteer === bm.continuesSteer &&
+        a.guaguaAvatarSrc === bm.guaguaAvatarSrc &&
         a.showAssistantAvatar === bm.showAssistantAvatar
       );
     }

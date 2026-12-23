@@ -3597,11 +3597,90 @@ describe("timeline avatar ownership", () => {
     expect(assistants[0]?.getAttribute("data-chat-avatar-brand")).toBe(brand);
   });
 
+  it("changes only the active manager avatar across work, warnings, errors and fixed presets", async () => {
+    setup();
+    const previous = useGuaguaAvatarStore.getState();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
+    useGuaguaAvatarStore.setState({ preset: "xiaomi-dynamic", customImage: null });
+    onTestFinished(() => {
+      useGuaguaAvatarStore.setState(previous, true);
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+    });
+    const props = baseProps();
+    const runId = RunId.make("active-avatar");
+    const first = RunId.make("earlier");
+    const entries = [
+      message("Check", { runId: first }, "user-old"),
+      message("验收通过", { role: "assistant", runId: first }, "old"),
+      message("Next", { runId }, "user-next"),
+    ];
+    const ui = (status: "running" | "completed" | "failed" | "interrupted", text?: string) => (
+      <div data-manager-chat="" style={{ height: 600, display: "flex", flexDirection: "column" }}>
+        <MessagesTimeline
+          {...props}
+          managerTasks={[]}
+          hideBackgroundRelayTurns
+          isWorking={status === "running"}
+          runningRunId={status === "running" ? runId : null}
+          latestRun={{
+            runId,
+            status,
+            startedAt: CREATED_AT,
+            completedAt: status === "running" ? null : CREATED_AT,
+          }}
+          timelineEntries={
+            text === undefined
+              ? entries
+              : [
+                  ...entries,
+                  message(
+                    text,
+                    { role: "assistant", runId, streaming: status === "running" },
+                    "next",
+                  ),
+                ]
+          }
+        />
+      </div>
+    );
+    await using screen = await renderElement(ui("running"));
+    const avatars = () =>
+      Array.from(
+        screen.container.querySelectorAll<HTMLImageElement>(
+          '[data-chat-avatar="assistant"] [data-guagua-avatar] img',
+        ),
+      );
+    const verify = async (name: string) => {
+      await vi.waitFor(() =>
+        expect(avatars().map((img) => img.src)).toEqual([
+          expect.stringContaining("xiaomi-wink"),
+          expect.stringContaining("xiaomi-" + name),
+        ]),
+      );
+      await Promise.all(avatars().map((img) => img.decode()));
+      expect(avatars().every((img) => img.naturalWidth === 256)).toBe(true);
+    };
+    await verify("coffee");
+    await screen.rerender(ui("running", "Checking"));
+    await verify("coffee");
+    await screen.rerender(ui("completed", "Here is the answer."));
+    await verify("headphones");
+    await screen.rerender(ui("failed", "No response"));
+    await verify("blush");
+    await screen.rerender(ui("interrupted", "Stopped"));
+    await verify("arms");
+    await act(() => useGuaguaAvatarStore.getState().setPreset("xiaomi-headphones"));
+    await screen.rerender(ui("running"));
+    await verify("headphones");
+    await act(() => useGuaguaAvatarStore.getState().setPreset("xiaomi-dynamic"));
+    await verify("coffee");
+  });
+
   it("uses the manager GIF and custom author name only in the manager timeline", async () => {
     setup();
     const previous = useGuaguaAvatarStore.getState();
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
-    useGuaguaAvatarStore.setState({ customName: "Marsk" });
+    useGuaguaAvatarStore.setState({ preset: "dachshund", customName: "Marsk" });
     onTestFinished(() => {
       useGuaguaAvatarStore.setState(previous, true);
       __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
