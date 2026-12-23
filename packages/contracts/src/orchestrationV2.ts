@@ -1203,6 +1203,15 @@ export const ManagerCompletionReceipt = Schema.Struct({
       interactionMode: ProviderInteractionMode,
       afterRunId: Schema.optional(RunId),
       pausedRunId: Schema.optional(RunId),
+      // Only checks explicitly independent of the blocked suffix can run early.
+      completedChecks: Schema.optional(Schema.Array(NonNegativeInt)),
+      blocked: Schema.optional(
+        Schema.Struct({
+          index: NonNegativeInt,
+          reason: Schema.String,
+          external: Schema.Boolean,
+        }),
+      ),
     }),
   ),
   source: Schema.Literals(["delegate", "launch", "scheduled", "background"]),

@@ -270,6 +270,71 @@ const preparationSettled = (threadId: ThreadId) =>
     return yield* threads.getThreadProjection(threadId);
   });
 
+it.live("existing_worktree takes over watches only on the same checkout", () =>
+  withGitRepo("launch-ownership-", ({ tmp, repo, git }) =>
+    Effect.gen(function* () {
+      const worktreePath = tmp + "/taken";
+      const branch = "feature/taken";
+      yield* git.execute({
+        operation: "launch-test",
+        cwd: repo,
+        args: ["worktree", "add", "-b", branch, worktreePath],
+      });
+      const other = {
+        type: "existing_worktree",
+        branch: "feature/other",
+        worktreePath: tmp + "/other",
+      } as const;
+      yield* git.execute({
+        operation: "launch-test",
+        cwd: repo,
+        args: ["worktree", "add", "-b", other.branch, other.worktreePath],
+      });
+      const fixture = makeLaunchFixture({ workspaceRoot: repo });
+      yield* Effect.gen(function* () {
+        const launches = yield* ThreadLaunch.ThreadLaunchService;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const workspace = { type: "existing_worktree", worktreePath, branch } as const;
+        const launch = (thread: string, checkout: typeof workspace | typeof other = workspace) =>
+          launches.launch(
+            launchInput({
+              command: "launch:" + thread,
+              thread,
+              workspace: checkout,
+              message: "Start",
+            }),
+          );
+        const first = yield* launch("owner");
+        yield* preparationSettled(first.threadId);
+        yield* threads.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("owner-watch"),
+          threadId: first.threadId,
+          host: "github.com",
+          repository: "flow/app",
+          number: 75,
+          watching: true,
+          link: { url: "https://github.com/flow/app/pull/75", source: "agent" },
+        });
+        const link = threads
+          .getThreadShell(first.threadId)
+          .pipe(Effect.map((t) => t!.pullRequests![0]!));
+        const before = yield* link;
+        assert.isDefined(before.watch);
+        const unrelated = yield* launch("unrelated", other);
+        yield* preparationSettled(unrelated.threadId);
+        assert.deepEqual((yield* link).watch, before.watch);
+        const second = yield* launch("successor");
+        assert.equal((yield* preparationSettled(second.threadId)).runs[0]?.status, "starting");
+        const after = yield* link;
+        assert.isUndefined(after.watch);
+        assert.deepEqual(after.endedWatch, before.watch);
+        assert.equal(after.url, before.url);
+      }).pipe(Effect.provide(fixture.layer));
+    }),
+  ),
+);
+
 it.live("bounds concurrent first launches to one thread per command and replays idempotently", () =>
   withGitRepo("launch-concurrent-", ({ repo }) =>
     Effect.gen(function* () {

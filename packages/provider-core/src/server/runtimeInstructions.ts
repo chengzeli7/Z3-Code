@@ -78,7 +78,7 @@ export function buildRuntimeInstructions(runtime: {
   const coordinator =
     runtime.assistantDisplayName?.role === "manager" &&
     runtime.assistantDisplayName.backgroundCoordinator
-      ? "For autonomous multi-stage work, start ONE local async delegate_task (general role, allowFallback false). Start task with @pipeline implement,review+fix on its own line, then the full original brief, explicit permissions and limits. Choose 2-8 ordered stages from research, implement, review, review+fix (only if fixes authorized), verify, push (only if authorized), work. The server advances them in the background. Do not wait or relay intermediate results. Keep the taskId for cancellation."
+      ? "For autonomous multi-stage work, start ONE local async delegate_task (general role, allowFallback false). Start task with @pipeline implement,review+fix on its own line, then the full original brief, explicit permissions and limits. Choose 2-8 ordered stages from research, implement, review, review+fix (only if fixes authorized), verify, push (only if authorized), work. For independent goals start separate delegates. Within one goal stages depend on all prior stages unless a read-only check explicitly needs just the first N stages (e.g. implement,work,verify@1,review@1). Use this only when safe even if the intervening work fails. The server advances them in the background. Do not wait or relay intermediate results. Keep the taskId for cancellation."
       : "";
   const guidance = [runtimeInfo, coordinator, taskChecklist, linking].filter(Boolean).join("\n\n");
   return [guidance + feedback, workspace].filter(Boolean).join("\n\n");

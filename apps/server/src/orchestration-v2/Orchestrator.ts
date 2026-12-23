@@ -156,7 +156,10 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+
+import { WatchCheckoutClaim } from "./watchOwnership.ts";
 
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
@@ -12170,6 +12173,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         senderThreadId: command.parentThreadId,
         messageId: childMessageId,
         ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+        ...(first ? { allowFallback: false } : {}),
         text: first?.text ?? command.task,
         attachments: [],
         modelSelection: command.modelSelection,
@@ -18262,6 +18266,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               senderThreadId: parentThreadId,
               createdBy: "agent",
               creationSource: "server",
+              allowFallback: false,
               text: stage.text,
               attachments: [],
               modelSelection: task.modelSelection,
@@ -18528,7 +18533,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const parentTurnItem = parentTask.turnItems.find(
         (candidate) => candidate.type === "subagent" && candidate.subagentId === task.id,
       );
-      if (cursor && receipt && terminalStatus === "completed") {
+      // Never turn a permission, quota or validation refusal into a new run.
+      const failureClass =
+        cursor && terminalStatus === "failed"
+          ? latestRootProviderFailure(childRun, childResult.turnItems)?.class
+          : undefined;
+      const canReplanFailure =
+        terminalStatus === "failed" &&
+        childRun.startedAt !== null &&
+        !cursor?.pausedRunId &&
+        receipt?.status !== "approval_pending" &&
+        (failureClass === undefined ||
+          failureClass === "transport_error" ||
+          failureClass === "provider_error");
+      if (cursor && receipt && (terminalStatus === "completed" || canReplanFailure)) {
         const plan = managerPlan(task.prompt);
         if (
           task.completionDelivery?.state === "disposed" ||
@@ -18544,7 +18562,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !(yield* hasCoordinatorDecision(childControls, cursor.pausedRunId, childRun))
           )
             return;
-          const decision = advanceCoordinator(plan, cursor, childRun.id, result.text);
+          const decision = advanceCoordinator(
+            plan,
+            cursor,
+            childRun.id,
+            result.text,
+            terminalStatus === "failed",
+          );
           if (decision.kind === "failed") {
             terminalStatus = "failed";
             result = { ...result, text: decision.reason + "\n" + result.text };
@@ -19269,6 +19293,71 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   type PendingRestartStop = Pick<Parameters<typeof markStoppedRun>[0], "thread" | "run">;
 
+  const watchClaims = yield* Semaphore.make(1);
+  const checkoutIdentity = (cwd: string) =>
+    fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
+
+  // Only a committed start may retire peers. Re-read under their locks so an
+  // in-flight sync, stop or workspace move cannot be overwritten by a stale row.
+  const retirePeerWatches = Effect.fn("Orchestrator.retirePeerWatches")(function* (
+    command: DispatchCommand,
+    peerIds: ReadonlyArray<ThreadId>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const target = commandThreadId(command);
+    const checkout = yield* WatchCheckoutClaim;
+    const pr =
+      command.type === "thread.pull-request.watch" && command.watching ? command : undefined;
+    if (pr) {
+      const accepted = (yield* Ref.get(events)).some(
+        (event) =>
+          event.type === "thread.pull-request-synced" &&
+          event.threadId === target &&
+          event.payload.pullRequests?.some(
+            (link) => link.watch && threadPullRequestKeysEqual(link, pr),
+          ),
+      );
+      if (!accepted) return;
+    } else {
+      const owner = yield* findThread(target);
+      if (
+        !checkout ||
+        !owner ||
+        isDelegatedThread(owner) ||
+        owner.workflowRun ||
+        !owner.worktreePath ||
+        (yield* checkoutIdentity(owner.worktreePath)) !== checkout
+      )
+        return;
+    }
+    const now = yield* DateTime.now;
+    for (const threadId of peerIds) {
+      const peer = yield* findThread(threadId);
+      if (!peer || peer.deletedAt || !peer.pullRequests) continue;
+      if (
+        checkout &&
+        (!peer.worktreePath || (yield* checkoutIdentity(peer.worktreePath)) !== checkout)
+      )
+        continue;
+      const pullRequests = peer.pullRequests.map((link) =>
+        link.watch && (!pr || threadPullRequestKeysEqual(link, pr))
+          ? withPullRequestWatch(link, undefined)
+          : link,
+      );
+      if (!pullRequests.some((link, i) => link !== peer.pullRequests?.[i])) continue;
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.pull-request-synced",
+        threadId,
+        providerInstanceId: peer.providerInstanceId,
+        occurredAt: now,
+        payload: { ...peer, pullRequests },
+      });
+    }
+  });
+
   const dispatchOnce = Effect.fn("orchestrationV2.dispatch.once")(function* (
     command: DispatchCommand,
     cascadeIds: ReadonlyArray<ThreadId>,
@@ -19948,6 +20037,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       default:
         return yield* dispatchUnsupported(command);
     }
+    if (
+      cascadeIds.length &&
+      (command.type === "thread.pull-request.watch" ||
+        command.type === "prepared-run.release" ||
+        command.type === "thread.metadata.update")
+    ) {
+      yield* retirePeerWatches(command, cascadeIds, events);
+    }
     return {
       events: yield* Ref.get(events),
       effects: yield* Ref.get(effects),
@@ -20008,7 +20105,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   /**
    * `cascadeIds` are the live threads a command cascades to, read under their locks: side chats and
-   * subagents for a delete, side chats for an archive or unarchive.
+   * subagents for a delete, side chats for an archive or unarchive, former watch owners on takeover.
    */
   const dispatchCommandWithReceipt = Effect.fn("orchestrationV2.dispatch.withReceipt")(function* (
     command: DispatchCommand,
@@ -20422,6 +20519,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         command.dispatchMode.type === "queue_after_active")
     ) {
       yield* ensureLaunchWorktree(command);
+    }
+    const checkout =
+      command.type === "prepared-run.release" || command.type === "thread.metadata.update"
+        ? yield* WatchCheckoutClaim
+        : undefined;
+    const pr =
+      command.type === "thread.pull-request.watch" && command.watching ? command : undefined;
+    if (pr || checkout) {
+      // Serialize discovery through the receipt commit, including simultaneous
+      // first claims when neither thread has a link yet.
+      return yield* watchClaims.withPermit(
+        Effect.gen(function* () {
+          const target = commandThreadId(command);
+          const identity = checkout ? yield* checkoutIdentity(checkout) : undefined;
+          const threads = yield* projectionStore
+            .getThreadsWithPullRequests()
+            .pipe(mapDispatchError(command));
+          const peers: ThreadId[] = [];
+          for (const thread of threads) {
+            if (
+              thread.id === target ||
+              !thread.pullRequests?.some(
+                (link) => link.watch && (!pr || threadPullRequestKeysEqual(link, pr)),
+              )
+            )
+              continue;
+            if (
+              identity &&
+              (!thread.worktreePath || (yield* checkoutIdentity(thread.worktreePath)) !== identity)
+            )
+              continue;
+            peers.push(thread.id);
+          }
+          if (!peers.length)
+            return yield* threadDispatch.withLock(target, dispatchWithReceiptEffect(command));
+          // Ordinary forks can themselves own side chats. Always take the
+          // owner's lock before its side chat or a rejected child claim.
+          const nested = (lineage: OrchestrationV2AppThread["lineage"]) =>
+            lineage.sideChat || lineage.relationshipToParent === "subagent";
+          const childIds = new Set(threads.filter((t) => nested(t.lineage)).map((t) => t.id));
+          const owner = yield* findThread(target);
+          if (owner && nested(owner.lineage)) childIds.add(target);
+          const ids = [target, ...peers].sort(
+            (a, b) => Number(childIds.has(a)) - Number(childIds.has(b)) || a.localeCompare(b),
+          );
+          return yield* ids.reduceRight(
+            (effect, id) => threadDispatch.withLock(id, effect),
+            dispatchWithReceiptEffect(command, peers).pipe(
+              Effect.provideService(WatchCheckoutClaim, identity),
+            ),
+          );
+        }),
+      );
     }
     const dispatch = threadDispatch.withLock(
       commandThreadId(command),

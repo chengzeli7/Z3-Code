@@ -265,6 +265,8 @@ function makeHarness(input: {
           }),
       } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
       Layer.succeed(PullRequestService.PullRequestService, {
+        pollsChecks: () => false,
+        withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
         watchFingerprint: () => Effect.sync(input.getFingerprint),
         invalidate: () => Effect.void,
         detail: () =>
@@ -273,7 +275,7 @@ function makeHarness(input: {
             return input.getDetail();
           }).pipe(Effect.tap(() => Queue.offer(detailReads, undefined))),
         activity: () => Effect.sync(input.getActivity),
-        changes: () => (input.changes ? input.changes() : Stream.never),
+        changes: () => Effect.succeed(input.changes ? input.changes() : Stream.never),
       } as unknown as PullRequestService.PullRequestService["Service"]),
     );
 
@@ -570,6 +572,8 @@ describe("PullRequestWatchReactor", () => {
               }),
           } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
           Layer.succeed(PullRequestService.PullRequestService, {
+            pollsChecks: () => false,
+            withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
             watchFingerprint: () => Effect.succeed({ status: "open-green", remarks: "0  0  0" }),
             invalidate: () => Effect.void,
             detail: ({ number }: { readonly number: number }) =>
@@ -590,7 +594,7 @@ describe("PullRequestWatchReactor", () => {
                 reviewThreads: [],
                 commits: [],
               }),
-            changes: () => Stream.never,
+            changes: () => Effect.succeed(Stream.never),
           } as unknown as PullRequestService.PullRequestService["Service"]),
         );
 
@@ -809,13 +813,29 @@ describe("PullRequestWatchReactor", () => {
             } as unknown as Orchestrator.OrchestratorV2["Service"]),
             Layer.succeed(ProjectionStore.ProjectionStoreV2, {
               getThreadsWithPullRequests: () =>
-                Effect.succeed([managerThread, remoteSubagentThread, forkThread]),
+                Effect.succeed([
+                  managerThread,
+                  remoteSubagentThread,
+                  forkThread,
+                  {
+                    ...forkThread,
+                    id: ThreadId.make("legacy-duplicate"),
+                    pullRequests: [
+                      {
+                        ...makeWatchedLink(303),
+                        watch: { ...makeWatch(), startedAt: "2000-01-01T00:00:00.000Z" },
+                      },
+                    ],
+                  },
+                ]),
               findThread: (id: ThreadId) =>
                 Effect.succeed(
                   id === managerThreadId ? ({ ...managerThread, deletedAt: null } as never) : null,
                 ),
             } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
             Layer.succeed(PullRequestService.PullRequestService, {
+              pollsChecks: () => false,
+              withSharedProjectReads: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
               watchFingerprint: () => Effect.succeed({ status: "open-green", remarks: "0  0  0" }),
               invalidate: () => Effect.void,
               detail: ({ number }: { readonly number: number }) =>
@@ -828,7 +848,7 @@ describe("PullRequestWatchReactor", () => {
                   reviewThreads: [],
                   commits: [],
                 }),
-              changes: () => Stream.never,
+              changes: () => Effect.succeed(Stream.never),
             } as unknown as PullRequestService.PullRequestService["Service"]),
           );
 
@@ -837,12 +857,17 @@ describe("PullRequestWatchReactor", () => {
 
           // Only the normal fork's PR is read from the host; manager and remote
           // delegated child watches are ended immediately without host reads.
-          const stoppedItems = [yield* Queue.take(stopped), yield* Queue.take(stopped)];
+          const stoppedItems = [
+            yield* Queue.take(stopped),
+            yield* Queue.take(stopped),
+            yield* Queue.take(stopped),
+          ];
           assert.deepEqual(
             stoppedItems.toSorted((left, right) => left.number - right.number),
             [
               { threadId: managerThreadId, number: 301 },
               { threadId: remoteSubagentId, number: 302 },
+              { threadId: ThreadId.make("legacy-duplicate"), number: 303 },
             ],
           );
           assert.equal(yield* Queue.take(detailReads), 303);
@@ -1085,6 +1110,94 @@ it.layer(layerTest)("PullRequestWatchReactor (source injection and merge lifecyc
       yield* worker.drain();
       assert.deepEqual((yield* orchestrator.getThreadShell(threadId))?.issues, []);
       assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).thread.issues, []);
+    }),
+  );
+
+  it.effect("transfers normalized PR ownership atomically and rejects a late wake", () =>
+    Effect.gen(function* () {
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const previous = ThreadId.make("watch-old");
+      const next = ThreadId.make("watch-next");
+      for (const threadId of [previous, next]) {
+        yield* engine.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("create-" + threadId),
+          threadId,
+          projectId: ProjectId.make("project-" + threadId),
+          title: "Watch",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      }
+      const watch = (threadId: ThreadId, number: number) =>
+        engine.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make(threadId + "-" + number),
+          threadId,
+          host: "github.com",
+          repository: threadId === previous ? "Flow/App" : "flow/app",
+          number,
+          watching: true,
+          link: { url: "https://github.com/flow/app/pull/" + number, source: "agent" },
+        });
+      const links = (id: ThreadId) =>
+        engine.getThreadShell(id).pipe(Effect.map((t) => t!.pullRequests!));
+      yield* watch(previous, 71);
+      yield* watch(previous, 72);
+      const original = (yield* links(previous)).find((l) => l.number === 71)!;
+      // A failed attempt to watch an unlinked PR cannot retire its owner.
+      yield* engine.dispatch({
+        type: "thread.pull-request.watch",
+        commandId: CommandId.make("missing-link"),
+        threadId: next,
+        watching: true,
+        host: "github.com",
+        repository: "flow/app",
+        number: 71,
+      });
+      assert.isDefined((yield* links(previous)).find((l) => l.number === 71)?.watch);
+      yield* watch(next, 71);
+      // Replay the old start receipt after the transfer.
+      yield* watch(previous, 71);
+      const old = yield* links(previous);
+      assert.deepEqual(old.find((l) => l.number === 71)?.endedWatch, original.watch);
+      assert.isUndefined(old.find((l) => l.number === 71)?.watch);
+      assert.isDefined(old.find((l) => l.number === 72)?.watch);
+      assert.isDefined((yield* links(next))[0]?.watch);
+      const late = yield* engine
+        .dispatch({
+          type: "thread.pull-request-watch.sync",
+          commandId: CommandId.make("late-71"),
+          threadId: previous,
+          host: original.host,
+          repository: original.repository,
+          number: 71,
+          startedAt: original.watch!.startedAt,
+          watch: original.watch!,
+          wake: {
+            messageId: MessageId.make("stale-71"),
+            text: "CI",
+            notification: {
+              source: { kind: "monitor" },
+              outcome: "updated",
+              summary: "#71",
+            },
+          },
+        })
+        .pipe(Effect.flip);
+      assert.equal(late._tag, "OrchestratorDispatchError");
+      assert.deepEqual((yield* engine.getThreadProjection(previous)).messages, []);
+      yield* Effect.all([watch(previous, 73), watch(next, 73)], { concurrency: 2 });
+      const all = [...(yield* links(previous)), ...(yield* links(next))];
+      assert.lengthOf(
+        all.filter((l) => l.number === 73 && l.watch),
+        1,
+      );
     }),
   );
 
@@ -2218,6 +2331,68 @@ it.layer(layerTest)("PullRequestWatchReactor (source injection and merge lifecyc
     }
     return { threadId, key, watch, snapshotSyncedAt };
   });
+
+  it.effect("cancels an already queued monitor wake after another thread takes ownership", () =>
+    Effect.gen(function* () {
+      const engine = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const { threadId, key, watch } = yield* createWatchedThread("queued-owner");
+      yield* engine.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        threadId,
+        commandId: CommandId.make("hold-owner"),
+        messageId: MessageId.make("hold-owner"),
+        text: "Work",
+        attachments: [],
+        modelSelection,
+        dispatchMode: { type: "queue_after_active" },
+      });
+      yield* engine.dispatch({
+        type: "thread.pull-request-watch.sync",
+        threadId,
+        ...key,
+        commandId: CommandId.make("queued-ci"),
+        startedAt: watch.startedAt,
+        watch,
+        wake: {
+          messageId: MessageId.make("queued-ci"),
+          text: "CI",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "updated",
+            summary: "#7",
+          },
+        },
+      });
+      const [active, queued] = (yield* engine.getThreadProjection(threadId)).runs;
+      assert.equal(queued?.status, "queued");
+      yield* createWatchedThread("replacement");
+      const now = yield* DateTime.now;
+      const afterSequence = yield* sink.latestSequence({ threadId });
+      yield* sink.write({
+        events: [
+          {
+            type: "run.updated",
+            id: EventId.make("finish-owner"),
+            threadId,
+            runId: active!.id,
+            occurredAt: now,
+            payload: { ...active!, status: "completed", completedAt: now },
+          },
+        ],
+      });
+      yield* sink.stream({ threadId, afterSequence }).pipe(
+        Stream.filter(
+          ({ event }) => event.type === "run.updated" && event.payload.id === queued!.id,
+        ),
+        Stream.take(1),
+        Stream.runDrain,
+      );
+      assert.equal((yield* engine.getThreadProjection(threadId)).runs[1]?.status, "cancelled");
+    }),
+  );
 
   it.effect("holds a wake queued before a push until the watch reads the new head", () =>
     Effect.gen(function* () {

@@ -73,6 +73,7 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as Orchestrator from "./Orchestrator.ts";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import { randomUuidV4 } from "@t3tools/provider-core/server/randomUuid";
+import { WatchCheckoutClaim } from "./watchOwnership.ts";
 import { DispatchModeLimit } from "./DispatchModeLimit.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -711,6 +712,12 @@ const make = Effect.gen(function* () {
     );
 
     const reused = input.reusedWorktree;
+    const claim =
+      input.workspaceStrategy.type === "existing_worktree" &&
+      !reused &&
+      !input.initialMessage?.scheduledTaskId
+        ? input.workspaceStrategy.worktreePath
+        : undefined;
     const tracked = input.workspaceStrategy.type === "worktree" || reused !== undefined;
     let createdWorktreePath: string | null = null;
     let createdBranch: string | null = null;
@@ -1095,6 +1102,7 @@ const make = Effect.gen(function* () {
             worktreePath,
           })
           .pipe(
+            Effect.provideService(WatchCheckoutClaim, runId === null ? claim : undefined),
             Effect.mapError(mapError(input, "update-thread", threadId)),
             Effect.tap(() =>
               Effect.sync(() => {
@@ -1336,7 +1344,10 @@ const make = Effect.gen(function* () {
               threadId,
               runId,
             })
-            .pipe(Effect.mapError(mapError(input, "release-run", threadId)));
+            .pipe(
+              Effect.provideService(WatchCheckoutClaim, claim),
+              Effect.mapError(mapError(input, "release-run", threadId)),
+            );
         }
         workspaceReleased = true;
         yield* releaseWorkspace;

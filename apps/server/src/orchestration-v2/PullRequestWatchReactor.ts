@@ -1024,6 +1024,7 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
     }
     for (const target of targets) lifeOf(target);
     const roleContext = yield* resolveProjectsAndManagers(targets);
+    const owners = new Map<string, WatchTarget>();
     const byPullRequest = new Map<string, Array<WatchTarget>>();
     const ending: Array<readonly [WatchTarget, WatchEndReason]> = [];
     for (const target of targets) {
@@ -1042,7 +1043,23 @@ export const makeWithSource = Effect.fn("PullRequestWatchReactor.makeWithSource"
         ending.push([target, reason]);
         continue;
       }
-      // Group by project because checkout access differs; one failure must not end another project's watches.
+      // Old databases may already have duplicates. Choose before filtering
+      // cached checks, so a stale owner never gets a last poll on restart.
+      const key = threadPullRequestKeyOf(target.link);
+      const previous = owners.get(key);
+      if (
+        previous &&
+        (previous.watch.startedAt > target.watch.startedAt ||
+          (previous.watch.startedAt === target.watch.startedAt &&
+            previous.thread.id > target.thread.id))
+      ) {
+        ending.push([target, "stopped"]);
+        continue;
+      }
+      if (previous) ending.push([previous, "stopped"]);
+      owners.set(key, target);
+    }
+    for (const target of owners.values()) {
       const key = `${target.thread.projectId} ${threadPullRequestKeyOf(target.link)}`;
       if (trigger === "checks") {
         const last = lastReads.get(key);

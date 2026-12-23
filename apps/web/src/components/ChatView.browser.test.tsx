@@ -2300,6 +2300,101 @@ it("restores the manager rail and follows a quoted todo send from history", asyn
   });
 });
 
+it("keeps chat focus and goal order across two background tasks and replayed outcomes", async () => {
+  await page.viewport(1440, 900);
+  const projectId = ProjectId.make("dot-concurrent");
+  const thread = {
+    ...threadWithHistory("parallel-manager", 2),
+    projectId,
+    title: "总管",
+    pinned: true as const,
+  };
+  using _environment = installFakeEnvironment([thread], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+    guaguaManagerIdentity: { projectId, threadId: thread.id, silentReceipts: true },
+  });
+  const items = ["编译", "复审"].map((title, i) => ({
+    title,
+    id: "T" + (101 + i),
+    group: "working" as const,
+    status: "进行中",
+    threadId: ThreadId.make("parallel-" + i),
+  }));
+  using _todos = answerRpc(WS_METHODS.managerTodos, () =>
+    Stream.make({ items }).pipe(Stream.concat(Stream.never)),
+  );
+  using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+    Stream.make({ runs: [], workflows: [], questions: [] }).pipe(Stream.concat(Stream.never)),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await insertText("请继续");
+  const focus = document.activeElement;
+  expect(editor.element().contains(focus)).toBe(true);
+  const runId = thread.runs.at(-1)!.id;
+  const update = (index: number, status: "running" | "completed" | "failed") => {
+    const task = items[index]!;
+    const payload = {
+      ...assistantItem(thread.id, runId, task.id, index + 4, ""),
+      type: "system_notice" as const,
+      message: task.title,
+      managerCompletionReceipt: {
+        source: "launch" as const,
+        parentThreadId: thread.id,
+        parentProjectId: projectId,
+        parentRunId: runId,
+        key: task.id,
+        childThreadId: task.threadId,
+        status,
+      },
+    };
+    return act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload }));
+  };
+  const receipts = () => [...document.querySelectorAll("[data-manager-receipt]")];
+  const goals = () => [...document.querySelectorAll("[data-work-phase]:not([inert])")];
+  await update(0, "running");
+  await update(1, "running");
+  await vi.waitFor(() => {
+    expect(receipts()).toHaveLength(2);
+    expect(goals()).toHaveLength(2);
+  });
+  const initial = receipts();
+  await update(1, "failed");
+  await insertText("，保留草稿");
+  await update(0, "completed");
+  await update(1, "failed");
+  await update(0, "completed");
+  await vi.waitFor(() => {
+    expect(receipts().map((row) => row.getAttribute("data-manager-receipt"))).toEqual([
+      "completed",
+      "failed",
+    ]);
+    expect(goals()).toHaveLength(2);
+    expect(
+      goals().find((row) => row.getAttribute("data-work-phase") === "decision")?.textContent,
+    ).toContain("复审");
+  });
+  expect(receipts()[0]).toBe(initial[0]);
+  expect(receipts()[1]).toBe(initial[1]);
+  expect(document.activeElement).toBe(focus);
+  expect(editor.element().textContent).toContain("请继续，保留草稿");
+});
+
 it("keeps the work panel scannable and restores external waits and outcomes after a remount", async () => {
   await page.viewport(1440, 900);
   const style = document.createElement("style");

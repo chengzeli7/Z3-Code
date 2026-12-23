@@ -657,6 +657,7 @@ const endChild = (
   threadId: ThreadId,
   status: "completed" | "failed" | "cancelled",
   answer = "A result",
+  failure?: "permission_error" | "transport_error",
 ) =>
   Effect.gen(function* () {
     const engine = yield* Orchestrator.OrchestratorV2;
@@ -680,24 +681,32 @@ const endChild = (
           runId: run.id,
           occurredAt: now,
           payload: {
-            type: "assistant_message",
             threadId,
             runId: run.id,
             id: TurnItemId.make("child:answer:" + run.id),
-            messageId: MessageId.make("answer:A"),
             nodeId: run.rootNodeId,
             providerThreadId: null,
             providerTurnId: null,
             nativeItemRef: null,
             parentItemId: null,
             ordinal: 1,
-            status: "completed",
             title: null,
             startedAt: now,
             completedAt: now,
             updatedAt: now,
-            text: answer,
-            streaming: false,
+            ...(failure
+              ? {
+                  type: "error" as const,
+                  status: "failed" as const,
+                  failure: { class: failure, message: answer, code: null, retryable: null },
+                }
+              : {
+                  type: "assistant_message" as const,
+                  status: "completed" as const,
+                  messageId: MessageId.make("answer:A"),
+                  text: answer,
+                  streaming: false,
+                }),
           },
         },
       ],
@@ -1748,6 +1757,144 @@ const pipeline = (
     creationSource: "mcp",
   }) as const;
 
+it.effect(
+  "recovers two pipelines across SQLite boots without replaying checks or interrupting chat",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { threadId, a, b } = yield* Effect.gen(function* () {
+        const f = yield* managerFixture;
+        yield* f.engine.dispatch(pipeline(f.parent, "implement,work,verify@1,review@1,work"));
+        yield* f.engine.dispatch({
+          ...pipeline(f.parent, "research,verify"),
+          commandId: CommandId.make("pipeline-b"),
+          title: "B",
+        });
+        const tasks = (yield* f.snapshot).subagents;
+        const a = tasks.find((t) => t.title === "A")!.childThreadId!;
+        const b = tasks.find((t) => t.title === "B")!.childThreadId!;
+        yield* f.beginB;
+        yield* f.stream("B...", true);
+        yield* endChild(a, "completed", "DONE");
+        yield* f.engine.recoverDelegatedTasks;
+        yield* f.verify;
+        yield* Effect.all(
+          [endChild(a, "completed", "CI pending\nEXTERNAL_WAIT"), endChild(b, "completed", "DONE")],
+          { concurrency: 2 },
+        );
+        return { threadId: f.parent.threadId, a, b };
+      }).pipe(Effect.provide(receiptBoot(sql)));
+      for (const [index, expected] of [
+        "verify",
+        "review",
+        "recheck",
+        "work",
+        "finished",
+      ].entries()) {
+        yield* Effect.gen(function* () {
+          const engine = yield* Orchestrator.OrchestratorV2;
+          for (let n = 0; n < 2; n++) {
+            yield* engine.recoverDelegatedTasks;
+            yield* reconcile;
+          }
+          const view = yield* engine.getThreadProjection(threadId);
+          assert.deepEqual(
+            view.runs.map((r) => r.status),
+            ["completed", "running"],
+          );
+          assert.isEmpty(view.messages);
+          assert.deepEqual(
+            view.turnItems.flatMap((i) =>
+              i.type === "assistant_message" ? [[i.text, i.streaming]] : [],
+            ),
+            [["B...", true]],
+          );
+          const receipts = view.turnItems.flatMap((i) =>
+            i.type === "subagent" ? [i.managerCompletionReceipt!] : [],
+          );
+          assert.equal(new Set(receipts.map((r) => r.key)).size, 2);
+          assert.lengthOf(receipts, 2);
+          assert.equal(
+            receipts.find((r) => r.childThreadId === a)?.status,
+            index === 4 ? "completed" : "running",
+          );
+          assert.equal(
+            receipts.find((r) => r.childThreadId === b)?.status,
+            index === 0 ? "running" : "failed",
+          );
+          assert.lengthOf((yield* engine.getThreadProjection(b)).runs, 2);
+          if (index === 0) yield* endChild(b, "failed", "timeout");
+          const child = yield* engine.getThreadProjection(a);
+          assert.lengthOf(child.runs, Math.min(index + 3, 6));
+          assert.isFalse(child.thread.allowFallback);
+          assert.isTrue(child.runs.every((r) => r.allowFallback === false));
+          if (expected === "finished") return;
+          assert.include(child.messages.at(-1)!.text, "Background stage: " + expected + " ");
+          yield* endChild(a, "completed", expected === "review" ? "PASS" : "DONE");
+        }).pipe(Effect.provide(receiptBoot(sql)), Effect.scoped);
+      }
+    }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect.each([
+  "failed",
+  "timeout",
+  "denied",
+  "BLOCKED",
+  "EXTERNAL_WAIT",
+  "APPROVAL_PENDING",
+  "cancelled",
+] as const)("keeps gates closed during %s and only advances independent checks", (outcome) =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    yield* engine.dispatch(pipeline(parent, "implement,work,review,verify@1,push"));
+    const child = (yield* snapshot).subagents[0]!.childThreadId!;
+    const finish = (answer: string) =>
+      Effect.gen(function* () {
+        yield* endChild(
+          child,
+          answer === "timeout" || answer === "denied"
+            ? "failed"
+            : answer === "failed" || answer === "cancelled"
+              ? answer
+              : "completed",
+          answer,
+          answer === "timeout"
+            ? "transport_error"
+            : answer === "denied"
+              ? "permission_error"
+              : undefined,
+        );
+        yield* engine.recoverDelegatedTasks;
+        yield* engine.recoverDelegatedTasks;
+        return yield* engine.getThreadProjection(child);
+      });
+    yield* finish("DONE");
+    let view = yield* finish(outcome);
+    if (outcome === "denied") {
+      assert.lengthOf(view.runs, 2);
+      assert.equal((yield* snapshot).subagents[0]!.managerCompletionReceipt?.status, "failed");
+      return;
+    }
+    if (outcome === "cancelled" || outcome === "APPROVAL_PENDING") {
+      assert.lengthOf(view.runs, 2);
+      assert.equal(
+        (yield* snapshot).subagents[0]!.managerCompletionReceipt?.status,
+        outcome === "cancelled" ? "cancelled" : "approval_pending",
+      );
+      return;
+    }
+    assert.include(view.messages.at(-1)!.text, "Background stage: verify ");
+    view = yield* finish("DONE");
+    if (outcome === "EXTERNAL_WAIT") {
+      assert.include(view.messages.at(-1)!.text, "Background stage: recheck ");
+      view = yield* finish("EXTERNAL_WAIT");
+    }
+    assert.lengthOf(view.runs, outcome === "EXTERNAL_WAIT" ? 4 : 3);
+    assert.equal((yield* snapshot).subagents[0]!.managerCompletionReceipt?.status, "failed");
+  }).pipe(Effect.provide(managerLayer)),
+);
+
 it.effect.each([
   { answers: ["DONE", "needs input\nAPPROVAL_PENDING"], status: "approval_pending" },
   { answers: ["DONE", "missing checkout\nBLOCKED"], status: "failed" },
@@ -1813,26 +1960,33 @@ it.effect.each([
   }).pipe(Effect.provide(managerLayer)),
 );
 
-it.live("runs four coordinator turns through a fake provider while only B streams in front", () =>
+it.live("runs two pipelines through a fake provider while B and C stay ordered in front", () =>
   Effect.gen(function* () {
     const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
     const release = yield* Deferred.make<void>();
     const begin = yield* Deferred.make<void>();
+    const releaseOther = yield* Deferred.make<void>();
     const fake = makeCapturingCodexAdapter(captured, {
       response: (turn) =>
-        turn.message.text === "B"
-          ? "B done"
-          : ["implemented\nDONE", "issue\nCHANGES_REQUESTED", "fixed\nDONE", "verified\nPASS"][
-              turn.runOrdinal - 1
-            ]!,
+        turn.message.text === "C"
+          ? "C done"
+          : turn.message.text.includes("Independent timeout")
+            ? "Timed out\nBLOCKED"
+            : turn.message.text === "B"
+              ? "B done"
+              : ["implemented\nDONE", "issue\nCHANGES_REQUESTED", "fixed\nDONE", "verified\nPASS"][
+                  turn.runOrdinal - 1
+                ]!,
       partialResponse: "B...",
       modelSelection,
       holdTurn: (turn) =>
-        turn.message.text === "B"
-          ? Deferred.await(release)
-          : turn.runOrdinal === 1
-            ? Deferred.await(begin)
-            : undefined,
+        turn.message.text.includes("Independent timeout")
+          ? Deferred.await(releaseOther)
+          : turn.message.text === "B"
+            ? Deferred.await(release)
+            : turn.runOrdinal === 1
+              ? Deferred.await(begin)
+              : undefined,
     });
     const layer = Layer.mergeAll(
       ProviderReplayHarness.layerWithRegistry(
@@ -1857,8 +2011,15 @@ it.live("runs four coordinator turns through a fake provider while only B stream
       const threadId = parent.threadId;
 
       yield* engine.dispatch(pipeline(parent));
+      yield* engine.dispatch({
+        ...pipeline(parent),
+        commandId: CommandId.make("other-pipeline"),
+        title: "Other",
+        task: "@pipeline work,verify\nIndependent timeout",
+      });
       const initial = yield* snapshot;
-      const task = initial.subagents[0]!;
+      const task = initial.subagents.find((t) => t.title === "A")!;
+      const other = initial.subagents.find((t) => t.title === "Other")!;
       const sink = yield* EventSink.EventSinkV2;
       const now = yield* DateTime.now;
       yield* sink.write({
@@ -1927,10 +2088,15 @@ it.live("runs four coordinator turns through a fake provider while only B stream
           [["B...", true]],
         );
         const items = view.turnItems.filter((i) => i.type === "subagent");
-        assert.equal(items.length, 1);
-        assert.equal(items[0]!.managerCompletionReceipt?.key, task.id);
+        assert.equal(items.length, 2);
+        const current = items.find((i) => i.managerCompletionReceipt?.key === task.id)!;
         assert.equal(
-          items[0]!.managerCompletionReceipt?.status,
+          items.find((i) => i.managerCompletionReceipt?.key === other.id)?.managerCompletionReceipt
+            ?.status,
+          "running",
+        );
+        assert.equal(
+          current.managerCompletionReceipt?.status,
           expected.endsWith("PASS") ? "completed" : "running",
         );
       }
@@ -1948,10 +2114,40 @@ it.live("runs four coordinator turns through a fake provider while only B stream
           .map((t) => t.text.split("Background stage: ")[1]?.split(" ")[0]),
         ["implement", "review+fix", "fix", "review+fix"],
       );
-      assert.equal((yield* snapshot).subagents.length, 1);
+      assert.equal(calls.filter((t) => t.threadId === other.childThreadId).length, 1);
+      yield* engine.dispatch({
+        type: "message.dispatch",
+        threadId,
+        commandId: CommandId.make("ask:C"),
+        messageId: MessageId.make("question:C"),
+        text: "C",
+        attachments: [],
+        createdBy: "user",
+        creationSource: "web",
+        dispatchMode: { type: "queue_after_active" },
+      });
+      yield* Deferred.succeed(releaseOther, undefined);
+      yield* wait("后台任务受阻\nTimed out\nBLOCKED");
+      yield* engine.recoverDelegatedTasks;
+      yield* reconcile;
+      const settled = yield* snapshot;
+      assert.equal(settled.subagents.find((t) => t.id === other.id)?.status, "failed");
+      assert.deepEqual(
+        settled.runs.map((r) => r.status),
+        ["completed", "running", "queued"],
+      );
       yield* Deferred.succeed(release, undefined);
       yield* wait("B done");
+      yield* wait("C done");
+      const finalCalls = yield* Ref.get(captured);
+      assert.deepEqual(
+        finalCalls.filter((t) => t.threadId === threadId).map((t) => t.text),
+        ["B", "C"],
+      );
+      assert.equal(finalCalls.filter((t) => t.threadId === other.childThreadId).length, 1);
+      assert.equal(finalCalls.filter((t) => t.threadId === task.childThreadId).length, 4);
     }).pipe(
+      Effect.ensuring(Deferred.succeed(releaseOther, undefined)),
       Effect.ensuring(Deferred.succeed(begin, undefined)),
       Effect.ensuring(Deferred.succeed(release, undefined)),
       Effect.provide(layer),
@@ -1959,18 +2155,22 @@ it.live("runs four coordinator turns through a fake provider while only B stream
   }),
 );
 
-it.effect.each(["paused", "running"] as const)(
+it.effect.each(["paused", "running", "external"] as const)(
   "cancels a %s coordinator without a late restart",
   (state) =>
     Effect.gen(function* () {
       const { parent, engine, snapshot } = yield* managerFixture;
-      yield* engine.dispatch(pipeline(parent));
+      yield* engine.dispatch(pipeline(parent, state === "external" ? "work,verify@0" : undefined));
       const task = (yield* snapshot).subagents[0]!;
       const child = task.childThreadId!;
       yield* endChild(
         child,
         "completed",
-        state === "paused" ? "decision\nAPPROVAL_PENDING" : "DONE",
+        state === "paused"
+          ? "decision\nAPPROVAL_PENDING"
+          : state === "external"
+            ? "EXTERNAL_WAIT"
+            : "DONE",
       );
       yield* engine.recoverDelegatedTasks;
       const childRuns = state === "paused" ? 1 : 2;
@@ -1984,6 +2184,7 @@ it.effect.each(["paused", "running"] as const)(
         stopDescendants: (remoteDispatch) =>
           threads.stopDelegatedTasks({ threadId: child, commandId, remoteDispatch }),
       });
+      if (state === "external") yield* endChild(child, "completed", "DONE");
       if (state === "running") yield* endChild(child, "completed", "CHANGES_REQUESTED");
       yield* engine.recoverDelegatedTasks;
       yield* reconcile;

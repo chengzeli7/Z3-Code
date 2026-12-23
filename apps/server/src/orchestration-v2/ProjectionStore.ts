@@ -267,7 +267,7 @@ export type ProjectionThreadPullRequests = Pick<
   Partial<
     Pick<
       OrchestrationV2AppThread,
-      "title" | "pinnedAt" | "archivedAt" | "delegatedFrom" | "creationSource"
+      "title" | "pinnedAt" | "archivedAt" | "delegatedFrom" | "creationSource" | "worktreePath"
     >
   >;
 
@@ -12755,6 +12755,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               return yield* decodeThreadPayload(row.payload_json).pipe(
                 Effect.map((thread): ProjectionThreadPullRequests => ({
                   id: thread.id,
+                  worktreePath: thread.worktreePath,
                   projectId: thread.projectId,
                   title: thread.title,
                   pinnedAt: thread.pinnedAt,
