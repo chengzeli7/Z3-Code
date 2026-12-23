@@ -1720,10 +1720,26 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     await expect.element(editor).toBeVisible();
     await expect.element(page.getByText("正在上传，传完告诉你。")).toBeVisible();
     const toggle = document.querySelector<HTMLButtonElement>("[data-manager-activity-toggle]");
-    if (mode !== "manager") {
+    if (mode === "ordinary") {
       expect(toggle).toBeNull();
       expect(document.querySelector("[data-manager-chat]")).toBeNull();
 
+      return;
+    }
+    const bubble = document.querySelector<HTMLElement>(
+      "[data-manager-chat] [data-message-role=assistant] [data-thread-find-text]",
+    )!;
+    expect(bubble).toBeTruthy();
+    const bubbleStyle = getComputedStyle(bubble);
+    expect(bubbleStyle.borderRadius).toBe("20px");
+    expect(bubbleStyle.padding).toBe("11px 15px");
+    expect(bubbleStyle.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    const avatar = (role: "assistant" | "user") =>
+      document.querySelector<HTMLElement>(`[data-manager-chat] [data-chat-avatar="${role}"]`);
+    expect(avatar("assistant")?.querySelector("[data-guagua-avatar]")).toBeTruthy();
+    expect(avatar("user")).toBeTruthy();
+    if (mode === "legacy") {
+      expect(toggle).toBeNull();
       return;
     }
     expect(toggle).toBeTruthy();
@@ -1731,14 +1747,6 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(
       document.querySelector("[data-manager-activity] [aria-pressed=true]")?.textContent,
     ).toContain("待办");
-    const bubble = document.querySelector<HTMLElement>(
-      "[data-manager-chat] [data-message-role=assistant] [data-thread-find-text]",
-    )!;
-    expect(getComputedStyle(bubble).borderRadius).toBe("20px");
-    const avatar = (role: "assistant" | "user") =>
-      document.querySelector<HTMLElement>(`[data-manager-chat] [data-chat-avatar="${role}"]`);
-    expect(avatar("assistant")?.querySelector("[data-guagua-avatar]")).toBeTruthy();
-    expect(avatar("user")).toBeTruthy();
     const send = async (payload: typeof result) =>
       act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload }));
     await userEvent.click(editor);
