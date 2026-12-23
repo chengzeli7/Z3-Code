@@ -5,6 +5,9 @@ import * as NodeSqlite from "node:sqlite";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { execute, lookup, type ReadOptions, sanitize } from "./readOnly.ts";
 
+import { makeDelegation } from "./workDelegation.ts";
+import type { WorkSandbox } from "./workSandbox.ts";
+
 export interface Notice {
   readonly taskId: string;
   readonly projectScope: string;
@@ -123,6 +126,7 @@ export async function startBridge(options: {
   reads?: ReadOptions;
   // Deliberately disabled in live service. Intake is not an execution capability.
   workRequestsEnabled?: boolean;
+  workSandbox?: WorkSandbox;
   ready: () => Promise<boolean>;
   publish: (notice: Notice) => Promise<void>;
   handoff?: {
@@ -244,8 +248,10 @@ export async function startBridge(options: {
       .catch(retryLater)
       .finally(() => active.delete(id));
   }
+  let delegation: ReturnType<typeof makeDelegation>;
   function resume() {
     pendingRetry = false;
+    delegation.schedule();
     try {
       for (const row of db
         .prepare("SELECT task_id FROM tasks WHERE dispatch_state <> 'published'")
@@ -276,12 +282,14 @@ export async function startBridge(options: {
       const handoff = findHandoff(id, requestId !== undefined);
       if (handoff) return handoffReceipt(handoff);
       const work = findWorkRequest(id, requestId !== undefined);
-      return work ? workRequestReceipt(work) : { error: "not_found" };
+      return work
+        ? { ...workRequestReceipt(work), ...delegation.receipt(work.workRequestId) }
+        : { error: "not_found" };
     }
     if (frame.action === "work_request") {
-      if (!options.workRequestsEnabled) return { error: "forbidden" };
+      if (!options.workRequestsEnabled && !options.workSandbox) return { error: "forbidden" };
       if (
-        Object.keys(input).length !== 5 ||
+        Object.keys(input).length !== (options.workSandbox ? 6 : 5) ||
         typeof requestId !== "string" ||
         !identifier.test(requestId) ||
         projectScope !== "z3-code" ||
@@ -294,19 +302,38 @@ export async function startBridge(options: {
         return { error: "invalid_request" };
       if (find(requestId, true) || findHandoff(requestId, true))
         return { error: "request_conflict" };
-      db.prepare(`INSERT INTO work_requests(work_request_id,request_id,delivery_token,project_scope,goal,acceptance_criteria)
-        VALUES(?,?,?,?,?,?) ON CONFLICT(request_id) DO NOTHING`).run(
-        SecureRandom.uuidV4Unsafe(),
-        requestId,
-        SecureRandom.uuidV4Unsafe(),
-        projectScope,
-        goal,
-        acceptanceCriteria,
-      );
-      const work = findWorkRequest(requestId, true);
-      return work?.goal === goal && work.acceptanceCriteria === acceptanceCriteria
-        ? workRequestReceipt(work)
-        : { error: "request_conflict" };
+      const grantId =
+        options.workSandbox && record(input.proof)
+          ? delegation.authorize({ requestId, goal, acceptanceCriteria }, input.proof)
+          : undefined;
+      if (options.workSandbox && !grantId) return { error: "forbidden" };
+      const existing = findWorkRequest(requestId, true);
+      if (existing) {
+        if (existing.goal !== goal || existing.acceptanceCriteria !== acceptanceCriteria)
+          return { error: "request_conflict" };
+        return { ...workRequestReceipt(existing), ...delegation.receipt(existing.workRequestId) };
+      }
+      const id = SecureRandom.uuidV4Unsafe();
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        db.prepare(`INSERT INTO work_requests(work_request_id,request_id,delivery_token,project_scope,goal,acceptance_criteria)
+          VALUES(?,?,?,?,?,?)`).run(
+          id,
+          requestId,
+          SecureRandom.uuidV4Unsafe(),
+          projectScope,
+          goal,
+          acceptanceCriteria,
+        );
+        if (grantId) delegation.enqueue(id, grantId);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      const receipt = { ...workRequestReceipt(findWorkRequest(id)!), ...delegation.receipt(id) };
+      if (grantId) delegation.schedule();
+      return receipt;
     }
     if (frame.action === "handoff") {
       if (!options.handoff) return { error: "forbidden" };
@@ -414,6 +441,7 @@ export async function startBridge(options: {
     if (stopped) return;
     stopped = true;
     controller.abort();
+    delegation?.close();
 
     for (const client of clients) client.destroy();
     if (server.listening) server.close();
@@ -421,6 +449,7 @@ export async function startBridge(options: {
   };
   try {
     initialize(db);
+    delegation = makeDelegation(db, options.workSandbox, options.publish, retryLater);
     const key = `${dir}/auth`;
     NodeFS.rmSync(key, { force: true });
     NodeFS.writeFileSync(key, auth, { mode: 0o600, flag: "wx" });
@@ -433,6 +462,7 @@ export async function startBridge(options: {
     resume();
     return {
       close,
+      owner: delegation.owner,
       retryPending: () => {
         if (!stopped && pendingRetry) resume();
       },

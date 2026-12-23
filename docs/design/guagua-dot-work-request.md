@@ -6,15 +6,16 @@
 
 新增默认关闭的 `work_request` action，只支持结构化 `requestId`、`projectScope:"z3-code"`、`goal`、`acceptanceCriteria`、`allowedActions:["isolated_code_and_test"]`。目标与标准各限 1500 UTF-8 bytes；不收命令、路径、环境、密钥、授权布尔值。原 status 按 requestId 读取 durable receipt。独立 ledger 持久化不可变目标，重复返回相同 workRequestId/token，篡改或与其他 action 使用同 ID 拒绝。
 
-**这不是执行通道**：当前 live service 不传 workRequestsEnabled，故生产入口关闭。即使测试启用，此动作仅能落盘 awaiting_owner_approval，不调用模型、任务启动器、工具、外部平台或 workflow；没有可通过公共 socket 调用的 approve 动作。不自动启动已转交的六项工作。没有安全证明的调用不能自动获得执行权。
+日用 service 未传入执行配置。仅开启旧 intake 仍只落盘 awaiting_owner_approval，已有记录永不升级。dispatch 和 handoff 都不能触发工作。
 
-## 需完成的真正受限站立委托
+## 隔离候选的授权与执行
 
-1. 承泽一次性在可信 Z3 本地 UI 开启专用范围授权：仅 Z3 Code、本地隔离 worktree、实现/定向测试。设置能查看、暂停、撤销；不允许通过同一 socket 自己给自己授权。
-2. 采用与现有共享 auth 不同的、可由本地可信 broker 验证的 Dot 调用方身份/能力。凭据由鉴权系统保存，不返回 ChatGPT/日志，不用通用 shell 或基于输入的路径转送。固定 CLI 规则可以约束 Dot 侧调用，但不能单独证明是谁从同一 macOS UID 调用；现有共享 token 仅证明能访问本机 socket。没有可信专属能力和宿主约束，不启用自动执行。
-3. 能力授权是**承泽将低风险判断委托给 Dot**，不是声称服务端能验证任意语音文字。Dot 应只在当前用户明确开工时调用；整合可验证平台签名授权时再记录经验证的发起人、消息/会话、时间、目标摘要。绝不接受 caller 自报 authorized=true。
-4. 服务端绑定不可变 requestId/授权范围/项目身份/目标与验收标准；能力撤销后不得接受新任务。请求、授权、启动 receipt 与任务 ID 使用事务+去重，恢复丢失回执时先查询原 requestId，不能重开。旧 handoff、只读任务及普通消息不触发执行。只允许固定配置的仓库根和分支基点；不让请求指定 path、shell、命令或凭据。
-5. 复用现有 ThreadLaunchService 的独立 worktree/task receipt；先证明实际执行环境能硬性阻止写主 checkout、其他项目、密钥/个人目录、网络外发/push/merge/deploy，而不只靠提示词。如 provider runtime 无法提供此隔离，仅允许明确受验证的低权限模式或停止在待授权状态，不能放宽。任何高风险动作由现有 Z3 用户审批控制。
-6. 用假模型/假项目真实入口验收：授权开启/撤销、错误凭据/伪造 consent、跨项目/路径逃逸、重复/断线重启、任务和收据绑定、关闭权限后不能新派活、取消不重开，旧 handoff/dispatch 不变。确认模型不会以已接受提示当作审批，也不会在执行阶段绕过宿主约束。正式启用另行验收。
+- 可信宿主向 startBridge 注入 workSandbox，在进程内调用 owner.grant 绑定独立 Ed25519 公钥，保存随机授权 ID 与执行策略摘要。owner.current 查询，owner.revoke 撤销并中止活动执行。更换授权产生新 ID。公共 socket 无管理动作。
+- 工作请求额外携带 proof，只有 intent、expires、signature 三项。由独立 Dot 签名端仅在当前用户明确说「开工」或「交给小米粥做」时按 workStatement 签名。签名为无填充 base64url，过期时间用 Unix 秒，最多 90 秒。签名覆盖授权 ID、动作、项目、权限、意图、时效、请求 ID、目标和标准。共享 auth 只用于访问 socket。签名证明持钥人发出了委托，不能证明说话者身份。
+- 请求与任务同事务入库。accepted 表示已持久接单，running 表示已领取。按 requestId 查询丢失的回执，重复请求不重开。重启后未领取任务重新检查授权，已领取未结算任务标为 interrupted。终态通知允许重投，接收端按任务 ID 与阶段去重。撤销不回滚已经落盘的文件。
+- 宿主预置私有离线裸镜像 z3-code.git、固定提交、单个已审查无密钥的 TS 或 TSX 文件，以及两个独立原生程序。macOS sandbox-exec 默认拒绝，放行系统动态加载和指定程序本身。编辑程序通过管道接收目标、标准和源码，输出候选源码。校验程序独立接收原文和候选，只有输出 PASS 加换行才允许落盘。两者均无仓库访问、网络、shell 或用户环境。宿主固定调用本机 Git，禁用协议、钩子和 checkout，在镜像旁创建独立 detached worktree，仅写选定文件。该工作树只用于提取并审查单文件结果，不可整体提交。高危操作须另行审批。
+- 重放用仓内 vp 运行 apps/server/src/guaguaDot 下的 bridge、service、workSandbox 测试。原生探针需要 macOS、sandbox-exec 和 clang。测试使用临时仓、临时密钥与编译的假模型和假校验器。
 
-结论：当前候选仅完成安全 intake；实际工作启动需要上述专用身份和真实 sandbox，不伪称已实现自动开工。部署前应完成经审计的受限委托。
+## 启用前仍缺少的条件
+
+尚无受保护的 Dot 签名端、可信授权 UI、日用离线镜像、经过审计的真实离线编辑与测试程序。不能用同 UID 可改的 SQLite、公钥文件或 CLI 白名单抵御恶意同 UID 进程。部署前须将签名端、授权库、程序和镜像放到独立受保护的宿主边界，并验证系统更新后的沙盒。程序摘要检查不能代替文件防篡改。宿主 Git 与代理进程本身仍属可信计算基。通用 ThreadLaunchService 未提供等价限制，不接通，不回退。未验证日用语音识别、真实模型或通用仓库开发。
