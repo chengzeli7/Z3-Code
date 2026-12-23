@@ -27,6 +27,11 @@ import coffeeAvatarUrl from "./assets/guagua-avatars/xiaomi-coffee.webp";
 import winkAvatarUrl from "./assets/guagua-avatars/xiaomi-wink.webp";
 import blushAvatarUrl from "./assets/guagua-avatars/xiaomi-blush.webp";
 import armsAvatarUrl from "./assets/guagua-avatars/xiaomi-arms.webp";
+import headphonesStill from "./assets/guagua-avatars/xiaomi-headphones-still.webp";
+import coffeeStill from "./assets/guagua-avatars/xiaomi-coffee-still.webp";
+import winkStill from "./assets/guagua-avatars/xiaomi-wink-still.webp";
+import blushStill from "./assets/guagua-avatars/xiaomi-blush-still.webp";
+import armsStill from "./assets/guagua-avatars/xiaomi-arms-still.webp";
 import { resolveStaticAvatarImageSrc } from "./components/chat/chatAvatar.logic";
 import { m, type MessageResolver } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
@@ -53,6 +58,25 @@ export type GuaguaAvatarPreset =
   | "tibo";
 
 export const DEFAULT_GUAGUA_AVATAR_PRESET: GuaguaAvatarPreset = "xiaomi-dynamic";
+
+// Match the row's actual asset, including frozen history, independently of
+// the current preset. Vite may hash filenames in production.
+const xiaomiStills = new Map<string, string>();
+for (const [animated, still] of [
+  [headphonesAvatarUrl, headphonesStill],
+  [coffeeAvatarUrl, coffeeStill],
+  [winkAvatarUrl, winkStill],
+  [blushAvatarUrl, blushStill],
+  [armsAvatarUrl, armsStill],
+] as const) {
+  const poster = resolveStaticAvatarImageSrc(still);
+  xiaomiStills.set(resolveStaticAvatarImageSrc(animated), poster);
+  xiaomiStills.set(poster, poster);
+}
+
+export function xiaomiStillSrc(src: string): string | undefined {
+  return xiaomiStills.get(src);
+}
 
 export interface GuaguaAvatarPresetMeta {
   readonly id: GuaguaAvatarPreset;
