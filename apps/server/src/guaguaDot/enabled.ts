@@ -7,11 +7,17 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 // A private, per-home opt-in. Never inherit it into spawned servers or expose it via settings RPC.
-const persisted = Context.Reference<boolean>("t3/guaguaDot/persisted", {
-  defaultValue: () => false,
+const disabled = { enabled: false, workRequestsEnabled: false };
+const persisted = Context.Reference<typeof disabled>("t3/guaguaDot/persisted", {
+  defaultValue: () => disabled,
 });
 const decode = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ enabled: Schema.Boolean })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      enabled: Schema.Boolean,
+      workRequestsEnabled: Schema.optional(Schema.Unknown),
+    }),
+  ),
 );
 
 export const layer = (stateDir: string) =>
@@ -21,12 +27,20 @@ export const layer = (stateDir: string) =>
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const json = yield* fs.readFileString(path.join(stateDir, "guagua-dot.json"));
-      return (yield* decode(json)).enabled;
-    }).pipe(Effect.orElseSucceed(() => false)),
+      const settings = yield* decode(json);
+      return {
+        enabled: settings.enabled,
+        workRequestsEnabled: settings.workRequestsEnabled === true,
+      };
+    }).pipe(Effect.orElseSucceed(() => disabled)),
   );
 
 export const guaguaDotEnabled = Effect.gen(function* () {
   const override = (yield* HostProcess.Environment).Z3_GUAGUA_DOT;
   if (override === "0" || override === "1") return override === "1";
-  return yield* persisted;
+  return (yield* persisted).enabled;
+});
+
+export const workRequestsEnabled = Effect.gen(function* () {
+  return (yield* guaguaDotEnabled) && (yield* persisted).workRequestsEnabled;
 });

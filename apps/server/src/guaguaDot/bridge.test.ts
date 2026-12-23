@@ -54,7 +54,7 @@ function fixture() {
   const open = async (
     reads: ReadOptions = {},
     handoff?: Parameters<typeof startBridge>[0]["handoff"],
-    workRequestsEnabled = false,
+    work?: Parameters<typeof startBridge>[0]["work"],
   ) => {
     const bridge = await startBridge({
       stateDir: root,
@@ -62,7 +62,7 @@ function fixture() {
       uid: NodeOS.userInfo().uid,
       reads: { home: root, inspectionMs: 0, ...reads },
       ready: async () => true,
-      workRequestsEnabled,
+      ...(work ? { workRequestsEnabled: true, work } : {}),
       ...(handoff ? { handoff } : {}),
       publish: async (notice) => {
         notices.push(notice);
@@ -80,7 +80,7 @@ function fixture() {
     let reply = "";
     for await (const chunk of socket) reply += chunk;
     expect(Buffer.byteLength(reply)).toBeLessThan(8192);
-    return JSON.parse(reply) as Notice & { deliveryToken: string };
+    return JSON.parse(reply) as Notice & { deliveryToken: string; workRequestId: string };
   };
   return { root, script, android, z3, open, send, notices, dbFile: `${dir}/tasks.sqlite` };
 }
@@ -465,54 +465,207 @@ it("handoff with no manager is unaccepted; unavailable frozen target is blocked,
   expect(publish).toHaveBeenCalledTimes(1);
 });
 
-it("work request is default-off and authenticated intake cannot attest user authorization", async () => {
+const voice = {
+  requestId: "voice-1",
+  projectScope: "emochi-android",
+  goal: "修复聊天页面",
+  acceptanceCriteria: "测试通过",
+  explicitActions: [
+    "edit_code",
+    "run_tests",
+    "push_branch",
+    "merge_pr",
+    "send_feishu",
+    "delete_files",
+  ],
+  voiceConfirmedSummary: "已复述并确认",
+};
+const resolveTarget = async () => ({ threadId: "pinned", projectId: "dot" });
+
+it("rejects disabled, unauthenticated, malformed and production requests before persistence", async () => {
   const { open, send, notices } = fixture();
-  const run = vi.fn(async () => snapshot);
-  const input = {
-    requestId: "work-one",
-    projectScope: "z3-code",
-    goal: "本地修改样例",
-    allowedActions: ["isolated_code_and_test"],
-    acceptanceCriteria: "假测试通过",
-  };
-  const off = await open({ run });
-  expect(await send(input, "work_request")).toEqual({ error: "forbidden" });
+  const off = await open();
+  expect(await send(voice, "work_request")).toEqual({ error: "forbidden" });
   off.close();
-  const on = await open({ run }, undefined, true);
-  expect(await send(input, "work_request", "bad")).toEqual({ error: "unauthorized" });
+  const resolve = vi.fn(resolveTarget);
+  const deliver = vi.fn(async () => "delivered" as const);
+  await open({}, undefined, { resolveTarget: resolve, deliver });
+  expect(await send(voice, "work_request", "bad")).toEqual({ error: "unauthorized" });
   for (const extra of [
     { authorized: true },
-    { ownerConsent: "approved" },
-    { projectScope: "android-pr-review-bot" },
-    { allowedActions: ["deploy"] },
-    { allowedActions: ["isolated_code_and_test", "push"] },
-    { goal: "字".repeat(501) },
+    { threadId: "other" },
+    { projectScope: "../z3-code" },
+    { allowedActions: ["isolated_code_and_test"] },
+    { goal: "字".repeat(1334) },
     { acceptanceCriteria: "" },
+    { explicitActions: "merge_pr" },
+    { explicitActions: [123] },
+    { explicitActions: ["send_feishu\nother"] },
+    { voiceConfirmedSummary: "a\u0000b" },
   ])
-    expect(await send({ ...input, ...extra }, "work_request")).toEqual({
+    expect(await send({ ...voice, ...extra }, "work_request")).toEqual({
       error: "invalid_request",
     });
-  const receipt = await send(input, "work_request");
-  expect(receipt).toMatchObject({
-    status: "awaiting_owner_approval",
-    deliveryToken: expect.any(String),
+  for (const extra of [
+    ...[
+      "deploy_production",
+      "modify_production_growthbook",
+      "modify_production_config",
+      "modify_air_core_config",
+      "update_prod",
+      "rollout_online",
+      "deployProduction",
+      "modifyAirCoreConfig",
+      "deploy-LIVE",
+    ].map((action) => ({ explicitActions: ["edit_code", action] })),
+    { goal: "修改线上配置" },
+    { goal: "deploy to production" },
+    { acceptanceCriteria: "发布到生产环境" },
+    { voiceConfirmedSummary: "确认修改生产 GrowthBook" },
+  ])
+    expect(await send({ ...voice, ...extra }, "work_request")).toEqual({
+      error: "production_blocked",
+    });
+  expect(await send({ requestId: voice.requestId }, "status")).toEqual({ error: "not_found" });
+  expect(resolve).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+  expect(notices).toEqual([]);
+});
+
+it("deduplicates concurrent voice requests, reserves identifiers, and bounds pending work", async () => {
+  const { open, send } = fixture();
+  const pending = Promise.withResolvers<"delivered">();
+  const deliver = vi.fn(() => pending.promise);
+  const bridge = await open({}, undefined, { resolveTarget, deliver });
+  const [first, second] = await Promise.all([
+    send(voice, "work_request"),
+    send(voice, "work_request"),
+  ]);
+  expect(first).toMatchObject({
+    status: "accepted",
+    threadId: "pinned",
     workRequestId: expect.any(String),
   });
-  expect(await send(input, "work_request")).toEqual(receipt);
-  expect(await send({ ...input, goal: "改变目标" }, "work_request")).toEqual({
+  expect(second).toEqual(first);
+  expect(first).not.toHaveProperty("goal");
+  expect(first).not.toHaveProperty("voiceConfirmedSummary");
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ work: voice, workRequestId: first.workRequestId }),
+  );
+  for (const extra of [
+    { projectScope: "general" },
+    { goal: "改变目标" },
+    { acceptanceCriteria: "已验收" },
+    { explicitActions: ["send_feishu"] },
+    { voiceConfirmedSummary: "不同复述" },
+  ])
+    expect(await send({ ...voice, ...extra }, "work_request")).toEqual({
+      error: "request_conflict",
+    });
+  expect(await send({ ...inspection, requestId: voice.requestId })).toEqual({
     error: "request_conflict",
   });
-  expect(await send({ ...inspection, requestId: input.requestId })).toEqual({
-    error: "request_conflict",
+  expect(await send({ ...voice, requestId: "next" }, "work_request")).toEqual({
+    error: "rate_limited",
   });
-  expect(await send({ requestId: input.requestId }, "status")).toEqual(receipt);
-  expect(await send({ requestId: input.requestId }, "approve_work")).toEqual({
-    error: "forbidden",
+  pending.resolve("delivered");
+  const done = { ...first, status: "delivered" };
+  expect(await send({ workRequestId: first.workRequestId }, "status")).toEqual(done);
+  bridge.close();
+  await open({}, undefined, { resolveTarget, deliver });
+  expect(await send({ requestId: voice.requestId }, "status")).toEqual(done);
+  expect(await send(voice, "work_request")).toEqual(done);
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
+
+it("restores pending voice work only when enabled and never reassigns the target", async () => {
+  const { open, send } = fixture();
+  const first = await open({}, undefined, {
+    resolveTarget,
+    deliver: async () => {
+      throw new Error("unavailable");
+    },
   });
-  on.close();
-  await open({ run }, undefined, true);
-  expect(await send({ requestId: input.requestId }, "status")).toEqual(receipt);
-  expect(await send(input, "work_request")).toEqual(receipt);
-  expect(run).not.toHaveBeenCalled();
-  expect(notices).toEqual([]);
+  const receipt = await send(voice, "work_request");
+  first.close();
+  const off = await open();
+  expect(await send({ workRequestId: receipt.workRequestId }, "status")).toEqual(receipt);
+  off.close();
+  const deliver = vi.fn(async () => "blocked" as const);
+  await open({}, undefined, {
+    resolveTarget: async () => ({ threadId: "new", projectId: "dot" }),
+    deliver,
+  });
+  expect(deliver).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ threadId: "pinned", workRequestId: receipt.workRequestId }),
+  );
+  expect(await send({ requestId: voice.requestId }, "status")).toEqual({
+    ...receipt,
+    status: "blocked",
+  });
+});
+
+it("limits new work across restarts without charging retries and accepts optional fields", async () => {
+  const { open, send } = fixture();
+  const deliver = vi.fn(async () => "delivered" as const);
+  const first = await open({}, undefined, { resolveTarget, deliver });
+  for (const scope of ["general", "flow-main", "android-pr-review-bot"]) {
+    const input = { requestId: scope, projectScope: scope, goal: "a".repeat(4000) };
+    expect(await send(input, "work_request")).toMatchObject({ status: "accepted" });
+    expect(await send(input, "work_request")).toMatchObject({ status: "delivered" });
+  }
+  first.close();
+  await open({}, undefined, { resolveTarget, deliver });
+  expect(await send(voice, "work_request")).toEqual({ error: "rate_limited" });
+  expect(deliver).toHaveBeenCalledTimes(3);
+});
+
+it("preserves old sandbox receipts without promoting them into voice work", async () => {
+  const { open, send, dbFile } = fixture();
+  const db = new NodeSqlite.DatabaseSync(dbFile);
+  db.exec(`CREATE TABLE work_requests(work_request_id TEXT,request_id TEXT,delivery_token TEXT,project_scope TEXT,created_at TEXT,status TEXT);
+    INSERT INTO work_requests VALUES('old','voice-1','token','z3-code','then','awaiting_owner_approval');
+    CREATE TABLE work_jobs(taskId TEXT,status TEXT);
+    INSERT INTO work_jobs VALUES('old','completed');`);
+  db.close();
+  const deliver = vi.fn(async () => "delivered" as const);
+  await open({}, undefined, { resolveTarget, deliver });
+  expect(await send({ requestId: "voice-1" }, "status")).toMatchObject({
+    workRequestId: "old",
+    status: "completed",
+    deliveryToken: "token",
+  });
+  expect(await send(voice, "work_request")).toEqual({ error: "request_conflict" });
+  expect(deliver).not.toHaveBeenCalled();
+});
+
+it("bounds failed delivery attempts and leaves the channel usable for a fresh request", async () => {
+  const { open, send } = fixture();
+  const deliver = vi.fn(async () => {
+    throw new Error("transient dispatch failure");
+  });
+  const bridge = await open({}, undefined, { resolveTarget, deliver });
+  const receipt = await send(voice, "work_request");
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    expect(deliver).toHaveBeenCalledTimes(attempt);
+    expect(await send({ requestId: voice.requestId }, "status")).toEqual({
+      ...receipt,
+      status: attempt === 3 ? "failed" : "accepted",
+    });
+    bridge.retryPending();
+  }
+  expect(await send(voice, "work_request")).toEqual({ ...receipt, status: "failed" });
+  expect(deliver).toHaveBeenCalledTimes(3);
+  expect(
+    await send(
+      {
+        ...voice,
+        requestId: "fresh",
+        projectScope: "z3-code",
+        goal: "只读检查生产配置，不要修改线上配置",
+        explicitActions: ["read_production_config"],
+      },
+      "work_request",
+    ),
+  ).toMatchObject({ status: "accepted" });
 });

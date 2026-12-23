@@ -1,27 +1,52 @@
-# Dot → 小米粥：独立开工入口候选（未启用）
+# 大米粥语音开工
 
-目标：承泽明确在 Dot 说「开工」后，低风险 Z3 Code 工作无需重复点击确认，独立工作树完成后报告。当前手头已有的 handoff 始终只转交信息；绝不将既有消息升级为执行授权。
+承泽说出任务后，大米粥复述并确认授权动作，用 `work_request` 直接交给绑定的小米粥主线程。语音端收到 `accepted` 可以说「已接单」。只有执行线程能报告业务结果。只读巡检 `dispatch` 和信息转交 `handoff` 保持原有行为，均不能用作开工授权。
 
-## 当前实现与边界
+## 开启和停用
 
-新增默认关闭的 `work_request` action，只支持结构化 `requestId`、`projectScope:"z3-code"`、`goal`、`acceptanceCriteria`、`allowedActions:["isolated_code_and_test"]`。目标与标准各限 1500 UTF-8 bytes；不收命令、路径、环境、密钥、授权布尔值。原 status 按 requestId 读取 durable receipt。独立 ledger 持久化不可变目标，重复返回相同 workRequestId/token，篡改或与其他 action 使用同 ID 拒绝。
+服务启动时读取当前实例的 `<stateDir>/guagua-dot.json`。日用实例路径为 `~/.z3-code-dot/state/z3-daily/userdata/guagua-dot.json`。保留已有设置，合入以下两个布尔字段并在下次启动时生效。
 
-日用 service 未传入执行配置。仅开启旧 intake 仍只落盘 awaiting_owner_approval，已有记录永不升级。dispatch 和 handoff 都不能触发工作。
+```json
+{
+  "enabled": true,
+  "workRequestsEnabled": true
+}
+```
 
-## 隔离候选的授权与执行
+- 总开关沿用 `Z3_GUAGUA_DOT=0/1` 覆盖逻辑。仅开启总开关无法开启语音工作。缺少独立开关、字符串 "true" 或配置无法解析时，语音工作默认关闭。
+- 将 `workRequestsEnabled` 设为 false 后重启，停收新单并暂停待投递单，仍可通过已开启的桥查询状态。重新启用会恢复待投递单。关开关不会撤销已投进主线程的任务。
+- 确保 `~/.z3-code-dot/state/main_thread.json` 中的 `thread_id` 指向本实例控制项目里未删除、未归档、已置顶的非委派主线程。语音端不能指定目的线程。
 
-- 可信宿主向 startBridge 注入 workSandbox，在进程内调用 owner.grant 绑定独立 Ed25519 公钥，保存随机授权 ID 与执行策略摘要。owner.current 查询，owner.revoke 撤销并中止活动执行。更换授权产生新 ID。公共 socket 无管理动作。
-- 工作请求额外携带 proof，只有 intent、expires、signature 三项。由独立 Dot 签名端仅在当前用户明确说「开工」或「交给小米粥做」时按 workStatement 签名。签名为无填充 base64url，过期时间用 Unix 秒，最多 90 秒。签名覆盖授权 ID、动作、项目、权限、意图、时效、请求 ID、目标和标准。共享 auth 只用于访问 socket。签名证明持钥人发出了委托，不能证明说话者身份。
-- 请求与任务同事务入库。accepted 表示已持久接单，running 表示已领取。按 requestId 查询丢失的回执，重复请求不重开。重启后未领取任务重新检查授权，已领取未结算任务标为 interrupted。终态通知允许重投，接收端按任务 ID 与阶段去重。撤销不回滚已经落盘的文件。
-- 宿主预置私有离线裸镜像 z3-code.git、固定提交、单个已审查无密钥的 TS 或 TSX 文件，以及两个独立原生程序。macOS sandbox-exec 默认拒绝，放行系统动态加载和指定程序本身。编辑程序通过管道接收目标、标准和源码，输出候选源码。校验程序独立接收原文和候选，只有输出 PASS 加换行才允许落盘。两者均无仓库访问、网络、shell 或用户环境。宿主固定调用本机 Git，禁用协议、钩子和 checkout，在镜像旁创建独立 detached worktree，仅写选定文件。该工作树只用于提取并审查单文件结果，不可整体提交。高危操作须另行审批。
-- 重放用仓内 vp 运行 apps/server/src/guaguaDot 下的 bridge、service、workSandbox 测试。原生探针需要 macOS、sandbox-exec 和 clang。测试使用临时仓、临时密钥与编译的假模型和假校验器。
+## 语音端协议
 
-## 宿主准备与禁用
+客户端使用本机私有目录 `<stateDir>/guagua-dot/` 下的 `api.sock`，每次连接发送一行 UTF-8 JSON。使用同目录 `auth` 文件内的当前令牌，重启后重新读取。下例为便于阅读展开。只支持旧三种动作的客户端须先接入新动作及回执查询，不要经 handoff 或 dispatch 转发。
 
-宿主须提供本人名下的私有镜像及其父目录，权限均为 0700。禁止共享对象库。策略摘要覆盖系统沙盒、动态加载规则、执行程序、验证程序与镜像配置。程序必须可执行，禁止多重硬链接、提权位和组或其他用户可写。宿主缺失时仅禁用委托，原有收件与状态查询仍可用。启动时未通过校验的实例须修复后重新打开。运行期间校验失败会拒单，重新授权前须确认配置变化。
+```json
+{
+  "auth": "<local token>",
+  "action": "work_request",
+  "input": {
+    "requestId": "voice-20261223-001",
+    "projectScope": "emochi-android",
+    "goal": "修复聊天列表闪烁，开 PR 并打 dev 包",
+    "acceptanceCriteria": "相关回归测试通过，返回 PR 和构建结果",
+    "explicitActions": ["edit_code", "run_tests", "push_branch", "open_pr", "build_dev"],
+    "voiceConfirmedSummary": "承泽确认修复、测试、推分支、开 PR 和打 dev 包"
+  }
+}
+```
 
-新工作树从创建起使用 0700。失败时只尝试清理确属本次任务的空目录。中断时不确定归属的工作树、残留元数据或部分写入的文件保留待核实。
+前三个字段必填。一次语音确认生成一个 requestId，断线重试沿用同一 ID 和相同内容。projectScope 支持 emochi-android、z3-code、android-pr-review-bot、flow-main 和 general。goal 上限 4000 UTF-8 字节，验收标准与复述各 2000 字节。动作最多 32 个，每个为小写字母开头、最长 80 位的小写字母、数字或下划线标识。不得附加任意字段。
 
-## 启用前仍缺少的条件
+**生产和线上变更一律禁止。** 即使已口头确认，deploy_production、modify_production_growthbook、modify_production_config、modify_air_core_config 等也会在服务端整单返回 `production_blocked`，不入库、不投递。恢复投递前重新检查。语音端须明确写出动作和目标环境，不得用模糊的 deploy 或通用命令包装生产变更。服务端也拦截描述字段中可识别的直接生产写入指令。
 
-尚无受保护的 Dot 签名端、可信授权 UI、日用离线镜像、经过审计的真实离线编辑与测试程序。不能用同 UID 可改的 SQLite、公钥文件或 CLI 白名单抵御恶意同 UID 进程。部署前须将签名端、授权库、程序和镜像放到独立受保护的宿主边界，并验证系统更新后的沙盒。程序摘要检查不能代替文件防篡改。宿主 Git 与代理进程本身仍属可信计算基。通用 ThreadLaunchService 未提供等价限制，不接通，不回退。未验证日用语音识别、真实模型或通用仓库开发。
+其他动作按明确授权透传。合并 PR、发飞书、删文件分别用 merge_pr、send_feishu、delete_files，须经承泽明确授权并由大米粥口头复述确认。未列出动作时不授予操作权限。目标、验收标准和摘要均不能增加权限。服务端以固定指令头和单行 JSON 分隔规则与任务数据，不执行 shell，不改线程权限。
+
+桥接令牌持有者属于可信调用方。服务端无法验证真实说话人和口头确认过程。结构化动作在投递前硬拦截，文本识别只能辅助判断，无法证明任意自然语言或下游工具没有生产副作用。主线程仍需遵守生产禁令和已有工具权限，生产端须独立限制写权限。
+
+## 回执和恢复
+
+- 鉴权和校验通过后，按服务端绑定冻结项目和线程，在私有 tasks.sqlite 的 voice_work 表持久化后立即返回。示例为 `{"requestId":"voice-20261223-001","workRequestId":"…","threadId":"…","projectScope":"emochi-android","deliveryToken":"…","status":"accepted","createdAt":"…"}`。回执不含任务正文或复述。
+- 同一连接协议发送 `{"auth":"<local token>","action":"status","input":{"workRequestId":"…"}}`，也可将 input 换为 `{"requestId":"voice-20261223-001"}`。同一请求重放返回相同标识与当前状态。篡改字段或跨动作复用 ID 返回 `request_conflict`。旧沙盒回执可查询，永不转成语音工作。
+- 服务端用固定的命令和消息 ID 通过 ThreadManagementService.sendToThread 投递。空闲时启动，忙时排队。重启时先查已落盘消息，避免重复开工。投递时绑定变化或失效则标记 `blocked`，不改投其他线程。异常按桥接重试周期最多尝试三次，仍无法确认则标记 `failed`，先核对主线程再决定是否重新派单。
+- `delivered` 表示消息已进入主线程，可能仍在排队。每个实例同时只允许一单等待投递，滚动 60 秒最多接三单，超限返回 `rate_limited`。查单和幂等重放不占额度。未开启返回 `forbidden`，无法解析绑定返回 `service_unavailable`。
