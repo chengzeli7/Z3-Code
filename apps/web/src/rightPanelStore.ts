@@ -1053,8 +1053,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         let opened = false;
         set((state) => {
           const threadKey = scopedThreadKey(ref);
+          const current = selectThreadRightPanelState(state.byThreadKey, ref);
+          if (!current.isOpen) return state;
           if (request.kind === "diff") {
-            const current = selectThreadRightPanelState(state.byThreadKey, ref);
             if (current.proactiveDiffTurnId === request.turnId) return state;
             const activePanel = selectActiveRightPanel(state.byThreadKey, ref);
             const pullRequestActive =
@@ -1071,7 +1072,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }));
           }
           if (request.kind === "subagents") {
-            const current = selectThreadRightPanelState(state.byThreadKey, ref);
             if (subagentsKeyAlreadySeen(current.proactiveSubagentsKey, request.key)) {
               // Keep a seen child's new aliases, so it stays seen once its older records drop out.
               const merged = mergeSubagentsKeys(current.proactiveSubagentsKey, request.key);
@@ -1100,21 +1100,30 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               proactiveSubagentsKey: mergeSubagentsKeys(thread.proactiveSubagentsKey, request.key),
             }));
           }
-          const current = selectThreadRightPanelState(state.byThreadKey, ref);
-          const offerKey =
-            request.kind === "pull-requests" ? (request.key ?? request.id) : request.id;
-          if (!activateExisting && current.proactivePullRequestsKey === offerKey) return state;
-          // Keep an existing PR tab where the user left it when revisiting a thread.
-          opened =
-            (state.userActionRevisionByThreadKey[threadKey] ?? 0) === expectedUserActionRevision &&
-            (activateExisting || !current.surfaces.some((entry) => entry.id === request.id));
-          const surface: RightPanelSurface =
-            request.kind === "pull-requests" ? { id: request.id, kind: request.kind } : request;
-          // Record the offer even when refused, so a revisit does not reopen a closed tab.
-          return automaticUpdate(state, threadKey, (thread) => ({
-            ...(opened ? upsertSurface(thread, surface) : thread),
-            proactivePullRequestsKey: offerKey,
-          }));
+          // A relink can follow an open PR, but cannot claim another tab or stack old PRs.
+          const active = current.surfaces.find((entry) => entry.id === current.activeSurfaceId);
+          if (
+            !activateExisting ||
+            (active?.kind !== "pull-request" && active?.kind !== "pull-requests") ||
+            (state.userActionRevisionByThreadKey[threadKey] ?? 0) !== expectedUserActionRevision
+          )
+            return state;
+          opened = true;
+          return automaticUpdate(state, threadKey, (thread) => {
+            if (
+              active.kind !== "pull-request" ||
+              request.kind !== "pull-request" ||
+              active.id === request.id
+            )
+              return upsertSurface(thread, request);
+            return {
+              ...thread,
+              activeSurfaceId: request.id,
+              surfaces: thread.surfaces
+                .filter((entry) => entry.id !== request.id)
+                .map((entry) => (entry.id === active.id ? request : entry)),
+            };
+          });
         });
         return opened;
       },
@@ -1132,7 +1141,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         set((state) =>
           (automatic ? automaticUpdate : userAction)(state, scopedThreadKey(ref), (current) => {
             const id = deviceSurfaceId(target);
-            if (automatic && current.dismissedDeviceSurfaceIds?.includes(id)) return current;
+            if (automatic && (!current.isOpen || current.dismissedDeviceSurfaceIds?.includes(id)))
+              return current;
             const surface: RightPanelSurface = { id, kind: "device", target };
             const existing = current.surfaces.find((entry) => entry.id === id);
             const surfaces = existing
@@ -1278,7 +1288,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             }
             return {
               ...current,
-              isOpen: current.isOpen || current.surfaces.length === 0,
               activeSurfaceId: surface.id,
               surfaces: [surface],
             };
@@ -1485,7 +1494,9 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         ),
       revealSurface: (ref, surfaceId) =>
         set((state) =>
-          automaticUpdate(state, scopedThreadKey(ref), (current) => activated(current, surfaceId)),
+          automaticUpdate(state, scopedThreadKey(ref), (current) =>
+            current.isOpen ? activated(current, surfaceId) : current,
+          ),
         ),
       closeSurface: (ref, surfaceId) => get().closeSurfaces(ref, [surfaceId]),
       closeSurfaces: (ref, surfaceIds) => {
@@ -1845,7 +1856,19 @@ function isConversationSurface(surface: RightPanelSurface) {
  * pop-out has one conversation, and the stored tabs wait for the thread to return.
  */
 export function withoutConversationSurfaces(state: ThreadRightPanelState): ThreadRightPanelState {
-  const surfaces = state.surfaces.filter((surface) => !isConversationSurface(surface));
+  return availablePanelSurfaces(state, true, false);
+}
+
+export function availablePanelSurfaces(
+  state: ThreadRightPanelState,
+  poppedOut: boolean,
+  managerMode: boolean,
+): ThreadRightPanelState {
+  if (!managerMode && !poppedOut) return state;
+  const surfaces = state.surfaces.filter(
+    (surface) =>
+      !(poppedOut && isConversationSurface(surface)) && !(managerMode && surface.kind === "files"),
+  );
   if (surfaces.length === state.surfaces.length) return state;
   if (
     state.activeSurfaceId === null ||
@@ -1853,6 +1876,9 @@ export function withoutConversationSurfaces(state: ThreadRightPanelState): Threa
   ) {
     return { ...state, surfaces };
   }
+  // Keep the launcher reachable when the only stored tab was the old manager explorer.
+  if (managerMode && surfaces.length === 0 && state.activeSurfaceId === "files")
+    return { ...state, surfaces, activeSurfaceId: null };
   const fallback = surfaces[0];
   return fallback ? { ...state, surfaces, activeSurfaceId: fallback.id } : EMPTY_THREAD_STATE;
 }

@@ -1637,6 +1637,29 @@ it.each(["manager", "ordinary", "legacy"] as const)(
         ...(mode !== "legacy" ? { silentReceipts: true as const } : {}),
       },
     });
+    const update = Promise.withResolvers<void>();
+    const todo = {
+      group: "working" as const,
+      id: "T270",
+      title:
+        "验证后台任务切换分组时，长标题依然能够完整展开，并且不会挤走右侧的线程跳转按钮，收起后保留当前处理状态",
+      status: "正在验证",
+      threadId: ThreadId.make("child-build"),
+    };
+    const subscribeTodos = vi.fn(() =>
+      Stream.make({ items: [todo] }).pipe(
+        Stream.concat(
+          Stream.fromEffect(
+            Effect.promise(async () => {
+              await update.promise;
+              return { items: [{ ...todo, group: "waiting" as const, status: "等待回复" }] };
+            }),
+          ),
+        ),
+        Stream.concat(Stream.never),
+      ),
+    );
+    using _todoStream = answerRpc(WS_METHODS.managerTodos, subscribeTodos);
     const workflows = Promise.withResolvers<WorkflowRunsSnapshot>();
     using _workflowStream = answerRpc(WS_METHODS.workflowsSubscribe, () =>
       Stream.fromEffect(Effect.promise(() => workflows.promise)).pipe(Stream.concat(Stream.never)),
@@ -1702,7 +1725,31 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     await vi.waitFor(() =>
       expect(document.querySelector('[data-manager-receipt="approval_pending"]')).toBeTruthy(),
     );
+    expect(subscribeTodos).not.toHaveBeenCalled();
     await act(() => toggle!.click());
+    const rail = document.querySelector("[data-manager-activity]")!;
+    const todos = (group: string) => rail.querySelector('[data-manager-todos="' + group + '"]');
+    await vi.waitFor(() => expect(todos("working")?.textContent).toContain("正在验证"));
+    expect(todos("decision")?.textContent).toContain("等你拍板");
+    expect(rail.querySelectorAll("[aria-pressed]")).toHaveLength(2);
+    expect(rail.textContent).not.toContain("文件");
+    expect(rail.textContent).not.toContain("PR");
+    expect(todos("working")?.querySelector("button")?.getAttribute("aria-label")).toContain("T270");
+    const summary = todos("working")!.querySelector("summary")!;
+    const collapsedHeight = summary.getBoundingClientRect().height;
+    await act(() => summary.click());
+    expect(summary.getBoundingClientRect().height).toBeGreaterThan(collapsedHeight);
+    await act(() => summary.click());
+    await act(() => update.resolve());
+    await vi.waitFor(() => expect(todos("waiting")?.textContent).toContain("等待回复"));
+    expect(todos("working")?.textContent).not.toContain("T270");
+    const showActivity = () =>
+      act(() =>
+        document
+          .querySelectorAll<HTMLButtonElement>("[data-manager-activity] button[aria-pressed]")[1]!
+          .click(),
+      );
+    await showActivity();
     await vi.waitFor(() =>
       expect(document.querySelectorAll("[data-manager-activity] li")).toHaveLength(2),
     );
@@ -1737,16 +1784,14 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(document.querySelector("[data-manager-activity]")).toBeNull();
     await page.viewport(1440, 900);
     await act(() => toggle!.click());
-    const pr = page.getByText("PR", { exact: true });
-    await userEvent.click(pr);
-    await expect
-      .element(page.getByRole("link", { name: "https://github.com/example/android/pull/22" }))
-      .toBeVisible();
+    expect(document.querySelector("[data-manager-activity]")?.textContent).not.toContain(
+      "https://github.com/",
+    );
     await userEvent.click(page.getByRole("button", { name: "待办", exact: true }));
     expect(document.querySelector("[data-manager-activity] summary")?.textContent).toContain(
       "真机联验",
     );
-    await userEvent.click(pr);
+    await showActivity();
     await act(() => toggle!.click());
     expect(document.querySelector("[data-manager-activity]")).toBeNull();
 
@@ -1854,11 +1899,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
         row.textContent?.includes("修复后台任务"),
       );
     await act(() => toggle!.click());
-    await act(() =>
-      document
-        .querySelector<HTMLButtonElement>("[data-manager-activity] button[aria-pressed]")!
-        .click(),
-    );
+    await showActivity();
     const activityRows = () =>
       Array.from(document.querySelectorAll("[data-manager-activity] li summary")).filter(
         (element) => element.textContent?.includes("修复后台任务"),
@@ -1913,6 +1954,24 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       workflows.resolve({
         workflows: [],
         runs: [
+          ...Array.from({ length: 5 }, (_, index) => ({
+            runId: "checks-" + index,
+            workflow: "guagua-pr-watch",
+            version: 1,
+            title: "PR #" + index,
+            status: "waiting" as const,
+            detail: "checks-0",
+            result: null,
+            pauses: 0,
+            retired: false,
+            resumesAt: null,
+            parentRunId: null,
+            parentStep: null,
+            tags: [],
+            startedAt: at,
+            updatedAt: at,
+            endedAt: null,
+          })),
           {
             runId: runIdForDecision,
             workflow: "guagua-review",
@@ -1959,5 +2018,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     ).toContain("待办");
     await expect.element(page.getByRole("button", { name: "Pixel 7" })).toBeVisible();
     expect(document.querySelector("[data-manager-pending]")).toBeNull();
+    await showActivity();
+    expect(document.querySelector("[data-manager-activity]")!.textContent).not.toContain("PR #");
   },
 );

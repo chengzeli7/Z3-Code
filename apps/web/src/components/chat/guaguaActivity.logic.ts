@@ -1,3 +1,5 @@
+import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
+import { isCompleteTurnItemRow } from "@t3tools/client-runtime/state/threads";
 import type {
   ManagerCompletionReceipt,
   OrchestrationV2ProjectedTurnItem,
@@ -26,11 +28,12 @@ function receiptId(receipt: ManagerCompletionReceipt) {
 }
 
 export function collectManagerActivity(
-  rows: readonly OrchestrationV2ProjectedTurnItem[],
+  rows: readonly ThreadStructureVisibleTurnItem[],
   owner: { threadId: ThreadId; projectId: ProjectId },
 ): ManagerActivity[] {
   const tasks = new Map<string, ManagerActivity>();
   for (const row of rows) {
+    if (!isCompleteTurnItemRow(row)) continue;
     const { item } = row;
     if (item.type !== "subagent" && item.type !== "system_notice") continue;
     const receipt = item.managerCompletionReceipt;

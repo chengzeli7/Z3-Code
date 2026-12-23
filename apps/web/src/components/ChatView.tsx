@@ -238,7 +238,7 @@ import { PopoverCreateHandle } from "./ui/popover";
 import {
   selectThreadPanelOpen,
   selectThreadRightPanelState,
-  withoutConversationSurfaces,
+  availablePanelSurfaces,
   useRightPanelStore,
 } from "../rightPanelStore";
 import { isPreviewSupportedInRuntime } from "../previewStateStore";
@@ -1419,12 +1419,44 @@ export default function ChatView(props: ChatViewProps) {
   if (anchorRunSettled) {
     setTimelineAnchor({ threadKey: activeThreadKey, messageId: null });
   }
+  const activeThreadEnvironmentId = activeThread?.environmentId;
+  const activeThreadProjectId = activeThread?.projectId;
+  const activeProjectRef =
+    activeThreadEnvironmentId !== undefined && activeThreadProjectId !== undefined
+      ? scopeProjectRef(activeThreadEnvironmentId, activeThreadProjectId)
+      : null;
+  const activeProject = useProject(activeProjectRef);
+  const activeEnvironment =
+    activeThread == null ? null : (environmentById.get(activeThread.environmentId) ?? null);
+  const serverConfig = activeThread
+    ? (activeEnvironment?.serverConfig ?? null)
+    : (primaryEnvironment?.serverConfig ?? null);
+  const isSubagentConversation = activeThreadShell?.lineage.relationshipToParent === "subagent";
+  const hideBackgroundRelayTurns = isBackgroundRelayEnabledForThread({
+    embedded,
+    isServerThread,
+    isSubagentConversation,
+    project: activeProject,
+    thread:
+      activeThreadShell ??
+      (activeThread
+        ? {
+            id: activeThread.id,
+            projectId: activeThread.projectId,
+            title: activeThread.title,
+            pinnedAt: null,
+            lineage: activeThread.lineage,
+            delegatedFrom: activeThread.delegatedFrom,
+          }
+        : null),
+    managerIdentity: serverConfig?.guaguaManagerIdentity ?? null,
+  });
+  const managerMode =
+    hideBackgroundRelayTurns && serverConfig?.guaguaManagerIdentity?.silentReceipts === true;
   const storedRightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
-  const rightPanelState = poppedOut
-    ? withoutConversationSurfaces(storedRightPanelState)
-    : storedRightPanelState;
+  const rightPanelState = availablePanelSurfaces(storedRightPanelState, poppedOut, managerMode);
   const shouldUsePlanSidebarSheet = prefersPlanSidebarSheet && rightPanelState.maximized !== true;
   const activeRightPanelSurface = rightPanelState.isOpen
     ? (rightPanelState.surfaces.find((surface) => surface.id === rightPanelState.activeSurfaceId) ??
@@ -1460,8 +1492,8 @@ export default function ChatView(props: ChatViewProps) {
   // What the panel draws, which outlives `rightPanelState` while the panel animates closed.
   // First strip conversation surfaces unavailable in popout windows, then hide device surfaces globally.
   const renderedRightPanelState =
-    rightPanelPresence.value !== null && poppedOut
-      ? withoutConversationSurfaces(rightPanelPresence.value)
+    rightPanelPresence.value !== null
+      ? availablePanelSurfaces(rightPanelPresence.value, poppedOut, managerMode)
       : rightPanelPresence.value;
   const renderedRightPanelSurfaces = (renderedRightPanelState?.surfaces ?? []).filter(
     (surface) => surface.kind !== "device",
@@ -1484,13 +1516,6 @@ export default function ChatView(props: ChatViewProps) {
   const [threadPanelPopoverHandle] = useState(PopoverCreateHandle);
   const [chatCanvasStore] = useState(createChatCanvasStore);
 
-  const activeThreadEnvironmentId = activeThread?.environmentId;
-  const activeThreadProjectId = activeThread?.projectId;
-  const activeProjectRef =
-    activeThreadEnvironmentId !== undefined && activeThreadProjectId !== undefined
-      ? scopeProjectRef(activeThreadEnvironmentId, activeThreadProjectId)
-      : null;
-  const activeProject = useProject(activeProjectRef);
   const canMoveWorkspace = useAtomValue(canMoveThreadWorkspaceAtom(environmentId));
   const workspacePath = activeThread?.worktreePath ?? activeProject?.workspaceRoot;
   const missingPath = missingWorkspacePath(serverRuntime?.lastError);
@@ -1589,8 +1614,6 @@ export default function ChatView(props: ChatViewProps) {
     useRightPanelStore.getState().reconcileFileSurfaces(activeThreadRef, activeProject !== null);
   }, [activeEnvironmentBootstrapComplete, activeProject, activeThreadRef]);
 
-  const activeEnvironment =
-    activeThread == null ? null : (environmentById.get(activeThread.environmentId) ?? null);
   const activeEnvironmentUnavailable =
     activeEnvironment !== null && activeEnvironment.connection.phase !== "connected";
   const activeEnvironmentUnavailableLabel = activeEnvironment?.label ?? null;
@@ -1644,9 +1667,6 @@ export default function ChatView(props: ChatViewProps) {
       isServerThread,
       canCheckoutPullRequestIntoThread,
     });
-  const serverConfig = activeThread
-    ? (activeEnvironment?.serverConfig ?? null)
-    : (primaryEnvironment?.serverConfig ?? null);
   const providerEnvironmentId = (activeThread ? activeEnvironment : primaryEnvironment)
     ?.environmentId;
   const gitCwd = activeProject
@@ -2509,30 +2529,10 @@ export default function ChatView(props: ChatViewProps) {
         detailsCardInlineOpen: threadPanelInlineOpen,
       }).detailsCardMode,
   );
-  const isSubagentConversation = activeThreadShell?.lineage.relationshipToParent === "subagent";
-  const hideBackgroundRelayTurns = isBackgroundRelayEnabledForThread({
-    embedded,
-    isServerThread,
-    isSubagentConversation,
-    project: activeProject,
-    thread:
-      activeThreadShell ??
-      (activeThread
-        ? {
-            id: activeThread.id,
-            projectId: activeThread.projectId,
-            title: activeThread.title,
-            pinnedAt: null,
-            lineage: activeThread.lineage,
-            delegatedFrom: activeThread.delegatedFrom,
-          }
-        : null),
-    managerIdentity: serverConfig?.guaguaManagerIdentity ?? null,
-  });
   // Other manager installations keep their existing conversation and relay layout.
   const managerTasks =
-    hideBackgroundRelayTurns && serverConfig?.guaguaManagerIdentity?.silentReceipts && activeThread
-      ? collectManagerActivity(serverVisibleTurnItems.filter(isCompleteTurnItemRow), {
+    managerMode && activeThread
+      ? collectManagerActivity(serverVisibleTurnItems, {
           threadId: activeThread.id,
           projectId: activeThread.projectId,
         })
@@ -4656,16 +4656,10 @@ export default function ChatView(props: ChatViewProps) {
               <GuaguaActivity
                 key={activeThreadKey}
                 tasks={managerTasks}
-                files={addFilesSurfaceStable}
                 visible={activityOpen}
                 open={onOpenRelatedThreadStable}
                 toggle={toggleBackgroundRelayInlineCollapsedStable}
                 threadRef={routeThreadRef}
-                plan={detailsTaskList}
-                links={visibleThreadPullRequests([
-                  ...(activeThreadShell?.pullRequests ?? []),
-                  ...childSubagentShells.flatMap((child) => child.pullRequests ?? []),
-                ])}
                 inbox={inbox}
                 relay={relay}
               />
@@ -5435,7 +5429,7 @@ export default function ChatView(props: ChatViewProps) {
           onDuplicateBrowser={duplicateBrowserSurfaceStable}
           onAddTerminal={addTerminalSurfaceStable}
           onAddDiff={addDiffSurfaceStable}
-          onAddFiles={addFilesSurfaceStable}
+          onAddFiles={managerMode ? undefined : addFilesSurfaceStable}
           onAddPullRequest={addPullRequestSurfaceStable}
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
@@ -5444,7 +5438,7 @@ export default function ChatView(props: ChatViewProps) {
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           diffAvailable={diffAvailable}
-          filesAvailable={activeProject !== null}
+          filesAvailable={!managerMode && activeProject !== null}
           pullRequestAvailable={pullRequestSurfaceAvailable}
           pullRequestsAvailable={linkedItemsSurfaceAvailable}
           deviceAvailable={false}

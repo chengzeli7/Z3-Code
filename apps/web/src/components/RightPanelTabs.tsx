@@ -179,7 +179,7 @@ export interface RightPanelTabsProps {
   onAddBrowserInProfile: (profileId: string) => void;
   onAddTerminal: () => void;
   onAddDiff: () => void;
-  onAddFiles: () => void;
+  onAddFiles: (() => void) | undefined;
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
@@ -373,7 +373,7 @@ function RightPanelEmptyState(props: {
   browserProfiles: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   onAddTerminal: () => void;
   onAddDiff: () => void;
-  onAddFiles: () => void;
+  onAddFiles: (() => void) | undefined;
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
@@ -413,14 +413,18 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.terminal),
       onClick: props.onAddTerminal,
     },
-    {
-      label: msg("Files"),
-      icon: Files,
-      shortcut: "F",
-      available: props.filesAvailable,
-      disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.files),
-      onClick: props.onAddFiles,
-    },
+    ...(props.onAddFiles
+      ? [
+          {
+            label: msg("Files"),
+            icon: Files,
+            shortcut: "F",
+            available: props.filesAvailable,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.files),
+            onClick: props.onAddFiles,
+          },
+        ]
+      : []),
     {
       label: msg("Diff"),
       icon: FileDiff,
@@ -1370,14 +1374,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.terminal),
       onClick: props.onAddTerminal,
     },
-    {
-      label: msg("Files"),
-      icon: Files,
-      shortcut: "F",
-      available: props.filesAvailable,
-      disabledReason: messages(SURFACE_DISABLED_REASONS.files),
-      onClick: props.onAddFiles,
-    },
+    ...(props.onAddFiles
+      ? [
+          {
+            label: msg("Files"),
+            icon: Files,
+            shortcut: "F",
+            available: props.filesAvailable,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.files),
+            onClick: props.onAddFiles,
+          },
+        ]
+      : []),
     {
       label: msg("Diff"),
       icon: FileDiff,

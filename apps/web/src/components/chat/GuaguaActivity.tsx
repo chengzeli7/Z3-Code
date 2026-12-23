@@ -1,16 +1,11 @@
-import type {
-  ManagerCompletionReceipt,
-  ScopedThreadRef,
-  ThreadPullRequestLink,
-} from "@t3tools/contracts";
+import type { ManagerCompletionReceipt, ScopedThreadRef, ManagerTodo } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { CheckIcon, CircleAlertIcon, Clock3Icon, XIcon, ArrowUpRightIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { useNowMinute } from "../../hooks/useNowMinute";
-import { useOpenPrLink } from "../../lib/openPullRequestLink";
+import { useEnvironmentQuery } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
 import { cn } from "../../lib/utils";
-import type { TaskListPlan } from "../../session-logic";
-import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
 import { activitySummary, needsAttention, type ManagerActivity } from "./guaguaActivity.logic";
 import type { GuaguaRelayViewModel, GuaguaWorkingItem } from "./guaguaRelayAdapter";
@@ -136,10 +131,10 @@ function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread 
           ? XIcon
           : Clock3Icon;
   return (
-    <div className="flex items-start gap-3 py-3">
+    <div className="flex items-start gap-2 py-2">
       {childThreadId ? (
         <button
-          className="grid size-9 shrink-0 cursor-pointer place-items-center rounded-xl bg-foreground/6 hover:bg-foreground/12"
+          className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-foreground/12"
           type="button"
           aria-label={gt`Open thread` + " · " + task.title}
           onClick={() => open(childThreadId, task.receipt.environmentId)}
@@ -147,7 +142,7 @@ function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread 
           <Icon className="size-4" />
         </button>
       ) : (
-        <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-foreground/6">
+        <span className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground">
           <Icon className="size-4" />
         </span>
       )}
@@ -163,13 +158,10 @@ function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread 
                   attention ? "text-warning-foreground" : running && "text-success-foreground",
                 )}
               >
-                {attention
-                  ? gt({ context: "manager activity status" })`Needs attention` + " · "
-                  : ""}
                 {label}
               </span>
               {task.row.item.type === "subagent" && task.evidence && task.title !== task.evidence
-                ? " · " + activitySummary(task.evidence)
+                ? " · " + activitySummary(task.evidence.slice(0, 240))
                 : ""}
             </span>
           </summary>
@@ -200,7 +192,7 @@ function RelayItem({
   const Icon = completed ? CheckIcon : Clock3Icon;
   const body = (
     <>
-      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-foreground/6">
+      <span className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground">
         <Icon className="size-4" />
       </span>
       <span className="min-w-0 flex-1">
@@ -223,14 +215,14 @@ function RelayItem({
   if (item.kind === "workflow-run" && item.workflowKind !== "feishu")
     return (
       <details>
-        <summary className="flex cursor-pointer items-start gap-3 py-3">{body}</summary>
+        <summary className="flex cursor-pointer items-start gap-2 py-2">{body}</summary>
         <p className="pb-3 text-xs wrap-anywhere">{item.detail || item.title}</p>
       </details>
     );
   return (
     <button
       type="button"
-      className="flex w-full cursor-pointer items-start gap-3 py-3 text-start"
+      className="flex w-full cursor-pointer items-start gap-2 py-2 text-start"
       onClick={() =>
         item.kind === "child-thread" ? open(item.threadId, item.environmentId) : review()
       }
@@ -240,112 +232,154 @@ function RelayItem({
   );
 }
 
+function TodoList({ threadRef, open }: { threadRef: ScopedThreadRef; open: OpenThread }) {
+  const gt = useGT();
+  const query = useEnvironmentQuery(
+    serverEnvironment.managerTodos({
+      environmentId: threadRef.environmentId,
+      input: {},
+    }),
+  );
+  if (query.error || query.data?.items === null)
+    return (
+      <div className="flex items-center justify-between gap-2 py-4 text-xs text-muted-foreground">
+        {gt`To-do list unavailable`}
+        <Button size="xs" variant="outline" onClick={query.refresh}>{gt`Retry`}</Button>
+      </div>
+    );
+  if (!query.data) return <p className="py-4 text-sm text-muted-foreground">{gt`Loading…`}</p>;
+  const items = query.data.items;
+  const groups = [
+    ["decision", gt`Awaiting your decision`],
+    ["working", gt`Delegated work`],
+    ["waiting", gt`Waiting on others`],
+  ] as const;
+  return groups.map(([group, label]) => {
+    const rows = items.filter((item) => item.group === group);
+    return (
+      <section key={group} data-manager-todos={group} className="mt-4">
+        <h3
+          className={cn(
+            "flex items-center justify-between text-xs font-medium text-muted-foreground",
+            group === "decision" && rows.length > 0 && "text-warning-foreground",
+          )}
+        >
+          {label}
+          <span className="tabular-nums">{rows.length}</span>
+        </h3>
+        <ul className="divide-y divide-border/50">
+          {rows.map((item) => (
+            <TodoItem key={item.id ?? item.title} item={item} open={open} threadRef={threadRef} />
+          ))}
+        </ul>
+      </section>
+    );
+  });
+}
+
+function TodoItem({
+  item,
+  open,
+  threadRef,
+}: {
+  item: ManagerTodo;
+  open: OpenThread;
+  threadRef: ScopedThreadRef;
+}) {
+  const gt = useGT();
+  const { threadId } = item;
+  return (
+    <li className="flex items-start gap-1 py-2">
+      <details className="group/todo min-w-0 flex-1">
+        <summary className="cursor-pointer list-none rounded-md text-sm leading-snug wrap-anywhere hover:underline focus-visible:outline-ring">
+          <span className="line-clamp-2 group-open/todo:line-clamp-none">
+            {item.id && (
+              <span className="me-1 text-xs text-muted-foreground tabular-nums">{item.id}</span>
+            )}
+            {item.title}
+          </span>
+          {item.status && (
+            <span className="mt-1 block text-xs text-muted-foreground">{item.status}</span>
+          )}
+        </summary>
+      </details>
+      {threadId && threadId !== threadRef.threadId && (
+        <Button
+          variant="ghost-muted"
+          size="icon-xs"
+          aria-label={gt`Open thread` + " · " + (item.id ?? item.title)}
+          onClick={() => open(threadId, threadRef.environmentId)}
+        >
+          <ArrowUpRightIcon />
+        </Button>
+      )}
+    </li>
+  );
+}
+
 export function GuaguaActivity({
   tasks,
   open,
   threadRef,
-  links,
-  plan,
   inbox,
   relay,
   toggle,
-  files,
   visible: shown,
 }: {
   tasks: readonly ManagerActivity[];
   open: OpenThread;
   threadRef: ScopedThreadRef;
-  links: readonly ThreadPullRequestLink[];
-  plan: TaskListPlan | null;
   inbox: ReactNode;
   relay: GuaguaRelayViewModel;
   toggle: () => void;
-  files: () => void;
   visible: boolean;
 }) {
   const gt = useGT();
   const [limit, setLimit] = useState(20);
-  const openPr = useOpenPrLink(threadRef);
-  const [tab, setTab] = useState<"activity" | "todo" | "pr">("activity");
+  const [tab, setTab] = useState<"activity" | "todo">("todo");
   // Unlisted questions are also classified into the model's card lists.
   const pending = Math.max(
     relay.needs.length + relay.alerts.length,
     relay.counts.unlistedOpenQuestions,
   );
   const firstDecision = relay.needs[0] ?? relay.alerts[0];
-  const urls = new Map(links.map((link) => [link.url, link.snapshot?.title ?? link.url]));
-  if (shown && tab === "pr") {
-    for (const card of relay.needs) {
-      if (
-        (card.kind === "handoff" || card.kind === "pr") &&
-        card.prUrl &&
-        /^https?:\/\//i.test(card.prUrl)
-      )
-        urls.set(card.prUrl, card.title);
-    }
-    for (const item of relay.working) {
-      if (
-        item.kind === "workflow-run" &&
-        item.workflowKind === "pr_watch" &&
-        item.subjectUrl &&
-        /^https?:\/\//i.test(item.subjectUrl)
-      )
-        urls.set(item.subjectUrl, item.title);
-    }
+  const showHistory = shown && tab === "activity";
+  const date = new Date(useNowMinute(showHistory) + "Z").toDateString();
+  const visible: { key: string; updatedAt: number; item: ManagerActivity | GuaguaWorkingItem }[] =
+    [];
+  if (showHistory) {
+    const children = new Set<string>();
     for (const task of tasks) {
-      for (const [url] of task.evidence.matchAll(
-        /https?:\/\/[\w.-]+\/[\w./-]+\/(?:pull|merge_requests)\/\d+/g,
-      )) {
-        if (!urls.has(url)) urls.set(url, url);
-      }
-    }
-  }
-  const date = new Date(useNowMinute(shown) + "Z").toDateString();
-  const visible: { key: string; updatedAt: number; entry: ReactNode }[] = [];
-  if (shown && tab !== "pr") {
-    const children = new Set(
-      tasks.map(({ receipt }) =>
-        JSON.stringify([receipt.environmentId ?? threadRef.environmentId, receipt.childThreadId]),
-      ),
-    );
-    for (const task of tasks) {
-      if (tab === "activity" || needsAttention(task.receipt) || task.receipt.status === "running")
-        visible.push({
-          key: task.id,
-          updatedAt: task.updatedAt,
-          entry: <ActivityItem task={task} open={open} />,
-        });
+      const { childThreadId, environmentId } = task.receipt;
+      if (childThreadId && (environmentId ?? threadRef.environmentId) === threadRef.environmentId)
+        children.add(childThreadId);
+      visible.push({ key: task.id, updatedAt: task.updatedAt, item: task });
     }
     for (const item of [...relay.working, ...(relay.results ?? [])]) {
       if (
-        item.kind === "child-thread" &&
-        (children.has(JSON.stringify([item.environmentId, item.threadId])) ||
-          (tab === "todo" && item.completed))
+        item.kind === "child-thread"
+          ? children.has(item.threadId) && item.environmentId === threadRef.environmentId
+          : item.workflowKind === "pr_watch"
       )
         continue;
-      if (tab === "todo" && item.kind === "workflow-run" && item.workflowKind === "feishu")
-        continue;
-      visible.push({
-        key: item.key,
-        updatedAt: Date.parse(item.updatedAt),
-        entry: <RelayItem item={item} open={open} review={() => setTab("todo")} />,
-      });
+      visible.push({ key: item.key, updatedAt: Date.parse(item.updatedAt), item });
     }
     visible.sort((a, b) => b.updatedAt - a.updatedAt);
   }
-  const panel = (
+  const page = visible.slice(0, limit);
+  const requests =
+    shown && tab === "todo" ? tasks.filter((task) => needsAttention(task.receipt)) : [];
+  const panel = shown && (
     <aside
-      hidden={!shown}
-      data-manager-activity={shown ? "" : undefined}
+      data-manager-activity=""
       aria-label={gt`Background activity`}
       className="min-h-0 overflow-y-auto overscroll-contain bg-popover px-4 pb-6"
     >
-      <div className="sticky top-0 z-10 flex items-center gap-1 bg-popover py-3">
+      <div className="sticky top-0 z-10 flex items-center gap-1 border-b border-border/60 bg-popover py-2">
         {(
           [
-            ["activity", gt`Activity`],
             ["todo", gt`To do`],
-            ["pr", "PR"],
+            ["activity", gt`Activity`],
           ] as const
         ).map(([id, label]) => (
           <button
@@ -353,20 +387,15 @@ export function GuaguaActivity({
             type="button"
             aria-pressed={tab === id}
             className="cursor-pointer rounded-full px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
-            onClick={() => setTab(id)}
+            onClick={(event) => {
+              event.currentTarget.closest("aside")?.scrollTo(0, 0);
+              setTab(id);
+            }}
           >
             {label}
             {id === "todo" && pending > 0 ? " · " + pending : ""}
           </button>
         ))}
-        <button
-          type="button"
-          className="cursor-pointer rounded-full px-2 py-1.5 text-sm text-muted-foreground hover:text-foreground"
-          onClick={() => {
-            toggle();
-            files();
-          }}
-        >{gt`Files`}</button>
         <div className="ms-auto">
           <Button
             size="icon-xs"
@@ -380,47 +409,23 @@ export function GuaguaActivity({
       </div>
       <div hidden={tab !== "todo"}>
         {inbox}
-        {plan && (
-          <ul className="mb-3 space-y-2 text-sm">
-            {plan.steps.map((step) => (
-              <li key={step.id} className="flex items-center gap-2">
-                {step.status === "completed" ? (
-                  <CheckIcon className="size-4 shrink-0 text-muted-foreground" />
-                ) : (
-                  <Clock3Icon
-                    className={cn(
-                      "size-4 shrink-0",
-                      step.status === "running" && "text-success-foreground",
-                    )}
-                  />
-                )}
-                <span className="wrap-anywhere">{step.text}</span>
-              </li>
-            ))}
-          </ul>
+        {tab === "todo" && (
+          <>
+            {requests.length > 0 && (
+              <section className="border-b border-border/60 py-2">
+                <h3 className="text-xs font-medium text-muted-foreground">{gt`Background activity`}</h3>
+                {requests.map((task) => (
+                  <ActivityItem key={task.id} task={task} open={open} />
+                ))}
+              </section>
+            )}
+            <TodoList threadRef={threadRef} open={open} />
+          </>
         )}
       </div>
-      {!shown ? null : tab === "pr" ? (
-        <ul>
-          {urls.size === 0 && (
-            <li className="py-4 text-sm text-muted-foreground">{gt`No pull requests`}</li>
-          )}
-          {[...urls].map(([url, title]) => (
-            <li key={url}>
-              <a
-                href={url}
-                onClick={(event) => openPr(event, url)}
-                className="flex items-start gap-2 py-3 text-sm wrap-anywhere hover:underline"
-              >
-                <PullRequestGlyph.pullRequest className="mt-1 size-4 shrink-0" />
-                {title}
-              </a>
-            </li>
-          ))}
-        </ul>
-      ) : (
+      {showHistory && (
         <>
-          {tab === "activity" && pending > 0 && (
+          {pending > 0 && (
             <button
               type="button"
               onClick={() => setTab("todo")}
@@ -430,13 +435,13 @@ export function GuaguaActivity({
               {gt`Review request`}
             </button>
           )}
-          {!visible.length && !pending && (tab === "activity" || (!plan && !inbox)) && (
+          {!visible.length && !pending && (
             <p className="py-4 text-sm text-muted-foreground">{gt`No recent activity`}</p>
           )}
           {[true, false].map((today) => {
-            const group = visible
-              .slice(0, limit)
-              .filter((task) => (new Date(task.updatedAt).toDateString() === date) === today);
+            const group = page.filter(
+              (task) => (new Date(task.updatedAt).toDateString() === date) === today,
+            );
             return group.length ? (
               <section key={String(today)}>
                 <h3 className="mt-4 mb-1 text-xs font-medium text-muted-foreground">
@@ -444,7 +449,13 @@ export function GuaguaActivity({
                 </h3>
                 <ul className="divide-y divide-border/50">
                   {group.map((task) => (
-                    <li key={task.key}>{task.entry}</li>
+                    <li key={task.key}>
+                      {"receipt" in task.item ? (
+                        <ActivityItem task={task.item} open={open} />
+                      ) : (
+                        <RelayItem item={task.item} open={open} review={() => setTab("todo")} />
+                      )}
+                    </li>
                   ))}
                 </ul>
               </section>

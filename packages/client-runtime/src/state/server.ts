@@ -1390,6 +1390,12 @@ export function createServerEnvironmentAtoms<R, E>(
       ),
     );
   });
+  const managerTodos = createEnvironmentSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:manager-todos",
+    idleTtlMs: 0,
+    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.managerTodos>) =>
+      subscribe(WS_METHODS.managerTodos, input),
+  });
   const workflowsLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:workflows:live",
     // Asks for what changed after the first list; a server older than that sends whole lists.
@@ -1718,6 +1724,7 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:scheduled-task:webhook-delivery",
       tag: WS_METHODS.scheduledTasksGetWebhookDelivery,
     }),
+    managerTodos,
     workflowsLive,
     workflowsLiveAcross,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {

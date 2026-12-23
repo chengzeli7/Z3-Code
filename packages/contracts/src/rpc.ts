@@ -716,6 +716,7 @@ export const WS_METHODS = {
   serverGetUsageSummary: "server.getUsageSummary",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
+  managerTodos: "manager.todos",
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
@@ -2624,6 +2625,22 @@ const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecyc
   stream: true,
 });
 
+export const ManagerTodo = Schema.Struct({
+  group: Schema.Literals(["decision", "working", "waiting"]),
+  id: Schema.NullOr(Schema.String),
+  title: Schema.String,
+  status: Schema.NullOr(Schema.String),
+  threadId: Schema.NullOr(ThreadId),
+});
+export type ManagerTodo = typeof ManagerTodo.Type;
+
+const WsManagerTodosRpc = Rpc.make(WS_METHODS.managerTodos, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({ items: Schema.NullOr(Schema.Array(ManagerTodo)) }),
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
 const WsWorkflowsSubscribeRpc = Rpc.make(WS_METHODS.workflowsSubscribe, {
   payload: WorkflowRunsSubscribeInput,
   success: WorkflowRunsUpdate,
@@ -2893,6 +2910,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
+  WsManagerTodosRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,

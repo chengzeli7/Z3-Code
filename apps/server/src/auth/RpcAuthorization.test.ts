@@ -46,6 +46,10 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("requires filesystem access to subscribe to manager todos", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.managerTodos)).toBe(AuthFilesystemReadScope);
+  });
+
   it("requires provider management before launching an MCP probe", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.mcpHealth)).toBe(AuthProvidersManageScope);
   });

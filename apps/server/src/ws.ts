@@ -1,3 +1,4 @@
+import { makeManagerTodos } from "./guaguaDot/todos.ts";
 import { syncGuaguaManagerThreadTitle } from "./orchestration-v2/guaguaAssistantDisplayName.ts";
 import { makeGuaguaManagerRoleResolver } from "./orchestration-v2/guaguaManagerRole.ts";
 import { isGuaguaControlProject } from "@t3tools/shared/guaguaManagerThread";
@@ -3432,6 +3433,7 @@ const layerWsRpc = (
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
+        const managerTodos = yield* makeManagerTodos;
         const workflows = yield* Workflows.Workflows;
         const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
         // The service's messages are built from its own attributes, so they are safe to send.
@@ -3992,6 +3994,7 @@ const layerWsRpc = (
               input.threadId,
               currentSession.scopes.includes(AuthOrchestrationOperateScope),
             ),
+          [WS_METHODS.managerTodos]: () => managerTodos,
           [WS_METHODS.workflowsSubscribe]: (input) =>
             input.changes === true ? workflows.watch : Workflows.wholeLists(workflows.watch),
           [WS_METHODS.workflowsCounts]: (_input) => workflows.counts,

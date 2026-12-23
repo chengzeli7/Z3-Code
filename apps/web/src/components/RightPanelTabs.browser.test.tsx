@@ -157,6 +157,26 @@ async function pressModT() {
 }
 
 describe("add surface launcher", () => {
+  it("omits Files from both launchers when the manager provides no explorer action", async () => {
+    using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
+    await using screen = await render(
+      panel(DIFF_SURFACE, [], {
+        open: true,
+        surfaces: [],
+        activeSurfaceId: null,
+        keybindings: DEFAULT_RESOLVED_KEYBINDINGS,
+        onAddFiles: undefined,
+        filesAvailable: false,
+      }),
+    );
+    expect(screen.container.textContent).not.toContain("Files");
+    expect(await pressModT()).toBe(true);
+    const menu = page.getByRole("menu");
+    await expect.element(menu).toBeVisible();
+    expect(menu.element().textContent).not.toContain("Files");
+    await userEvent.keyboard("{Escape}");
+  });
+
   it("keeps menu focus and surface shortcuts working when Mod+T is pressed again while the Add menu is open", async () => {
     using _platform = vi.spyOn(navigator, "platform", "get").mockReturnValue("Linux x86_64");
     const onAddFiles = vi.fn();

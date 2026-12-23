@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { useClosedViewStore } from "./closedViewStore";
 import {
+  availablePanelSurfaces,
   hostRightPanel,
   isPreviewFileSurface,
   migratePersistedRightPanelState,
@@ -32,6 +33,22 @@ beforeEach(() => {
 });
 
 describe("rightPanelStore", () => {
+  it("omits the manager explorer without hiding explicit file previews or changing ordinary tabs", () => {
+    const store = useRightPanelStore.getState();
+    const state = () =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA);
+    store.open(refA, "files");
+    expect(availablePanelSurfaces(state(), false, true)).toMatchObject({
+      surfaces: [],
+      activeSurfaceId: null,
+      isOpen: true,
+    });
+    expect(availablePanelSurfaces(state(), false, false).activeSurfaceId).toBe("files");
+    store.openFile(refA, "src/app.ts");
+    store.open(refA, "files");
+    expect(availablePanelSurfaces(state(), false, true).activeSurfaceId).toBe("file:src/app.ts");
+  });
+
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();
     const unhost = hostRightPanel(refB, refA);
