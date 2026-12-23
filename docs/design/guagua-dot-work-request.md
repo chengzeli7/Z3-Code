@@ -19,20 +19,18 @@
 
 ## 语音端协议
 
-客户端使用本机私有目录 `<stateDir>/guagua-dot/` 下的 `api.sock`，每次连接发送一行 UTF-8 JSON。使用同目录 `auth` 文件内的当前令牌，重启后重新读取。下例为便于阅读展开。只支持旧三种动作的客户端须先接入新动作及回执查询，不要经 handoff 或 dispatch 转发。
+仓内可执行文件为 `apps/server/scripts/guagua-dot`。发布时须单独同步到固定路径 `~/.z3-code-dot/scripts/guagua-dot`，保留可执行权限。仅允许该绝对路径搭配单个固定动作参数。不要给调用方开放解释器、通用 shell、套接字路径或凭据。固定入口沿用本机私有目录和文件的属主、权限及类型检查，每次调用只发一次请求。
+
+调用 `guagua-dot work_request`，从标准输入传入一个 UTF-8 JSON 对象，下面是完整示例。
 
 ```json
 {
-  "auth": "<local token>",
-  "action": "work_request",
-  "input": {
-    "requestId": "voice-20261223-001",
-    "projectScope": "emochi-android",
-    "goal": "修复聊天列表闪烁，开 PR 并打 dev 包",
-    "acceptanceCriteria": "相关回归测试通过，返回 PR 和构建结果",
-    "explicitActions": ["edit_code", "run_tests", "push_branch", "open_pr", "build_dev"],
-    "voiceConfirmedSummary": "承泽确认修复、测试、推分支、开 PR 和打 dev 包"
-  }
+  "requestId": "voice-20261223-001",
+  "projectScope": "emochi-android",
+  "goal": "修复聊天列表闪烁，开 PR 并打 dev 包",
+  "acceptanceCriteria": "相关回归测试通过，返回 PR 和构建结果",
+  "explicitActions": ["edit_code", "run_tests", "push_branch", "open_pr", "build_dev"],
+  "voiceConfirmedSummary": "承泽确认修复、测试、推分支、开 PR 和打 dev 包"
 }
 ```
 
@@ -47,6 +45,7 @@
 ## 回执和恢复
 
 - 鉴权和校验通过后，按服务端绑定冻结项目和线程，在私有 tasks.sqlite 的 voice_work 表持久化后立即返回。示例为 `{"requestId":"voice-20261223-001","workRequestId":"…","threadId":"…","projectScope":"emochi-android","deliveryToken":"…","status":"accepted","createdAt":"…"}`。回执不含任务正文或复述。
-- 同一连接协议发送 `{"auth":"<local token>","action":"status","input":{"workRequestId":"…"}}`，也可将 input 换为 `{"requestId":"voice-20261223-001"}`。同一请求重放返回相同标识与当前状态。篡改字段或跨动作复用 ID 返回 `request_conflict`。旧沙盒回执可查询，永不转成语音工作。
+- 调用 `guagua-dot status`，标准输入仅传 `{"workRequestId":"…"}` 或 `{"requestId":"voice-20261223-001"}` 之一。若收到 `receipt_unknown` 或断线，先用原 requestId 查单，重试时保持原 ID 和完整内容，切勿换 ID、降级为 handoff 或另行派工。同一请求重放返回相同标识与当前状态。篡改字段或跨动作复用 ID 返回 `request_conflict`。旧沙盒回执可查询，永不转成语音工作。
 - 服务端用固定的命令和消息 ID 通过 ThreadManagementService.sendToThread 投递。空闲时启动，忙时排队。重启时先查已落盘消息，避免重复开工。投递时绑定变化或失效则标记 `blocked`，不改投其他线程。异常按桥接重试周期最多尝试三次，仍无法确认则标记 `failed`，先核对主线程再决定是否重新派单。
-- `delivered` 表示消息已进入主线程，可能仍在排队。每个实例同时只允许一单等待投递，滚动 60 秒最多接三单，超限返回 `rate_limited`。查单和幂等重放不占额度。未开启返回 `forbidden`，无法解析绑定返回 `service_unavailable`。
+- CLI 标准输出为一行 JSON。退出码 0 表示收到有效回执，仍需检查 status。即使为 `blocked` 或 `failed` 也有持久记录。退出码 2 表示错误，查看 error，例如 `production_blocked` 或 `rate_limited`。
+- `delivered` 表示消息已进入主线程，可能仍在排队。CLI 附加 `"executionConfirmed":false`，不得据此播报正在执行或已完成。每个实例同时只允许一单等待投递，滚动 60 秒最多接三单，超限返回 `rate_limited`。查单和幂等重放不占额度。未开启返回 `forbidden`，无法解析绑定返回 `service_unavailable`。

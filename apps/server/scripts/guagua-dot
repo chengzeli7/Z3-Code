@@ -1,0 +1,171 @@
+#!/usr/bin/python3 -I
+"""Fixed local Dot CLI. Input is one JSON object on stdin, never shell text."""
+import json
+import os
+import re
+from pathlib import Path
+import socket
+import stat
+import sys
+import unicodedata
+
+
+def unique(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError()
+    return result
+
+
+LIMITS = {"dispatch": 4096, "status": 4096, "handoff": 8192, "work_request": 32768}
+SCOPES = ("z3-code", "emochi-android", "android-pr-review-bot", "flow-main", "general")
+WORK_FIELDS = {"requestId", "projectScope", "goal", "acceptanceCriteria",
+               "explicitActions", "voiceConfirmedSummary"}
+ERRORS = ("forbidden", "invalid_request", "not_found", "production_blocked",
+          "rate_limited", "request_conflict", "service_unavailable", "unauthorized")
+
+
+def identifier(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}", value)
+
+
+def bounded(value, limit):
+    return (isinstance(value, str) and value.strip() and len(value.encode("utf-8")) <= limit
+            and not any(unicodedata.category(c) in ("Cc", "Cf") and c not in "\n\t" for c in value))
+
+
+def valid(action, value):
+    if not isinstance(value, dict):
+        return False
+    if action == "status":
+        if len(value) != 1:
+            return False
+        key, lookup = next(iter(value.items()))
+        return key in ("requestId", "workRequestId", "taskId") and identifier(lookup)
+    if not identifier(value.get("requestId")):
+        return False
+    if action == "handoff":
+        return (set(value) == {"requestId", "kind", "text"}
+                and value["kind"] in ("plan", "suggestion", "todo")
+                and bounded(value["text"], 4096))
+    if action == "dispatch":
+        return (set(value) == {"requestId", "projectScope", "goal", "acceptanceCriteria", "allowedActions"}
+                and value["allowedActions"] == ["read_only"])
+    # Never derive actions from text. The bridge applies its production veto
+    # before insertion and again on delivery, including after recovery.
+    actions = value.get("explicitActions", [])
+    return (action == "work_request" and value.keys() <= WORK_FIELDS
+            and value.get("projectScope") in SCOPES and bounded(value.get("goal"), 4000)
+            and all(key not in value or bounded(value[key], 2000)
+                    for key in ("acceptanceCriteria", "voiceConfirmedSummary"))
+            and isinstance(actions, list) and len(actions) <= 32
+            and all(isinstance(item, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,79}", item)
+                    for item in actions))
+
+
+def receipt(action, payload, reply):
+    if not isinstance(reply, dict):
+        return None
+    if "error" in reply:
+        return {"error": reply["error"]} if reply["error"] in ERRORS else None
+
+    kinds = reply.keys() & {"workRequestId", "taskId", "handoffId"}
+    if len(kinds) != 1:
+        return None
+    kind = kinds.pop()
+    if not identifier(reply[kind]) or not identifier(reply.get("requestId")):
+        return None
+    if action == "status":
+        key, expected = next(iter(payload.items()))
+        # The original bridge also accepts a handoff ID via taskId.
+        if key == "workRequestId" and kind != key:
+            return None
+        if reply["requestId" if key == "requestId" else kind] != expected:
+            return None
+    elif (kind != {"work_request": "workRequestId", "dispatch": "taskId", "handoff": "handoffId"}[action]
+          or reply["requestId"] != payload["requestId"]):
+        return None
+
+    fields = {kind, "requestId", "status", "createdAt", "deliveryToken"}
+    if kind == "workRequestId":
+        fields.update(("projectScope", "threadId"))
+        if action == "work_request" and reply.get("projectScope") != payload["projectScope"]:
+            return None
+        # Only historical sandbox rows omit threadId and may report execution states.
+        if action == "work_request" or "threadId" in reply:
+            if not identifier(reply.get("threadId")) or reply.get("status") not in (
+                "accepted", "delivered", "blocked", "failed"
+            ):
+                return None
+        if not identifier(reply.get("deliveryToken")) or not reply.get("createdAt"):
+            return None
+    elif kind == "taskId":
+        fields.update(("projectScope", "goal", "summary", "updatedAt"))
+    else:
+        fields.update(("kind", "updatedAt"))
+    if not identifier(reply.get("status")):
+        return None
+    result = {key: val for key, val in reply.items() if key in fields}
+    if any(val is not None and not isinstance(val, str) for val in result.values()):
+        return None
+    if kind == "workRequestId" and result["status"] == "delivered":
+        result["executionConfirmed"] = False
+    return result
+
+
+def invoke():
+    if len(sys.argv) != 2 or sys.argv[1] not in LIMITS:
+        return {"error": "invalid_action"}
+    action = sys.argv[1]
+    limit = LIMITS[action]
+    try:
+        raw = sys.stdin.buffer.read(limit + 1)
+        if len(raw) > limit or (action == "handoff" and raw.count(b"\n") > 1):
+            raise ValueError()
+        payload = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
+        if not valid(action, payload):
+            raise ValueError()
+    except (ValueError, RecursionError, UnicodeError):
+        return {"error": "invalid_request"}
+
+    # Keep the installed helper's private, single-request transport. No endpoint
+    # arguments, redirects, automatic retries or fallback to another action.
+    directory = Path.home() / ".z3-code" / "userdata" / "guagua-dot"
+    endpoint = directory / "api.sock"
+    token = directory / "auth"
+    sent = False
+    try:
+        for path, check in ((directory, stat.S_ISDIR), (endpoint, stat.S_ISSOCK),
+                            (token, stat.S_ISREG)):
+            info = path.lstat()
+            if not check(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return {"error": "unauthorized"}
+        frame = {"action": action, "input": payload, "auth": token.read_text("ascii")}
+        encoded = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+        if len(encoded) > (32768 if action == "work_request" else 8192):
+            return {"error": "invalid_request"}
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(5)
+            client.connect(str(endpoint))
+            sent = True
+            client.sendall(encoded)
+            with client.makefile("rb") as stream:
+                line = stream.readline(8193)
+            if line.endswith(b"\n"):
+                reply = receipt(action, payload, json.loads(line, object_pairs_hook=unique))
+                if reply is not None and frame["auth"] not in json.dumps(reply):
+                    return reply
+    except PermissionError:
+        return {"error": "unauthorized"}
+    except (FileNotFoundError, ConnectionRefusedError):
+        if not sent:
+            return {"error": "offline"}
+    except (OSError, ValueError, RecursionError):
+        pass
+    return {"error": "receipt_unknown" if sent else "service_unavailable"}
+
+
+if __name__ == "__main__":
+    response = invoke()
+    print(json.dumps(response))
+    sys.exit(2 if "error" in response else 0)
