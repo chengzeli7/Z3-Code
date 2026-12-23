@@ -1175,6 +1175,7 @@ function UserTimelineRow({
       ) : null}
       {(row.message.inputIntent === "steer" ||
         row.message.inputIntent === "promoted_queued_to_steer") &&
+      !ctx.managerChat &&
       !row.continuesSteer ? (
         <UserMessageIntentMarker
           intent={row.message.inputIntent}
