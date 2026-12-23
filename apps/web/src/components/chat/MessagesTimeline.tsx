@@ -1,3 +1,4 @@
+import { ManagerStatusPill } from "./ManagerStatusPill";
 import { ManagerReceipt } from "./GuaguaActivity";
 import {
   quietManagerRows,
@@ -2331,6 +2332,27 @@ function getItemType(item: MessagesTimelineRow) {
     : `message:${item.message.id}`;
 }
 
+function DotDelivery({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
+  return (
+    <ManagerStatusPill
+      summary={text.trimStart().split(/\r?\n/, 1)[0]}
+      expanded={expanded}
+      panelId={panelId}
+      onToggle={() => setExpanded(!expanded)}
+    >
+      <p
+        hidden={!expanded}
+        id={panelId}
+        className="py-2 leading-relaxed whitespace-pre-wrap wrap-anywhere text-foreground"
+      >
+        {expanded ? text : null}
+      </p>
+    </ManagerStatusPill>
+  );
+}
+
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
   const ctx = use(TimelineRowCtx);
   if (ctx.managerChat) {
@@ -2343,13 +2365,10 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     }
     if (!isManagerConversationRow(row)) return null;
     if (row.kind === "event" && !row.managerActivity) {
-      return (
-        <div
-          data-timeline-row-id={row.id}
-          data-timeline-row-kind="dot"
-          className="pb-2 whitespace-pre-wrap wrap-anywhere"
-        >
-          {dotDeliveryText(row.projectedItem)}
+      const text = dotDeliveryText(row.projectedItem);
+      return text === null ? null : (
+        <div data-timeline-row-id={row.id} data-timeline-row-kind="dot" className="pb-2">
+          <DotDelivery key={row.id} text={text} />
         </div>
       );
     }

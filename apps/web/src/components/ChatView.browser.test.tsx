@@ -1607,6 +1607,10 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
 
 it("keeps the manager timeline allowlisted during tool bursts, steering and replay", async () => {
   await page.viewport(1280, 900);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
   const projectId = ProjectId.make("dot-quiet");
   const history = threadWithHistory("quiet-manager", 2);
   const run = history.runs[1]!;
@@ -1674,7 +1678,7 @@ it("keeps the manager timeline allowlisted during tool bursts, steering and repl
     ...base("dot:handoff:brief", 7),
     type: "system_notice" as const,
     level: "info" as const,
-    message: "Dot 转交 · 定时报告",
+    message: "Dot 转交 · " + "计划说明".repeat(175) + "\n" + "x".repeat(180) + "全文结束",
   };
   await send(dot);
   await send({ ...base("unrelated", 8), type: "system_notice", message: "系统提示" });
@@ -1691,7 +1695,7 @@ it("keeps the manager timeline allowlisted during tool bursts, steering and repl
     expect(list().querySelector("[data-manager-receipt=running]")?.textContent).toContain(
       "整合 APP-18734",
     );
-    expect(list().querySelector('[data-timeline-row-kind="dot"]')?.textContent).toBe(dot.message);
+
     for (const selector of [
       "[data-manager-receipt=running]",
       '[data-timeline-row-kind="dot"]',
@@ -1701,6 +1705,33 @@ it("keeps the manager timeline allowlisted during tool bursts, steering and repl
     }
     verify(true);
   });
+  const delivery = list().querySelector<HTMLElement>('[data-timeline-row-kind="dot"]')!;
+  const details = delivery.querySelector("button")!;
+  expect(details?.textContent).toBe("详情");
+  expect(details.checkVisibility()).toBe(true);
+  expect(details.getBoundingClientRect().right).toBeLessThanOrEqual(
+    list().getBoundingClientRect().right,
+  );
+  const summary = delivery.querySelector<HTMLElement>(".truncate")!;
+  expect(summary.textContent).toBe(dot.message.split("\n")[0]);
+  expect(summary.scrollWidth).toBeGreaterThan(summary.clientWidth);
+  expect(getComputedStyle(summary).textOverflow).toBe("ellipsis");
+  expect(getComputedStyle(summary).whiteSpace).toBe("nowrap");
+  const height = delivery.offsetHeight;
+  expect(height).toBe(
+    list().querySelector<HTMLElement>('[data-timeline-row-kind="manager-receipt"]')!.offsetHeight,
+  );
+  expect(delivery.textContent).not.toContain("全文结束");
+  await act(() => details.click());
+  expect(details.textContent).toBe("收起");
+  const body = delivery.querySelector("p")!;
+  expect(body.textContent).toBe(dot.message);
+  expect(body.scrollWidth).toBeLessThanOrEqual(body.clientWidth);
+  expect(delivery.offsetHeight).toBeGreaterThan(height);
+  verify(true);
+  await act(() => details.click());
+  expect(delivery.offsetHeight).toBe(height);
+  expect(delivery.textContent).not.toContain("全文结束");
   await send(command(10));
   await send({
     ...prompt,
