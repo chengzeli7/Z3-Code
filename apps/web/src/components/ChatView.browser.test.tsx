@@ -1744,7 +1744,8 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     }
     expect(toggle).toBeTruthy();
     expect(document.querySelector("[data-thread-details-panel=inline]")).toBeNull();
-    expect(document.querySelector("[data-manager-activity] h2")?.textContent).toContain("工作");
+    expect(document.querySelector('[data-manager-activity][aria-label="工作"]')).toBeTruthy();
+    expect(document.querySelector("[data-manager-activity] h2")).toBeNull();
     const send = async (payload: typeof result) =>
       act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload }));
     await userEvent.click(editor);
@@ -1787,12 +1788,14 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     const rail = document.querySelector("[data-manager-activity]")!;
     const todos = (group: string) => rail.querySelector('[data-manager-todos="' + group + '"]');
     await vi.waitFor(() => expect(todos("working")?.textContent).toContain("正在验证"));
-    expect(todos("decision")?.textContent).toContain("需要你处理");
+    expect(todos("decision")?.querySelector("h3")?.textContent).toBe("需要你处理1");
+    expect(todos("decision")?.querySelectorAll("[data-work-phase=decision]")).toHaveLength(1);
     expect(todos("decision")?.textContent).toContain("真机联验");
     expect(rail.querySelectorAll("[aria-pressed]")).toHaveLength(0);
     const card = todos("working")!.querySelector("li")!;
     expect(card.textContent).not.toContain("T270");
-    expect(card.textContent).toContain("z3-code · 验证后台任务切换分组");
+    expect(card.querySelector("[data-work-project]")?.textContent).toBe("z3-code");
+    expect(card.querySelector("[data-work-title]")?.textContent).toBe("验证后台任务切换分组");
     expect(card.textContent).not.toContain(progress);
     await act(() => card.querySelector("button")!.click());
     expect(card.textContent).toContain(progress);
@@ -1810,6 +1813,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     await act(() => update.resolve());
     await vi.waitFor(() => expect(todos("waiting")?.textContent).toContain("等待回复"));
     expect(todos("working")?.querySelector("li")).toBeNull();
+    expect(todos("working")?.querySelector("h3")?.textContent).toBe("进行中0");
     const waitToggle = todos("waiting")!.querySelector("button")!;
     expect(waitToggle.getAttribute("aria-expanded")).toBe("false");
     await act(() => waitToggle.click());
@@ -2103,7 +2107,8 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(document.activeElement).toBe(focus);
     expect(editor.element().textContent).toContain("先保留这份草稿");
     await userEvent.click(page.elementLocator(prompt));
-    expect(document.querySelector("[data-manager-activity] h2")?.textContent).toContain("工作");
+    expect(document.querySelector('[data-manager-activity][aria-label="工作"]')).toBeTruthy();
+    expect(document.querySelector("[data-manager-activity] h2")).toBeNull();
     await expect.element(page.getByRole("button", { name: "Pixel 7" })).toBeVisible();
     expect(document.querySelector("[data-manager-pending]")).toBeNull();
     expect(document.querySelector('[data-manager-todos="waiting"]')?.textContent).toContain("6");
@@ -2308,13 +2313,16 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
     extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
     guaguaManagerIdentity: { projectId, threadId: thread.id, silentReceipts: true },
   });
+  const longProject = "Android-".repeat(10);
+  const longTitle = "核对外部评审意见，保留完整说明。".repeat(5);
+  const longStatus = "等待评审\n" + "x".repeat(120);
   const titles = [
     "【Z3 Code】统一右栏工作面板",
     "【Android】修复输入框选区越界",
     "【Android】验证生图重试",
     "【Bot】自动刷新访问凭据",
     "【Z3 Code】验证后台回执去重",
-    "【Android】等待发版",
+    `【${longProject}】${longTitle}`,
     "【Bot】恢复权限",
     "【Z3 Code】联验消息交接",
     "【Android】确认测试包",
@@ -2325,7 +2333,7 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
     group: index < 5 ? ("working" as const) : ("waiting" as const),
     id: "T" + index,
     title: title + "：保留原始约束" + "x".repeat(160),
-    status: index === 4 ? "排队中" : index < 5 ? "正在验证" : "等待评审",
+    status: index === 4 ? "排队中" : index < 5 ? "正在验证" : index === 5 ? longStatus : "等待评审",
     threadId: null,
   }));
   using _todos = answerRpc(WS_METHODS.managerTodos, () =>
@@ -2369,7 +2377,16 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   await vi.waitFor(() => expect(rail()?.querySelectorAll("[data-work-phase]")).toHaveLength(5));
   expect(rail().querySelectorAll('[data-work-phase="queued"]')).toHaveLength(1);
   expect(wait().textContent).toContain("等待评审");
-  expect(wait().textContent).toContain("6");
+  expect(wait().textContent).not.toContain(longStatus);
+  expect(rail().querySelector("h2, [data-manager-todos=decision]")).toBeNull();
+  expect(rail().textContent).not.toContain("未完成");
+  const working = rail().querySelector('[data-manager-todos="working"]')!;
+  expect(working.querySelector("h3")?.textContent).toBe("进行中5");
+  expect(working.querySelectorAll("[data-work-phase]")).toHaveLength(5);
+  expect(working.nextElementSibling).toBe(wait().parentElement);
+  expect(wait().parentElement?.nextElementSibling).toBe(recent().parentElement);
+  expect(wait().lastElementChild?.textContent).toBe("6");
+  expect(recent().getAttribute("aria-expanded")).toBe("false");
   expect(wait().getAttribute("aria-expanded")).toBe("false");
   await vi.waitFor(() => expect(recent().textContent).toContain("1"));
   expect(recent().getBoundingClientRect().bottom).toBeLessThan(
@@ -2380,6 +2397,12 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   await act(() => recent().click());
   expect(rail().querySelectorAll('[data-work-phase="waiting"]')).toHaveLength(6);
   expect(rail().querySelectorAll('[data-work-phase="done"]')).toHaveLength(1);
+  expect(recent().lastElementChild?.textContent).toBe("1");
+  for (const goal of rail().querySelectorAll("[data-work-phase]")) {
+    expect(
+      goal.querySelectorAll("[data-work-project], [data-work-title], [data-work-status]"),
+    ).toHaveLength(3);
+  }
   await app.unmount();
   await using _remount = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
   await vi.waitFor(() =>
@@ -2389,6 +2412,23 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
     expect(rail()?.querySelectorAll('[data-work-phase="done"]')).toHaveLength(1),
   );
   await page.viewport(740, 800);
+  const card = rail().querySelector('[data-work-phase="waiting"]')!;
+  const project = card.querySelector<HTMLElement>("[data-work-project]")!;
+  const title = card.querySelector<HTMLElement>("[data-work-title]")!;
+  const status = card.querySelector<HTMLElement>("[data-work-status]")!;
+  expect(project.textContent).toBe(longProject);
+  expect(title.textContent).toBe(longTitle);
+  expect(status.textContent).toContain(longStatus);
+  expect(project.getBoundingClientRect().bottom).toBeLessThan(title.getBoundingClientRect().top);
+  expect(title.getBoundingClientRect().bottom).toBeLessThan(status.getBoundingClientRect().top);
+  for (const line of [project, title, status]) {
+    const style = getComputedStyle(line);
+    expect(style.textOverflow).not.toBe("ellipsis");
+    expect(style.webkitLineClamp).toBe("none");
+    expect(line.clientHeight).toBeGreaterThan(parseFloat(style.lineHeight));
+    expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
+    expect(line.scrollHeight).toBeLessThanOrEqual(line.clientHeight);
+  }
   await act(() =>
     rail().querySelector<HTMLButtonElement>('[data-work-phase="running"] button')!.click(),
   );
