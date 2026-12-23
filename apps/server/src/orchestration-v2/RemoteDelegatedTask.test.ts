@@ -30,7 +30,6 @@ import {
 } from "../../testkit/CapturingCodexAdapter.ts";
 import * as Deferred from "effect/Deferred";
 import * as Stream from "effect/Stream";
-import { OrchestrationEffectWorkerV2 } from "./EffectWorker.ts";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -606,12 +605,15 @@ it.effect("receives A once during streaming B even after manager rotation and re
 
 const here = EnvironmentId.make("here");
 const reconcile = reconcileManagerReceipts(here);
-const register = (child: { threadId: ThreadId; runId: RunId }) =>
-  registerCompletionNotice({
-    kind: "launch",
-    ...child,
-    projectId: ProjectId.make("project:remote-delegated-task"),
-  }).pipe(
+const register = (child: { threadId: ThreadId; runId: RunId }, environmentId?: EnvironmentId) =>
+  registerCompletionNotice(
+    {
+      kind: "launch",
+      ...child,
+      projectId: ProjectId.make("project:remote-delegated-task"),
+    },
+    environmentId,
+  ).pipe(
     Effect.provideService(McpInvocationContext, {
       thread: {
         threadId: ThreadId.make("thread:manager"),
@@ -789,6 +791,106 @@ it.effect.each(
   }).pipe(Effect.provide(managerLayer)),
 );
 
+it.effect.each(["completed", "failed"] as const)(
+  "an explicit launch wakes the idle manager exactly once on %s",
+  (status) =>
+    Effect.gen(function* () {
+      const { parent, snapshot, engine } = yield* managerFixture;
+      const child = yield* seedLiveThread("explicit");
+      yield* register(child);
+      yield* endChild(parent.threadId, "completed");
+      yield* endChild(child.threadId, status);
+      yield* reconcile;
+      yield* register(child);
+      yield* reconcile;
+      const view = yield* snapshot;
+      assert.equal((yield* engine.getThreadShell(parent.threadId))?.managerReceipt?.status, status);
+      const wakes = view.messages.filter((m) => m.id.startsWith("message:launch-notice:"));
+      assert.equal(wakes.length, 1);
+      assert.equal(wakes[0]?.notification?.outcome, status);
+      assert.include(wakes[0]!.text, child.threadId);
+      assert.equal(view.runs.length, 2);
+      assert.equal(view.runs[1]?.userMessageId, wakes[0]?.id);
+    }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("replays a launch dispatch without duplicating it if the receipt write was lost", () =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    const child = yield* seedLiveThread("retry");
+    yield* register(child);
+    yield* endChild(child.threadId, "completed");
+    const threads = yield* ThreadManagementService;
+    yield* reconcile.pipe(
+      Effect.provideService(ThreadManagementService, {
+        ...threads,
+        managerReceipts: { ...threads.managerReceipts!, publish: () => Effect.void },
+      }),
+    );
+    assert.equal((yield* snapshot).messages.length, 1);
+    assert.equal(
+      (yield* engine.getThreadShell(parent.threadId))?.managerReceipt?.status,
+      "running",
+    );
+    yield* reconcile;
+    assert.equal(
+      (yield* engine.getThreadShell(parent.threadId))?.managerReceipt?.status,
+      "completed",
+    );
+    assert.equal((yield* snapshot).messages.length, 1);
+    assert.equal((yield* snapshot).runs.length, 2);
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("a terminal read suppresses the manager wake but still completes its card", () =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    const child = yield* seedLiveThread("read");
+    yield* register(child);
+    yield* endChild(child.threadId, "completed");
+    const tracker = yield* Tracker.LaunchCompletionNoticeTracker;
+    tracker.noteTerminalRead(
+      parent.threadId,
+      Tracker.launchTargetKey(undefined, child.threadId),
+      [child.runId],
+      DateTime.toEpochMillis(yield* DateTime.now),
+    );
+    yield* reconcile;
+    assert.equal(
+      (yield* engine.getThreadShell(parent.threadId))?.managerReceipt?.status,
+      "completed",
+    );
+    assert.equal((yield* snapshot).messages.length, 0);
+  }).pipe(Effect.provide(Layer.merge(Tracker.layer, managerLayer))),
+);
+
+it.effect("linked launches wake once for the answering run and preserve the environment", () =>
+  Effect.gen(function* () {
+    const { snapshot } = yield* managerFixture;
+    const runId = RunId.make("remote-first");
+    const resultRunId = RunId.make("remote-final");
+    yield* register({ threadId: remoteChild.threadId, runId }, remoteChild.environmentId);
+    const check = reconcile.pipe(
+      Effect.provideService(PeerForwarding, {
+        readThread: () => Effect.succeed({ thread: { title: "Remote", pendingRequestCount: 0 } }),
+        waitForThread: () =>
+          Effect.succeed({
+            runId,
+            timedOut: false,
+            resultRun: { status: "failed", runId: resultRunId },
+          }),
+      } as unknown as PeerForwarding["Service"]),
+    );
+    yield* check;
+    yield* check;
+    const view = yield* snapshot;
+    assert.equal(view.messages.length, 1);
+    assert.equal(view.messages[0]?.notification?.outcome, "failed");
+    assert.include(view.messages[0]!.text, remoteChild.environmentId);
+    assert.include(view.messages[0]!.id, resultRunId);
+  }).pipe(Effect.provide(managerLayer)),
+);
+
 it.effect("recreates the server runtime over SQLite and reconciles a dropped launch result", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -805,6 +907,7 @@ it.effect("recreates the server runtime over SQLite and reconciles a dropped lau
         layerOffers,
         NodeServices.layer,
       ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" })));
+    // Keep the manager identity file alive outside the per-boot service scopes.
     const parent = yield* Effect.gen(function* () {
       const f = yield* managerFixture;
       const child = yield* seedLiveThread("restart");
@@ -814,7 +917,7 @@ it.effect("recreates the server runtime over SQLite and reconciles a dropped lau
       yield* endChild(child.threadId, "completed");
       yield* endChild(coordinator, "completed", "DONE");
       return f.parent.threadId;
-    }).pipe(Effect.provide(boot()), Effect.scoped);
+    }).pipe(Effect.provide(boot()));
     for (const _attempt of [1, 2]) {
       yield* Effect.gen(function* () {
         yield* reconcile;
@@ -835,8 +938,10 @@ it.effect("recreates the server runtime over SQLite and reconciles a dropped lau
           ),
           ["completed"],
         );
-        assert.equal(view.runs.length, 1);
-        assert.equal(view.messages.length, 0);
+        assert.equal(view.runs.length, 2);
+        assert.equal(view.runs[1]?.status, "queued");
+        assert.equal(view.messages.length, 1);
+        assert.equal(view.messages[0]?.notification?.outcome, "completed");
       }).pipe(Effect.provide(boot()), Effect.scoped);
     }
   }).pipe(Effect.provide(layerDatabase)),
@@ -860,7 +965,6 @@ it.live(
           ProviderAdapterRegistry.layerFromAdapters([fake]),
           {
             databaseLayer: layerDatabase,
-            runEffectWorker: false,
             responseStreamingMode: "paragraph",
           },
         ),
@@ -874,7 +978,6 @@ it.live(
       ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" })));
       yield* Effect.gen(function* () {
         const { engine, parent, snapshot } = yield* managerFixture;
-        const worker = yield* OrchestrationEffectWorkerV2;
         const sink = yield* EventSink.EventSinkV2;
         const now = yield* DateTime.now;
         const launch = yield* seedLiveThread("held-launch");
@@ -929,36 +1032,43 @@ it.live(
           creationSource: "web",
           dispatchMode: { type: "queue_after_active" },
         });
-        yield* worker.drain();
 
         yield* waitForText("B...");
 
         const b = (yield* snapshot).runs[1]!;
-        const verify = Effect.gen(function* () {
-          const view = yield* snapshot;
-          assert.deepEqual(
-            view.runs.map((r) => [r.id, r.status]),
-            [
-              [parent.runId, "completed"],
-              [b.id, "running"],
-            ],
-          );
-          assert.deepEqual(
-            view.messages.filter((m) => m.role === "user").map((m) => m.text),
-            ["B"],
-          );
-          assert.deepEqual(
-            view.turnItems.flatMap((i) =>
-              i.type === "assistant_message" ? [[i.text, i.streaming]] : [],
-            ),
-            [["B...", true]],
-          );
-          assert.deepEqual(
-            (yield* Ref.get(captured)).map((t) => t.text),
-            ["B"],
-          );
-        });
-        yield* verify;
+        const verify = (queued: boolean) =>
+          Effect.gen(function* () {
+            const view = yield* snapshot;
+            assert.deepEqual(
+              view.runs.slice(0, 2).map((r) => [r.id, r.status]),
+              [
+                [parent.runId, "completed"],
+                [b.id, "running"],
+              ],
+            );
+            assert.equal(view.runs.length, queued ? 3 : 2);
+            if (queued) {
+              assert.equal(view.runs[2]?.status, "queued");
+              const notice = view.messages.find((m) => m.id === view.runs[2]?.userMessageId);
+              assert.equal(notice?.notification?.outcome, "completed");
+              assert.include(notice!.text, launch.threadId);
+            }
+            assert.deepEqual(
+              view.messages.filter((m) => m.role === "user" && !m.notification).map((m) => m.text),
+              ["B"],
+            );
+            assert.deepEqual(
+              view.turnItems.flatMap((i) =>
+                i.type === "assistant_message" ? [[i.text, i.streaming]] : [],
+              ),
+              [["B...", true]],
+            );
+            assert.deepEqual(
+              (yield* Ref.get(captured)).map((t) => t.text),
+              ["B"],
+            );
+          });
+        yield* verify(false);
         const finish = engine.dispatch({
           type: "delegated_task.remote.complete",
           commandId: CommandId.make("held:done"),
@@ -971,12 +1081,11 @@ it.live(
         yield* finish;
         yield* endChild(launch.threadId, "completed");
         yield* reconcile;
-        yield* verify;
+        yield* verify(true);
         yield* register(launch);
         yield* finish;
         yield* reconcile;
-        yield* worker.drain();
-        yield* verify;
+        yield* verify(true);
         const requests = yield* ProviderContinuationRequests.ProviderContinuationRequests;
         for (const receiptKey of ["check-1", "check-1", "check-2"]) {
           const acknowledged = yield* Deferred.make<void>();
@@ -996,7 +1105,7 @@ it.live(
           });
           yield* Deferred.await(acknowledged);
         }
-        yield* verify;
+        yield* verify(true);
         const reconnected = yield* engine.getThreadProjection(threadId);
         assert.equal(
           reconnected.turnItems.filter(
@@ -1022,15 +1131,27 @@ it.live(
         const final = yield* snapshot;
         assert.deepEqual(
           final.turnItems.flatMap((i) =>
-            i.type === "assistant_message" ? [[i.text, i.streaming]] : [],
+            i.type === "assistant_message" && i.runId === b.id ? [[i.text, i.streaming]] : [],
           ),
           [["B done", false]],
         );
-        assert.equal(final.runs.length, 2);
-        assert.deepEqual(
-          (yield* Ref.get(captured)).map((t) => t.text),
-          ["B"],
-        );
+        assert.equal(final.runs.length, 3);
+        yield* engine
+          .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "run.updated" &&
+                event.runId === final.runs[2]!.id &&
+                event.payload.status === "completed",
+            ),
+            Stream.runHead,
+            Effect.timeout("5 seconds"),
+          );
+        const turns = yield* Ref.get(captured);
+        assert.equal(turns.length, 2);
+        assert.equal(turns[0]?.text, "B");
+        assert.include(turns[1]!.text, launch.threadId);
       }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)), Effect.provide(layer));
     }),
 );

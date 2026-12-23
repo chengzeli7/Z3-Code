@@ -5,6 +5,7 @@ import {
   type ManagerCompletionReceipt as Receipt,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { ServerEnvironment } from "../environment/ServerEnvironment.ts";
@@ -13,6 +14,7 @@ import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import { receiptStatus } from "../orchestration-v2/managerReceipts.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
+import { dispatchCompletionNotice } from "./completionNotice.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 
 const missingRemoteTarget = (error: OrchestratorMcpFailure) =>
@@ -45,15 +47,47 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         item.id,
       );
     };
-    const finish = (status: string, resultRunId: Receipt["resultRunId"], text: string) => {
+    const finish = Effect.fnUntraced(function* (
+      status: string,
+      resultRunId: Receipt["resultRunId"],
+      text: string,
+      startedAt?: number,
+    ) {
       const outcome = receiptStatus(status);
-      if (!resultRunId || outcome === "updated") return Effect.void;
-      return receipts.publish(
+      if (!resultRunId || outcome === "updated") return;
+      // Keep the watch pending until the queue accepts the wake. If the process
+      // stops between these writes the same command is safe to replay.
+      if (
+        receipt.source === "launch" &&
+        receipt.launchNoticeLink !== undefined &&
+        startedAt !== undefined &&
+        runId &&
+        (outcome === "completed" || outcome === "failed")
+      ) {
+        const parent = yield* threads.getThreadShell(item.threadId);
+        if (
+          parent &&
+          parent.projectId === receipt.parentProjectId &&
+          (yield* receipts.owns(parent))
+        ) {
+          yield* dispatchCompletionNotice({
+            target: { kind: "launch", threadId, link: receipt.launchNoticeLink },
+            callerId: item.threadId,
+            runId,
+            environmentId,
+            finalRunId: resultRunId,
+            status: outcome,
+            startedAt,
+            durable: true,
+          });
+        }
+      }
+      yield* receipts.publish(
         { ...receipt, status: outcome, resultRunId, requestId: undefined },
         text + " · " + threadId,
         item.id,
       );
-    };
+    });
     if (environmentId !== undefined) {
       if (Option.isNone(peer)) return;
       const parent = yield* threads.getThreadShell(item.threadId);
@@ -103,6 +137,11 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         waited.resultRun?.status ?? waited.status,
         waited.resultRun?.runId ?? waited.runId ?? undefined,
         remote.thread.title,
+        remote.thread.archived || remote.thread.settled
+          ? undefined
+          : waited.startedAt
+            ? DateTime.toEpochMillis(DateTime.makeUnsafe(waited.startedAt))
+            : 0,
       );
     }
     const child = yield* threads.getThreadShell(threadId);
@@ -173,6 +212,9 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
       runOutcome(result),
       result.id,
       text ? child.title + " · " + text.slice(0, 360) : child.title,
+      DateTime.toEpochMillis(
+        waited.run?.startedAt ?? waited.run?.requestedAt ?? result.requestedAt,
+      ),
     );
   });
   const parents = yield* projections.getRecoveryThreadIds("manager-receipts");
