@@ -1704,11 +1704,18 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     const send = async (payload: typeof result) =>
       act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload }));
     await userEvent.click(editor);
-    await send(notice("build", "running", "正在上传安装包", 36));
+    // Plain conversation, even text that mentions work, cannot synthesize an acknowledgment.
+    expect(document.querySelectorAll("[data-manager-receipt]")).toHaveLength(0);
+    await send(notice("build", "running", "正在上传安装包\n长任务的详细步骤", 36));
     await vi.waitFor(() =>
       expect(document.querySelector('[data-manager-receipt="running"]')).toBeTruthy(),
     );
-    const firstReceipt = document.querySelector("[data-manager-receipt]");
+    const firstReceipt = document.querySelector("[data-manager-receipt]")!;
+    expect(firstReceipt.textContent).toContain("正在上传安装包");
+    expect(firstReceipt.textContent).not.toContain("详细步骤");
+    expect(firstReceipt.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelectorAll("[data-manager-receipt]")).toHaveLength(1);
+    expect(document.querySelector("[data-manager-receipt=completed]")).toBeNull();
     await send(result);
     await send(result);
     await vi.waitFor(() =>
@@ -1752,6 +1759,11 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     await vi.waitFor(() => {
       expect(avatar("assistant")?.checkVisibility()).toBe(true);
       expect(avatar("user")?.checkVisibility()).toBe(true);
+      const left = avatar("assistant")!.getBoundingClientRect();
+      const right = avatar("user")!.getBoundingClientRect();
+      expect(left.width).toBeGreaterThan(0);
+      expect(right.width).toBeGreaterThan(0);
+      expect(left.right).toBeLessThan(right.left);
     });
     await act(() => update.resolve());
     await vi.waitFor(() => expect(todos("waiting")?.textContent).toContain("等待回复"));
@@ -1828,7 +1840,12 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       true,
     );
     await act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload: streamed }));
-    await send(notice("review", "completed", "设备已确认", 37));
+    const terminal = notice("review", "completed", "设备已确认", 37);
+    await send(terminal);
+    await insertText("，继续输入");
+    await send(terminal);
+    expect(document.activeElement).toBe(focus);
+    expect(editor.element().textContent).toContain("先保留这份草稿，继续输入");
     await send(notice("more", "completed", "回归已完成", 38));
     await vi.waitFor(() =>
       expect(
@@ -1846,6 +1863,11 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       expect(document.querySelectorAll('[data-manager-receipt="completed"]')).toHaveLength(3),
     );
     await expect.element(page.getByText(streamed.text)).toBeVisible();
+    expect(
+      Array.from(document.querySelectorAll("[data-manager-receipt]")).filter((row) =>
+        row.textContent?.includes("设备已确认"),
+      ),
+    ).toHaveLength(1);
     expect(document.activeElement).toBe(focus);
     expect(editor.element().textContent).toContain("先保留这份草稿");
     // Keep following the same streaming row when a late receipt changes status at the end.

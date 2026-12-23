@@ -23,6 +23,10 @@ export function needsAttention({ status }: ManagerCompletionReceipt) {
   return status === "approval_pending" || status === "failed";
 }
 
+function isPending(receipt: ManagerCompletionReceipt) {
+  return receipt.status === "running" || receipt.status === "approval_pending";
+}
+
 function receiptId(receipt: ManagerCompletionReceipt) {
   return "manager:" + JSON.stringify([receipt.parentThreadId, receipt.source, receipt.key]);
 }
@@ -55,10 +59,10 @@ export function collectManagerActivity(
     const updatedAt = DateTime.toEpochMillis(item.updatedAt);
     if (
       previous &&
-      (previous.updatedAt > updatedAt ||
-        (previous.receipt.status !== "running" &&
-          previous.receipt.status !== "approval_pending" &&
-          (receipt.status === "running" || receipt.status === "approval_pending")))
+      // A settled subscription cannot reopen. Use timestamps only within the same phase.
+      (isPending(previous.receipt) === isPending(receipt)
+        ? previous.updatedAt > updatedAt
+        : isPending(receipt))
     ) {
       if (position !== previous.row.position) {
         tasks.set(id, { ...previous, row: { ...previous.row, position } });

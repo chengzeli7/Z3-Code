@@ -184,3 +184,19 @@ it("extracts only a leading project and preserves the rest of the todo verbatim"
     expect(splitTodoTitle(title)).toEqual({ project: null, heading: title, detail: "" });
   }
 });
+
+it("keeps a terminal receipt when replayed progress has a later clock in either order", () => {
+  for (const status of ["completed", "cancelled", "failed", "updated"] as const) {
+    const terminal = { ...task(status, "launch", 2), position: 7 };
+    const progress = { ...task("running", "launch", 3), position: 2 };
+    for (const rows of [
+      [terminal, progress],
+      [progress, terminal],
+    ]) {
+      const entries = collectManagerActivity(rows, owner);
+      expect(entries.map((entry) => [entry.row.position, entry.receipt.status])).toEqual([
+        [2, status],
+      ]);
+    }
+  }
+});
