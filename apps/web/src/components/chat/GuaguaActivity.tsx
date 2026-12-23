@@ -51,7 +51,7 @@ function OpenTask({ task, open }: { task: ManagerActivity; open: OpenThread }) {
 function Evidence({ task }: { task: ManagerActivity }) {
   const { receipt, evidence } = task;
   return (
-    <div className="space-y-1 p-2 text-xs leading-relaxed wrap-anywhere select-text">
+    <div className="space-y-1 p-2 text-xs leading-relaxed wrap-anywhere select-text in-data-[manager-activity]:text-2xs in-data-[manager-activity]:leading-4">
       <p className="whitespace-pre-wrap">{evidence}</p>
       <p className="text-muted-foreground">
         {[
@@ -136,7 +136,7 @@ function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread 
           ? XIcon
           : Clock3Icon;
   return (
-    <div className="flex items-start gap-2 py-2">
+    <div className="flex items-start gap-2 py-1.5">
       {childThreadId ? (
         <button
           className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-foreground/12"
@@ -154,10 +154,10 @@ function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread 
       <div className="min-w-0 flex-1">
         <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
           <summary className="cursor-pointer list-none rounded-md hover:underline focus-visible:outline-ring">
-            <span className="block truncate text-sm font-medium">
+            <span className="block truncate text-xs leading-4.5 font-medium">
               {activitySummary(task.title) || gt`Background task`}
             </span>
-            <span className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+            <span className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground wrap-anywhere">
               <span
                 className={cn(
                   attention ? "text-warning-foreground" : running && "text-success-foreground",
@@ -201,10 +201,10 @@ function RelayItem({
         <Icon className="size-4" />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-medium">
+        <span className="block truncate text-xs leading-4.5 font-medium">
           {item.title || gt`Background task`}
         </span>
-        <span className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground wrap-anywhere">
+        <span className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground wrap-anywhere">
           {completed ? (
             gt`Completed`
           ) : (
@@ -220,14 +220,14 @@ function RelayItem({
   if (item.kind === "workflow-run" && item.workflowKind !== "feishu")
     return (
       <details>
-        <summary className="flex cursor-pointer items-start gap-2 py-2">{body}</summary>
-        <p className="pb-3 text-xs wrap-anywhere">{item.detail || item.title}</p>
+        <summary className="flex cursor-pointer items-start gap-2 py-1.5">{body}</summary>
+        <p className="pb-3 text-2xs wrap-anywhere">{item.detail || item.title}</p>
       </details>
     );
   return (
     <button
       type="button"
-      className="flex w-full cursor-pointer items-start gap-2 py-2 text-start"
+      className="flex w-full cursor-pointer items-start gap-2 py-1.5 text-start"
       onClick={() =>
         item.kind === "child-thread" ? open(item.threadId, item.environmentId) : review()
       }
@@ -247,12 +247,12 @@ function TodoList({ threadRef, open }: { threadRef: ScopedThreadRef; open: OpenT
   );
   if (query.error || query.data?.items === null)
     return (
-      <div className="flex items-center justify-between gap-2 py-4 text-xs text-muted-foreground">
+      <div className="flex items-center justify-between gap-2 py-4 text-2xs text-muted-foreground">
         {gt`To-do list unavailable`}
         <Button size="xs" variant="outline" onClick={query.refresh}>{gt`Retry`}</Button>
       </div>
     );
-  if (!query.data) return <p className="py-4 text-sm text-muted-foreground">{gt`Loading…`}</p>;
+  if (!query.data) return <p className="py-4 text-xs text-muted-foreground">{gt`Loading…`}</p>;
   const items = query.data.items;
   const groups = [
     ["decision", gt`Awaiting your decision`],
@@ -262,10 +262,10 @@ function TodoList({ threadRef, open }: { threadRef: ScopedThreadRef; open: OpenT
   return groups.map(([group, label]) => {
     const rows = items.filter((item) => item.group === group);
     return (
-      <section key={group} data-manager-todos={group} className="mt-5 first:mt-4">
+      <section key={group} data-manager-todos={group} className="mt-4 first:mt-3">
         <h3
           className={cn(
-            "flex items-center justify-between px-1 text-xs font-medium text-foreground/75",
+            "flex items-center justify-between px-1 text-2xs font-medium text-foreground/75",
             group === "decision" && rows.length > 0 && "text-warning-foreground",
             group === "working" && rows.length > 0 && "text-info-foreground",
           )}
@@ -273,7 +273,7 @@ function TodoList({ threadRef, open }: { threadRef: ScopedThreadRef; open: OpenT
           {label}
           <span className="tabular-nums">{rows.length}</span>
         </h3>
-        <ul className="mt-2 space-y-2">
+        <ul className="mt-1.5 space-y-1.5">
           {rows.map((item) => (
             <TodoItem key={item.id ?? item.title} item={item} open={open} threadRef={threadRef} />
           ))}
@@ -297,12 +297,12 @@ function TodoItem({
   const { project, heading, detail } = splitTodoTitle(item.title);
   const target = threadId !== threadRef.threadId ? threadId : null;
   return (
-    <li className="space-y-2 rounded-xl border border-foreground/10 bg-card/80 px-3 py-2.5 wrap-anywhere select-text hover:border-foreground/20 hover:bg-card focus-within:border-ring dark:bg-foreground/5 dark:hover:bg-foreground/9">
+    <li className="space-y-1.5 rounded-xl border border-foreground/10 bg-card/80 px-2.5 py-2 wrap-anywhere select-text hover:border-foreground/20 hover:bg-card focus-within:border-ring dark:bg-foreground/5 dark:hover:bg-foreground/9">
       {(id || project || target) && (
-        <header className="flex items-center gap-2 text-xs text-foreground/75">
+        <header className="flex items-center gap-1.5 text-2xs text-foreground/75">
           {id && <span className="shrink-0 font-mono tabular-nums">{id}</span>}
           {project && (
-            <span className="min-w-0 rounded-xl bg-foreground/7 px-2 py-0.5">{project}</span>
+            <span className="min-w-0 rounded-xl bg-foreground/7 px-1.5 py-0.5">{project}</span>
           )}
           {target && (
             <div className="ms-auto shrink-0">
@@ -318,16 +318,16 @@ function TodoItem({
           )}
         </header>
       )}
-      <p className="text-sm leading-relaxed">
+      <p className="text-xs leading-4.5">
         <span className="font-medium">{heading}</span>
-        {detail && <span className="text-foreground/75">{detail}</span>}
+        {detail && <span className="text-2xs text-foreground/75">{detail}</span>}
       </p>
       {status && (
-        <footer className="flex items-start gap-2 border-t border-border/70 pt-1.5 text-xs leading-relaxed text-foreground/70">
+        <footer className="flex items-start gap-1.5 border-t border-border/70 pt-1 text-2xs text-foreground/70">
           <span
             aria-hidden
             className={cn(
-              "mt-1.5 size-1.5 shrink-0 rounded-full",
+              "mt-1.25 size-1.5 shrink-0 rounded-full",
               item.group === "decision"
                 ? "bg-warning"
                 : item.group === "working"
@@ -412,7 +412,7 @@ export function GuaguaActivity({
             key={id}
             type="button"
             aria-pressed={tab === id}
-            className="cursor-pointer rounded-full px-3 py-1.5 text-sm text-muted-foreground hover:text-foreground aria-pressed:bg-foreground/8 aria-pressed:text-foreground"
+            className="cursor-pointer rounded-full px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground aria-pressed:bg-foreground/8 aria-pressed:text-foreground"
             onClick={() => {
               contentRef.current?.scrollTo(0, 0);
               setTab(id);
@@ -440,7 +440,7 @@ export function GuaguaActivity({
             <>
               {requests.length > 0 && (
                 <section className="border-b border-border/60 py-2">
-                  <h3 className="text-xs font-medium text-muted-foreground">{gt`Background activity`}</h3>
+                  <h3 className="text-2xs font-medium text-muted-foreground">{gt`Background activity`}</h3>
                   {requests.map((task) => (
                     <ActivityItem key={task.id} task={task} open={open} />
                   ))}
@@ -456,14 +456,14 @@ export function GuaguaActivity({
               <button
                 type="button"
                 onClick={() => setTab("todo")}
-                className="manager-decision w-full cursor-pointer rounded-xl p-3 text-start text-sm"
+                className="manager-decision w-full cursor-pointer rounded-xl p-2.5 text-start text-xs"
               >
                 {gt({ context: "manager activity status" })`Needs attention`} · {pending} ·{" "}
                 {gt`Review request`}
               </button>
             )}
             {!visible.length && !pending && (
-              <p className="py-4 text-sm text-muted-foreground">{gt`No recent activity`}</p>
+              <p className="py-4 text-xs text-muted-foreground">{gt`No recent activity`}</p>
             )}
             {[true, false].map((today) => {
               const group = page.filter(
@@ -471,7 +471,7 @@ export function GuaguaActivity({
               );
               return group.length ? (
                 <section key={String(today)}>
-                  <h3 className="mt-4 mb-1 text-xs font-medium text-muted-foreground">
+                  <h3 className="mt-4 mb-1 text-2xs font-medium text-muted-foreground">
                     {today ? gt`Today` : gt`Earlier`}
                   </h3>
                   <ul className="divide-y divide-border/50">
@@ -490,7 +490,7 @@ export function GuaguaActivity({
             })}
             {visible.length > limit && (
               <Button
-                size="sm"
+                size="xs"
                 variant="ghost-muted"
                 onClick={() => setLimit(limit + 20)}
               >{gt`Show more`}</Button>
