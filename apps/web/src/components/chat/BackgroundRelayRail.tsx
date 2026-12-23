@@ -1902,7 +1902,10 @@ export function BackgroundRelayRail(props: {
   /** The manager inbox falls back to task results when Feishu is clear. */
   readonly focus?: "all" | "feishu" | "inbox";
   /** Preserve workflow controls while the manager groups activity by date. */
-  readonly renderActivity?: (inbox: ReactNode, relay: GuaguaRelayViewModel) => ReactNode;
+  readonly renderActivity?: (
+    inbox: ReactNode,
+    relay: GuaguaRelayViewModel & { stop?: (id: string) => void; stopping?: ReadonlySet<string> },
+  ) => ReactNode;
   /** Give the host the rail and its height budget in the same render. */
   readonly renderLayout?: (rail: ReactNode, expanded: boolean) => ReactNode;
   readonly mode: "inline" | "popover";
@@ -2080,7 +2083,7 @@ export function BackgroundRelayRail(props: {
   }
   if (cancelledRunIds.size > 0) {
     const liveRunIds = new Set(
-      model.working
+      fullModel.working
         .filter(
           (item): item is Extract<GuaguaWorkingItem, { readonly kind: "workflow-run" }> =>
             item.kind === "workflow-run",
@@ -2105,9 +2108,9 @@ export function BackgroundRelayRail(props: {
 
   const handleCancelWorkingRun = (runId: string) => {
     const cancelFn = props.onCancelWorkflowRun;
-    if (!cancelFn || cancellingRunIds.has(runId)) return;
+    if (!cancelFn || !props.canCancelWorkflow || cancellingRunIds.has(runId)) return;
     if (
-      !model.working.some(
+      !fullModel.working.some(
         (item) => item.kind === "workflow-run" && item.runId === runId && !isFeishuSending(item),
       )
     )
@@ -2547,7 +2550,15 @@ export function BackgroundRelayRail(props: {
 
   const renderRail = (rail: ReactNode) =>
     props.renderActivity
-      ? props.renderActivity(empty ? null : rail, fullModel)
+      ? props.renderActivity(empty ? null : rail, {
+          ...fullModel,
+          working: fullModel.working.filter(
+            (item) => item.kind !== "workflow-run" || !cancelledRunIds.has(item.runId),
+          ),
+          ...(props.canCancelWorkflow && props.onCancelWorkflowRun
+            ? { stop: handleCancelWorkingRun, stopping: cancellingRunIds }
+            : {}),
+        })
       : props.renderLayout
         ? props.renderLayout(rail, !empty && !isCollapsed)
         : rail;

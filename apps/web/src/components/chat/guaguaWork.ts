@@ -1,0 +1,227 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { ThreadId, type EnvironmentId, type ManagerTodo } from "@t3tools/contracts";
+import {
+  activitySummary,
+  needsAttention,
+  splitTodoTitle,
+  type ManagerActivity,
+} from "./guaguaActivity.logic";
+import type { GuaguaWorkingItem } from "./guaguaRelayAdapter";
+
+export type WorkPhase = "decision" | "running" | "queued" | "waiting" | "done";
+export type WorkStep = ManagerActivity | GuaguaWorkingItem;
+export interface WorkGoal {
+  key: string;
+  title: string;
+  phase: WorkPhase;
+  status: string | null;
+  todos: ManagerTodo[];
+  steps: WorkStep[];
+  threads: EnvironmentThreadShell[];
+}
+
+export function readCompletedGoals(text: string): ManagerTodo[] {
+  const entries: ManagerTodo[] = [];
+  for (const line of text.split(/\r?\n/).reverse()) {
+    const body = /^-\s+\[[xX]\]\s+(T\d+\s+\|\s+.+)$/.exec(line)?.[1];
+    if (!body) continue;
+    const fields = body.split(/\s+\|\s+/);
+    const target = /^threadId:([\w:.-]+)$/.exec(fields.at(-1) ?? "")?.[1];
+    if (target) fields.pop();
+    if (!fields[2]) continue;
+    const status = fields.length > 3 ? fields.pop()! : null;
+    entries.push({
+      group: "working",
+      id: fields[0]!,
+      title: fields.slice(2).join(" | "),
+      status,
+      threadId: target ? ThreadId.make(target) : null,
+    });
+  }
+  return entries;
+}
+
+export function shortWorkTitle(raw: string) {
+  const { heading } = splitTodoTitle(raw);
+  const clean = activitySummary(heading)
+    .replace(/^[【[]?T\d+[】\]]?[ ·:：-]+/i, "")
+    .replace(/^(?:请帮我|请你?|麻烦你|帮我)\s*/, "")
+    .replace(/[：:]$/, "")
+    .trim();
+  const clause = clean.split(/[（。；\n]|[.!;]\s|\s+\(/)[0]!.trim() || clean;
+  if (clause.length <= 44) return clause;
+  const phrase = clause.split(/[，、,]|\s+[—–-]\s+/)[0]!;
+  return phrase.length <= 44 ? phrase : "";
+}
+
+export function stepTime(item: WorkStep) {
+  return typeof item.updatedAt === "number" ? item.updatedAt : Date.parse(item.updatedAt);
+}
+
+function todoPhase(todo: ManagerTodo): WorkPhase {
+  if (todo.group !== "working") return todo.group;
+  return /^(?:排队|待执行|等待调度|已入队|queued\b|in queue\b)/i.test(todo.status?.trim() ?? "")
+    ? "queued"
+    : "running";
+}
+
+function newGoal(key: string, title: string, phase: WorkPhase, status: string | null): WorkGoal {
+  return { key, title, phase, status, todos: [], steps: [], threads: [] };
+}
+
+// The ledger owns goal identity. A subscription is a step, never proof of goal completion.
+export function projectWork(input: {
+  environmentId: EnvironmentId;
+  todos: readonly ManagerTodo[];
+  archive: readonly ManagerTodo[];
+  tasks: readonly ManagerActivity[];
+  working: readonly GuaguaWorkingItem[];
+  shells: readonly EnvironmentThreadShell[];
+}) {
+  const goals = new Map<string, WorkGoal>();
+  const bindings = new Map<string, WorkGoal | null>();
+  const bind = (id: string, goal: WorkGoal) => {
+    if (!bindings.has(id)) bindings.set(id, goal);
+    else if (bindings.get(id) !== goal) bindings.set(id, null);
+  };
+  for (const todo of input.todos) {
+    const key = todo.id ?? "untracked:" + goals.size;
+    const goal = goals.get(key) ?? newGoal(key, todo.title, todoPhase(todo), todo.status);
+    goal.todos.push(todo);
+    if (todo.group === "decision") goal.phase = "decision";
+    goals.set(key, goal);
+    if (todo.threadId) bind(todo.threadId, goal);
+  }
+  for (const todo of input.archive) {
+    if (!todo.id || goals.has(todo.id)) continue;
+    const goal = newGoal(todo.id, todo.title, "done", todo.status);
+    goal.todos.push(todo);
+    goals.set(todo.id, goal);
+    if (todo.threadId) bind(todo.threadId, goal);
+  }
+
+  const shells = new Map(
+    input.shells.filter((s) => s.environmentId === input.environmentId).map((s) => [s.id, s]),
+  );
+  // Only follow explicit delegation edges. A fork, a common manager or a shared title is insufficient.
+  function owner(id: ThreadId) {
+    const seen = new Set<ThreadId>();
+    let cursor: ThreadId | null = id;
+    while (cursor && !seen.has(cursor)) {
+      if (bindings.has(cursor)) return bindings.get(cursor);
+      seen.add(cursor);
+      const lineage: EnvironmentThreadShell["lineage"] | undefined = shells.get(cursor)?.lineage;
+      cursor = lineage?.relationshipToParent === "subagent" ? lineage.parentThreadId : null;
+    }
+    return undefined;
+  }
+  const represented = new Set<string>();
+  const liveSubscriptions = new Map<ThreadId, number>();
+  for (const { receipt } of input.tasks) {
+    const id = receipt.childThreadId;
+    if (
+      id &&
+      (!receipt.environmentId || receipt.environmentId === input.environmentId) &&
+      (receipt.status === "running" || needsAttention(receipt))
+    ) {
+      liveSubscriptions.set(id, (liveSubscriptions.get(id) ?? 0) + 1);
+    }
+  }
+  const tasks = [...input.tasks].sort((a, b) => b.updatedAt - a.updatedAt);
+  for (const task of tasks) {
+    const { childThreadId, environmentId, status, requestedRunId, resultRunId } = task.receipt;
+    const local =
+      childThreadId && (!environmentId || environmentId === input.environmentId)
+        ? childThreadId
+        : null;
+    const run = local && shells.get(local)?.latestRun?.runId;
+    const current =
+      !run || (!requestedRunId && !resultRunId) || run === (resultRunId ?? requestedRunId);
+    const active = needsAttention(task.receipt) || status === "running";
+    const item = task.row.item;
+    const marker = /^(?:【|\[)?(T\d+)(?=[】\]\s:：·])/.exec(
+      item.type === "subagent" ? item.prompt : task.title,
+    )?.[1];
+    const unambiguous =
+      local &&
+      current &&
+      ((liveSubscriptions.get(local) ?? 0) <= 1 ||
+        (run && run === (resultRunId ?? requestedRunId)));
+    const explicit =
+      marker && (!environmentId || environmentId === input.environmentId) ? marker : null;
+    let goal = explicit ? goals.get(explicit) : local && unambiguous ? owner(local) : undefined;
+    if (goal?.phase === "done" && active) goal = undefined;
+    if (!goal && active) {
+      goal = newGoal(
+        explicit && !goals.has(explicit) ? explicit : task.id,
+        task.title,
+        "running",
+        null,
+      );
+      goals.set(goal.key, goal);
+    }
+    if (!goal) continue;
+    if (local && current && active) {
+      represented.add(local);
+      if (unambiguous && !bindings.has(local)) bind(local, goal);
+    }
+    if (needsAttention(task.receipt)) goal.phase = "decision";
+    goal.steps.push(task);
+  }
+
+  for (const shell of shells.values()) {
+    const goal = owner(shell.id);
+    if (!goal) continue;
+    goal.threads.push(shell);
+    if (
+      goal.phase === "running" &&
+      (goal.todos.some((todo) => todo.threadId === shell.id) ||
+        (!goal.todos.length && represented.has(shell.id)))
+    ) {
+      if (shell.latestRun?.status === "queued") goal.phase = "queued";
+      else if (shell.blockedOnThreadWait) goal.phase = "waiting";
+    }
+  }
+  const prOwners = new Map<string, WorkGoal | null>();
+  for (const goal of goals.values()) {
+    if (goal.phase === "done") continue;
+    for (const shell of goal.threads)
+      for (const pr of shell.pullRequests) {
+        if (!prOwners.has(pr.url)) prOwners.set(pr.url, goal);
+        else if (prOwners.get(pr.url) !== goal) prOwners.set(pr.url, null);
+      }
+  }
+  for (const item of input.working) {
+    if (item.kind === "workflow-run" && item.workflowKind === "feishu") continue;
+    let goal;
+    let phase: WorkPhase = "running";
+    if (item.kind === "child-thread") {
+      if (
+        item.completed ||
+        item.environmentId !== input.environmentId ||
+        represented.has(item.threadId)
+      )
+        continue;
+      goal = owner(item.threadId);
+      const shell = shells.get(item.threadId);
+      if (shell?.blockedOnThreadWait) phase = "waiting";
+      else if (shell?.latestRun?.status === "queued") phase = "queued";
+    } else {
+      if (item.subjectUrl) goal = prOwners.get(item.subjectUrl);
+      if (item.stepKind !== "running" || item.workflowKind === "pr_watch") phase = "waiting";
+    }
+    if (!goal || goal.phase === "done") {
+      goal = newGoal(item.key, item.title ?? "", phase, null);
+      goals.set(item.key, goal);
+    }
+    goal.steps.push(item);
+  }
+  const all = [...goals.values()];
+  for (const goal of all) goal.steps.sort((a, b) => stepTime(b) - stepTime(a));
+  return {
+    decisions: all.filter((g) => g.phase === "decision"),
+    active: all.filter((g) => g.phase === "running" || g.phase === "queued"),
+    waiting: all.filter((g) => g.phase === "waiting"),
+    done: all.filter((g) => g.phase === "done"),
+  };
+}

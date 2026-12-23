@@ -1,4 +1,6 @@
+import { projectWork, readCompletedGoals, shortWorkTitle } from "./guaguaWork";
 import {
+  EnvironmentId,
   ProjectId,
   ThreadId,
   TurnItemId,
@@ -199,4 +201,103 @@ it("keeps a terminal receipt when replayed progress has a later clock in either 
       ]);
     }
   }
+});
+
+const env = EnvironmentId.make("primary");
+const target = {
+  id: "T12",
+  group: "working" as const,
+  title: "【Web】Fix layout",
+  status: "Coding",
+  threadId: ThreadId.make("build"),
+};
+const base = {
+  environmentId: env,
+  todos: [target],
+  archive: [],
+  tasks: [],
+  working: [],
+  shells: [],
+};
+
+function step(
+  key: string,
+  status: ManagerCompletionReceipt["status"],
+  child: string,
+  title: string,
+) {
+  const [entry] = collectManagerActivity([task(status)], owner);
+  return {
+    ...entry!,
+    id: key,
+    title,
+    receipt: { ...entry!.receipt, key, childThreadId: ThreadId.make(child) },
+  };
+}
+
+it("keeps distinct goal IDs separate even with identical titles, matching parent and reused threads", () => {
+  const tasks = [
+    step("a", "running", "build", "Same title"),
+    step("b", "running", "build", "Same title"),
+  ];
+  const { active } = projectWork({ ...base, todos: [target, { ...target, id: "T13" }], tasks });
+  expect(active.map((g) => g.key)).toEqual(["T12", "T13", "a", "b"]);
+  expect(
+    projectWork({
+      ...base,
+      todos: [
+        { ...target, id: null },
+        { ...target, id: null },
+      ],
+    }).active,
+  ).toHaveLength(2);
+});
+
+it("groups explicitly linked review, repair and retry across threads without treating any step as success", () => {
+  const tasks = [
+    step("a", "completed", "build", "Built"),
+    step("b", "completed", "review", "[T12] Review"),
+    step("c", "running", "fix", "T12 · Retry"),
+  ];
+  const { active, done } = projectWork({ ...base, tasks });
+  expect(active).toHaveLength(1);
+  expect(active[0]?.steps).toHaveLength(3);
+  expect(done).toHaveLength(0);
+  const review = step("request", "approval_pending", "review", "[T12] Approve");
+  const pending = projectWork({ ...base, tasks: [...tasks, review] });
+  expect(pending.decisions[0]?.steps).toHaveLength(4);
+  expect(pending.active).toHaveLength(0);
+});
+
+it("reconstructs only checked goals in archive order, once per ID, behind live work", () => {
+  const archive = readCompletedGoals(
+    "- [x] T12 | Work | Older | shipped\n- [ ] T13 | Work | pending\n- [x] T14 | Work | new | done | threadId:child\n- [x] T12 | Work | final | shipped",
+  );
+  expect(projectWork({ ...base, archive }).done.map((g) => g.key)).toEqual(["T14"]);
+  const restored = projectWork({ ...base, archive, todos: [] });
+  expect(restored.done.map((g) => g.title)).toEqual(["final", "new"]);
+  expect(restored.done[1]?.todos[0]?.threadId).toBe("child");
+});
+
+it("keeps waiting reasons through step completion and does not claim unrelated remote receipts", () => {
+  const other = step("remote", "running", "build", "remote");
+  const groups = projectWork({
+    ...base,
+    todos: [{ ...target, group: "waiting", status: "Awaiting review" }],
+    tasks: [
+      step("local", "completed", "build", "Built"),
+      { ...other, receipt: { ...other.receipt, environmentId: EnvironmentId.make("other") } },
+    ],
+  });
+  expect(groups.waiting[0]?.status).toBe("Awaiting review");
+  expect(groups.waiting[0]?.steps).toHaveLength(1);
+  expect(groups.active.map((g) => g.key)).toEqual(["remote"]);
+});
+
+it("selects a title clause instead of clipping a task prompt", () => {
+  expect(shortWorkTitle("【Z3 Code】修复回执（等待外部验收）：" + "说明".repeat(160))).toBe(
+    "修复回执",
+  );
+  expect(shortWorkTitle("【Android】验证生图\n" + "只读".repeat(160))).toBe("验证生图");
+  expect(shortWorkTitle("a".repeat(170))).toBe("");
 });

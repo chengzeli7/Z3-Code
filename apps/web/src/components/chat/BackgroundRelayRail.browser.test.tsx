@@ -1,3 +1,4 @@
+import { GuaguaActivity } from "./GuaguaActivity";
 import { EnvironmentId, ThreadId, type WorkflowRunsSnapshot } from "@t3tools/contracts";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -2448,3 +2449,85 @@ describe("manager inbox", () => {
     });
   });
 });
+
+it.each([false, true])(
+  "guards stop inside expanded work details (permission %s)",
+  async (allowed) => {
+    using _reset = resetGuaguaStore();
+    const stop = vi.fn(async () => true);
+    const model: GuaguaRelayViewModel = {
+      ...makeViewModel(),
+      needs: [],
+      alerts: [],
+      briefs: [],
+      working: [
+        {
+          kind: "workflow-run",
+          key: "run:follow",
+          code: "R1",
+          runId: "follow",
+          workflow: "guagua-pr-watch",
+          workflowKind: "pr_watch",
+          title: "PR #42",
+          subtitle: null,
+          detail: "checks",
+          stepKind: "ci_checks",
+          statusTone: "info",
+          shadowMode: false,
+          status: "waiting",
+          updatedAt: "2026-12-23T02:00:00Z",
+          subjectUrl: "https://github.com/test/project/pull/42",
+        },
+      ],
+    };
+    await using screen = await render(
+      <BackgroundRelayRail
+        environmentId={ENV_ID}
+        model={model}
+        timestampFormat="24-hour"
+        focus="inbox"
+        mode="inline"
+        collapsed={false}
+        canAnswer={false}
+        canCancelWorkflow={allowed}
+        onCancelWorkflowRun={stop}
+        onToggleCollapsed={vi.fn()}
+        onAnswerQuestion={vi.fn()}
+        onBringToChat={vi.fn()}
+        onOpenThread={vi.fn()}
+        renderActivity={(inbox, relay) => (
+          <GuaguaActivity
+            visible
+            tasks={[]}
+            open={vi.fn()}
+            toggle={vi.fn()}
+            onBringToChat={vi.fn()}
+            threadRef={{
+              environmentId: ENV_ID,
+              threadId: ThreadId.make("manager-" + String(allowed)),
+            }}
+            inbox={inbox}
+            relay={relay}
+          />
+        )}
+      />,
+      { locale: "en" },
+    );
+    const root = screen.container;
+    await act(() =>
+      root.querySelector<HTMLButtonElement>('[data-manager-todos="waiting"] button')!.click(),
+    );
+    await act(() =>
+      root.querySelector<HTMLButtonElement>('[data-work-phase="waiting"] button')!.click(),
+    );
+    const button = Array.from(root.querySelectorAll("button")).find(
+      (node) => node.textContent === "Stop",
+    );
+    expect(!!button).toBe(allowed);
+    if (button) {
+      await userEvent.click(button);
+      expect(stop).toHaveBeenCalledExactlyOnceWith("follow");
+      await vi.waitFor(() => expect(root.querySelector('[data-work-phase="waiting"]')).toBeNull());
+    } else expect(stop).not.toHaveBeenCalled();
+  },
+);

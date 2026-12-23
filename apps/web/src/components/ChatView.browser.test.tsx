@@ -1728,9 +1728,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     }
     expect(toggle).toBeTruthy();
     expect(document.querySelector("[data-thread-details-panel=inline]")).toBeNull();
-    expect(
-      document.querySelector("[data-manager-activity] [aria-pressed=true]")?.textContent,
-    ).toContain("待办");
+    expect(document.querySelector("[data-manager-activity] h2")?.textContent).toContain("工作");
     const bubble = document.querySelector<HTMLElement>(
       "[data-manager-chat] [data-message-role=assistant] [data-thread-find-text]",
     )!;
@@ -1781,18 +1779,16 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     const rail = document.querySelector("[data-manager-activity]")!;
     const todos = (group: string) => rail.querySelector('[data-manager-todos="' + group + '"]');
     await vi.waitFor(() => expect(todos("working")?.textContent).toContain("正在验证"));
-    expect(todos("decision")?.textContent).toContain("等你拍板");
-    expect(rail.querySelectorAll("[aria-pressed]")).toHaveLength(2);
-    expect(rail.textContent).not.toContain("文件");
-    expect(rail.textContent).not.toContain("PR");
-    expect(todos("working")?.textContent).not.toContain("T270");
+    expect(todos("decision")?.textContent).toContain("需要你处理");
+    expect(todos("decision")?.textContent).toContain("真机联验");
+    expect(rail.querySelectorAll("[aria-pressed]")).toHaveLength(0);
     const card = todos("working")!.querySelector("li")!;
-    expect(card.textContent).not.toContain("【");
-    expect(card.querySelector("header")?.textContent).toContain("z3-code");
-    expect(card.querySelector("p")?.textContent).toBe("验证后台任务切换分组：" + progress);
-    expect(card.querySelector("footer")?.textContent).toBe(todo.status);
-    const body = card.querySelector("p")!;
-    expect(body.scrollHeight).toBeLessThanOrEqual(body.clientHeight);
+    expect(card.textContent).not.toContain("T270");
+    expect(card.textContent).toContain("z3-code · 验证后台任务切换分组");
+    expect(card.textContent).not.toContain(progress);
+    await act(() => card.querySelector("button")!.click());
+    expect(card.textContent).toContain(progress);
+    expect(card.textContent).toContain("引用");
     expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
     await vi.waitFor(() => {
       expect(avatar("assistant")?.checkVisibility()).toBe(true);
@@ -1806,16 +1802,14 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     await act(() => update.resolve());
     await vi.waitFor(() => expect(todos("waiting")?.textContent).toContain("等待回复"));
     expect(todos("working")?.querySelector("li")).toBeNull();
+    const waitToggle = todos("waiting")!.querySelector("button")!;
+    expect(waitToggle.getAttribute("aria-expanded")).toBe("false");
+    await act(() => waitToggle.click());
+    expect(todos("waiting")?.querySelectorAll("li")).toHaveLength(1);
     const showActivity = () =>
-      act(() =>
-        document
-          .querySelectorAll<HTMLButtonElement>("[data-manager-activity] button[aria-pressed]")[1]!
-          .click(),
-      );
+      act(() => document.querySelector<HTMLButtonElement>("[data-work-log] > button")!.click());
     await showActivity();
-    await vi.waitFor(() =>
-      expect(document.querySelectorAll("[data-manager-activity] li")).toHaveLength(2),
-    );
+    await vi.waitFor(() => expect(document.querySelectorAll("[data-work-log] li")).toHaveLength(2));
     const scroller = document.querySelector<HTMLElement>(".messages-timeline-scroll")!;
     scroller.scrollTop = scroller.scrollHeight;
     await vi.waitFor(() => {
@@ -1826,7 +1820,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       ).toBeLessThan(editor.element().getBoundingClientRect().top);
     });
 
-    const completed = document.querySelector<HTMLElement>("[data-manager-activity] details")!;
+    const completed = document.querySelector<HTMLElement>("[data-work-log] details")!;
     await act(() => completed.querySelector("summary")!.click());
     await vi.waitFor(() => expect(completed.querySelector("button")?.checkVisibility()).toBe(true));
     await act(() => completed.querySelector("summary")!.click());
@@ -1850,11 +1844,12 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(document.querySelector("[data-manager-activity]")?.textContent).not.toContain(
       "https://github.com/",
     );
-    await userEvent.click(page.getByRole("button", { name: "待办", exact: true }));
-    expect(document.querySelector("[data-manager-activity] summary")?.textContent).toContain(
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-manager-todos="waiting"] li')).toBeTruthy(),
+    );
+    expect(document.querySelector('[data-manager-todos="decision"]')?.textContent).toContain(
       "真机联验",
     );
-    await showActivity();
     await act(() => toggle!.click());
     expect(document.querySelector("[data-manager-activity]")).toBeNull();
 
@@ -1986,8 +1981,8 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     await act(() => toggle!.click());
     await showActivity();
     const activityRows = () =>
-      Array.from(document.querySelectorAll("[data-manager-activity] li summary")).filter(
-        (element) => element.textContent?.includes("修复后台任务"),
+      Array.from(document.querySelectorAll("[data-work-log] li summary")).filter((element) =>
+        element.textContent?.includes("修复后台任务"),
       );
     await updateStage("编码中");
     await vi.waitFor(() => expect(activityRows()[0]?.textContent).toContain("编码中"));
@@ -2019,7 +2014,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
         emitThreadEvent(thread.id, { type: "turn-item.updated", payload });
       }
     });
-    const activityList = document.querySelector("[data-manager-activity]")!;
+    const activityList = document.querySelector("[data-work-log]")!;
     await vi.waitFor(() => expect(activityList.textContent).toContain("Archive "));
     expect(activityList.querySelectorAll("li summary")).toHaveLength(20);
     expect(activityList.textContent).not.toContain("full evidence");
@@ -2100,13 +2095,13 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(document.activeElement).toBe(focus);
     expect(editor.element().textContent).toContain("先保留这份草稿");
     await userEvent.click(page.elementLocator(prompt));
-    expect(
-      document.querySelector("[data-manager-activity] [aria-pressed=true]")?.textContent,
-    ).toContain("待办");
+    expect(document.querySelector("[data-manager-activity] h2")?.textContent).toContain("工作");
     await expect.element(page.getByRole("button", { name: "Pixel 7" })).toBeVisible();
     expect(document.querySelector("[data-manager-pending]")).toBeNull();
-    await showActivity();
-    expect(document.querySelector("[data-manager-activity]")!.textContent).not.toContain("PR #");
+    expect(document.querySelector('[data-manager-todos="waiting"]')?.textContent).toContain("6");
+    expect(document.querySelector('[data-manager-todos="working"]')!.textContent).not.toContain(
+      "PR #",
+    );
   },
 );
 
@@ -2286,4 +2281,111 @@ it("restores the manager rail and follows a quoted todo send from history", asyn
     expect(viewport.scrollHeight).toBeGreaterThan(height + 300);
     expect(gap()).toBeLessThan(2);
   });
+});
+
+it("keeps the work panel scannable and restores external waits and outcomes after a remount", async () => {
+  await page.viewport(1440, 900);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const projectId = ProjectId.make("dot-work");
+  const thread = {
+    ...threadWithHistory("panel-manager", 2),
+    projectId,
+    title: "总管",
+    pinned: true as const,
+  };
+  using _environment = installFakeEnvironment([thread], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+    guaguaManagerIdentity: { projectId, threadId: thread.id, silentReceipts: true },
+  });
+  const titles = [
+    "【Z3 Code】统一右栏工作面板",
+    "【Android】修复输入框选区越界",
+    "【Android】验证生图重试",
+    "【Bot】自动刷新访问凭据",
+    "【Z3 Code】验证后台回执去重",
+    "【Android】等待发版",
+    "【Bot】恢复权限",
+    "【Z3 Code】联验消息交接",
+    "【Android】确认测试包",
+    "【Android】审核体验修复",
+    "【Bot】恢复服务",
+  ];
+  const items = titles.map((title, index) => ({
+    group: index < 5 ? ("working" as const) : ("waiting" as const),
+    id: "T" + index,
+    title: title + "：保留原始约束" + "x".repeat(160),
+    status: index === 4 ? "排队中" : index < 5 ? "正在验证" : "等待评审",
+    threadId: null,
+  }));
+  using _todos = answerRpc(WS_METHODS.managerTodos, () =>
+    Stream.make({ items }).pipe(Stream.concat(Stream.never)),
+  );
+  using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+    Stream.make({ runs: [], questions: [], workflows: [] }).pipe(Stream.concat(Stream.never)),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  using _archive = answerRpc(
+    WS_METHODS.projectsReadFile,
+    ({ relativePath }: { relativePath: string }) =>
+      Effect.succeed({
+        relativePath,
+        contents:
+          relativePath === "memory/DONE_LOG.md"
+            ? "- [x] T92 | Work | 【Z3 Code】修复回执 | 已交付\n- [x] T92 | Work | 【Z3 Code】修复回执 | 已交付"
+            : "{}",
+        byteLength: 120,
+        truncated: false,
+      }),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  const rail = () => document.querySelector<HTMLElement>("[data-manager-activity]")!;
+  const wait = () =>
+    rail().querySelector<HTMLButtonElement>('[data-manager-todos="waiting"] > button')!;
+  const recent = () => rail().querySelector<HTMLButtonElement>("[data-work-results] > button")!;
+  await vi.waitFor(() => expect(rail()?.querySelectorAll("[data-work-phase]")).toHaveLength(5));
+  expect(rail().querySelectorAll('[data-work-phase="queued"]')).toHaveLength(1);
+  expect(wait().textContent).toContain("等待评审");
+  expect(wait().textContent).toContain("6");
+  expect(wait().getAttribute("aria-expanded")).toBe("false");
+  await vi.waitFor(() => expect(recent().textContent).toContain("1"));
+  expect(recent().getBoundingClientRect().bottom).toBeLessThan(
+    rail().getBoundingClientRect().bottom,
+  );
+  expect(rail().textContent).not.toContain("保留原始约束");
+  await act(() => wait().click());
+  await act(() => recent().click());
+  expect(rail().querySelectorAll('[data-work-phase="waiting"]')).toHaveLength(6);
+  expect(rail().querySelectorAll('[data-work-phase="done"]')).toHaveLength(1);
+  await app.unmount();
+  await using _remount = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  await vi.waitFor(() =>
+    expect(rail()?.querySelectorAll('[data-work-phase="waiting"]')).toHaveLength(6),
+  );
+  await vi.waitFor(() =>
+    expect(rail()?.querySelectorAll('[data-work-phase="done"]')).toHaveLength(1),
+  );
+  await page.viewport(740, 800);
+  await act(() =>
+    rail().querySelector<HTMLButtonElement>('[data-work-phase="running"] button')!.click(),
+  );
+  expect(rail().textContent).toContain("保留原始约束");
+  for (const node of [rail(), ...rail().querySelectorAll<HTMLElement>("[data-work-phase]")]) {
+    expect(node.scrollWidth).toBeLessThanOrEqual(node.clientWidth);
+  }
 });

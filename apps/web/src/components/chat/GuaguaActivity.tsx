@@ -1,7 +1,33 @@
-import type { ManagerCompletionReceipt, ScopedThreadRef, ManagerTodo } from "@t3tools/contracts";
+import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import * as Schema from "effect/Schema";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import {
+  useProject,
+  useProjects,
+  useQuietThreadShells,
+  useThreadWorkspace,
+} from "../../state/entities";
+import { useProjectFileQuery } from "../files/projectFilesQueryState";
+import {
+  projectWork,
+  shortWorkTitle,
+  readCompletedGoals,
+  stepTime,
+  type WorkGoal,
+  type WorkStep,
+} from "./guaguaWork";
+import type { ManagerCompletionReceipt, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { CheckIcon, CircleAlertIcon, Clock3Icon, XIcon, ArrowUpRightIcon } from "lucide-react";
-import { useRef, useState, type ReactNode } from "react";
+import {
+  ChevronRightIcon,
+  CheckIcon,
+  CircleAlertIcon,
+  Clock3Icon,
+  XIcon,
+  ArrowUpRightIcon,
+} from "lucide-react";
+import { useRef, useState, useEffect, type ReactNode } from "react";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -240,103 +266,275 @@ function RelayItem({
   );
 }
 
-function TodoList({
-  threadRef,
+function GoalRow({
+  goal,
+  open,
   onBringToChat,
+  relay,
 }: {
-  threadRef: ScopedThreadRef;
+  relay: WorkRelay;
+  goal: WorkGoal;
+  open: OpenThread;
   onBringToChat: BringToChat;
 }) {
   const gt = useGT();
-  const query = useEnvironmentQuery(
-    serverEnvironment.managerTodos({
-      environmentId: threadRef.environmentId,
-      input: {},
-    }),
-  );
-  if (query.error || query.data?.items === null)
-    return (
-      <div className="flex items-center justify-between gap-2 py-4 text-2xs text-muted-foreground">
-        {gt`To-do list unavailable`}
-        <Button size="xs" variant="outline" onClick={query.refresh}>{gt`Retry`}</Button>
-      </div>
-    );
-  if (!query.data) return <p className="py-4 text-xs text-muted-foreground">{gt`Loading…`}</p>;
-  const items = query.data.items;
-  const groups = [
-    ["decision", gt`Awaiting your decision`],
-    ["working", gt`Delegated work`],
-    ["waiting", gt`Waiting on others`],
-  ] as const;
-  return groups.map(([group, label]) => {
-    const rows = items.filter((item) => item.group === group);
-    return (
-      <section key={group} data-manager-todos={group} className="mt-4 first:mt-3">
-        <h3
-          className={cn(
-            "flex items-center justify-between px-1 text-2xs font-medium text-foreground/75",
-            group === "decision" && rows.length > 0 && "text-warning-foreground",
-            group === "working" && rows.length > 0 && "text-info-foreground",
-          )}
-        >
-          {label}
-          <span className="tabular-nums">{rows.length}</span>
-        </h3>
-        <ul className="mt-1.5 space-y-1.5">
-          {rows.map((item) => (
-            <TodoItem key={item.id ?? item.title} item={item} onBringToChat={onBringToChat} />
-          ))}
-        </ul>
-      </section>
-    );
-  });
-}
-
-function TodoItem({ item, onBringToChat }: { item: ManagerTodo; onBringToChat: BringToChat }) {
-  const gt = useGT();
-  const { status } = item;
-  const { project, heading, detail } = splitTodoTitle(item.title);
+  const [expanded, setExpanded] = useState(false);
+  const projects = useProjects();
+  const shell = goal.threads[0];
+  const project =
+    splitTodoTitle(goal.title).project ??
+    (shell &&
+      projects.find((p) => p.environmentId === shell.environmentId && p.id === shell.projectId)
+        ?.title);
+  const request = goal.steps.find((step) => "receipt" in step && needsAttention(step.receipt));
+  const latest =
+    request ?? goal.steps.find((step) => !("receipt" in step) || step.receipt.status === "running");
+  const label = {
+    decision: gt({ context: "work panel" })`Needs your attention`,
+    running: gt`Executing`,
+    queued: gt`Queued`,
+    waiting: gt`Waiting externally`,
+    done: gt`Completed`,
+  }[goal.phase];
+  const progress =
+    latest && "receipt" in latest && latest.row.item.type === "subagent"
+      ? latest.row.item.progress
+      : null;
+  const workflow = latest && "kind" in latest && latest.kind === "workflow-run" ? latest : null;
+  const status =
+    request && "receipt" in request
+      ? request.receipt.status === "failed"
+        ? gt`Failed`
+        : gt`Needs approval or an answer`
+      : (goal.phase === "running" ? progress : null) ||
+        goal.status ||
+        (workflow?.workflowKind === "pr_watch"
+          ? gt`Watching CI & reviews…`
+          : workflow?.subtitle || workflow?.detail);
+  const title =
+    shortWorkTitle(goal.title) ||
+    shortWorkTitle(goal.threads[0]?.title ?? "") ||
+    gt`Background task`;
+  const prs = new Set(goal.threads.flatMap((thread) => thread.pullRequests.map((pr) => pr.url)));
+  for (const text of [
+    goal.title,
+    ...goal.steps.map((step) =>
+      "receipt" in step
+        ? step.evidence
+        : step.kind === "workflow-run"
+          ? (step.subjectUrl ?? "")
+          : "",
+    ),
+  ]) {
+    for (const match of text.matchAll(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/gi))
+      prs.add(match[0]);
+  }
+  const todo = goal.todos[0];
+  const direct = goal.phase === "decision";
   return (
-    <li className="space-y-1.5 rounded-xl border border-foreground/10 bg-card/80 px-2.5 py-2 wrap-anywhere select-text hover:border-foreground/20 hover:bg-card focus-within:border-ring dark:bg-foreground/5 dark:hover:bg-foreground/9">
-      <header className="flex items-center gap-1.5 text-2xs text-foreground/75">
-        {project && (
-          <span className="min-w-0 rounded-xl bg-foreground/7 px-1.5 py-0.5">{project}</span>
-        )}
-        <div className="ms-auto shrink-0">
-          <Button
-            variant="ghost-muted"
-            size="micro"
-            onClick={() => onBringToChat(buildManagerTodoQuote(item))}
-          >
-            {gt`Quote`}
-          </Button>
-        </div>
-      </header>
-      <p className="text-xs leading-4.5">
-        <span className="font-medium">{heading}</span>
-        {detail && <span className="text-2xs text-foreground/75">{detail}</span>}
-      </p>
-      {status && (
-        <footer className="flex items-start gap-1.5 border-t border-border/70 pt-1 text-2xs text-foreground/70">
-          <span
+    <li
+      data-work-phase={goal.phase}
+      className={cn("min-w-0", direct && "manager-decision my-1.5 rounded-xl")}
+    >
+      <div className="flex items-center">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-lg px-2 py-2 text-start hover:bg-foreground/5 focus-visible:outline-ring"
+        >
+          <span className="min-w-0 flex-1">
+            <span
+              data-work-title=""
+              className="line-clamp-2 text-xs leading-4.5 font-medium wrap-anywhere"
+            >
+              {project && <span className="text-muted-foreground">{project} · </span>}
+              {title}
+            </span>
+            <span className="mt-0.5 flex items-center gap-1.5 text-2xs leading-4 text-muted-foreground">
+              <span
+                aria-hidden
+                className={cn(
+                  "size-1.5 shrink-0 rounded-full",
+                  direct
+                    ? "bg-warning"
+                    : goal.phase === "done"
+                      ? "bg-success"
+                      : goal.phase === "running"
+                        ? "bg-info"
+                        : "bg-muted-foreground",
+                )}
+              />
+              <span className="truncate">
+                {label}
+                {status && status !== label ? " · " + activitySummary(status.split("\n")[0]!) : ""}
+              </span>
+            </span>
+          </span>
+          <ChevronRightIcon
             aria-hidden
-            className={cn(
-              "mt-1.25 size-1.5 shrink-0 rounded-full",
-              item.group === "decision"
-                ? "bg-warning"
-                : item.group === "working"
-                  ? "bg-info"
-                  : "bg-muted-foreground",
-            )}
+            className={cn("size-3.5 shrink-0 text-muted-foreground", expanded && "rotate-90")}
           />
-          <span>{status}</span>
-        </footer>
+        </button>
+        {direct && todo && (
+          <div className="pe-1">
+            <Button
+              size="micro"
+              variant="ghost-muted"
+              onClick={() => onBringToChat(buildManagerTodoQuote(todo))}
+            >{gt`Quote`}</Button>
+          </div>
+        )}
+      </div>
+      {direct &&
+        goal.steps.map((step) =>
+          "receipt" in step && needsAttention(step.receipt) && step.receipt.childThreadId ? (
+            <div key={step.id} className="px-2 pb-2">
+              <OpenTask task={step} open={open} />
+            </div>
+          ) : null,
+        )}
+      {expanded && (
+        <div className="mx-2 space-y-2 border-t border-border/60 py-2 text-2xs leading-relaxed wrap-anywhere select-text">
+          <h4 className="font-medium">{gt`Original goal`}</h4>
+          <p className="whitespace-pre-wrap">{goal.title}</p>
+          {goal.todos.slice(1).map((entry) => (
+            <p key={entry.threadId ?? entry.title} className="whitespace-pre-wrap">
+              {entry.title} · {entry.status}
+            </p>
+          ))}
+          {goal.status && <p>{goal.status}</p>}
+          {Array.from(prs).map((url) => (
+            <a key={url} className="block underline" target="_blank" rel="noreferrer" href={url}>
+              {url}
+            </a>
+          ))}
+          {goal.todos.map((entry, index) => (
+            <div key={JSON.stringify([entry.id, index])} className="flex flex-wrap gap-1">
+              {!direct && goal.phase !== "done" && (
+                <Button
+                  variant="ghost-muted"
+                  size="micro"
+                  onClick={() => onBringToChat(buildManagerTodoQuote(entry))}
+                >{gt`Quote`}</Button>
+              )}
+              {entry.threadId && (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => entry.threadId && open(entry.threadId)}
+                >
+                  {gt`Open thread`}
+                  <ArrowUpRightIcon />
+                </Button>
+              )}
+            </div>
+          ))}
+          {goal.threads
+            .filter(
+              (thread) =>
+                thread.lineage.relationshipToParent === "subagent" &&
+                !goal.steps.some((step) =>
+                  "receipt" in step
+                    ? step.receipt.childThreadId === thread.id
+                    : step.kind === "child-thread" && step.threadId === thread.id,
+                ),
+            )
+            .map((thread) => (
+              <button
+                key={thread.id}
+                type="button"
+                className="block w-full cursor-pointer text-start hover:underline"
+                onClick={() => open(thread.id, thread.environmentId)}
+              >
+                {thread.title} · {thread.latestRun?.status ?? thread.source.status}
+              </button>
+            ))}
+          {goal.steps.length > 0 && <h4 className="font-medium">{gt`Steps and evidence`}</h4>}
+          {goal.steps.map((step) => {
+            if ("receipt" in step) {
+              const item = step.row.item;
+              return (
+                <div key={step.id}>
+                  {item.type === "subagent" && item.prompt && (
+                    <p className="whitespace-pre-wrap">
+                      <strong>{gt`Instructions and constraints`}</strong>
+                      {"\n"}
+                      {item.prompt}
+                    </p>
+                  )}
+                  <ActivityItem task={step} open={open} />
+                </div>
+              );
+            }
+            return (
+              <div key={step.key}>
+                <RelayItem item={step} open={open} review={() => {}} />
+                {step.kind === "workflow-run" && relay.stop && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={relay.stopping?.has(step.runId)}
+                    onClick={() => relay.stop?.(step.runId)}
+                  >{gt`Stop`}</Button>
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
     </li>
   );
 }
 
-export function GuaguaActivity({
+function Disclosure({
+  label,
+  count,
+  expanded,
+  toggle,
+  hint,
+  secondary,
+}: {
+  label: string;
+  count: number;
+  expanded: boolean;
+  toggle: () => void;
+  hint?: string | undefined;
+  secondary?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className={cn(
+        "mt-2 flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-2 text-start text-2xs hover:bg-foreground/8 focus-visible:outline-ring",
+        secondary ? "text-muted-foreground" : "bg-foreground/4",
+      )}
+      aria-expanded={expanded}
+      onClick={toggle}
+    >
+      <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0", expanded && "rotate-90")} />
+      <span className="shrink-0 font-medium">{label}</span>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground">{!expanded && hint}</span>
+      <span className="tabular-nums">{count}</span>
+    </button>
+  );
+}
+
+type WorkRelay = GuaguaRelayViewModel & {
+  stop?: (id: string) => void;
+  stopping?: ReadonlySet<string>;
+};
+type WorkProps = {
+  tasks: readonly ManagerActivity[];
+  onBringToChat: BringToChat;
+  open: OpenThread;
+  threadRef: ScopedThreadRef;
+  inbox: ReactNode;
+  relay: WorkRelay;
+  toggle: () => void;
+};
+
+function WorkPanel({
   tasks,
   open,
   onBringToChat,
@@ -344,158 +542,234 @@ export function GuaguaActivity({
   inbox,
   relay,
   toggle,
-  visible: shown,
-}: {
-  tasks: readonly ManagerActivity[];
-  onBringToChat: BringToChat;
-  open: OpenThread;
-  threadRef: ScopedThreadRef;
-  inbox: ReactNode;
-  relay: GuaguaRelayViewModel;
-  toggle: () => void;
-  visible: boolean;
-}) {
+  pending,
+}: WorkProps & { pending: number }) {
   const gt = useGT();
-  const contentRef = useRef<HTMLDivElement>(null);
+  const key = scopedThreadKey(threadRef);
+  const [waiting, setWaiting] = useLocalStorage(
+    "t3code:work-waiting:" + key,
+    false,
+    Schema.Boolean,
+  );
+  const [recent, setRecent] = useLocalStorage("t3code:work-recent:" + key, false, Schema.Boolean);
+  const [history, setHistory] = useState(false);
+  const [log, setLog] = useState(false);
   const [limit, setLimit] = useState(20);
-  const [tab, setTab] = useState<"activity" | "todo">("todo");
-  // Unlisted questions are also classified into the model's card lists.
+  const contentRef = useRef<HTMLDivElement>(null);
+  const query = useEnvironmentQuery(
+    serverEnvironment.managerTodos({ environmentId: threadRef.environmentId, input: {} }),
+  );
+  const workspace = useThreadWorkspace(threadRef);
+  const project = useProject(
+    workspace ? scopeProjectRef(threadRef.environmentId, workspace.projectId) : null,
+  );
+  const root = project?.workspaceRoot ?? "";
+  const enabled =
+    /[/\\]\.z3-code-dot[/\\]?$/.test(root) && query.data?.items != null && !query.error;
+  const archive = useProjectFileQuery(threadRef.environmentId, root, "memory/DONE_LOG.md", enabled);
+  const refreshArchive = useStableCallback(archive.refresh);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidate the separate host archive query when the live ledger emits, including reconnects
+  useEffect(() => {
+    if (enabled && query.dataUpdatedAt > 0) refreshArchive();
+  }, [enabled, query.dataUpdatedAt, refreshArchive]);
+  const shells = useQuietThreadShells();
+  const completed = readCompletedGoals(
+    enabled && !archive.error ? (archive.data?.contents ?? "") : "",
+  );
+  const groups = projectWork({
+    environmentId: threadRef.environmentId,
+    todos: query.data?.items ?? [],
+    archive: completed,
+    tasks,
+    working: relay.working,
+    shells,
+  });
+  const rows = (items: WorkGoal[]) => (
+    <ul className="divide-y divide-border/50">
+      {items.map((goal) => (
+        <GoalRow
+          key={goal.key}
+          goal={goal}
+          relay={relay}
+          open={open}
+          onBringToChat={onBringToChat}
+        />
+      ))}
+    </ul>
+  );
+  const today = new Date(useNowMinute(log) + "Z").toDateString();
+  const auditItems = [...relay.working, ...(relay.results ?? [])].filter((item) => {
+    if (item.kind !== "child-thread") return true;
+    const run = shells.find(
+      (shell) => shell.id === item.threadId && shell.environmentId === item.environmentId,
+    )?.latestRun;
+    return !tasks.some(
+      ({ receipt }) =>
+        receipt.childThreadId === item.threadId &&
+        (receipt.environmentId ?? threadRef.environmentId) === item.environmentId &&
+        run &&
+        (receipt.resultRunId ?? receipt.requestedRunId) === run.runId,
+    );
+  });
+  const entries: WorkStep[] = log
+    ? [...tasks, ...auditItems].sort((a, b) => stepTime(b) - stepTime(a))
+    : [];
+  const page = entries.slice(0, limit);
+  const reasons = [
+    ...new Set(
+      groups.waiting.map(
+        (goal) =>
+          goal.status ||
+          (goal.steps.some(
+            (step) =>
+              "kind" in step && step.kind === "workflow-run" && step.workflowKind === "pr_watch",
+          )
+            ? gt`Watching CI & reviews…`
+            : gt`Waiting for an update`),
+      ),
+    ),
+  ].join(" · ");
+  return (
+    <aside
+      data-manager-activity=""
+      aria-label={gt`Work`}
+      className="glass-backdrop flex min-h-0 min-w-0 flex-col overflow-hidden bg-sidebar/60"
+    >
+      <div className="flex h-10 shrink-0 items-center justify-between border-b border-border px-3">
+        <h2 className="text-xs font-semibold">{gt`Work`}</h2>
+        <Button
+          size="icon-xs"
+          variant="ghost-muted"
+          aria-label={gt`Collapse background activity`}
+          onClick={toggle}
+        >
+          <XIcon />
+        </Button>
+      </div>
+      <div
+        ref={contentRef}
+        className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-6 wrap-anywhere"
+      >
+        <section data-manager-todos="decision">
+          <h3
+            className={cn(
+              "mt-2 flex h-7 items-center justify-between px-1 text-2xs font-medium tabular-nums",
+              pending + groups.decisions.length
+                ? "text-warning-foreground"
+                : "text-muted-foreground",
+            )}
+          >
+            {gt({ context: "work panel" })`Needs your attention`}
+            <span>{pending + groups.decisions.length}</span>
+          </h3>
+          {inbox}
+          {rows(groups.decisions)}
+          {query.error || query.data?.items === null ? (
+            <div className="flex items-center justify-between py-2 text-2xs text-muted-foreground">
+              {gt`To-do list unavailable`}
+              <Button size="xs" variant="outline" onClick={query.refresh}>{gt`Retry`}</Button>
+            </div>
+          ) : (
+            !query.data && <p className="py-2 text-xs text-muted-foreground">{gt`Loading…`}</p>
+          )}
+        </section>
+        <section data-manager-todos="working">
+          <h3 className="mt-2 flex h-7 items-center justify-between px-1 text-2xs font-medium tabular-nums">
+            {gt`Unfinished`}
+            <span>{groups.active.length + groups.waiting.length}</span>
+          </h3>
+          {rows(groups.active)}
+        </section>
+        <div data-manager-todos="waiting">
+          <Disclosure
+            label={gt`Waiting externally`}
+            count={groups.waiting.length}
+            hint={reasons}
+            expanded={waiting}
+            toggle={() => setWaiting(!waiting)}
+          />
+          {waiting && rows(groups.waiting)}
+        </div>
+        <section data-work-results="">
+          <Disclosure
+            label={gt`Recent outcomes`}
+            count={Math.min(5, groups.done.length)}
+            expanded={recent}
+            toggle={() => setRecent(!recent)}
+          />
+          {enabled && (archive.error || archive.data?.truncated) && (
+            <div className="flex items-center justify-between py-2 text-2xs">
+              {gt`History incomplete`}
+              <Button size="xs" variant="outline" onClick={archive.refresh}>{gt`Retry`}</Button>
+            </div>
+          )}
+          {recent && rows(groups.done.slice(0, 5))}
+          <Disclosure
+            secondary
+            label={gt`Completed history`}
+            count={Math.max(0, groups.done.length - (recent ? 5 : 0))}
+            expanded={history}
+            toggle={() => setHistory(!history)}
+          />
+          {history && rows(groups.done.slice(recent ? 5 : 0))}
+        </section>
+        <section data-work-log="">
+          <Disclosure
+            secondary
+            label={gt`Activity log`}
+            count={tasks.length + auditItems.length}
+            expanded={log}
+            toggle={() => setLog(!log)}
+          />
+          {log &&
+            [true, false].map((current) => {
+              const group = page.filter(
+                (step) => (new Date(stepTime(step)).toDateString() === today) === current,
+              );
+              return group.length ? (
+                <div key={String(current)}>
+                  <h3 className="mt-4 mb-1 text-2xs font-medium text-muted-foreground">
+                    {current ? gt`Today` : gt`Earlier`}
+                  </h3>
+                  <ul className="divide-y divide-border/50">
+                    {group.map((step) => (
+                      <li key={"receipt" in step ? step.id : step.key}>
+                        {"receipt" in step ? (
+                          <ActivityItem task={step} open={open} />
+                        ) : (
+                          <RelayItem
+                            item={step}
+                            open={open}
+                            review={() => contentRef.current?.scrollTo(0, 0)}
+                          />
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null;
+            })}
+          {entries.length > limit && (
+            <Button
+              size="xs"
+              variant="ghost-muted"
+              onClick={() => setLimit(limit + 20)}
+            >{gt`Show more`}</Button>
+          )}
+        </section>
+      </div>
+    </aside>
+  );
+}
+
+export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
+  const gt = useGT();
+  const { relay, toggle, visible: shown } = props;
   const pending = Math.max(
     relay.needs.length + relay.alerts.length,
     relay.counts.unlistedOpenQuestions,
   );
   const firstDecision = relay.needs[0] ?? relay.alerts[0];
-  const showHistory = shown && tab === "activity";
-  const date = new Date(useNowMinute(showHistory) + "Z").toDateString();
-  const visible: { key: string; updatedAt: number; item: ManagerActivity | GuaguaWorkingItem }[] =
-    [];
-  if (showHistory) {
-    const children = new Set<string>();
-    for (const task of tasks) {
-      const { childThreadId, environmentId } = task.receipt;
-      if (childThreadId && (environmentId ?? threadRef.environmentId) === threadRef.environmentId)
-        children.add(childThreadId);
-      visible.push({ key: task.id, updatedAt: task.updatedAt, item: task });
-    }
-    for (const item of [...relay.working, ...(relay.results ?? [])]) {
-      if (
-        item.kind === "child-thread"
-          ? children.has(item.threadId) && item.environmentId === threadRef.environmentId
-          : item.workflowKind === "pr_watch"
-      )
-        continue;
-      visible.push({ key: item.key, updatedAt: Date.parse(item.updatedAt), item });
-    }
-    visible.sort((a, b) => b.updatedAt - a.updatedAt);
-  }
-  const page = visible.slice(0, limit);
-  const requests =
-    shown && tab === "todo" ? tasks.filter((task) => needsAttention(task.receipt)) : [];
-  const panel = shown && (
-    <aside
-      data-manager-activity=""
-      aria-label={gt`Background activity`}
-      className="glass-backdrop flex min-h-0 flex-col overflow-hidden bg-sidebar/60"
-    >
-      <div className="flex shrink-0 items-center gap-1 border-b border-border px-3 py-2">
-        {(
-          [
-            ["todo", gt`To do`],
-            ["activity", gt`Activity`],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={tab === id}
-            className="cursor-pointer rounded-full px-3 py-1.5 text-xs text-muted-foreground hover:text-foreground aria-pressed:bg-foreground/8 aria-pressed:text-foreground"
-            onClick={() => {
-              contentRef.current?.scrollTo(0, 0);
-              setTab(id);
-            }}
-          >
-            {label}
-            {id === "todo" && pending > 0 ? " · " + pending : ""}
-          </button>
-        ))}
-        <div className="ms-auto">
-          <Button
-            size="icon-xs"
-            variant="ghost-muted"
-            aria-label={gt`Collapse background activity`}
-            onClick={toggle}
-          >
-            <XIcon />
-          </Button>
-        </div>
-      </div>
-      <div ref={contentRef} className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-6">
-        <div hidden={tab !== "todo"}>
-          {inbox}
-          {tab === "todo" && (
-            <>
-              {requests.length > 0 && (
-                <section className="border-b border-border/60 py-2">
-                  <h3 className="text-2xs font-medium text-muted-foreground">{gt`Background activity`}</h3>
-                  {requests.map((task) => (
-                    <ActivityItem key={task.id} task={task} open={open} />
-                  ))}
-                </section>
-              )}
-              <TodoList threadRef={threadRef} onBringToChat={onBringToChat} />
-            </>
-          )}
-        </div>
-        {showHistory && (
-          <>
-            {pending > 0 && (
-              <button
-                type="button"
-                onClick={() => setTab("todo")}
-                className="manager-decision w-full cursor-pointer rounded-xl p-2.5 text-start text-xs"
-              >
-                {gt({ context: "manager activity status" })`Needs attention`} · {pending} ·{" "}
-                {gt`Review request`}
-              </button>
-            )}
-            {!visible.length && !pending && (
-              <p className="py-4 text-xs text-muted-foreground">{gt`No recent activity`}</p>
-            )}
-            {[true, false].map((today) => {
-              const group = page.filter(
-                (task) => (new Date(task.updatedAt).toDateString() === date) === today,
-              );
-              return group.length ? (
-                <section key={String(today)}>
-                  <h3 className="mt-4 mb-1 text-2xs font-medium text-muted-foreground">
-                    {today ? gt`Today` : gt`Earlier`}
-                  </h3>
-                  <ul className="divide-y divide-border/50">
-                    {group.map((task) => (
-                      <li key={task.key}>
-                        {"receipt" in task.item ? (
-                          <ActivityItem task={task.item} open={open} />
-                        ) : (
-                          <RelayItem item={task.item} open={open} review={() => setTab("todo")} />
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null;
-            })}
-            {visible.length > limit && (
-              <Button
-                size="xs"
-                variant="ghost-muted"
-                onClick={() => setLimit(limit + 20)}
-              >{gt`Show more`}</Button>
-            )}
-          </>
-        )}
-      </div>
-    </aside>
-  );
   return (
     <>
       {!shown && pending > 0 && (
@@ -503,10 +777,7 @@ export function GuaguaActivity({
           type="button"
           data-manager-pending=""
           className="manager-decision order-first mx-auto my-2 flex w-[calc(100%-1.5rem)] max-w-(--chat-content-max-width) shrink-0 cursor-pointer items-center gap-2 rounded-xl px-3 py-2 text-start text-xs focus-visible:outline-ring"
-          onClick={() => {
-            setTab("todo");
-            toggle();
-          }}
+          onClick={toggle}
         >
           <CircleAlertIcon className="size-4 shrink-0 text-warning-foreground" aria-hidden />
           <span className="shrink-0 font-medium text-warning-foreground">
@@ -528,7 +799,7 @@ export function GuaguaActivity({
           className="bg-background/60"
         />
       )}
-      {panel}
+      {shown && <WorkPanel {...props} pending={pending} />}
     </>
   );
 }
