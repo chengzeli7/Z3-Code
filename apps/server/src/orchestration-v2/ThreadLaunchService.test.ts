@@ -270,7 +270,7 @@ const preparationSettled = (threadId: ThreadId) =>
     return yield* threads.getThreadProjection(threadId);
   });
 
-it.live("existing_worktree takes over watches only on the same checkout", () =>
+const checkExistingWorktreeClaim = (reuseEmpty: boolean) =>
   withGitRepo("launch-ownership-", ({ tmp, repo, git }) =>
     Effect.gen(function* () {
       const worktreePath = tmp + "/taken";
@@ -324,15 +324,70 @@ it.live("existing_worktree takes over watches only on the same checkout", () =>
         const unrelated = yield* launch("unrelated", other);
         yield* preparationSettled(unrelated.threadId);
         assert.deepEqual((yield* link).watch, before.watch);
-        const second = yield* launch("successor");
-        assert.equal((yield* preparationSettled(second.threadId)).runs[0]?.status, "starting");
+        if (reuseEmpty) {
+          const threadId = ThreadId.make("empty");
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("empty-create"),
+            threadId,
+            createdBy: "user",
+            creationSource: "web",
+            projectId,
+            title: "Empty",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          yield* launches.launch({
+            ...launchInput({ command: "reuse", thread: threadId, workspace }),
+            reuseExistingThread: true,
+          });
+          yield* threads.streamStoredEventsFrom({ threadId }).pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "thread.metadata-updated" &&
+                event.payload.worktreePath === worktreePath,
+            ),
+            Stream.take(1),
+            Stream.runDrain,
+          );
+          assert.isEmpty((yield* threads.getThreadProjection(threadId)).runs);
+          const receipt = yield* threads.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("reuse:workspace"),
+            threadId,
+            branch,
+            worktreePath,
+          });
+          assert.isTrue(receipt.replayed);
+          assert.deepEqual(
+            receipt.storedEvents.map(({ event }) => [event.type, event.threadId]),
+            [
+              ["thread.metadata-updated", threadId],
+              ["thread.pull-request-synced", first.threadId],
+            ],
+          );
+        } else {
+          const second = yield* launch("successor");
+          assert.equal((yield* preparationSettled(second.threadId)).runs[0]?.status, "starting");
+        }
         const after = yield* link;
         assert.isUndefined(after.watch);
         assert.deepEqual(after.endedWatch, before.watch);
         assert.equal(after.url, before.url);
       }).pipe(Effect.provide(fixture.layer));
     }),
-  ),
+  );
+
+it.live("existing_worktree takes over watches only on the same checkout", () =>
+  checkExistingWorktreeClaim(false),
+);
+
+it.live(
+  "existing_worktree takes over atomically when reusing an empty thread without a message",
+  () => checkExistingWorktreeClaim(true),
 );
 
 it.live("bounds concurrent first launches to one thread per command and replays idempotently", () =>

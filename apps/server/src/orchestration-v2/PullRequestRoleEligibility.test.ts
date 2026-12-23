@@ -1,12 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, it, vi } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
   EventId,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2AppThread,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -40,6 +41,9 @@ import * as VcsProcess from "../vcs/VcsProcess.ts";
 import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { WatchCheckoutClaim } from "./watchOwnership.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { layerNoTaskFolders } from "../../testkit/ProviderTurnStartFixtures.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
@@ -92,6 +96,8 @@ const layerVcsDriverRegistryTest = VcsDriverRegistry.layer.pipe(
 const layerTest = Layer.mergeAll(
   RuntimeLayer.layer,
   RuntimeLayer.layerEventSink,
+  ThreadCommandExecutor.layer,
+  ProjectionStore.layer,
   ProjectStore.layer,
 ).pipe(
   Layer.provide(McpSessionRegistryTestkit.layer),
@@ -163,11 +169,8 @@ const createThread = Effect.fn("createThread")(function* (input: {
   readonly threadId: ThreadId;
   readonly projectId: ProjectId;
   readonly title: string;
-  readonly lineage?: {
-    readonly rootThreadId: ThreadId;
-    readonly parentThreadId: ThreadId | null;
-    readonly relationshipToParent: "fork" | "subagent" | null;
-  };
+  readonly lineage?: OrchestrationV2AppThread["lineage"];
+  readonly workflowRun?: OrchestrationV2AppThread["workflowRun"];
   readonly delegatedFrom?: {
     readonly environmentId: EnvironmentId;
     readonly threadId: ThreadId;
@@ -201,6 +204,7 @@ const createThread = Effect.fn("createThread")(function* (input: {
             activeProviderThreadId: null,
             pullRequests: [],
             lineage: input.lineage,
+            ...(input.workflowRun ? { workflowRun: input.workflowRun } : {}),
             forkedFrom: null,
             createdAt: now,
             updatedAt: now,
@@ -240,6 +244,146 @@ const createThread = Effect.fn("createThread")(function* (input: {
 });
 
 describe("PullRequestRoleEligibility", () => {
+  it.effect.each(["subagent", "manager", "checkout", "unpin", "workflow"] as const)(
+    "orders watch claim locks and skips peer discovery for ineligible targets: %s",
+    (scenario) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const engine = yield* Orchestrator.OrchestratorV2;
+          const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+          const store = yield* ProjectionStore.ProjectionStoreV2;
+          const fs = yield* FileSystem.FileSystem;
+          const root = yield* fs.makeTempDirectoryScoped();
+          const projectId = ProjectId.make("dot-claim");
+          yield* seedProject({
+            projectId,
+            title: "Z3 Dot",
+            workspaceRoot: root + "/.z3-code-dot",
+          });
+          const manager = ThreadId.make("z-manager");
+          const parent = ThreadId.make("y-parent");
+          const middle = ThreadId.make("middle");
+          const child = ThreadId.make("a-child");
+          yield* createThread({ threadId: manager, projectId, title: "呱呱" });
+          yield* engine.dispatch({
+            type: "thread.pin",
+            threadId: manager,
+            commandId: CommandId.make("pin-manager"),
+          });
+          yield* createThread({ threadId: parent, projectId, title: "Parent" });
+          yield* createThread({
+            threadId: middle,
+            projectId,
+            title: "Middle",
+            lineage: {
+              rootThreadId: parent,
+              parentThreadId: parent,
+              relationshipToParent: "fork",
+              sideChat: scenario === "subagent",
+            },
+          });
+          yield* createThread({
+            threadId: child,
+            ...(scenario === "workflow"
+              ? {
+                  workflowRun: {
+                    environmentId: EnvironmentId.make("workflow-host"),
+                    runId: "run-1",
+                    workflow: "fix",
+                    step: "write",
+                  },
+                }
+              : {}),
+            projectId,
+            title: "Child",
+            lineage: {
+              rootThreadId: parent,
+              parentThreadId: middle,
+              relationshipToParent: scenario === "subagent" ? "subagent" : "fork",
+            },
+          });
+          const watch = (threadId: ThreadId, number: number) =>
+            engine.dispatch({
+              type: "thread.pull-request.watch",
+              commandId: CommandId.make("watch-" + threadId),
+              threadId,
+              host: "github.com",
+              repository: "acme/app",
+              number,
+              watching: true,
+              link: { url: "https://github.com/acme/app/pull/" + number, source: "agent" },
+            });
+          const bind = (threadId: ThreadId) =>
+            engine.dispatch({
+              type: "thread.metadata.update",
+              commandId: CommandId.make("bind-" + threadId),
+              threadId,
+              worktreePath: root,
+            });
+          const previous = scenario === "subagent" ? middle : parent;
+          yield* bind(previous);
+          yield* watch(previous, 1);
+          if (scenario === "checkout") {
+            yield* bind(child);
+            yield* watch(child, 2);
+          }
+          const discovered = vi.spyOn(store, "getThreadsWithPullRequests");
+          const acquired: ThreadId[] = [];
+          const lock = executor.withLock;
+          const recordLock: typeof lock = (id, effect) =>
+            lock(
+              id,
+              Effect.andThen(
+                Effect.sync(() => acquired.push(id)),
+                effect,
+              ),
+            );
+          const locks = vi.spyOn(executor, "withLock").mockImplementation(recordLock);
+          try {
+            if (scenario === "unpin") {
+              // The manager becomes eligible while waiting for its own lock.
+              const unpin = engine
+                .dispatch({
+                  type: "thread.unpin",
+                  threadId: manager,
+                  commandId: CommandId.make("unpin-manager"),
+                })
+                .pipe(Effect.orDie);
+              const unpinFirst: typeof lock = (id, effect) =>
+                Effect.andThen(unpin, lock(id, effect));
+              locks.mockImplementationOnce(unpinFirst);
+              yield* watch(manager, 1);
+              assert.isDefined((yield* engine.getThreadShell(manager))?.pullRequests?.[0]?.watch);
+              assert.isUndefined((yield* engine.getThreadShell(parent))?.pullRequests?.[0]?.watch);
+            } else if (scenario === "checkout") {
+              yield* bind(manager).pipe(Effect.provideService(WatchCheckoutClaim, root));
+              assert.deepEqual(acquired, [manager, parent, child]);
+              assert.equal(discovered.mock.calls.length, 1);
+            } else if (scenario !== "workflow") {
+              const target = scenario === "manager" ? manager : child;
+              const error = yield* watch(target, 1).pipe(Effect.flip);
+              assert.include(
+                String(error.cause),
+                scenario === "manager" ? "Guagua manager thread" : "is a subagent",
+              );
+              assert.deepEqual(acquired, [target]);
+              assert.isEmpty(discovered.mock.calls);
+            }
+            if (scenario === "subagent" || scenario === "workflow") {
+              acquired.length = 0;
+              yield* bind(child).pipe(Effect.provideService(WatchCheckoutClaim, root));
+              assert.deepEqual(acquired, [child]);
+              assert.isEmpty(discovered.mock.calls);
+              assert.isDefined((yield* engine.getThreadShell(previous))?.pullRequests?.[0]?.watch);
+            }
+          } finally {
+            locks.mockRestore();
+            discovered.mockRestore();
+          }
+        }),
+      ).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect(
     "clears active watches and rejects sync wakes when a watched thread is pinned and renamed into the Guagua manager",
     () =>

@@ -236,6 +236,7 @@ import {
   threadShellFromProjection,
   ProjectionStoreThreadNotFoundError,
   ProjectionStoreV2,
+  type ProjectionThreadPullRequests,
   type ProjectionRecordField,
   type ProjectionTimelinePage,
   type ProjectionTimelinePageOptions,
@@ -19297,6 +19298,40 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const checkoutIdentity = (cwd: string) =>
     fileSystem.realPath(cwd).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
 
+  // Pinning takes the manager first. Cascades and subagent completion take
+  // ancestors first, including when an intermediate thread has no PR links.
+  const watchClaimLockOrder = Effect.fn("Orchestrator.watchClaimLockOrder")(function* (
+    command: DispatchCommand,
+    participants: ReadonlyArray<ProjectionThreadPullRequests>,
+  ) {
+    const parents = new Map(participants.map(({ id, lineage }) => [id, lineage.parentThreadId]));
+    const ordered: ThreadId[] = [];
+    const visited = new Set<ThreadId>();
+    const { primaryGuaguaThread } = yield* inspectPinnedGuaguaState({}).pipe(
+      mapDispatchError(command),
+    );
+    if (primaryGuaguaThread && parents.has(primaryGuaguaThread.id)) {
+      ordered.push(primaryGuaguaThread.id);
+      visited.add(primaryGuaguaThread.id);
+    }
+    for (const id of [...parents.keys()].sort()) {
+      const chain: ThreadId[] = [];
+      let current: ThreadId | null = id;
+      while (current !== null && !visited.has(current)) {
+        visited.add(current);
+        const parent: ThreadId | null | undefined = parents.get(current);
+        if (parent !== undefined) {
+          chain.push(current);
+          current = parent;
+        } else {
+          current = (yield* findThread(current))?.lineage.parentThreadId ?? null;
+        }
+      }
+      ordered.push(...chain.reverse());
+    }
+    return ordered;
+  });
+
   // Only a committed start may retire peers. Re-read under their locks so an
   // in-flight sync, stop or workspace move cannot be overwritten by a stale row.
   const retirePeerWatches = Effect.fn("Orchestrator.retirePeerWatches")(function* (
@@ -19319,7 +19354,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
       if (!accepted) return;
     } else {
-      const owner = yield* findThread(target);
+      // The workspace bind and peer retirements commit together. Only a
+      // prepared run already has its checkout recorded in the projection.
+      const pending = (yield* Ref.get(events)).findLast(
+        (event) => event.type === "thread.metadata-updated" && event.threadId === target,
+      );
+      const owner =
+        command.type === "prepared-run.release"
+          ? yield* findThread(target)
+          : pending?.type === "thread.metadata-updated"
+            ? pending.payload
+            : undefined;
       if (
         !checkout ||
         !owner ||
@@ -20456,18 +20501,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A read after a push releases the wakes held for it, as does a stopped or unlinked watch. The
     // command has committed, so a failed start must not fail it: the reactor would resend the wake.
     // Like a send, it can beat the run-end reaction, so the ended run's unread steers go first.
+    const watchQueues = new Set<ThreadId>();
     if (
       command.type === "thread.pull-request-watch.sync" ||
       command.type === "thread.pull-request.watch" ||
       command.type === "thread.pull-request.unlink"
     ) {
-      yield* requeueUnreadSteers(command.threadId).pipe(
-        Effect.andThen(startNextQueuedRun(command.threadId, { latestRunEnded: true })),
+      watchQueues.add(command.threadId);
+    }
+    if (
+      committed.committed &&
+      cascadeIds.length &&
+      (command.type === "thread.pull-request.watch" ||
+        command.type === "thread.metadata.update" ||
+        command.type === "prepared-run.release")
+    ) {
+      // Discovery is only a candidate list. Recheck just the peers whose
+      // watches actually ended in this commit, before releasing their locks.
+      for (const { event } of committed.storedEvents) {
+        if (event.type === "thread.pull-request-synced" && cascadeIds.includes(event.threadId)) {
+          watchQueues.add(event.threadId);
+        }
+      }
+    }
+    for (const threadId of watchQueues) {
+      yield* requeueUnreadSteers(threadId).pipe(
+        Effect.andThen(startNextQueuedRun(threadId, { latestRunEnded: true })),
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.interrupt
             : Effect.logWarning("Failed to start the queue after a pull request watch change", {
-                threadId: command.threadId,
+                threadId,
                 cause,
               }),
         ),
@@ -20527,16 +20591,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const pr =
       command.type === "thread.pull-request.watch" && command.watching ? command : undefined;
     if (pr || checkout) {
+      const target = commandThreadId(command);
+      const eligibleOwner = Effect.gen(function* () {
+        const thread = yield* findThread(target);
+        if (!thread || thread.deletedAt !== null) return null;
+        if (pr) {
+          const role = yield* resolveThreadPullRequestRole(thread);
+          return evaluateThreadPullRequestWatchEligibility(role).eligible ? thread : null;
+        }
+        return isDelegatedThread(thread) || thread.workflowRun ? null : thread;
+      });
+      let owner = yield* eligibleOwner;
+      if (!owner) {
+        // Keep refusals on the target alone. If it became eligible while
+        // waiting (e.g. unpinned), release this lock before claiming peers.
+        const checked = yield* threadDispatch.withLock(
+          target,
+          Effect.gen(function* () {
+            const current = yield* eligibleOwner;
+            return current
+              ? { owner: current }
+              : { result: yield* dispatchWithReceiptEffect(command) };
+          }),
+        );
+        if ("result" in checked) return checked.result;
+        owner = checked.owner;
+      }
       // Serialize discovery through the receipt commit, including simultaneous
       // first claims when neither thread has a link yet.
       return yield* watchClaims.withPermit(
         Effect.gen(function* () {
-          const target = commandThreadId(command);
           const identity = checkout ? yield* checkoutIdentity(checkout) : undefined;
           const threads = yield* projectionStore
             .getThreadsWithPullRequests()
             .pipe(mapDispatchError(command));
-          const peers: ThreadId[] = [];
+          const peers: ProjectionThreadPullRequests[] = [];
           for (const thread of threads) {
             if (
               thread.id === target ||
@@ -20550,25 +20639,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               (!thread.worktreePath || (yield* checkoutIdentity(thread.worktreePath)) !== identity)
             )
               continue;
-            peers.push(thread.id);
+            peers.push(thread);
           }
           if (!peers.length)
             return yield* threadDispatch.withLock(target, dispatchWithReceiptEffect(command));
-          // Ordinary forks can themselves own side chats. Always take the
-          // owner's lock before its side chat or a rejected child claim.
-          const nested = (lineage: OrchestrationV2AppThread["lineage"]) =>
-            lineage.sideChat || lineage.relationshipToParent === "subagent";
-          const childIds = new Set(threads.filter((t) => nested(t.lineage)).map((t) => t.id));
-          const owner = yield* findThread(target);
-          if (owner && nested(owner.lineage)) childIds.add(target);
-          const ids = [target, ...peers].sort(
-            (a, b) => Number(childIds.has(a)) - Number(childIds.has(b)) || a.localeCompare(b),
-          );
+          const ids = yield* watchClaimLockOrder(command, [owner, ...peers]);
           return yield* ids.reduceRight(
             (effect, id) => threadDispatch.withLock(id, effect),
-            dispatchWithReceiptEffect(command, peers).pipe(
-              Effect.provideService(WatchCheckoutClaim, identity),
-            ),
+            dispatchWithReceiptEffect(
+              command,
+              peers.map(({ id }) => id),
+            ).pipe(Effect.provideService(WatchCheckoutClaim, identity)),
           );
         }),
       );

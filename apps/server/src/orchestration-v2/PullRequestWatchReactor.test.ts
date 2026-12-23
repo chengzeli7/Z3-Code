@@ -52,6 +52,7 @@ import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as PullRequestWatchReactor from "./PullRequestWatchReactor.ts";
+import { WatchCheckoutClaim } from "./watchOwnership.ts";
 import * as RuntimeLayer from "./runtimeLayer.ts";
 import * as ProjectionReplay from "../../testkit/ProjectionReplay.ts";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
@@ -2332,42 +2333,140 @@ it.layer(layerTest)("PullRequestWatchReactor (source injection and merge lifecyc
     return { threadId, key, watch, snapshotSyncedAt };
   });
 
+  const queueMonitorWake = Effect.fnUntraced(function* (name: string) {
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const { threadId, key, watch } = yield* createWatchedThread(name);
+    yield* engine.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      threadId,
+      commandId: CommandId.make("hold-" + name),
+      messageId: MessageId.make("hold-" + name),
+      text: "Work",
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "queue_after_active" },
+    });
+    yield* engine.dispatch({
+      type: "thread.pull-request-watch.sync",
+      threadId,
+      ...key,
+      commandId: CommandId.make("ci-" + name),
+      startedAt: watch.startedAt,
+      watch: { ...watch, headSha: "aaaaaaaaaa", checksPending: false },
+      wake: {
+        messageId: MessageId.make("ci-" + name),
+        text: "CI",
+        notification: {
+          source: { kind: "monitor" },
+          outcome: "updated",
+          summary: "#7",
+        },
+      },
+    });
+    const [active, queued] = (yield* engine.getThreadProjection(threadId)).runs;
+    assert.equal(queued?.status, "queued");
+    return { threadId, active: active!, queued: queued! };
+  });
+
+  it.effect.each(["pr", "checkout", "prepared-run"] as const)(
+    "cancels an idle owner's push-held wake immediately on %s takeover",
+    (claim) =>
+      Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const sink = yield* EventSink.EventSinkV2;
+        const { threadId, active } = yield* queueMonitorWake("idle-" + claim);
+        yield* engine.dispatch({
+          type: "thread.pull-request-watch.checks-reopen",
+          commandId: CommandId.make("push-" + claim),
+          threadId,
+        });
+        const now = yield* DateTime.now;
+        // Reconciliation skips the async run-end reaction. Drain once synchronously before takeover.
+        yield* sink.write({
+          commandId: CommandId.make("command:runtime-reconcile:" + claim),
+          events: [
+            {
+              type: "run.updated",
+              id: EventId.make("idle-end-" + claim),
+              threadId,
+              runId: active.id,
+              occurredAt: now,
+              payload: { ...active, status: "completed", completedAt: now },
+            },
+          ],
+        });
+        yield* engine.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make("resume-" + claim),
+          threadId,
+        });
+        const statuses = engine
+          .getThreadProjection(threadId)
+          .pipe(Effect.map(({ runs }) => runs.map((run) => run.status)));
+        assert.deepEqual(yield* statuses, ["completed", "queued"]);
+        if (claim === "pr") {
+          yield* createWatchedThread("idle-successor");
+        } else {
+          const next = ThreadId.make("successor-" + claim);
+          yield* engine.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("create-" + next),
+            createdBy: "user",
+            creationSource: "web",
+            threadId: next,
+            projectId: PROJECT_ID,
+            title: "Successor",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: claim === "checkout" ? null : process.cwd(),
+          });
+          if (claim === "prepared-run") {
+            yield* engine.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make("prepare-successor"),
+              createdBy: "user",
+              creationSource: "web",
+              threadId: next,
+              messageId: MessageId.make("prepare-successor"),
+              text: "Prepare",
+              attachments: [],
+              modelSelection,
+              dispatchMode: { type: "defer_start" },
+            });
+            const [run] = (yield* engine.getThreadProjection(next)).runs;
+            yield* engine
+              .dispatch({
+                type: "prepared-run.release",
+                commandId: CommandId.make("release-successor"),
+                threadId: next,
+                runId: run!.id,
+              })
+              .pipe(Effect.provideService(WatchCheckoutClaim, process.cwd()));
+          } else {
+            yield* engine
+              .dispatch({
+                type: "thread.metadata.update",
+                commandId: CommandId.make("take-checkout"),
+                threadId: next,
+                worktreePath: process.cwd(),
+              })
+              .pipe(Effect.provideService(WatchCheckoutClaim, process.cwd()));
+          }
+        }
+        assert.isUndefined((yield* engine.getThreadShell(threadId))?.pullRequests?.[0]?.watch);
+        assert.deepEqual(yield* statuses, ["completed", "cancelled"]);
+      }),
+  );
+
   it.effect("cancels an already queued monitor wake after another thread takes ownership", () =>
     Effect.gen(function* () {
       const engine = yield* Orchestrator.OrchestratorV2;
       const sink = yield* EventSink.EventSinkV2;
-      const { threadId, key, watch } = yield* createWatchedThread("queued-owner");
-      yield* engine.dispatch({
-        type: "message.dispatch",
-        createdBy: "user",
-        creationSource: "web",
-        threadId,
-        commandId: CommandId.make("hold-owner"),
-        messageId: MessageId.make("hold-owner"),
-        text: "Work",
-        attachments: [],
-        modelSelection,
-        dispatchMode: { type: "queue_after_active" },
-      });
-      yield* engine.dispatch({
-        type: "thread.pull-request-watch.sync",
-        threadId,
-        ...key,
-        commandId: CommandId.make("queued-ci"),
-        startedAt: watch.startedAt,
-        watch,
-        wake: {
-          messageId: MessageId.make("queued-ci"),
-          text: "CI",
-          notification: {
-            source: { kind: "monitor" },
-            outcome: "updated",
-            summary: "#7",
-          },
-        },
-      });
-      const [active, queued] = (yield* engine.getThreadProjection(threadId)).runs;
-      assert.equal(queued?.status, "queued");
+      const { threadId, active, queued } = yield* queueMonitorWake("queued-owner");
       yield* createWatchedThread("replacement");
       const now = yield* DateTime.now;
       const afterSequence = yield* sink.latestSequence({ threadId });
@@ -2377,15 +2476,15 @@ it.layer(layerTest)("PullRequestWatchReactor (source injection and merge lifecyc
             type: "run.updated",
             id: EventId.make("finish-owner"),
             threadId,
-            runId: active!.id,
+            runId: active.id,
             occurredAt: now,
-            payload: { ...active!, status: "completed", completedAt: now },
+            payload: { ...active, status: "completed", completedAt: now },
           },
         ],
       });
       yield* sink.stream({ threadId, afterSequence }).pipe(
         Stream.filter(
-          ({ event }) => event.type === "run.updated" && event.payload.id === queued!.id,
+          ({ event }) => event.type === "run.updated" && event.payload.id === queued.id,
         ),
         Stream.take(1),
         Stream.runDrain,
