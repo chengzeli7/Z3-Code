@@ -1705,6 +1705,25 @@ describe("MessagesTimeline agent messages", () => {
   });
 });
 
+it.each(["steer", "promoted_queued_to_steer"] as const)(
+  "hides the steer marker only in manager chat (%s)",
+  async (inputIntent) => {
+    setup();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
+    onTestFinished(() => __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS));
+    const entries = [message("Report back", { runId: RunId.make("active"), inputIntent }, "steer")];
+    for (const manager of [false, true]) {
+      await using screen = await renderTimeline(entries, { hideBackgroundRelayTurns: manager });
+      expect(screen.text()).toContain("Report back");
+      expect(screen.container.querySelector('[data-chat-avatar="user"]')).toBeTruthy();
+      expect(screen.container.querySelector('[aria-label="Copy message"]')).toBeTruthy();
+      expect(screen.container.querySelectorAll("[data-user-message-intent]")).toHaveLength(
+        manager ? 0 : 1,
+      );
+    }
+  },
+);
+
 it.each(["ordinary", "manager", "without-receipts"] as const)(
   "shows completed response actions without hovering (%s thread)",
   async (mode) => {
