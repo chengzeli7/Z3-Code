@@ -1361,6 +1361,19 @@ const make = Effect.gen(function* () {
             })).messages;
       const messagesByRun = Map.groupBy(laterMessages, (message) => message.runId);
       const dropped = new Set<RunId>();
+      // PR notifications carry the watch start, not a source run id. Match the run
+      // that started the watch so an independent send cannot extend this wait.
+      const ownsWatch = (startedAt: string) => {
+        if (input.runId === undefined) return true;
+        const at = DateTime.makeUnsafe(startedAt);
+        return all.runs.some(
+          (candidate) =>
+            !dropped.has(candidate.id) &&
+            candidate.startedAt !== null &&
+            !DateTime.isLessThan(at, candidate.startedAt) &&
+            (candidate.completedAt === null || !DateTime.isLessThan(candidate.completedAt, at)),
+        );
+      };
       // Work an earlier run left open is that run's, unless the answering run continues it.
       if (input.runId !== undefined) {
         const runsById = new Map(all.runs.map((run) => [run.id, run]));
@@ -1390,6 +1403,16 @@ const make = Effect.gen(function* () {
           return sourceRunId === undefined ? [] : [sourceRunId];
         });
         if (wakes.some((parentRunId) => !dropped.has(parentRunId))) continue;
+        const watches = own.flatMap(({ notification }) => {
+          const source = notification?.source;
+          return source?.kind === "monitor" && source.pullRequest
+            ? [source.pullRequest, ...(source.otherPullRequests ?? [])]
+            : [];
+        });
+        if (watches.length > 0) {
+          if (!watches.some((watch) => ownsWatch(watch.watchStartedAt))) dropped.add(run.id);
+          continue;
+        }
         if (wakes.length > 0 || own.some((message) => message.notification === undefined))
           dropped.add(run.id);
       }
@@ -1397,7 +1420,13 @@ const make = Effect.gen(function* () {
       const records = {
         ...all,
         runs: all.runs.filter((run) => kept(run.id)),
-        messages: all.messages.filter((message) => kept(message.runId)),
+        // Generic monitor progress is not an answer. A PR wake can be the run
+        // that reports the final checks, even when its outcome is "updated".
+        messages: all.messages.filter(
+          ({ runId, notification }) =>
+            kept(runId) &&
+            !(notification?.source.kind === "monitor" && notification.source.pullRequest),
+        ),
         subagents: all.subagents.filter((task) => kept(task.runId)),
         providerThreads: all.providerThreads.map((thread) => ({
           ...thread,
@@ -1417,6 +1446,20 @@ const make = Effect.gen(function* () {
       // The thread-wide check would count the runs left out above, so check the kept runs from
       // the result on, as that check does.
       const resultRun = progress.resultRun;
+      const watches = threadPullRequestsOf(all.thread).filter(
+        (link) => link.watch && ownsWatch(link.watch.startedAt),
+      );
+      if (
+        watches.length > 0 &&
+        derivePendingBackgroundWork({
+          latestRun: resultRun,
+          providerThreads: [],
+          turnItems: [],
+          pullRequests: watches,
+        }).some((task) => task.awaited)
+      ) {
+        return { resultRun: undefined, runs: records.runs };
+      }
       const pending =
         dropped.size === 0
           ? yield* orchestrator
@@ -1506,7 +1549,12 @@ const make = Effect.gen(function* () {
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.
             ...(untilDelegatedWorkSettled
-              ? (["subagent.updated", "provider-thread.updated"] as const)
+              ? ([
+                  "subagent.updated",
+                  "provider-thread.updated",
+                  "thread.pull-request-synced",
+                  "thread.pull-request-link-updated",
+                ] as const)
               : []),
           ] as const
         ).map((eventType) =>

@@ -16,7 +16,7 @@ import * as ProviderContinuationRequests from "@t3tools/provider-core/server/Pro
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import type * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import { receiptStatus } from "./managerReceipts.ts";
+import { isManagerDelegateWake, receiptStatus } from "./managerReceipts.ts";
 import { delegatedCompletionText, isUndeliveredMailboxSteer } from "./NotificationMailbox.ts";
 
 const CONTINUATION_MESSAGE_TEXT = "Background task completed.";
@@ -181,20 +181,39 @@ export const layer = Layer.effectDiscard(
             yield* clearRetryAttempt(retryKey);
             return;
           }
-          // A legacy claim can survive an upgrade. Retire it under the same lock as a normal
-          // acknowledgement, without dispatching a synthetic message or creating a run.
-          if (threads.managerReceipts && (yield* threads.managerReceipts.owns(projection.thread))) {
-            for (const taskId of delivery.taskIds) {
+          if (threads.managerReceipts?.enabled) {
+            // A claim may outlive a restart or manager rotation. Keep ordinary async
+            // results in the delivery, retiring only legacy or stale claims.
+            const { subagents } = yield* threads.getThreadRecords(request.threadId, ["subagents"], {
+              subagentIds: delivery.taskIds,
+            });
+            const owner = yield* threads.managerReceipts.owns(projection.thread);
+            const retired = subagents.filter((task) =>
+              owner ? !isManagerDelegateWake(task) : task.managerCompletionReceipt !== undefined,
+            );
+            for (const task of retired) {
+              const key = canonicalJsonDigest([retryKey, task.id]);
               yield* threads.dispatch({
-                type: "delegated_task.completion-delivery.acknowledge",
-                commandId: CommandId.make("manager-ack:" + canonicalJsonDigest([retryKey, taskId])),
+                ...(owner
+                  ? {
+                      type: "delegated_task.completion-delivery.acknowledge" as const,
+                      commandId: CommandId.make("manager-ack:" + key),
+                      observedByRunId: null,
+                    }
+                  : {
+                      type: "delegated_task.completion-delivery.dispose" as const,
+                      commandId: CommandId.make("manager-dispose:" + key),
+                    }),
                 parentThreadId: request.threadId,
-                taskId,
-                observedByRunId: null,
+                taskId: task.id,
               });
             }
-            yield* clearRetryAttempt(retryKey);
-            return;
+            if (retired.length > 0) {
+              yield* clearRetryAttempt(retryKey);
+              // Re-read the generation before dispatching any remaining siblings.
+              if (retired.length < delivery.taskIds.length) yield* requests.offer(request);
+              return;
+            }
           }
           const delayMs = request.delayMs;
           if (delayMs !== undefined && delayMs > 0) {

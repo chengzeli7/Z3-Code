@@ -19,7 +19,12 @@ import {
 } from "@t3tools/shared/guaguaManagerThread";
 import { advanceCoordinator, coordinatorStage, managerPlan } from "./managerCoordinator.ts";
 import { observeManagerResources } from "./managerResourceObservation.ts";
-import { makeManagerReceipts, finishManagerTask, type ManagerReceipts } from "./managerReceipts.ts";
+import {
+  makeManagerReceipts,
+  finishManagerTask,
+  isManagerDelegateWake,
+  type ManagerReceipts,
+} from "./managerReceipts.ts";
 import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import { resolveGuaguaLockedPinOrder } from "@t3tools/shared/pinOrderKey";
 import {
@@ -4707,6 +4712,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       isUnobservedAcknowledgement(command) &&
       task.completionDelivery?.state === "claimed" &&
       isTerminalDelegatedTaskStatus(task.status) &&
+      !isManagerDelegateWake(task) &&
       (yield* managerReceipts.owns(projection.thread).pipe(mapDispatchError(command)));
     if (isUnobservedAcknowledgement(command) && !managerClaim) {
       if (
@@ -9662,10 +9668,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       // Steering refuses a command, so a notice that reads like one stays queued.
       !isSlashCommand(command) &&
       (delegatedCompletion !== undefined
-        ? delegatedCompletion.taskIds.every(
-            (id) =>
-              projection.subagents.find((task) => task.id === id)?.completionWake === "always",
-          )
+        ? delegatedCompletion.taskIds.every((id) => {
+            const task = projection.subagents.find((candidate) => candidate.id === id);
+            // Queue a manager's result behind its foreground reply, even on steering providers.
+            return task?.completionWake === "always" && !task.managerCompletionReceipt;
+          })
         : noticeKind === "delegated_task" || goalNotice)
     ) {
       const active = projection.runs.find((run) => run.status === "running");
@@ -17934,18 +17941,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ),
             )
         : {};
-    const passive =
-      managerReceipts.enabled &&
-      finishManagerTask(input.parentProjection.thread, { ...task, ...binding }, input.resultRunId);
-    if (passive) return { task: passive, parentRun: undefined, message: undefined, offer: false };
-    const taskDelivery = input.updatedTask.completionDelivery;
+    const managerTask = managerReceipts.enabled
+      ? finishManagerTask(input.parentProjection.thread, { ...task, ...binding }, input.resultRunId)
+      : undefined;
+    const updatedTask = managerTask ?? task;
+    const taskDelivery = updatedTask.completionDelivery;
     if (
       taskDelivery?.state === "acknowledged" ||
       taskDelivery?.state === "delivered" ||
       taskDelivery?.state === "disposed"
     ) {
+      return { task: updatedTask, parentRun: undefined, message: undefined, offer: false };
+    }
+    // A receipt updates the card. Only passive work or a former manager stops at that card.
+    if (
+      managerTask &&
+      (!isManagerDelegateWake(managerTask) ||
+        !(yield* managerReceipts
+          .owns(input.parentProjection.thread)
+          .pipe(
+            Effect.mapError(
+              (cause) => new OrchestratorProjectionError({ threadId: task.threadId, cause }),
+            ),
+          )))
+    ) {
       return {
-        task: input.updatedTask,
+        task: {
+          ...managerTask,
+          completionDelivery: { state: "delivered" as const, observedByRunId: null },
+        },
         parentRun: undefined,
         message: undefined,
         offer: false,
@@ -17961,7 +17985,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       return {
         task: {
-          ...input.updatedTask,
+          ...updatedTask,
           completionDelivery: {
             state: "disposed" as const,
             observedByRunId: null,
@@ -17978,7 +18002,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       hasLiveRun({ runs: [input.parentRun] })
     ) {
       return {
-        task: input.updatedTask,
+        task: updatedTask,
         parentRun: undefined,
         message: undefined,
         offer: false,
@@ -18000,7 +18024,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         };
         return {
           task: {
-            ...input.updatedTask,
+            ...updatedTask,
             completionDelivery: {
               state: "claimed" as const,
               observedByRunId: null,
@@ -18018,7 +18042,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                   text: delegatedCompletionWakeDetail(
                     taskIds,
                     input.parentProjection.subagents.map((task) =>
-                      task.id === input.updatedTask.id ? input.updatedTask : task,
+                      task.id === updatedTask.id ? updatedTask : task,
                     ),
                   ),
                   delegatedCompletion: {
@@ -18035,7 +18059,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         // The terminal-run listener reserves successor wakes; keep racing siblings pending to avoid competing deliveries.
         return {
           task: {
-            ...input.updatedTask,
+            ...updatedTask,
             completionDelivery: {
               state: "pending" as const,
               observedByRunId: null,
@@ -18056,7 +18080,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       return {
         task: {
-          ...input.updatedTask,
+          ...updatedTask,
           completionDelivery: {
             state: "claimed" as const,
             observedByRunId: null,
@@ -18093,7 +18117,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     };
     return {
       task: {
-        ...input.updatedTask,
+        ...updatedTask,
         completionDelivery: {
           state: "claimed" as const,
           observedByRunId: null,

@@ -93,6 +93,10 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
       const route = yield* Effect.gen(function* () {
         const parent = yield* threads.getThreadShell(callerId);
         if (parent && (yield* receipts.owns(parent, explicit))) return { parent };
+        if (explicit && parent?.originScheduledTaskId && environmentId === undefined) {
+          const owner = yield* receipts.scheduledOwner(parent);
+          if (owner && owner.id !== target.threadId) return { parent: owner };
+        }
         return (yield* receipts.registered(callerId, key))
           ? ("skip" as const)
           : ("legacy" as const);
@@ -108,16 +112,16 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
         const { parent } = route;
         const register = Effect.gen(function* () {
           // A later explicit steer can upgrade a silent watch on the same run.
-          if ((!send || !explicit) && (yield* receipts.registered(callerId, key))) return;
+          if ((!send || !explicit) && (yield* receipts.registered(parent.id, key))) return;
           const child =
             environmentId === undefined ? yield* threads.getThreadShell(target.threadId) : null;
           // A task ID from another parent or peer does not deliver to this caller.
           const ownChild =
             child?.lineage.relationshipToParent === "subagent" &&
-            child.lineage.parentThreadId === callerId;
+            child.lineage.parentThreadId === parent.id;
           if (ownChild && send?.taskId !== undefined) return;
           if (send && (ownChild || environmentId !== undefined)) {
-            const { subagents } = yield* threads.getThreadRecords(callerId, ["subagents"]);
+            const { subagents } = yield* threads.getThreadRecords(parent.id, ["subagents"]);
             if (
               subagents.some(
                 (task) =>
@@ -135,7 +139,7 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
             )
               return;
           }
-          if (send && explicit) tracker.unmute(callerId, targetKey, runId, send.sentAt);
+          if (send && explicit) tracker.unmute(parent.id, targetKey, runId, send.sentAt);
           yield* receipts.publish(
             {
               source: "launch",
@@ -144,7 +148,7 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
                 send && explicit ? { messageId: send.messageId, sentAt: send.sentAt } : undefined,
               key,
               status: "running",
-              parentThreadId: callerId,
+              parentThreadId: parent.id,
               parentProjectId: parent.projectId,
               parentRunId: parent.activeRunId ?? parent.latestRunId,
               childThreadId: target.threadId,
@@ -158,7 +162,8 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
         yield* register.pipe(
           Effect.retry({ times: 3, schedule: Schedule.exponential("50 millis") }),
         );
-        return;
+        // Keep the scheduled caller's own completion callback as well.
+        if (parent.id === callerId) return;
       }
     }
     const nowMs = yield* Clock.currentTimeMillis;

@@ -6,7 +6,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   type RunId,
-  type ThreadId,
+  ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
 import { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
@@ -39,6 +39,16 @@ export function receiptStatus(status: string): Receipt["status"] {
   }
 }
 
+// A pipeline owns its own follow-ups. Ordinary async delegates still owe the caller a wake.
+export function isManagerDelegateWake(task: OrchestrationV2Subagent): boolean {
+  return (
+    task.managerCompletionReceipt?.source === "delegate" &&
+    task.managerCompletionReceipt.followUpOwnership === undefined &&
+    task.completionWake === "always" &&
+    (task.status === "completed" || task.status === "failed")
+  );
+}
+
 // Commit the result with the task and its existing timeline item. Never infer a parent outcome.
 export function finishManagerTask(
   parent: Parent,
@@ -68,11 +78,6 @@ export function finishManagerTask(
       status: status === "completed" && !task.result?.trim() ? "updated" : status,
       resultRunId: resultRunId ?? task.remoteChild?.runId ?? receipt.resultRunId,
     },
-    completionDelivery:
-      task.completionDelivery?.state === "disposed" ||
-      task.completionDelivery?.state === "acknowledged"
-        ? task.completionDelivery
-        : { state: "delivered", observedByRunId: null },
   };
 }
 
@@ -115,6 +120,44 @@ export const makeManagerReceipts = Effect.gen(function* () {
       return false;
     const identity = yield* roles.resolveManagerIdentity({ thread: parent, project });
     return identity?.threadId === parent.id && identity.projectId === parent.projectId;
+  });
+  // A manager-bound schedule runs in an isolated thread. Verify its exact fire
+  // receipt, not just the project or the schedule id (which can be rebound).
+  const scheduledOwner = Effect.fn("ManagerReceipts.scheduledOwner")(function* (
+    caller: Pick<OrchestrationV2AppThread, "id" | "projectId" | "originScheduledTaskId">,
+  ) {
+    if (!enabled || !caller.originScheduledTaskId) return;
+    const project = Option.getOrUndefined(yield* projects.get(caller.projectId));
+    const identity = yield* roles.resolveManagerIdentity({ project });
+    if (!identity?.threadId) return;
+    const parent = yield* projections.getThreadShell(ThreadId.make(identity.threadId));
+    if (!parent || parent.projectId !== caller.projectId || !(yield* owns(parent))) return;
+    const {
+      messages: [first],
+    } = yield* projections.getThreadRecords(caller.id, ["messages"], {
+      messageRoles: ["user"],
+      earliestMessageLimit: 1,
+    });
+    const prefix = "scheduled-task-message:";
+    if (first?.scheduledTaskId !== caller.originScheduledTaskId || !first.id.startsWith(prefix))
+      return;
+    const item = yield* projections.getTurnItem({
+      threadId: parent.id,
+      itemId: receiptItemId({
+        parentThreadId: parent.id,
+        source: "scheduled",
+        key: first.id.slice(prefix.length),
+      }),
+    });
+    const receipt = item?.type === "system_notice" ? item.managerCompletionReceipt : undefined;
+    if (
+      receipt?.source === "scheduled" &&
+      receipt.parentThreadId === parent.id &&
+      receipt.parentProjectId === parent.projectId &&
+      receipt.childThreadId === caller.id &&
+      receipt.requestedRunId === first.runId
+    )
+      return parent;
   });
   const registered = Effect.fn("ManagerReceipts.registered")(function* (
     threadId: ThreadId,
@@ -277,6 +320,6 @@ export const makeManagerReceipts = Effect.gen(function* () {
     yield* publish({ ...receipt, status: "approval_pending", requestId }, detail, item.id);
     return true;
   });
-  return { enabled, wakePending, owns, delegate, publish, question, registered };
+  return { enabled, wakePending, owns, scheduledOwner, delegate, publish, question, registered };
 });
 export type ManagerReceipts = Effect.Success<typeof makeManagerReceipts>;

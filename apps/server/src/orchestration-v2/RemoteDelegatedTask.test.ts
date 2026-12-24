@@ -12,6 +12,7 @@ import {
   ProviderInstanceId,
   ProviderThreadId,
   RunId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   RuntimeRequestId,
@@ -32,6 +33,7 @@ import * as Deferred from "effect/Deferred";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as ProjectStore from "./ProjectStore.ts";
@@ -103,7 +105,11 @@ const layerTest = Layer.mergeAll(
   layerOffers,
 );
 
-const seedLiveThread = (name: string, delegatedFrom?: OrchestrationV2DelegatedFrom) =>
+const seedLiveThread = (
+  name: string,
+  delegatedFrom?: OrchestrationV2DelegatedFrom,
+  projectId = ProjectId.make("project:remote-delegated-task"),
+) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const sink = yield* EventSink.EventSinkV2;
@@ -119,7 +125,7 @@ const seedLiveThread = (name: string, delegatedFrom?: OrchestrationV2DelegatedFr
       ...(delegatedFrom && { linkOrigin: { sessionId: "link", label: "Laptop" }, delegatedFrom }),
       commandId: CommandId.make(`command:create:${name}`),
       threadId,
-      projectId: ProjectId.make("project:remote-delegated-task"),
+      projectId,
       title: delegatedFrom ? "Worker" : "Parent",
       modelSelection,
       runtimeMode: "full-access",
@@ -606,7 +612,7 @@ it.effect("receives A once during streaming B even after manager rotation and re
 const here = EnvironmentId.make("here");
 const reconcile = reconcileManagerReceipts(here);
 const register = (
-  child: { threadId: ThreadId; runId: RunId },
+  child: { threadId: ThreadId; runId: RunId; projectId?: ProjectId },
   environmentId?: EnvironmentId,
   send?: {
     messageId: MessageId;
@@ -614,6 +620,7 @@ const register = (
     sentAt?: number;
     taskId?: NodeId;
   },
+  callerId = ThreadId.make("thread:manager"),
 ) =>
   registerCompletionNotice(
     send
@@ -635,13 +642,13 @@ const register = (
       : {
           kind: "launch",
           ...child,
-          projectId: ProjectId.make("project:remote-delegated-task"),
+          projectId: child.projectId ?? ProjectId.make("project:remote-delegated-task"),
         },
     environmentId,
   ).pipe(
     Effect.provideService(McpInvocationContext, {
       thread: {
-        threadId: ThreadId.make("thread:manager"),
+        threadId: callerId,
         providerSessionId: "session",
         providerInstanceId: instanceId,
       },
@@ -672,7 +679,7 @@ const endChild = (
           threadId,
           runId: run.id,
           occurredAt: now,
-          payload: { ...run, status, startedAt: now, completedAt: now },
+          payload: { ...run, status, startedAt: run.startedAt ?? now, completedAt: now },
         },
         {
           id: EventId.make("child:answer:" + run.id),
@@ -845,6 +852,156 @@ it.effect.each(["completed", "failed"] as const)(
       assert.equal(view.runs.length, 2);
       assert.equal(view.runs[1]?.userMessageId, wakes[0]?.id);
     }).pipe(Effect.provide(managerLayer)),
+);
+
+it.live.each(["launch", "scheduled send"] as const)(
+  "waits for the answering PR watch run before notifying the manager (%s)",
+  (source) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const pr = { host: "github.com", repository: "example/project", number: 15 };
+      const { parent, child, watchStartedAt } = yield* Effect.gen(function* () {
+        const { parent, engine, snapshot } = yield* managerFixture;
+        const otherProject = ProjectId.make("project:pr-work");
+        const child = yield* seedLiveThread("pr-work", undefined, otherProject);
+        if (source === "launch") {
+          yield* register({ ...child, projectId: otherProject });
+        } else {
+          const scheduledTaskId = ScheduledTaskId.make("scheduled-task:check");
+          const key = scheduledTaskId + ":123:scheduled";
+          const threadId = ThreadId.make("thread:schedule");
+          const projectId = (yield* snapshot).thread.projectId;
+          yield* engine.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("scheduled-task:" + key),
+            createdBy: "agent",
+            creationSource: "mcp",
+            threadId,
+            projectId,
+            title: "Scheduled work",
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            initialMessage: {
+              messageId: MessageId.make("scheduled-task-message:" + key),
+              scheduledTaskId,
+              text: "Resume the review",
+              attachments: [],
+            },
+          });
+          const worker = (yield* engine.getThreadProjection(threadId)).runs[0]!;
+          // A scheduled thread in the same project alone does not confer ownership.
+          assert.isUndefined(
+            yield* engine.managerReceipts!.scheduledOwner(
+              (yield* engine.getThreadProjection(threadId)).thread,
+            ),
+          );
+          yield* engine.managerReceipts!.publish(
+            {
+              source: "scheduled",
+              key,
+              parentThreadId: parent.threadId,
+              parentProjectId: projectId,
+              parentRunId: null,
+              childThreadId: threadId,
+              childProjectId: projectId,
+              requestedRunId: worker.id,
+              status: "running",
+            },
+            "Scheduled work",
+          );
+          yield* register(
+            child,
+            undefined,
+            {
+              messageId: MessageId.make("send:pr"),
+              notifyOnCompletion: true,
+            },
+            threadId,
+          );
+        }
+        yield* engine.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("watch:pr"),
+          threadId: child.threadId,
+          ...pr,
+          watching: true,
+          checksPending: true,
+          link: { url: "https://github.com/example/project/pull/15", source: "agent" },
+        });
+        const link = (yield* engine.getThreadProjection(child.threadId)).thread.pullRequests![0]!;
+        yield* endChild(child.threadId, "completed", "Waiting for checks");
+        yield* reconcile;
+        assert.equal((yield* snapshot).messages.length, 0);
+        assert.isTrue(
+          (yield* snapshot).turnItems.some(
+            (item) =>
+              item.type === "system_notice" &&
+              item.managerCompletionReceipt?.childThreadId === child.threadId &&
+              item.managerCompletionReceipt.status === "running",
+          ),
+        );
+        return { parent, child, watchStartedAt: link.watch!.startedAt };
+      }).pipe(Effect.provide(receiptBoot(sql)));
+      yield* Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("wake:pr"),
+          messageId: MessageId.make("message:pr-watch:done"),
+          threadId: child.threadId,
+          createdBy: "agent",
+          creationSource: "server",
+          text: "Checks passed",
+          attachments: [],
+          notification: {
+            source: { kind: "monitor", pullRequest: { ...pr, headSha: null, watchStartedAt } },
+            outcome: "updated",
+            summary: "Checks passed",
+          },
+          dispatchMode: { type: "queue_after_active" },
+        });
+        yield* engine.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("unwatch:pr"),
+          threadId: child.threadId,
+          ...pr,
+          watching: false,
+        });
+        yield* reconcile;
+        assert.equal((yield* engine.getThreadProjection(parent.threadId)).messages.length, 0);
+        const result = yield* endChild(child.threadId, "completed", "All checks passed");
+        // New work in the same thread must neither hold nor answer the earlier request.
+        yield* engine.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("independent"),
+          messageId: MessageId.make("independent"),
+          threadId: child.threadId,
+          createdBy: "user",
+          creationSource: "web",
+          text: "Watch another PR",
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+        });
+        yield* engine.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("watch:unrelated"),
+          threadId: child.threadId,
+          ...pr,
+          number: 16,
+          watching: true,
+          checksPending: true,
+          link: { url: "https://github.com/example/project/pull/16", source: "agent" },
+        });
+        yield* reconcile;
+        yield* reconcile;
+        const view = yield* engine.getThreadProjection(parent.threadId);
+        assert.equal(view.messages.length, 1);
+        assert.isTrue(view.messages[0]!.id.endsWith(encodeURIComponent(result)));
+      }).pipe(Effect.provide(receiptBoot(sql)));
+    }).pipe(Effect.provide(layerDatabase)),
 );
 
 it.effect("wakes once per explicit launch and send across three runs of one thread", () =>
@@ -1145,13 +1302,17 @@ it.effect("linked launches wake once for the answering run and preserve the envi
   }).pipe(Effect.provide(managerLayer)),
 );
 
-const receiptBoot = (sql: SqlClient.SqlClient, dot = true) => {
+const receiptBoot = (
+  sql: SqlClient.SqlClient,
+  dot = true,
+  continuationRequests: Layer.Layer<never> = ProviderContinuationRequests.layer,
+) => {
   const db = Layer.succeed(SqlClient.SqlClient, sql);
   return Layer.mergeAll(
     ProviderReplayHarness.layerWithRegistry(
       { name: "receipt-restart" },
       ProviderAdapterRegistry.layerFromAdapters([adapter]),
-      { databaseLayer: db, runEffectWorker: false },
+      { databaseLayer: db, runEffectWorker: false, continuationRequests },
     ),
     ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest), Layer.provide(db)),
     ProjectStore.layer.pipe(Layer.provide(db)),
@@ -1159,6 +1320,173 @@ const receiptBoot = (sql: SqlClient.SqlClient, dot = true) => {
     NodeServices.layer,
   ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, dot ? { Z3_GUAGUA_DOT: "1" } : {})));
 };
+
+it.live.each([false, true])(
+  "an async delegate wakes the idle manager once (restart before completion: %s)",
+  (restart) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const start = Effect.gen(function* () {
+        const { engine, parent, snapshot } = yield* managerFixture;
+        yield* engine.dispatch({
+          ...pipeline(parent),
+          commandId: CommandId.make("manager:async"),
+          task: "Inspect disk usage",
+          resourceClass: "light",
+        });
+        const task = (yield* snapshot).subagents[0]!;
+        yield* endChild(parent.threadId, "completed");
+        return { parent, taskId: task.id, child: task.childThreadId! };
+      });
+      const finish = ({ parent, taskId, child }: Effect.Success<typeof start>) =>
+        Effect.gen(function* () {
+          const engine = yield* Orchestrator.OrchestratorV2;
+          if (restart) {
+            const run = (yield* engine.getThreadProjection(child)).runs[0]!;
+            const now = yield* DateTime.now;
+            const resumed = RunId.make("resumed:async");
+            yield* (yield* EventSink.EventSinkV2).write({
+              commandId: CommandId.make("command:runtime-reconcile:async"),
+              events: [
+                {
+                  id: EventId.make("interrupted:async"),
+                  type: "run.updated",
+                  threadId: child,
+                  runId: run.id,
+                  occurredAt: now,
+                  payload: { ...run, status: "cancelled", completedAt: now },
+                },
+                {
+                  id: EventId.make("resumed:async"),
+                  type: "run.updated",
+                  threadId: child,
+                  runId: resumed,
+                  occurredAt: now,
+                  payload: {
+                    ...run,
+                    id: resumed,
+                    ordinal: 2,
+                    userMessageId: MessageId.make("resumed:async"),
+                    restartContinuationOfRunId: run.id,
+                    status: "running",
+                    completedAt: null,
+                  },
+                },
+              ],
+            });
+          }
+          const result = yield* endChild(child, "completed", "Disk usage checked");
+          const events = engine.streamStoredEventsFrom({
+            threadId: parent.threadId,
+            afterSequence: 0,
+          });
+          yield* events.pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.id === taskId &&
+                event.payload.status === "completed",
+            ),
+            Stream.runHead,
+            Effect.timeout("3 seconds"),
+          );
+          const task = (yield* engine.getThreadProjection(parent.threadId)).subagents[0]!;
+          assert.equal(task.managerCompletionReceipt?.resultRunId, result);
+          assert.equal(task.managerCompletionReceipt?.status, "completed");
+          assert.equal(task.completionDelivery?.state, "claimed");
+          yield* events.pipe(
+            Stream.filter(({ event }) => event.type === "run.created"),
+            Stream.runHead,
+            Effect.timeout("3 seconds"),
+          );
+          yield* engine.recoverDelegatedTasks;
+          yield* engine.recoverDelegatedTasks;
+          const view = yield* engine.getThreadProjection(parent.threadId);
+          assert.equal(view.messages.length, 1);
+          assert.deepEqual(view.messages[0]?.delegatedCompletion?.taskIds, [taskId]);
+          assert.equal(view.runs.length, 2);
+          assert.equal(view.runs[1]?.userMessageId, view.messages[0]?.id);
+          assert.notEqual(view.runs[1]?.status, "queued");
+        });
+      if (restart) {
+        const seed = yield* start.pipe(Effect.provide(receiptBoot(sql)));
+        yield* finish(seed).pipe(Effect.provide(receiptBoot(sql)));
+      } else {
+        yield* start.pipe(Effect.flatMap(finish), Effect.provide(receiptBoot(sql)));
+      }
+    }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect.each(["wait", "cancelled"] as const)("keeps a manager delegate silent for %s", (state) =>
+  Effect.gen(function* () {
+    const { engine, parent, snapshot } = yield* managerFixture;
+    yield* engine.dispatch({
+      ...pipeline(parent),
+      task: "Inspect disk usage",
+      completionWake: state === "wait" ? "settled_only" : "always",
+    });
+    const task = (yield* snapshot).subagents[0]!;
+    const outcome = state === "wait" ? "completed" : "cancelled";
+    yield* endChild(task.childThreadId!, outcome);
+    yield* engine.recoverDelegatedTasks;
+    const view = yield* snapshot;
+    assert.equal(view.subagents[0]?.managerCompletionReceipt?.status, outcome);
+    assert.isUndefined(view.runs[0]?.delegatedCompletion);
+    assert.deepEqual(yield* Ref.get(yield* Offers), []);
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect.each(["claimed", "read", "rotated", "legacy"] as const)(
+  "replays only outstanding manager wakes after a restart (%s)",
+  (state) =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      // Stop the first runtime after the claim commits, before its queue can deliver.
+      const { parent, delivery } = yield* Effect.gen(function* () {
+        const { parent, engine, snapshot, rotate } = yield* managerFixture;
+        if (state === "legacy") yield* rotate("other");
+        yield* engine.dispatch({ ...pipeline(parent), task: "Inspect disk usage" });
+        const task = (yield* snapshot).subagents[0]!;
+        yield* endChild(task.childThreadId!, "failed");
+        yield* engine.recoverDelegatedTasks;
+        const delivery = (yield* snapshot).runs[0]!.delegatedCompletion!.delivery!;
+        assert.deepEqual(delivery.taskIds, [task.id]);
+        if (state === "rotated") yield* rotate("other");
+        if (state === "legacy") yield* rotate(parent.threadId);
+        if (state === "read" || state === "claimed") {
+          yield* engine.dispatch({
+            type: "delegated_task.completion-delivery.acknowledge",
+            commandId: CommandId.make("read-before-dispatch"),
+            parentThreadId: parent.threadId,
+            observedByRunId: state === "read" ? parent.runId : null,
+            taskId: task.id,
+          });
+        }
+        return { parent, delivery };
+      }).pipe(Effect.provide(receiptBoot(sql, true, Layer.empty)));
+      const idle = Quiescence.makeController();
+      yield* Effect.gen(function* () {
+        const resumed = yield* Orchestrator.OrchestratorV2;
+        yield* resumed.recoverDelegatedTasks;
+        yield* resumed.recoverDelegatedTasks;
+        yield* idle.awaitIdle;
+        const view = yield* resumed.getThreadProjection(parent.threadId);
+        assert.deepEqual(
+          view.messages.map((m) => m.id),
+          state === "claimed" ? [delivery.messageId] : [],
+        );
+        assert.equal(view.runs.length, state === "claimed" ? 2 : 1);
+        assert.equal(
+          view.subagents[0]?.completionDelivery?.state,
+          state === "claimed" ? "claimed" : state === "rotated" ? "disposed" : "acknowledged",
+        );
+      }).pipe(
+        Effect.provide(
+          receiptBoot(sql).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, idle.tracker))),
+        ),
+      );
+    }).pipe(Effect.provide(layerDatabase)),
+);
 
 it.effect.each([
   { before: false, after: true },
@@ -1370,15 +1698,20 @@ it.live(
                 [b.id, "running"],
               ],
             );
-            assert.equal(view.runs.length, queued ? 3 : 2);
+            assert.equal(view.runs.length, queued ? 4 : 2);
             if (queued) {
               assert.equal(view.runs[2]?.status, "queued");
-              const notice = view.messages.find((m) => m.id === view.runs[2]?.userMessageId);
+              assert.equal(view.runs[3]?.status, "queued");
+              const wake = view.messages.find((m) => m.id === view.runs[2]?.userMessageId);
+              assert.deepEqual(wake?.delegatedCompletion?.taskIds, [taskId]);
+              const notice = view.messages.find((m) => m.id === view.runs[3]?.userMessageId);
               assert.equal(notice?.notification?.outcome, "completed");
               assert.include(notice!.text, launch.threadId);
             }
             assert.deepEqual(
-              view.messages.filter((m) => m.role === "user" && !m.notification).map((m) => m.text),
+              view.messages
+                .filter((m) => m.role === "user" && !m.notification && !m.delegatedCompletion)
+                .map((m) => m.text),
               ["B"],
             );
             assert.deepEqual(
@@ -1403,6 +1736,15 @@ it.live(
           stoppedThere: "ran-out",
         });
         yield* finish;
+        yield* engine
+          .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.created" })
+          .pipe(
+            Stream.filter(
+              ({ event }) => event.type === "run.created" && event.payload.status === "queued",
+            ),
+            Stream.runHead,
+            Effect.timeout("5 seconds"),
+          );
         yield* endChild(launch.threadId, "completed");
         yield* reconcile;
         yield* verify(true);
@@ -1459,23 +1801,24 @@ it.live(
           ),
           [["B done", false]],
         );
-        assert.equal(final.runs.length, 3);
+        assert.equal(final.runs.length, 4);
         yield* engine
           .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
           .pipe(
             Stream.filter(
               ({ event }) =>
                 event.type === "run.updated" &&
-                event.runId === final.runs[2]!.id &&
+                event.runId === final.runs[3]!.id &&
                 event.payload.status === "completed",
             ),
             Stream.runHead,
             Effect.timeout("5 seconds"),
           );
         const turns = yield* Ref.get(captured);
-        assert.equal(turns.length, 2);
+        assert.equal(turns.length, 3);
         assert.equal(turns[0]?.text, "B");
-        assert.include(turns[1]!.text, launch.threadId);
+        assert.include(turns[1]!.text, taskId);
+        assert.include(turns[2]!.text, launch.threadId);
       }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)), Effect.provide(layer));
     }),
 );
