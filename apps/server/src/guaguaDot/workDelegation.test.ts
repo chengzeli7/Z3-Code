@@ -397,3 +397,59 @@ it.each([
 ])("does not infer authority or a write from read-only context: %s", (goal) => {
   expect(parseWork({ ...work, goal })).toEqual({ ...work, goal });
 });
+
+it.each([
+  "deploy without notifying anyone to production",
+  "deploy Z3 without modifying the branch to production",
+  "deploy without asking to production",
+  "deploy without confirming to production",
+  "update without checking production config",
+  "restart without draining prod",
+  "deploy without waiting for approval to production",
+  "检查线上日志并重启服务",
+  "检查线上日志，直接重启服务",
+  "检查线上日志，但直接重启服务",
+  "先查看线上日志，再把流量调到 50%",
+  "排查线上故障后直接回滚",
+  "排查线上问题后把开关关掉",
+  "排查线上故障，然后直接部署",
+  "排查生产故障后改代码并重启服务",
+  "检查线上日志，改代码然后直接部署",
+  "创建工作树排查线上问题，重启服务",
+  "排查线上问题，更新文档然后把流量调到 100%",
+  "检查线上日志，重启服务并起草飞书消息",
+  "检查线上日志并修改生产配置",
+  "排查线上问题并改代码后推送到线上",
+])("preserves production context around modifiers and incident reports: %s", (text) => {
+  for (const field of ["goal", "acceptanceCriteria", "voiceConfirmedSummary"])
+    expect(parseWork({ ...work, [field]: text })).toEqual({ error: "production_blocked" });
+});
+
+it.each([
+  "send without editing the message to Feishu",
+  "post without notifying anyone to Lark",
+  "send without asking to Feishu",
+  "post without waiting to Lark",
+  "notify without confirming via Feishu",
+  "forward without reviewing to Lark",
+])("does not detach the outbound destination at a modifier: %s", (text) => {
+  for (const field of ["goal", "acceptanceCriteria", "voiceConfirmedSummary"])
+    expect(parseWork({ ...work, [field]: text })).toEqual({ error: "feishu_blocked" });
+});
+
+it.each([
+  "开发生产排查工具",
+  "创建工作树排查线上故障并修改代码",
+  "排查线上问题后更新文档",
+  "检查线上日志并补充单测",
+  "检查线上日志并重启本地服务",
+  "检查线上日志，部署到 staging",
+  "检查线上日志，不重启服务",
+  "排查线上故障，禁止部署或回滚",
+  "Edit Z3 without updating production config",
+  "Update Z3 without deploying to prod or sending a Feishu message",
+  "Edit the draft without posting to Lark",
+  "Do not deploy without checking production config",
+])("keeps diagnosis, development and explicit prohibitions open: %s", (goal) => {
+  expect(parseWork({ ...work, goal })).toEqual({ ...work, goal });
+});

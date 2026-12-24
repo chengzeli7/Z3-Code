@@ -53,7 +53,7 @@ function actionRefusal(action: string): WorkRefusal | undefined {
 // Scope a prohibition to a verb or an enumerated verb list. Do not drop whole
 // clauses: a later affirmative instruction must still be screened.
 const change =
-  /关掉|删掉|停掉|设为|启动|升级|发(?=生产|线上|正式服)|修改|更改|改动|改|调整|调到|调至|变更|更新|设置|写入|部署|发布|上线(?!问题|流程|前|后|时间|计划|方案|检查|文档|测试)|放量|切换|打开|开启|关闭|删除|回滚|重启|推送|推到|推至|启用|停用|新增|添加|创建|灰度|全量|切量|下线|覆盖|切到|切至|替换|移除|编辑|更换|放开|调高|调低|扩容|缩容|清空|发版|发到|发至|\b(?:deploy|deploying|modify|modifying|update|set|change|changing|delete|enable|disable|restart|restarting|release|rollout|publish|publishing|push|write|edit|editing|rollback|toggle|patch|apply|promote|switch|create|remove|reset|override)\b/;
+  /关掉|删掉|停掉|设为|启动|升级|(?<!开)发(?=生产|线上|正式服)|修改|更改|改动|改|调整|调到|调至|变更|更新|设置|写入|部署|发布|上线(?!问题|流程|前|后|时间|计划|方案|检查|文档|测试)|放量|切换|打开|开启|关闭|删除|回滚|重启|推送|推到|推至|启用|停用|新增|添加|创建|灰度|全量|切量|下线|覆盖|切到|切至|替换|移除|编辑|更换|放开|调高|调低|扩容|缩容|清空|发版|发到|发至|\b(?:deploy|deploying|modify|modifying|update|set|change|changing|delete|enable|disable|restart|restarting|release|rollout|publish|publishing|push|write|edit|editing|rollback|toggle|patch|apply|promote|switch|create|remove|reset|override)\b/;
 const outbound =
   /说一声|说一下|外发|发送|转发|群发|私聊(?!记录|历史)|私信(?!记录|历史)|通知|回复|发给|发到|发至|发消息|发一条|发个|发条|发一下|发下|(?<!开)发\s*(?:飞书|feishu|lark)|推送|分享|广播|代发|告知|转告|留言|发言|发群|发私聊|发私信|发一则|发一份|发\s*(?=给|到|至)|\b(?:message(?=\s+(?:on|via|to|in)\s+(?:lark|feishu)|\s+\w+\s+on\s+(?:lark|feishu))|send|sending|post|notify|forward|reply|dm|broadcast|share)\b/;
 const channel = /飞书|fei\s*shu|\blark\b/;
@@ -71,10 +71,23 @@ const verbs = new RegExp(
   "g",
 );
 
+// Classify the object of each individual verb. A local edit does not make
+// another operation in the same clause (e.g. restarting a service) local.
+const developmentEdit =
+  /^(?:修改|更改|改动|改|更新|编辑|创建|新增|添加|删除)\s*(?:本地|工作树|代码|分支|单测|测试用例|回归用例|文档|排查文档|z3\b)/;
+const nonProductionTarget = /^(?:到|至|to\b)?\s*(?:本地|测试环境|测试服|(?:staging|dev|local)\b)/;
+const incidentReport =
+  /(?:排查|复现|调查|查看|修复|分析|定位|检查)(?:线上|生产)(?:问题|崩溃|故障|报错|日志|异常|bug)/g;
+
+function hasLiveTarget(part: string) {
+  return production.test(part) || environment.test(part);
+}
+
 function intent(part: string) {
   let previousEnd = 0;
   let negated = false;
   let writes = false;
+  let operationalWrite = false;
   let sends = false;
   let goesLive = false;
   for (const match of part.matchAll(verbs)) {
@@ -86,36 +99,39 @@ function intent(part: string) {
       : negated && listContinuation.test(before);
     previousEnd = match.index + match[0].length;
     if (negated) continue;
-    writes ||= match.groups?.change !== undefined;
+    if (match.groups?.change !== undefined) {
+      writes = true;
+      const object = part.slice(previousEnd).trimStart();
+      operationalWrite ||=
+        !developmentEdit.test(part.slice(match.index)) && !nonProductionTarget.test(object);
+    }
     sends ||= match.groups?.outbound !== undefined || /^(?:推送|发到|发至)$/.test(match[0]);
     goesLive ||= match[0] === "上线";
   }
-  return { writes, sends, goesLive, hasVerb: previousEnd > 0 };
+  return { writes, operationalWrite, sends, goesLive, hasVerb: previousEnd > 0 };
 }
 
 const reading =
   /检查|排查|分析|只读|读取|查看|查询|查消息|复现|调查|审查|核对|\b(?:read|inspect|check|query|review)\b/;
 const contrast = /^(?:但|不过|却|而是|反而|然后直接|but\b|instead\b|however\b)/;
-const operationTarget = /开关|流量|白名单|放量|部署|重启服务|回滚|growth\s*book/;
+const operationTarget = /开关|流量|白名单|放量|部署|重启|发布|回滚|growth\s*book/;
 const recipient = /私聊|私信|群聊|群发|发给|转发给|\bdm\b/;
-const development = /本地|测试环境|分支|代码|工作树|\b(?:staging|dev|local|z3|pr|branch)\b/;
 
 function textRefusal(text: string): WorkRefusal | undefined {
   const normalized = normalizeName(text)
     .replace(/_/g, " ")
     .replace(/(不得|不要|不能|不可|禁止|严禁|切勿|勿)未经(?:单独|再次|明确)?确认/g, "$1")
-    // A development action can precede a separate prohibition without punctuation.
+    // "without" can be an adverbial modifier of the primary verb. Only
+    // separate a restriction after a development edit with its own object.
     .replace(
-      /(?<!不能|不得|不要|不是|并非|不可|要)(?=不改|不发|不修改|不部署|不要|不得|禁止|勿|\bdo not\b|\bdon't\b|\bnever\b|\bwithout\s+\w+ing\b)/g,
+      /\b((?:edit|update|modify|change|fix|refactor)\s+(?:the\s+)?(?:z3(?: code)?|code|ui|branch|worktree|draft|tests?|docs?))\s+(?=without\s+(?:changing|modifying|editing|updating|deploying|publishing|restarting|touching|sending|posting|messaging|notifying|forwarding)\b)/g,
+      "$1，",
+    )
+    .replace(
+      /(?<!不能|不得|不要|不是|并非|不可|要)(?=不改|不发|不修改|不部署|不要|不得|禁止|勿|\bdo not\b|\bdon't\b|\bnever\b)/g,
       "，",
     )
-    // Name development objects narrowly; do not strip the environment from a write.
-    .replace(
-      /(排查|复现|调查|查看|修复|分析|定位|检查)(?:线上|生产)(?:问题|崩溃|故障|报错|日志|异常|bug)/g,
-      "$1",
-    )
     .replace(/\b(?:live preview|online status)\s*(?=组件|图标|控件|页面|component|icon)/g, "ui ")
-    .replace(/(?:修改|改动|改|更新)(?=本地代码|本地测试)/g, "")
     .replace(/(?:起草|草拟|拟写|代拟)(?:飞书)?(?:回复|消息)/g, "草稿")
     .replace(/发送(?=组件|模块|功能|逻辑|接口|代码|按钮)/g, "")
     .replace(
@@ -127,19 +143,20 @@ function textRefusal(text: string): WorkRefusal | undefined {
     for (const clause of sentence.split(/[，,]/)) {
       const part = clause.trim();
       if (!part) continue;
-      const { writes, sends, goesLive, hasVerb } = intent(part);
-      const live = production.test(part) || environment.test(part);
+      const { writes, operationalWrite, sends, goesLive, hasVerb } = intent(part);
+      const live = hasLiveTarget(part);
+      // Keep the live context for operations here and in the following clause.
+      // Only exempt development edits when all live references describe diagnosis.
+      const explicitLive = live && hasLiveTarget(part.replace(incidentReport, " "));
       const messaging = channel.test(part);
       // Read-only and negated clauses close their scope. A follow-up may
       // still name an operation or recipient, or explicitly reverse the instruction.
       const linked = previous?.pending || contrast.test(part);
       const liveOperation =
-        previous?.live &&
-        !messaging &&
-        !development.test(part) &&
-        (linked || operationTarget.test(part));
+        previous?.live && ((linked && !messaging) || operationTarget.test(part));
       const followUpSend = previous?.messaging && (linked || recipient.test(part));
-      if (goesLive || (writes && (live || liveOperation))) return "production_blocked";
+      if (goesLive || (writes && explicitLive) || (operationalWrite && (live || liveOperation)))
+        return "production_blocked";
       if (sends && (messaging || followUpSend)) return "feishu_blocked";
       previous = { live, messaging, pending: !hasVerb && !reading.test(part) };
     }

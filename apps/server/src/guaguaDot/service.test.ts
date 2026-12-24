@@ -398,6 +398,10 @@ it.live("dispatches voice work through the real socket into one manager message 
         for (const [requestId, goal, error] of [
           ["mixed-target", "不要修改测试环境和直接发布到生产", "production_blocked"],
           ["positive-send", "特别通知飞书群", "feishu_blocked"],
+          ["english-modifier", "deploy without asking to production", "production_blocked"],
+          ["english-outbound", "post without waiting to Lark", "feishu_blocked"],
+          ["incident-action", "检查线上日志并重启服务", "production_blocked"],
+          ["incident-followup", "先查看线上日志，再把流量调到 50%", "production_blocked"],
         ] as const) {
           const denied = yield* Effect.promise(() =>
             send("work_request", { ...input, requestId, goal }),
