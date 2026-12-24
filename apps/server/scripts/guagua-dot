@@ -67,7 +67,18 @@ def receipt(action, payload, reply):
     if not isinstance(reply, dict):
         return None
     if "error" in reply:
-        return {"error": reply["error"]} if reply["error"] in ERRORS else None
+        error = reply["error"]
+        if error not in ERRORS:
+            return None
+        if action == "status" and error == "production_blocked" and "rejectedAt" in reply:
+            # Only an exact caller-supplied requestId may retrieve the redacted rejection.
+            if (set(payload) != {"requestId"} or reply.get("requestId") != payload["requestId"]
+                    or not identifier(reply["requestId"])
+                    or not isinstance(reply["rejectedAt"], str)
+                    or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z", reply["rejectedAt"])):
+                return None
+            return {"error": error, "requestId": reply["requestId"], "rejectedAt": reply["rejectedAt"]}
+        return {"error": error}
 
     kinds = reply.keys() & {"workRequestId", "taskId", "handoffId"}
     if len(kinds) != 1:

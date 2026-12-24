@@ -39,6 +39,19 @@ class ReceiptTest(unittest.TestCase):
         error = {"error": "production_blocked"}
         self.assertEqual(receipt("work_request", work, {**error, **extra}), error)
 
+    def test_redacted_rejection_status_must_match_request_id(self):
+        denied = {
+            "error": "production_blocked", "requestId": "original",
+            "rejectedAt": "2026-12-23T00:00:00.000Z",
+        }
+        self.assertEqual(receipt("status", {"requestId": "original"},
+                                 {**denied, "payload": work, "auth": "private"}), denied)
+        self.assertIsNone(receipt("status", {"requestId": "wrong"}, denied))
+        self.assertIsNone(receipt("status", {"workRequestId": "original"}, denied))
+        self.assertIsNone(receipt("status", {"requestId": "original"},
+                                  {**denied, "rejectedAt": "private"}))
+        self.assertEqual(receipt("work_request", work, denied), {"error": "production_blocked"})
+
     def test_historical_status_is_readable_without_promoting_it_to_voice_work(self):
         legacy = {**accepted, "status": "completed"}
         del legacy["threadId"]

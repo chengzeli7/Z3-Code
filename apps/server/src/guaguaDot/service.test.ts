@@ -382,6 +382,7 @@ it.live("dispatches voice work through the real socket into one manager message 
         const bad = yield* Effect.promise(() =>
           send("work_request", {
             ...input,
+            requestId: "denied-production",
             explicitActions: ["open_pr", "modify_production_config"],
           }),
         );

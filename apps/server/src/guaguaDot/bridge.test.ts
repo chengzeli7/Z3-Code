@@ -482,7 +482,7 @@ const voice = {
 };
 const resolveTarget = async () => ({ threadId: "pinned", projectId: "dot" });
 
-it("rejects disabled, unauthenticated, malformed and production requests before persistence", async () => {
+it("rejects disabled, unauthenticated, malformed and production requests without persisting work", async () => {
   const { open, send, notices } = fixture();
   const off = await open();
   expect(await send(voice, "work_request")).toEqual({ error: "forbidden" });
@@ -526,10 +526,104 @@ it("rejects disabled, unauthenticated, malformed and production requests before 
     expect(await send({ ...voice, ...extra }, "work_request")).toEqual({
       error: "production_blocked",
     });
-  expect(await send({ requestId: voice.requestId }, "status")).toEqual({ error: "not_found" });
+  expect(await send({ requestId: voice.requestId }, "status")).toEqual({
+    error: "production_blocked",
+    requestId: voice.requestId,
+    rejectedAt: expect.any(String),
+  });
   expect(resolve).not.toHaveBeenCalled();
   expect(deliver).not.toHaveBeenCalled();
   expect(notices).toEqual([]);
+});
+
+it("stores only redacted rejection receipts once, without a job or a target", async () => {
+  const { open, send, dbFile, notices } = fixture();
+  const resolve = vi.fn(resolveTarget);
+  const deliver = vi.fn(async () => "delivered" as const);
+  const bridge = await open({}, undefined, { resolveTarget: resolve, deliver });
+  const blocked = {
+    ...voice,
+    requestId: "denied",
+    goal: "发布到生产，sensitive-payload-marker",
+    voiceConfirmedSummary: "private-summary",
+  };
+  expect(await send(blocked, "work_request", "bad")).toEqual({ error: "unauthorized" });
+  expect(await send({ requestId: "denied" }, "status")).toEqual({ error: "not_found" });
+  expect(await send(blocked, "work_request")).toEqual({ error: "production_blocked" });
+  const receipt = await send({ requestId: "denied" }, "status");
+  expect(receipt).toEqual({
+    requestId: "denied",
+    error: "production_blocked",
+    rejectedAt: expect.any(String),
+  });
+  expect(await send(blocked, "work_request")).toEqual({ error: "production_blocked" });
+  expect(await send({ requestId: "denied" }, "status")).toEqual(receipt);
+  expect(await send({ requestId: "denied" }, "status", "bad")).toEqual({ error: "unauthorized" });
+  expect(await send({ workRequestId: "denied" }, "status")).toEqual({ error: "not_found" });
+  expect(await send({ ...voice, requestId: "denied" }, "work_request")).toEqual({
+    error: "request_conflict",
+  });
+  expect(await send({ ...inspection, requestId: "denied" })).toEqual({ error: "request_conflict" });
+  {
+    using db = new NodeSqlite.DatabaseSync(dbFile);
+    expect(db.prepare("SELECT * FROM voice_work_rejections").all()).toEqual([
+      {
+        error: "production_blocked",
+        rejectedAt: expect.any(String),
+        requestIdHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      },
+    ]);
+    expect(db.prepare("SELECT * FROM voice_work").all()).toEqual([]);
+    expect(
+      db
+        .prepare("PRAGMA table_info(voice_work_rejections)")
+        .all()
+        .map((row) => row.name),
+    ).toEqual(["requestIdHash", "error", "rejectedAt"]);
+  }
+  bridge.close();
+  await open({}, undefined, { resolveTarget: resolve, deliver });
+  expect(await send({ requestId: "denied" }, "status")).toEqual(receipt);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+  expect(notices).toEqual([]);
+});
+
+it("never shadows an accepted receipt with a later denied request", async () => {
+  const { open, send, dbFile } = fixture();
+  const deliver = vi.fn(async () => "delivered" as const);
+  await open({}, undefined, { resolveTarget, deliver });
+  const accepted = await send(voice, "work_request");
+  expect(accepted).toMatchObject({ status: "accepted" });
+  expect(await send({ ...voice, goal: "发布到生产" }, "work_request")).toEqual({
+    error: "production_blocked",
+  });
+  expect(await send({ requestId: voice.requestId }, "status")).toMatchObject({
+    workRequestId: accepted.workRequestId,
+    deliveryToken: accepted.deliveryToken,
+    status: "delivered",
+  });
+  using db = new NodeSqlite.DatabaseSync(dbFile);
+  expect(db.prepare("SELECT * FROM voice_work_rejections").all()).toEqual([]);
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
+
+it("reserves a denied ID even while a concurrent valid request is resolving a target", async () => {
+  const { open, send, dbFile } = fixture();
+  const pendingTarget = Promise.withResolvers<{ threadId: string; projectId: string }>();
+  const resolve = vi.fn(() => pendingTarget.promise);
+  const deliver = vi.fn(async () => "delivered" as const);
+  await open({}, undefined, { resolveTarget: resolve, deliver });
+  const first = send(voice, "work_request");
+  await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+  expect(await send({ ...voice, goal: "发布到生产" }, "work_request")).toEqual({
+    error: "production_blocked",
+  });
+  pendingTarget.resolve({ threadId: "pinned", projectId: "dot" });
+  expect(await first).toEqual({ error: "request_conflict" });
+  using db = new NodeSqlite.DatabaseSync(dbFile);
+  expect(db.prepare("SELECT * FROM voice_work").all()).toEqual([]);
+  expect(deliver).not.toHaveBeenCalled();
 });
 
 it("deduplicates concurrent voice requests, reserves identifiers, and bounds pending work", async () => {
@@ -637,6 +731,35 @@ it("preserves old sandbox receipts without promoting them into voice work", asyn
   });
   expect(await send(voice, "work_request")).toEqual({ error: "request_conflict" });
   expect(deliver).not.toHaveBeenCalled();
+});
+
+it("does not turn a historical grant or pending sandbox job into manager execution", async () => {
+  const { open, send, dbFile } = fixture();
+  {
+    using db = new NodeSqlite.DatabaseSync(dbFile);
+    db.exec(`CREATE TABLE work_requests(work_request_id TEXT,request_id TEXT,delivery_token TEXT,project_scope TEXT,created_at TEXT,status TEXT);
+      INSERT INTO work_requests VALUES('old-pending','old-request','old-token','z3-code','then','accepted');
+      CREATE TABLE work_grant(slot INTEGER PRIMARY KEY,id TEXT,publicKey TEXT,policy TEXT);
+      INSERT INTO work_grant VALUES(1,'legacy-grant','synthetic-key','synthetic-policy');
+      CREATE TABLE work_jobs(taskId TEXT,grantId TEXT,status TEXT,published INTEGER);
+      INSERT INTO work_jobs VALUES('old-pending','legacy-grant','accepted',0);`);
+  }
+  const resolve = vi.fn(resolveTarget);
+  const deliver = vi.fn(async () => "delivered" as const);
+  const bridge = await open({}, undefined, { resolveTarget: resolve, deliver });
+  bridge.retryPending();
+  expect(await send({ requestId: "old-request" }, "status")).toMatchObject({
+    workRequestId: "old-pending",
+    status: "accepted",
+  });
+  expect(await send({ ...voice, requestId: "old-request" }, "work_request")).toEqual({
+    error: "request_conflict",
+  });
+  expect(resolve).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+  using db = new NodeSqlite.DatabaseSync(dbFile);
+  expect(db.prepare("SELECT * FROM voice_work").all()).toEqual([]);
+  expect(db.prepare("SELECT status FROM work_jobs").get()).toEqual({ status: "accepted" });
 });
 
 it("bounds failed delivery attempts and leaves the channel usable for a fresh request", async () => {

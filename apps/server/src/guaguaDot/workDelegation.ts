@@ -1,3 +1,5 @@
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Effect Digest is asynchronous. SQLite conflict checks and insertion must not yield between operations.
+import * as NodeCrypto from "node:crypto";
 import type * as NodeSqlite from "node:sqlite";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
@@ -175,7 +177,14 @@ export function makeDelegation(
     createdAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   );
   CREATE INDEX IF NOT EXISTS voice_work_recent ON voice_work(createdAt);
-  CREATE UNIQUE INDEX IF NOT EXISTS voice_work_pending ON voice_work(status) WHERE status='accepted';`);
+  CREATE UNIQUE INDEX IF NOT EXISTS voice_work_pending ON voice_work(status) WHERE status='accepted';
+  -- Rejections are not work. Never retain descriptions, action lists, actors,
+  -- destination, tokens, model data or payload hashes in this table.
+  CREATE TABLE IF NOT EXISTS voice_work_rejections(
+    requestIdHash TEXT PRIMARY KEY NOT NULL,
+    error TEXT NOT NULL CHECK(error='production_blocked'),
+    rejectedAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  );`);
   const hasTable = (name: string) =>
     db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
   const legacy = hasTable("work_requests");
@@ -194,9 +203,17 @@ export function makeDelegation(
     db
       .prepare(`SELECT * FROM voice_work WHERE ${byRequest ? "requestId" : "workRequestId"}=?`)
       .get(id) as Row | undefined;
+  // The caller chooses the identifier. Keep even accidental secrets out of the ledger.
+  const rejectionKey = (requestId: string) => NodeCrypto.hash("sha256", requestId);
+  const rejection = (requestId: string) => {
+    const denied = db
+      .prepare("SELECT error,rejectedAt FROM voice_work_rejections WHERE requestIdHash=?")
+      .get(rejectionKey(requestId));
+    return denied && { requestId, ...denied };
+  };
   const lookup = (id: string, byRequest: boolean) => {
     const row = find(id, byRequest);
-    return row ? receipt(row) : old(id, byRequest);
+    return row ? receipt(row) : (old(id, byRequest) ?? (byRequest ? rejection(id) : undefined));
   };
   let stopped = false;
   let busy = false;
@@ -259,11 +276,30 @@ export function makeDelegation(
   async function accept(input: Record<string, unknown>, taken: (id: string) => boolean) {
     if (!channel) return { error: "forbidden" };
     const work = parseWork(input);
-    if ("error" in work) return work;
+    if ("error" in work) {
+      // A denied production request has no accepted work ID and never reaches
+      // resolveTarget/deliver. Keep only an authenticated, valid request ID and
+      // the fixed refusal code. Do not overwrite an existing accepted receipt.
+      const requestId = input.requestId;
+      if (
+        work.error === "production_blocked" &&
+        typeof requestId === "string" &&
+        /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(requestId) &&
+        !taken(requestId) &&
+        !find(requestId, true) &&
+        !old(requestId, true)
+      ) {
+        db.prepare(
+          "INSERT INTO voice_work_rejections(requestIdHash,error) VALUES(?,?) ON CONFLICT(requestIdHash) DO NOTHING",
+        ).run(rejectionKey(requestId), work.error);
+      }
+      return work;
+    }
     const { requestId, projectScope } = work;
     const payload = JSON.stringify(work);
     const replay = () => {
-      if (taken(requestId) || old(requestId, true)) return { error: "request_conflict" };
+      if (taken(requestId) || old(requestId, true) || rejection(requestId))
+        return { error: "request_conflict" };
       const row = find(requestId, true);
       if (row) return row.payload === payload ? receipt(row) : { error: "request_conflict" };
     };
