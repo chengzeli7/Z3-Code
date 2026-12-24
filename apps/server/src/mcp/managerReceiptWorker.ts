@@ -221,9 +221,11 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
       runOutcome(result),
       result.id,
       text ? child.title + " · " + text.slice(0, 360) : child.title,
-      DateTime.toEpochMillis(
-        waited.run?.startedAt ?? waited.run?.requestedAt ?? result.requestedAt,
-      ),
+      child.archivedAt !== null || child.settledOverride === "settled" || child.settledAt !== null
+        ? undefined
+        : DateTime.toEpochMillis(
+            waited.run?.startedAt ?? waited.run?.requestedAt ?? result.requestedAt,
+          ),
     );
   });
   const parents = yield* projections.getRecoveryThreadIds("manager-receipts");

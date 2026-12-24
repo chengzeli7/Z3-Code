@@ -257,10 +257,14 @@ describe("z3UpgradeCopy rehearsal", () => {
           }>`
           SELECT name, source, legacy_id FROM z3_local_migrations ORDER BY name
         `;
-          assert.strictEqual(localRows.length, 2);
+          assert.strictEqual(localRows.length, 3);
           assert.deepStrictEqual(
             localRows.map((row) => row.name),
-            ["ClearGuaguaManagerThreadPullRequests", "RemoteDelegationIntents"],
+            [
+              "ClearGuaguaManagerThreadPullRequests",
+              "RemoteDelegationIntents",
+              "RepairCancelledManagerReceipts",
+            ],
           );
 
           const gateCols = yield* sql<{

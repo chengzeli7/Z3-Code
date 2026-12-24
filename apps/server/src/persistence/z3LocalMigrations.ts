@@ -6,6 +6,7 @@ import type * as SqlError from "effect/sql/SqlError";
 
 import ClearGuaguaManagerThreadPullRequests from "./Z3LocalMigrations/ClearGuaguaManagerThreadPullRequests.ts";
 import RemoteDelegationIntents from "./Z3LocalMigrations/RemoteDelegationIntents.ts";
+import RepairCancelledManagerReceipts from "./Z3LocalMigrations/RepairCancelledManagerReceipts.ts";
 import {
   planZ3Migrations,
   Z3_LEGACY_ANCHOR_ID,
@@ -92,6 +93,7 @@ const LOCAL_MIGRATION_EFFECTS: Readonly<
 > = {
   ClearGuaguaManagerThreadPullRequests,
   RemoteDelegationIntents,
+  RepairCancelledManagerReceipts,
 };
 
 function evaluateGateScriptColumn(

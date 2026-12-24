@@ -221,7 +221,7 @@ describe("z3LocalMigrations end-to-end", () => {
           assert.isTrue(yield* hasPendingMigrations());
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
 
-        // First startup on upgraded build: T0 adopts L134/L135 -> T1 runs U134 -> T2 runs U135 -> skips T3/T4.
+        // First startup on upgraded build: T0 adopts L134/L135 -> T1 runs U134 -> T2 runs U135 -> runs the remaining local migration.
         const firstExecuted = yield* runMigrations().pipe(
           Effect.provide(NodeSqliteClient.layer({ filename: dbPath })),
         );
@@ -256,6 +256,7 @@ describe("z3LocalMigrations end-to-end", () => {
           assert.deepStrictEqual(localHistory, [
             { name: "ClearGuaguaManagerThreadPullRequests", source: "legacy", legacy_id: 134 },
             { name: "RemoteDelegationIntents", source: "legacy", legacy_id: 135 },
+            { name: "RepairCancelledManagerReceipts", source: "native", legacy_id: null },
           ]);
 
           const tasks = yield* sql<{
@@ -330,6 +331,7 @@ describe("z3LocalMigrations end-to-end", () => {
           assert.deepStrictEqual(localHistory, [
             { name: "ClearGuaguaManagerThreadPullRequests", source: "legacy", legacy_id: 134 },
             { name: "RemoteDelegationIntents", source: "native", legacy_id: null },
+            { name: "RepairCancelledManagerReceipts", source: "native", legacy_id: null },
           ]);
           assert.deepStrictEqual(yield* runMigrations(), []);
         }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));

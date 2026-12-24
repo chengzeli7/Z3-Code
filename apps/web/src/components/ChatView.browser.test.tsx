@@ -1663,6 +1663,7 @@ it("keeps the manager timeline allowlisted during tool bursts, steering and repl
   await vi.waitFor(() => verify(true));
   await send({
     ...base("task", 6),
+    status: "running",
     type: "system_notice",
     message: "[进行中] 整合 APP-18734",
     managerCompletionReceipt: {
@@ -1772,6 +1773,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       ordinal: number,
     ) => ({
       ...assistantItem(history.id, runId, key, ordinal, ""),
+      status: status === "approval_pending" ? ("waiting" as const) : status,
       type: "system_notice" as const,
       message,
       managerCompletionReceipt: {
@@ -2165,6 +2167,18 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       );
     await act(() => toggle!.click());
     await showActivity();
+    const working = () => document.querySelector('[data-manager-todos="working"]');
+    await vi.waitFor(() => expect(working()?.textContent).toContain("远端复查"));
+    await act(() =>
+      emitThreadEvent(thread.id, {
+        type: "turn-item.updated",
+        payload: { ...notice("refresh", "running", "[进行中] 远端复查", 39), status: "cancelled" },
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-manager-receipt="cancelled"]')).toBeTruthy();
+      expect(working()?.textContent).not.toContain("远端复查");
+    });
     const activityRows = () =>
       Array.from(document.querySelectorAll("[data-work-log] li summary")).filter((element) =>
         element.textContent?.includes("修复后台任务"),
@@ -2520,6 +2534,7 @@ it("keeps chat focus and goal order across two background tasks and replayed out
     const task = items[index]!;
     const payload = {
       ...assistantItem(thread.id, runId, task.id, index + 4, ""),
+      status,
       type: "system_notice" as const,
       message: task.title,
       managerCompletionReceipt: {

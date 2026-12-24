@@ -1350,6 +1350,46 @@ it.effect("replays a launch dispatch without duplicating it if the receipt write
   }).pipe(Effect.provide(managerLayer)),
 );
 
+it.effect.each(["archived", "settled", "settledAt"] as const)(
+  "closes a local %s receipt without entering wake dispatch",
+  (state) =>
+    Effect.gen(function* () {
+      const { parent, engine, snapshot } = yield* managerFixture;
+      const child = yield* seedLiveThread(state);
+      yield* register(child);
+      yield* endChild(child.threadId, "completed");
+      const threads = yield* ThreadManagementService;
+      const now = yield* DateTime.now;
+      let parentReads = 0;
+      yield* reconcile.pipe(
+        Effect.provideService(ThreadManagementService, {
+          ...threads,
+          getThreadShell: (id) => {
+            if (id === parent.threadId) parentReads++;
+            return threads.getThreadShell(id).pipe(
+              Effect.map((shell) =>
+                shell && id === child.threadId
+                  ? {
+                      ...shell,
+                      archivedAt: state === "archived" ? now : null,
+                      settledOverride: state === "settled" ? ("settled" as const) : null,
+                      settledAt: state === "settledAt" ? now : null,
+                    }
+                  : shell,
+              ),
+            );
+          },
+        }),
+      );
+      assert.equal(
+        (yield* engine.getThreadShell(parent.threadId))?.managerReceipt?.status,
+        "completed",
+      );
+      assert.equal((yield* snapshot).messages.length, 0);
+      assert.equal(parentReads, 0);
+    }).pipe(Effect.provide(managerLayer)),
+);
+
 it.effect("a terminal read suppresses the manager wake but still completes its card", () =>
   Effect.gen(function* () {
     const { parent, engine, snapshot } = yield* managerFixture;

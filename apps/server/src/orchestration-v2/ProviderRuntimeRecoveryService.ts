@@ -160,19 +160,30 @@ function resolveStaleBackgroundItemProviderInstanceId(
   return projection.providerThreads[0]?.providerInstanceId ?? projection.thread.providerInstanceId;
 }
 
-const cancelledItem = (
+export const cancelledItem = (
   item: OrchestrationV2ThreadProjection["turnItems"][number],
   now: DateTime.Utc,
-): OrchestrationV2ThreadProjection["turnItems"][number] =>
-  item.type === "secret_request" && item.secretStatus === "pending"
-    ? { ...item, status: "cancelled", secretStatus: "cancelled", completedAt: now, updatedAt: now }
-    : {
-        ...item,
-        ...("streaming" in item ? { streaming: false } : {}),
-        status: "cancelled",
-        completedAt: now,
-        updatedAt: now,
-      };
+): OrchestrationV2ThreadProjection["turnItems"][number] => {
+  const cancelled = { status: "cancelled", completedAt: now, updatedAt: now } as const;
+  if (item.type === "secret_request" && item.secretStatus === "pending") {
+    return { ...item, ...cancelled, secretStatus: "cancelled" };
+  }
+  if (item.type === "system_notice" || item.type === "subagent") {
+    const receipt = item.managerCompletionReceipt;
+    if (receipt?.status === "running" || receipt?.status === "approval_pending") {
+      const managerCompletionReceipt = { ...receipt, status: "cancelled" as const };
+      return item.type === "system_notice"
+        ? {
+            ...item,
+            ...cancelled,
+            managerCompletionReceipt,
+            message: item.message.replace(/^\[(进行中|等待审批或答复)\]/, "[已取消]"),
+          }
+        : { ...item, ...cancelled, managerCompletionReceipt };
+    }
+  }
+  return { ...item, ...cancelled, ...("streaming" in item ? { streaming: false } : {}) };
+};
 
 export const make = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
@@ -778,6 +789,8 @@ export const make = Effect.gen(function* () {
             !unsentResumePromptIds.has(candidate.id) &&
             (candidate.nodeId === null || !messageRequestNodeIds.has(candidate.nodeId)) &&
             !isAppOwnedDelegationItem(candidate) &&
+            // The receipt worker follows the child across parent turns and restarts.
+            !(candidate.type === "system_notice" && candidate.managerCompletionReceipt) &&
             // A link card waits on the user, not the run, and answers by message.
             candidate.type !== "link_request" &&
             // So does a feedback card, answered from what it recorded.

@@ -44,7 +44,7 @@ export function collectManagerActivity(
     if (!isCompleteTurnItemRow(row)) continue;
     const { item } = row;
     if (item.type !== "subagent" && item.type !== "system_notice") continue;
-    const receipt = item.managerCompletionReceipt;
+    let receipt = item.managerCompletionReceipt;
     if (
       !receipt ||
       receipt.parentThreadId !== owner.threadId ||
@@ -53,6 +53,18 @@ export function collectManagerActivity(
       item.threadId !== owner.threadId
     )
       continue;
+
+    // Older recoveries cancelled the notice without closing its nested receipt.
+    // A delegate can still be following up after its own turn item has finished.
+    let evidenceOverride: string | undefined;
+    if (item.type === "system_notice" && isPending(receipt)) {
+      const status = item.status === "interrupted" ? "cancelled" : item.status;
+      if (status === "cancelled" || status === "failed" || status === "completed") {
+        receipt = { ...receipt, status };
+        const label = status === "cancelled" ? "已取消" : status === "failed" ? "失败" : "已完成";
+        evidenceOverride = item.message.replace(/^\[(进行中|等待审批或答复)\]/, "[" + label + "]");
+      }
+    }
 
     // Same identity as the server's durable subscription, independent of run retries.
     const id = receiptId(receipt);
@@ -76,7 +88,7 @@ export function collectManagerActivity(
 
     const evidence =
       item.type === "system_notice"
-        ? item.message
+        ? (evidenceOverride ?? item.message)
         : (receipt.status === "approval_pending" ? item.progress : item.result) ||
           item.progress ||
           item.title ||

@@ -33,6 +33,11 @@ function task(
   status: ManagerCompletionReceipt["status"],
   source: ManagerCompletionReceipt["source"] = "launch",
   time = 1,
+  outer: OrchestrationV2ProjectedTurnItem["item"]["status"] = status === "approval_pending"
+    ? "waiting"
+    : status === "updated"
+      ? "completed"
+      : status,
 ): OrchestrationV2ProjectedTurnItem {
   const id = TurnItemId.make(source);
   const receipt = {
@@ -53,7 +58,7 @@ function task(
     nativeItemRef: null,
     parentItemId: null,
     ordinal: 1,
-    status: "completed" as const,
+    status: outer,
     title: "Verify changes",
     startedAt: null,
     updatedAt: DateTime.makeUnsafe(time),
@@ -78,7 +83,16 @@ function task(
             prompt: "Check",
             result: "Verified 433cad55f5",
           }
-        : { ...base, type: "system_notice", message: "[已完成] Verified\n433cad55f5" },
+        : {
+            ...base,
+            type: "system_notice",
+            message:
+              (status === "running"
+                ? "[进行中]"
+                : status === "approval_pending"
+                  ? "[等待审批或答复]"
+                  : "[已完成]") + " Verified\n433cad55f5",
+          },
   };
 }
 
@@ -103,6 +117,35 @@ it("keeps one result per subscription through replay, including when the request
       .conversation,
   ).toEqual([]);
 });
+it.each([
+  ["cancelled", "cancelled"],
+  ["interrupted", "cancelled"],
+  ["failed", "failed"],
+  ["completed", "completed"],
+] as const)("uses the %s notice outcome for stale active receipts", (status, expected) => {
+  for (const active of ["running", "approval_pending"] as const) {
+    const row = task(active);
+    const split = task(active, "launch", 1, status);
+    for (const rows of [
+      [row, split],
+      [split, row],
+    ]) {
+      const [entry] = collectManagerActivity(rows, owner);
+      expect(entry?.receipt.status).toBe(expected);
+      expect(entry?.evidence).not.toMatch(/^\[(进行中|等待审批或答复)\]/);
+    }
+  }
+});
+
+it("preserves final receipts and independent delegate progress", () => {
+  const [done, delegate] = collectManagerActivity(
+    [task("completed", "launch", 1, "cancelled"), task("running", "delegate", 1, "completed")],
+    owner,
+  );
+  expect(done?.receipt.status).toBe("completed");
+  expect(delegate?.receipt.status).toBe("running");
+});
+
 it("rejects foreign parent, project and inherited thread data", () => {
   const row = task("completed");
   expect(collectManagerActivity([row], { ...owner, threadId: ThreadId.make("other") })).toEqual([]);

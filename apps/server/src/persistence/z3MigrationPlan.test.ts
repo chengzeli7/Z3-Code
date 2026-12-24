@@ -60,11 +60,12 @@ describe("planZ3Migrations", () => {
     assert.deepStrictEqual(plan.localPending, [
       "ClearGuaguaManagerThreadPullRequests",
       "RemoteDelegationIntents",
+      "RepairCancelledManagerReceipts",
     ]);
     assert.isTrue(plan.hasWork);
   });
 
-  it("plans L133 to run U134/U135 and both local migrations natively", () => {
+  it("plans L133 to run U134/U135 and all local migrations natively", () => {
     const plan = planZ3Migrations({
       upstreamManifest: migrationManifest,
       ...stateWith({
@@ -88,6 +89,7 @@ describe("planZ3Migrations", () => {
     assert.deepStrictEqual(plan.localPending, [
       "ClearGuaguaManagerThreadPullRequests",
       "RemoteDelegationIntents",
+      "RepairCancelledManagerReceipts",
     ]);
     assert.isTrue(plan.hasWork);
   });
@@ -116,7 +118,10 @@ describe("planZ3Migrations", () => {
       plan.upstreamPending,
       migrationManifest.filter(([id]) => id >= 134),
     );
-    assert.deepStrictEqual(plan.localPending, ["RemoteDelegationIntents"]);
+    assert.deepStrictEqual(plan.localPending, [
+      "RemoteDelegationIntents",
+      "RepairCancelledManagerReceipts",
+    ]);
     assert.isTrue(plan.hasWork);
   });
 
@@ -140,7 +145,7 @@ describe("planZ3Migrations", () => {
       plan.upstreamPending,
       migrationManifest.filter(([id]) => id >= 134),
     );
-    assert.deepStrictEqual(plan.localPending, []);
+    assert.deepStrictEqual(plan.localPending, ["RepairCancelledManagerReceipts"]);
     assert.isTrue(plan.hasWork);
   });
 
@@ -183,6 +188,7 @@ describe("planZ3Migrations", () => {
     assert.deepStrictEqual(u134.localPending, [
       "ClearGuaguaManagerThreadPullRequests",
       "RemoteDelegationIntents",
+      "RepairCancelledManagerReceipts",
     ]);
 
     const u135 = planZ3Migrations({
@@ -203,11 +209,12 @@ describe("planZ3Migrations", () => {
     assert.deepStrictEqual(u135.localPending, [
       "ClearGuaguaManagerThreadPullRequests",
       "RemoteDelegationIntents",
+      "RepairCancelledManagerReceipts",
     ]);
     assert.isTrue(u135.hasWork);
   });
 
-  it("reports no pending work when the upstream head and both local migrations are applied", () => {
+  it("reports no pending work when the upstream head and all local migrations are applied", () => {
     const plan = planZ3Migrations({
       upstreamManifest: migrationManifest,
       ...stateWith({
@@ -219,6 +226,7 @@ describe("planZ3Migrations", () => {
           rows: [
             { name: "ClearGuaguaManagerThreadPullRequests", source: "legacy", legacyId: 134 },
             { name: "RemoteDelegationIntents", source: "legacy", legacyId: 135 },
+            { name: "RepairCancelledManagerReceipts", source: "native", legacyId: null },
           ],
         },
         schemaFacts: validSchemaFacts({
@@ -228,6 +236,21 @@ describe("planZ3Migrations", () => {
     });
     assert.isNull(plan.failure);
     assert.isFalse(plan.hasWork);
+  });
+
+  it("rejects legacy provenance for the native-only receipt repair", () => {
+    const plan = planZ3Migrations({
+      upstreamManifest: migrationManifest,
+      ...stateWith({
+        localLedger: {
+          exists: true,
+          schemaValid: true,
+          schemaIssues: [],
+          rows: [{ name: "RepairCancelledManagerReceipts", source: "legacy", legacyId: null }],
+        },
+      }),
+    });
+    assert.include(plan.failure!, "Invalid legacy_id");
   });
 
   it("rejects dangling L135, L/U mixes, trailing ids after legacy tail, and V2 gaps", () => {

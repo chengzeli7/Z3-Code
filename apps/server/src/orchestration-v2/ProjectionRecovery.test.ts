@@ -139,6 +139,107 @@ const createRun = Effect.fn(function* (
   return runId;
 });
 
+function receiptNotice(threadId: ThreadId, runId: RunId, now: DateTime.Utc) {
+  return {
+    id: TurnItemId.make("receipt"),
+    type: "system_notice",
+    threadId,
+    runId,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "running",
+    title: "Background task",
+    message: "[进行中] Build",
+    level: "info",
+    startedAt: now,
+    updatedAt: now,
+    completedAt: null,
+    managerCompletionReceipt: {
+      source: "launch",
+      key: "build",
+      parentThreadId: threadId,
+      parentRunId: runId,
+      parentProjectId: ProjectId.make("project:recovery"),
+      status: "running",
+    },
+  } as const;
+}
+
+it.each(["running", "approval_pending"] as const)(
+  "explicit cancellation closes the %s receipt",
+  (status) => {
+    const now = DateTime.makeUnsafe(1);
+    const item = receiptNotice(ThreadId.make("manager"), RunId.make("run"), now);
+    const cancelled = ProviderRuntimeRecovery.cancelledItem(
+      {
+        ...item,
+        message: status === "running" ? item.message : "[等待审批或答复] Build",
+        managerCompletionReceipt: { ...item.managerCompletionReceipt, status },
+      },
+      now,
+    );
+    assert.equal(cancelled.status, "cancelled");
+    assert.equal(cancelled.type, "system_notice");
+    if (cancelled.type === "system_notice") {
+      assert.equal(cancelled.managerCompletionReceipt?.status, "cancelled");
+      assert.equal(cancelled.message, "[已取消] Build");
+    }
+  },
+);
+
+it.effect.each(["startup", "shutdown"] as const)(
+  "%s leaves manager receipts discoverable when cancelling their parent run",
+  (trigger) =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const recovery = yield* ProviderRuntimeRecovery.ProviderRuntimeRecoveryService;
+      const now = yield* DateTime.now;
+      const threadId = yield* createThread("manager");
+      const runId = yield* createRun(threadId, "running");
+      const notice = receiptNotice(threadId, runId, now);
+      for (const payload of [
+        notice,
+        {
+          ...notice,
+          id: TurnItemId.make("approval"),
+          ordinal: 3,
+          status: "waiting" as const,
+          managerCompletionReceipt: {
+            ...notice.managerCompletionReceipt,
+            key: "approval",
+            status: "approval_pending" as const,
+          },
+        },
+        {
+          ...notice,
+          id: TurnItemId.make("ordinary"),
+          ordinal: 2,
+          managerCompletionReceipt: undefined,
+        },
+      ]) {
+        yield* projections.apply({
+          id: EventId.make("event:" + payload.id),
+          type: "turn-item.updated",
+          threadId,
+          runId,
+          occurredAt: now,
+          payload,
+        });
+      }
+      yield* recovery.reconcile(trigger);
+      const view = yield* projections.getThreadProjection(threadId);
+      assert.equal(view.runs[0]?.status, "cancelled");
+      assert.equal(view.turnItems.find((item) => item.id === "ordinary")?.status, "cancelled");
+      assert.equal(view.turnItems.find((item) => item.id === notice.id)?.status, "running");
+      assert.equal(view.turnItems.find((item) => item.id === "approval")?.status, "waiting");
+      assert.include(yield* projections.getRecoveryThreadIds("manager-receipts"), threadId);
+    }).pipe(Effect.provide(layerRecoveryTest)),
+);
+
 it.effect.each(["startup", "shutdown"] as const)(
   "%s cancels queued buffered wakes and holds durable messages",
   (trigger) =>

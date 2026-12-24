@@ -20,6 +20,11 @@ export const Z3_LOCAL_MIGRATIONS = [
     legacyId: 135,
     minUpstreamId: 135,
   },
+  {
+    name: "RepairCancelledManagerReceipts",
+    legacyId: null,
+    minUpstreamId: 135,
+  },
 ] as const;
 
 export type Z3LocalMigrationEntry = (typeof Z3_LOCAL_MIGRATIONS)[number];
@@ -30,7 +35,10 @@ export const Z3_LOCAL_MIGRATION_NAMES: ReadonlySet<string> = new Set(
 );
 
 export const Z3_LEGACY_TAIL_BY_ID = new Map<number, Z3LocalMigrationEntry>(
-  Z3_LOCAL_MIGRATIONS.map((entry) => [entry.legacyId, entry]),
+  Z3_LOCAL_MIGRATIONS.filter((entry) => entry.legacyId !== null).map((entry) => [
+    entry.legacyId,
+    entry,
+  ]),
 );
 
 export const Z3_LOCAL_MIGRATION_BY_NAME = new Map<Z3LocalMigrationName, Z3LocalMigrationEntry>(
@@ -133,7 +141,7 @@ function failPlan(
   };
 }
 
-function isLegacyName(name: string): name is Z3LocalMigrationName {
+function isLocalMigrationName(name: string): name is Z3LocalMigrationName {
   return Z3_LOCAL_MIGRATION_NAMES.has(name);
 }
 
@@ -183,12 +191,12 @@ export function planZ3Migrations(input: Z3MigrationPlanInput): Z3MigrationPlan {
       );
     }
     for (const row of localLedger.rows) {
-      if (!isLegacyName(row.name)) {
+      if (!isLocalMigrationName(row.name)) {
         return failPlan(`Unknown local migration recorded in z3_local_migrations: ${row.name}.`);
       }
       const expected = Z3_LOCAL_MIGRATION_BY_NAME.get(row.name)!;
       if (row.source === "legacy") {
-        if (row.legacyId !== expected.legacyId) {
+        if (expected.legacyId === null || row.legacyId !== expected.legacyId) {
           return failPlan(
             `Invalid legacy_id for z3_local_migrations(${row.name}): expected ${expected.legacyId}, got ${String(row.legacyId)}.`,
           );
@@ -219,7 +227,7 @@ export function planZ3Migrations(input: Z3MigrationPlanInput): Z3MigrationPlan {
 
   const maxReconciledId = Math.max(0, ...reconciled.map((row) => row.id));
   const rowById = new Map(reconciled.map((row) => [row.id, row]));
-  const legacyRowsPresent = reconciled.filter((row) => isLegacyName(row.name));
+  const legacyRowsPresent = reconciled.filter((row) => isLocalMigrationName(row.name));
 
   const adopt: Array<Z3LegacyAdoption> = [];
   let normalizedHistory: ReadonlyArray<Z3MigrationRow> = reconciled;
@@ -249,7 +257,7 @@ export function planZ3Migrations(input: Z3MigrationPlanInput): Z3MigrationPlan {
 
     if (!isExactL134 && !isExactL135) {
       const recordedSummary = reconciled
-        .filter((row) => row.id >= Z3_LEGACY_ANCHOR_ID || isLegacyName(row.name))
+        .filter((row) => row.id >= Z3_LEGACY_ANCHOR_ID || isLocalMigrationName(row.name))
         .map((row) => `${row.id}_${row.name}`)
         .join(", ");
       return failPlan(
