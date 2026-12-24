@@ -168,7 +168,7 @@ it("recovers a lost reply by original ID after restart and replays without anoth
   expect(deliveries).toEqual([{ ...target, work, workRequestId: before.workRequestId }]);
 });
 
-it("keeps production vetoes out of the ledger and preserves legacy status lookups", async () => {
+it("keeps vetoes out of the work queue and preserves legacy status lookups", async () => {
   const { open, cli } = fixture();
   const deliveries: Delivery[] = [];
   await open({
@@ -183,8 +183,19 @@ it("keeps production vetoes out of the ledger and preserves legacy status lookup
       error: "production_blocked",
     });
   }
-  expect(await cli("status", { requestId: work.requestId })).toEqual({ error: "not_found" });
-  const minimal = { requestId: work.requestId, projectScope: "general", goal: "查看进度" };
+  expect(await cli("status", { requestId: work.requestId })).toEqual({
+    error: "production_blocked",
+    requestId: work.requestId,
+    rejectedAt: expect.any(String),
+  });
+  const outbound = { ...work, requestId: "feishu", goal: "发飞书给同事 private-marker" };
+  expect(await cli("work_request", outbound)).toEqual({ error: "feishu_blocked" });
+  expect(await cli("status", { requestId: outbound.requestId })).toEqual({
+    error: "feishu_blocked",
+    requestId: outbound.requestId,
+    rejectedAt: expect.any(String),
+  });
+  const minimal = { requestId: "fresh", projectScope: "general", goal: "查看进度" };
   const accepted = await cli("work_request", minimal);
   expect(await cli("status", { workRequestId: accepted.workRequestId })).toEqual({
     ...accepted,

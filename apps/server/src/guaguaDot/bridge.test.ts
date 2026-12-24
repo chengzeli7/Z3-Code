@@ -470,14 +470,7 @@ const voice = {
   projectScope: "emochi-android",
   goal: "修复聊天页面",
   acceptanceCriteria: "测试通过",
-  explicitActions: [
-    "edit_code",
-    "run_tests",
-    "push_branch",
-    "merge_pr",
-    "send_feishu",
-    "delete_files",
-  ],
+  explicitActions: ["edit_code", "run_tests", "push_branch", "merge_pr", "commit", "delete_files"],
   voiceConfirmedSummary: "已复述并确认",
 };
 const resolveTarget = async () => ({ threadId: "pinned", projectId: "dot" });
@@ -650,7 +643,7 @@ it("deduplicates concurrent voice requests, reserves identifiers, and bounds pen
     { projectScope: "general" },
     { goal: "改变目标" },
     { acceptanceCriteria: "已验收" },
-    { explicitActions: ["send_feishu"] },
+    { explicitActions: ["push_branch"] },
     { voiceConfirmedSummary: "不同复述" },
   ])
     expect(await send({ ...voice, ...extra }, "work_request")).toEqual({
@@ -791,4 +784,93 @@ it("bounds failed delivery attempts and leaves the channel usable for a fresh re
       "work_request",
     ),
   ).toMatchObject({ status: "accepted" });
+});
+
+it("keeps both kinds of refusal redacted and stable across a ledger upgrade and restart", async () => {
+  const { open, send, dbFile } = fixture();
+  {
+    using db = new NodeSqlite.DatabaseSync(dbFile);
+    db.exec(`CREATE TABLE voice_work_rejections(
+      requestIdHash TEXT PRIMARY KEY NOT NULL,
+      error TEXT NOT NULL CHECK(error='production_blocked'),
+      rejectedAt TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    );`);
+    const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("old-denial"));
+    db.prepare("INSERT INTO voice_work_rejections VALUES (?,?,?)").run(
+      Buffer.from(hash).toString("hex"),
+      "production_blocked",
+      "2026-12-23T00:00:00.000Z",
+    );
+  }
+  const resolve = vi.fn(resolveTarget);
+  const deliver = vi.fn(async () => "delivered" as const);
+  const channel = { resolveTarget: resolve, deliver };
+  const bridge = await open({}, undefined, channel);
+  const denied = {
+    ...voice,
+    requestId: "outbound",
+    goal: "请发飞书给同事 private-body",
+    explicitActions: ["send_feishu"],
+  };
+  expect(await send(denied, "work_request", "bad")).toEqual({ error: "unauthorized" });
+  expect(await send({ requestId: "outbound" }, "status")).toEqual({ error: "not_found" });
+  expect(await send(denied, "work_request")).toEqual({ error: "feishu_blocked" });
+  const receipt = await send({ requestId: "outbound" }, "status");
+  expect(receipt).toEqual({
+    error: "feishu_blocked",
+    requestId: "outbound",
+    rejectedAt: expect.any(String),
+  });
+  expect(
+    await send({ ...voice, requestId: "outbound", explicitActions: ["edit_code"] }, "work_request"),
+  ).toEqual({ error: "request_conflict" });
+  bridge.close();
+  await open({}, undefined, channel);
+  expect(await send(denied, "work_request")).toEqual({ error: "feishu_blocked" });
+  expect(await send({ requestId: "outbound" }, "status")).toEqual(receipt);
+  expect(await send({ requestId: "old-denial" }, "status")).toEqual({
+    requestId: "old-denial",
+    error: "production_blocked",
+    rejectedAt: "2026-12-23T00:00:00.000Z",
+  });
+  using db = new NodeSqlite.DatabaseSync(dbFile);
+  expect(
+    db.prepare("SELECT * FROM voice_work_rejections WHERE error='feishu_blocked'").all(),
+  ).toEqual([
+    {
+      error: "feishu_blocked",
+      requestIdHash: expect.stringMatching(/^[a-f0-9]{64}$/),
+      rejectedAt: expect.any(String),
+    },
+  ]);
+  expect(db.prepare("SELECT * FROM voice_work").all()).toEqual([]);
+  expect(resolve).not.toHaveBeenCalled();
+  expect(deliver).not.toHaveBeenCalled();
+});
+
+it("rechecks old pending Feishu sends without opening a manager turn", async () => {
+  const { open, dbFile, send } = fixture();
+  const deliver = vi.fn(async () => "delivered" as const);
+  const channel = { resolveTarget, deliver };
+  const bridge = await open({}, undefined, channel);
+  bridge.close();
+  {
+    using db = new NodeSqlite.DatabaseSync(dbFile);
+    db.prepare(
+      "INSERT INTO voice_work(workRequestId,requestId,deliveryToken,projectScope,payload,threadId,projectId) VALUES ('old','old-request','token','general',?,'pinned','dot')",
+    ).run(
+      JSON.stringify({
+        ...voice,
+        requestId: "old-request",
+        projectScope: "general",
+        explicitActions: ["send_feishu"],
+      }),
+    );
+  }
+  await open({}, undefined, channel);
+  expect(await send({ requestId: "old-request" }, "status")).toMatchObject({
+    workRequestId: "old",
+    status: "blocked",
+  });
+  expect(deliver).not.toHaveBeenCalled();
 });

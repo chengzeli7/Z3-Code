@@ -362,15 +362,15 @@ it.live("dispatches voice work through the real socket into one manager message 
     const input = {
       requestId: "voice-1",
       projectScope: "emochi-android",
-      goal: "修复聊天列表闪烁",
-      acceptanceCriteria: "回归测试通过",
+      goal: "修复聊天列表闪烁，开 PR 并合并，不改生产门禁",
+      acceptanceCriteria: "回归测试通过，勿未经单独确认发布/重启/更改生产权限，不发飞书",
       explicitActions: [
         "edit_code",
         "run_tests",
         "push_branch",
         "open_pr",
         "merge_pr",
-        "send_feishu",
+        "commit",
         "delete_files",
         "build_dev",
       ],
@@ -387,6 +387,14 @@ it.live("dispatches voice work through the real socket into one manager message 
           }),
         );
         assert.deepEqual(bad, { error: "production_blocked" });
+        const outbound = yield* Effect.promise(() =>
+          send("work_request", {
+            ...input,
+            requestId: "denied-outbound",
+            explicitActions: ["merge_pr", "send_feishu"],
+          }),
+        );
+        assert.deepEqual(outbound, { error: "feishu_blocked" });
         const first = yield* Effect.promise(() => send("work_request", input));
         expect(first).toMatchObject({
           status: "accepted",
@@ -406,7 +414,8 @@ it.live("dispatches voice work through the real socket into one manager message 
         assert.lengthOf(records.messages, 1);
         assert.lengthOf(records.runs, 1);
         const text = records.messages[0]!.text;
-        assert.include(text, "生产/线上配置严格禁止");
+        assert.include(text, "直接执行研发和 Z3 任务");
+        assert.include(text, "飞书群聊、私聊外发须停下等承泽另行确认");
         assert.deepEqual(JSON.parse(text.split("\n").at(-1)!), {
           workRequestId: first.workRequestId,
           ...input,
