@@ -330,7 +330,7 @@ function GoalList({
     <section data-manager-todos="decision">
       <h3
         className={cn(
-          "flex items-center justify-between overflow-hidden px-2 text-2xs font-medium text-warning-foreground tabular-nums transition-[height,margin,opacity] duration-200 ease-out motion-reduce:transition-none",
+          "flex items-center justify-between overflow-hidden px-2.5 text-2xs font-medium text-warning-foreground tabular-nums transition-[height,margin,opacity] duration-200 ease-out motion-reduce:transition-none",
           decision.count ? "mt-2 h-7" : "h-0 opacity-0",
         )}
       >
@@ -459,13 +459,13 @@ function GoalRow({
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
           className={cn(
-            "flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-start focus-visible:outline-ring",
+            "flex min-w-0 flex-1 cursor-pointer items-center gap-3 px-2.5 text-start focus-visible:outline-ring",
             expanded
               ? cn(
-                  "px-3 py-2.5 hover:bg-foreground/4",
+                  "py-2.5 hover:bg-foreground/4",
                   direct && todo ? "rounded-ss-xl" : "rounded-t-xl",
                 )
-              : "rounded-lg px-2 py-2 hover:bg-foreground/5",
+              : "rounded-lg py-2 hover:bg-foreground/5",
           )}
         >
           <span className="flex min-w-0 flex-1 flex-col gap-1 text-2xs leading-4 wrap-anywhere text-muted-foreground">
@@ -514,7 +514,7 @@ function GoalRow({
       {direct &&
         goal.steps.map((step) =>
           "receipt" in step && needsAttention(step.receipt) && step.receipt.childThreadId ? (
-            <div key={step.id} className={cn(expanded ? "px-3 pb-2.5" : "px-2 pb-2")}>
+            <div key={step.id} className={cn("px-2.5", expanded ? "pb-2.5" : "pb-2")}>
               <OpenTask task={step} open={open} />
             </div>
           ) : null,
@@ -522,7 +522,7 @@ function GoalRow({
       {expanded && (
         <div
           className={cn(
-            "space-y-2.5 border-t px-3 py-2.5 text-2xs leading-relaxed wrap-anywhere select-text",
+            "space-y-2.5 border-t p-2.5 text-2xs leading-relaxed wrap-anywhere select-text",
             innerDividerClass,
           )}
         >
@@ -676,7 +676,7 @@ function Disclosure({
     <button
       type="button"
       className={cn(
-        "mt-2 flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 py-2 text-start text-2xs hover:bg-foreground/8 focus-visible:outline-ring",
+        "mt-2 flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-2 text-start text-2xs hover:bg-foreground/8 focus-visible:outline-ring",
         secondary ? "text-muted-foreground" : "bg-foreground/4",
       )}
       aria-expanded={expanded}
@@ -834,7 +834,7 @@ function WorkPanel({
     >
       <div
         ref={contentRef}
-        className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-6 wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+        className="min-h-0 overflow-y-auto overscroll-contain px-2 pb-6 wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <GoalList
           items={groups.decisions}
@@ -850,7 +850,7 @@ function WorkPanel({
           !query.data && <p className="py-2 text-xs text-muted-foreground">{gt`Loading…`}</p>
         )}
         <section data-manager-todos="working">
-          <h3 className="mt-2 flex min-h-7 items-center justify-between px-2 text-2xs font-medium tabular-nums">
+          <h3 className="mt-2 flex min-h-7 items-center justify-between px-2.5 text-2xs font-medium tabular-nums">
             {gt`In progress`}
             <span>{groups.active.length}</span>
           </h3>
