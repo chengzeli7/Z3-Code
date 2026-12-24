@@ -662,14 +662,14 @@ function Disclosure({
   count,
   expanded,
   toggle,
-  hint,
+  labelClassName,
   secondary,
 }: {
   label: string;
   count: number;
   expanded: boolean;
   toggle: () => void;
-  hint?: string | undefined;
+  labelClassName?: string;
   secondary?: boolean;
 }) {
   return (
@@ -683,9 +683,8 @@ function Disclosure({
       onClick={toggle}
     >
       <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0", expanded && "rotate-90")} />
-      <span className="shrink-0 font-medium">{label}</span>
-      <span className="min-w-0 flex-1 truncate text-muted-foreground">{!expanded && hint}</span>
-      <span className="tabular-nums">{count}</span>
+      <span className={cn("min-w-0 flex-1 truncate font-medium", labelClassName)}>{label}</span>
+      <span className="shrink-0 tabular-nums">{count}</span>
     </button>
   );
 }
@@ -812,20 +811,6 @@ function WorkPanel({
     ? [...tasks, ...auditItems].sort((a, b) => stepTime(b) - stepTime(a))
     : [];
   const page = entries.slice(0, limit);
-  const reasons = [
-    ...new Set(
-      groups.waiting.map(
-        (goal) =>
-          goal.status?.split("\n", 1)[0]?.trim() ||
-          (goal.steps.some(
-            (step) =>
-              "kind" in step && step.kind === "workflow-run" && step.workflowKind === "pr_watch",
-          )
-            ? gt`Watching CI & reviews…`
-            : gt`Waiting for an update`),
-      ),
-    ),
-  ].join(" · ");
   return (
     <aside
       data-manager-activity=""
@@ -851,7 +836,7 @@ function WorkPanel({
         )}
         <section data-manager-todos="working">
           <h3 className="mt-2 flex min-h-7 items-center justify-between px-2.5 text-2xs font-medium tabular-nums">
-            {gt`In progress`}
+            <span className="text-success-foreground">{gt`In progress`}</span>
             <span>{groups.active.length}</span>
           </h3>
           {rows(groups.active)}
@@ -859,8 +844,8 @@ function WorkPanel({
         <section data-manager-todos="waiting">
           <Disclosure
             label={gt`Waiting externally`}
+            labelClassName="text-(--manager-waiting-foreground)"
             count={groups.waiting.length}
-            hint={reasons}
             expanded={waiting}
             toggle={() => setWaiting(!waiting)}
           />
@@ -869,6 +854,7 @@ function WorkPanel({
         <section data-work-results="">
           <Disclosure
             label={gt`Recent outcomes`}
+            labelClassName="text-(--manager-outcomes-foreground)"
             count={outcomes.length}
             expanded={recent}
             toggle={() => setRecent(!recent)}

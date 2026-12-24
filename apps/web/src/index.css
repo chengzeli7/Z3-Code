@@ -3660,6 +3660,8 @@ code {
 }
 
 [data-manager-chat] > [data-manager-activity] {
+  --manager-waiting-foreground: light-dark(var(--color-orange-700), var(--color-orange-400));
+  --manager-outcomes-foreground: light-dark(var(--color-amber-700), var(--color-amber-300));
   width: min(20rem, 88%);
   flex: none;
   border-inline-start: 1px solid var(--border);

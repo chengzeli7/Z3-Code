@@ -1963,11 +1963,19 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       expect(left.right).toBeLessThan(right.left);
     });
     await act(() => update.resolve());
-    await vi.waitFor(() => expect(todos("waiting")?.textContent).toContain("等待回复"));
+    await vi.waitFor(() =>
+      expect(todos("waiting")?.querySelector("button")?.textContent).toBe("等待中1"),
+    );
     await vi.waitFor(() => expect(todos("working")?.querySelector("li")).toBeNull());
     expect(todos("working")?.querySelector("h3")?.textContent).toBe("进行中0");
     const waitToggle = todos("waiting")!.querySelector("button")!;
-    expect(waitToggle.textContent).toContain("等待中");
+    expect(waitToggle.textContent).not.toContain("等待回复");
+    const headings = [
+      todos("working")!.querySelector("h3 > span")!,
+      waitToggle.querySelector("span")!,
+      document.querySelector("[data-work-results] > button > span")!,
+    ];
+    expect(new Set(headings.map((heading) => getComputedStyle(heading).color)).size).toBe(3);
     expect(waitToggle.getAttribute("aria-expanded")).toBe("false");
     await act(() => waitToggle.click());
     expect(todos("waiting")?.querySelectorAll("li")).toHaveLength(1);
@@ -2740,7 +2748,7 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   const recent = () => rail().querySelector<HTMLButtonElement>("[data-work-results] > button")!;
   await vi.waitFor(() => expect(rail()?.querySelectorAll("[data-work-phase]")).toHaveLength(5));
   expect(rail().querySelectorAll('[data-work-phase="queued"]')).toHaveLength(1);
-  expect(wait().textContent).toContain("等待评审");
+  expect(wait().textContent).toBe("等待中6");
   expect(wait().textContent).not.toContain(longStatus);
   expect(rail().querySelector("h2, [data-manager-todos=decision]")).toBeNull();
   expect(rail().textContent).not.toContain("未完成");
