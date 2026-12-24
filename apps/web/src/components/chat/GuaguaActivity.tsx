@@ -1,5 +1,8 @@
 import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
 import * as Schema from "effect/Schema";
+import { useAtomValue } from "@effect/atom-react";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { toastManager } from "../ui/toast";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { GUAGUA_EXIT_COLLAPSE_MS } from "./guaguaCardExit.logic";
@@ -22,6 +25,7 @@ import {
 import type { ManagerCompletionReceipt, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
+  ArchiveIcon,
   ChevronRightIcon,
   CheckIcon,
   CircleAlertIcon,
@@ -241,7 +245,52 @@ function RelayItem({
   );
 }
 
-type GoalActions = Pick<WorkProps, "relay" | "open" | "onBringToChat">;
+type ArchiveInput = { id: string; revision: number };
+type ArchiveTodo = (input: ArchiveInput) => Promise<void>;
+type GoalActions = Pick<WorkProps, "relay" | "open" | "onBringToChat"> & {
+  archiveTodo: ArchiveTodo | null;
+};
+
+function ArchiveTodoButton({
+  input,
+  archive,
+  compact,
+}: {
+  input: ArchiveInput;
+  archive: ArchiveTodo;
+  compact: boolean;
+}) {
+  const gt = useGT();
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const label = armed ? gt`Confirm removal` : gt`Remove from to-dos`;
+  return (
+    <Button
+      type="button"
+      variant={armed ? "outline" : "ghost-muted"}
+      size={compact && !armed ? "icon-xs" : "micro"}
+      data-archive-todo={input.id}
+      aria-label={label}
+      title={label}
+      disabled={busy}
+      onBlur={() => setArmed(false)}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") setArmed(false);
+      }}
+      onClick={() => {
+        if (!armed) {
+          setArmed(true);
+          return;
+        }
+        setArmed(false);
+        setBusy(true);
+        void archive(input).finally(() => setBusy(false));
+      }}
+    >
+      {compact && !armed ? <ArchiveIcon aria-hidden /> : label}
+    </Button>
+  );
+}
 
 function GoalList({
   items,
@@ -307,6 +356,7 @@ function GoalRow({
   goal,
   open,
   onBringToChat,
+  archiveTodo,
   relay,
   onExit,
 }: GoalActions & {
@@ -384,6 +434,15 @@ function GoalRow({
     for (const match of text.matchAll(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/gi))
       prs.add(match[0]);
   }
+  const archiveAction = (entry: WorkGoal["todos"][number], compact: boolean) =>
+    archiveTodo && entry.id && entry.revision !== undefined && goal.phase !== "done" ? (
+      <ArchiveTodoButton
+        key={JSON.stringify([entry.id, entry.revision])}
+        input={{ id: entry.id, revision: entry.revision }}
+        archive={archiveTodo}
+        compact={compact}
+      />
+    ) : null;
   const todo = goal.todos[0];
   const direct = goal.phase === "decision";
   const framed = direct || expanded;
@@ -461,6 +520,7 @@ function GoalRow({
             >{gt`Quote`}</Button>
           </div>
         )}
+        {!expanded && goal.todos.length === 1 && todo && archiveAction(todo, true)}
       </div>
       {direct &&
         goal.steps.map((step) =>
@@ -501,7 +561,8 @@ function GoalRow({
           ))}
           {goal.todos.map((entry, index) => {
             const showQuote = !direct && goal.phase !== "done";
-            if (!showQuote && !entry.threadId) return null;
+            const remove = archiveAction(entry, false);
+            if (!showQuote && !entry.threadId && !remove) return null;
             return (
               <div
                 key={JSON.stringify([entry.id, index])}
@@ -524,6 +585,7 @@ function GoalRow({
                     <ArrowUpRightIcon />
                   </Button>
                 )}
+                {remove}
               </div>
             );
           })}
@@ -677,6 +739,13 @@ function WorkPanel({
   const query = useEnvironmentQuery(
     serverEnvironment.managerTodos({ environmentId: threadRef.environmentId, input: {} }),
   );
+  const canArchive = useAtomValue(
+    serverEnvironment.archiveManagerTodo.permissionAtom(threadRef.environmentId),
+  );
+  const archiveCommand = useAtomCommand(serverEnvironment.archiveManagerTodo, {
+    reportFailure: false,
+  });
+  const [removed, setRemoved] = useState<ReadonlySet<WorkGoal["todos"][number]>>(new Set());
   const workspace = useThreadWorkspace(threadRef);
   const project = useProject(
     workspace ? scopeProjectRef(threadRef.environmentId, workspace.projectId) : null,
@@ -696,7 +765,7 @@ function WorkPanel({
   );
   const groups = projectWork({
     environmentId: threadRef.environmentId,
-    todos: query.data?.items ?? [],
+    todos: query.data?.items?.filter((item) => !removed.has(item)) ?? [],
     archive: completed,
     tasks,
     working: relay.working,
@@ -705,7 +774,36 @@ function WorkPanel({
   const decisionCount = pending + groups.decisions.length;
   const outcomes = groups.done.slice(0, 5);
   const past = groups.done.slice(recent ? outcomes.length : 0);
-  const actions = { relay, open, onBringToChat };
+  const archiveTodo: ArchiveTodo = async (input) => {
+    const entry = query.data?.items?.find(
+      (item) => item.id === input.id && item.revision === input.revision,
+    );
+    if (!entry) return;
+    const result = await archiveCommand({ environmentId: threadRef.environmentId, input });
+    if (result._tag === "Success" && result.value === "archived") {
+      // Only hide the exact acknowledged snapshot until the filesystem subscription catches up.
+      setRemoved(
+        (previous) =>
+          new Set([...previous, entry].filter((item) => query.data?.items?.includes(item))),
+      );
+      if (enabled) refreshArchive();
+    } else {
+      toastManager.add({
+        type: "error",
+        title:
+          result._tag === "Success" && result.value === "stale"
+            ? gt`To-do changed. Check the refreshed list.`
+            : gt`Could not archive this to-do`,
+      });
+    }
+    query.refresh();
+  };
+  const actions = {
+    relay,
+    open,
+    onBringToChat,
+    archiveTodo: canArchive && !query.error ? archiveTodo : null,
+  };
   const rows = (items: WorkGoal[]) => <GoalList items={items} {...actions} />;
   const today = new Date(useNowMinute(log) + "Z").toDateString();
   const auditItems = [...relay.working, ...(relay.results ?? [])].filter((item) => {

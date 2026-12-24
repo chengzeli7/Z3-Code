@@ -22039,6 +22039,8 @@
   "44d2da5f43eb82da": "Back to the list of runs",
   "653d4c0672c71cf7": "Cancel run",
   "d7d74ac6a9f96f6a": "Stop",
+  "ca5aa222a3e2caad": "To-do changed. Check the refreshed list.",
+  "e9faf97d271b3916": "Could not archive this to-do",
   "3ef72248aecef948": ["took ", ["duration"]],
   "4de86ef104523c56": [["duration"], " so far"],
   "21e5f768537773a1": "What the run touched",
@@ -24030,6 +24032,8 @@
   "2f8e268ac70de23a": "Needs approval or an answer",
   "4beca993956cc147": "Updated",
   "8f8f343c71bbf387": "Review request",
+  "088489ac757c123b": "Confirm removal",
+  "4d0378bd359bb191": "Remove from to-dos",
   "9fe82cc5ff72fe82": "Collapse",
   "6df1ea6bc820ea5f": "Earlier",
   "4d6c7e1b166bf1bf": "Background activity needs attention"

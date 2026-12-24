@@ -2142,6 +2142,15 @@ export function createServerEnvironmentAtoms<R, E>(
       scheduler: configScheduler,
       concurrency: configConcurrency,
     }),
+    archiveManagerTodo: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:manager-todos:archive",
+      tag: WS_METHODS.managerArchiveTodo,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.id, input.revision]),
+      },
+    }),
     answerWorkflowQuestion: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:answer",
       tag: WS_METHODS.workflowsAnswer,

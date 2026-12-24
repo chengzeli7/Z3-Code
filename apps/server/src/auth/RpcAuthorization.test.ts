@@ -2,6 +2,7 @@ import {
   AuthEnvironmentMaintainScope,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
@@ -47,6 +48,7 @@ describe("RPC authorization scopes", () => {
   });
 
   it("requires filesystem access to subscribe to manager todos", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.managerArchiveTodo)).toBe(AuthFilesystemWriteScope);
     expect(requiredScopeForRpcMethod(WS_METHODS.managerTodos)).toBe(AuthFilesystemReadScope);
   });
 

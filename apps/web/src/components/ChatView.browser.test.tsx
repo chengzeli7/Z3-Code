@@ -2556,6 +2556,102 @@ it("keeps chat focus and goal order across two background tasks and replayed out
   expect(editor.element().textContent).toContain("请继续，保留草稿");
 });
 
+it("archives only the confirmed manager todo from collapsed and expanded cards", async () => {
+  await page.viewport(1440, 900);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const projectId = ProjectId.make("dot-archive");
+  const thread = {
+    ...threadWithHistory("archive-manager", 2),
+    projectId,
+    title: "总管",
+    pinned: true as const,
+  };
+  using _environment = installFakeEnvironment([thread], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+    guaguaManagerIdentity: { projectId, threadId: thread.id, silentReceipts: true },
+  });
+  let items = [258, 2580].map((revision) => ({
+    group: "working" as const,
+    id: "T" + revision,
+    revision,
+    title: "【Android】核对回归范围 " + revision,
+    status: "pending",
+    threadId: ThreadId.make("task-" + revision),
+  }));
+  const calls: string[] = [];
+  let stale = true;
+  using _todos = answerRpc(WS_METHODS.managerTodos, () =>
+    Stream.make({ items }).pipe(Stream.concat(Stream.never)),
+  );
+  using _archiveTodo = answerRpc(
+    WS_METHODS.managerArchiveTodo,
+    (input: { id: string; revision: number }) => {
+      calls.push(input.id);
+      if (stale) {
+        stale = false;
+        items = items.map((item) =>
+          item.id === input.id ? { ...item, revision: 999, title: "Changed task" } : item,
+        );
+        return Effect.succeed("stale" as const);
+      }
+      items = items.filter((item) => item.id !== input.id || item.revision !== input.revision);
+      return Effect.succeed("archived" as const);
+    },
+  );
+  using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+    Stream.make({ runs: [], questions: [], workflows: [] }).pipe(Stream.concat(Stream.never)),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  const button = (id: string) =>
+    document.querySelector<HTMLButtonElement>(
+      '[data-work-phase]:not([inert]) [data-archive-todo="' + id + '"]',
+    );
+  await vi.waitFor(() => expect(button("T258")).not.toBeNull());
+  const click = async (id: string) => userEvent.click(button(id)!);
+  expect(button("T258")?.getAttribute("aria-label")).toBe("移出待办");
+  await click("T258");
+  expect(button("T258")?.textContent).toBe("确认移出");
+  expect(calls).toEqual([]);
+  await click("T258");
+  await vi.waitFor(() => expect(calls).toEqual(["T258"]));
+  await vi.waitFor(() =>
+    expect(button("T258")?.closest("li")?.textContent).toContain("Changed task"),
+  );
+  await click("T258");
+  expect(button("T258")?.textContent).toBe("确认移出");
+  await click("T258");
+  await vi.waitFor(() => expect(button("T258")).toBeNull());
+  expect(button("T2580")).not.toBeNull();
+  const row = button("T2580")!.closest<HTMLElement>("[data-work-phase]")!;
+  await userEvent.click(row.querySelector<HTMLButtonElement>("button[aria-expanded]")!);
+  expect(button("T2580")?.textContent).toBe("移出待办");
+  expect(row.textContent).toContain("引用");
+  expect(row.textContent).toContain("打开会话");
+  expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
+  await click("T2580");
+  await click("T2580");
+  await vi.waitFor(() => expect(button("T2580")).toBeNull());
+  expect(calls).toEqual(["T258", "T258", "T2580"]);
+  expect(items).toEqual([]);
+});
+
 it("keeps the work panel scannable and restores external waits and outcomes after a remount", async () => {
   await page.viewport(1440, 900);
   const style = document.createElement("style");

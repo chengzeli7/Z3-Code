@@ -717,6 +717,7 @@ export const WS_METHODS = {
   serverRefreshUsageRates: "server.refreshUsageRates",
 
   managerTodos: "manager.todos",
+  managerArchiveTodo: "manager.archiveTodo",
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
@@ -2626,6 +2627,7 @@ const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecyc
 });
 
 export const ManagerTodo = Schema.Struct({
+  revision: Schema.optional(Schema.Int),
   group: Schema.Literals(["decision", "working", "waiting"]),
   id: Schema.NullOr(Schema.String),
   title: Schema.String,
@@ -2633,6 +2635,15 @@ export const ManagerTodo = Schema.Struct({
   threadId: Schema.NullOr(ThreadId),
 });
 export type ManagerTodo = typeof ManagerTodo.Type;
+
+const WsManagerArchiveTodoRpc = Rpc.make(WS_METHODS.managerArchiveTodo, {
+  payload: Schema.Struct({
+    id: Schema.String.check(Schema.isPattern(/^T[0-9]+$/)),
+    revision: Schema.Int,
+  }),
+  success: Schema.Literals(["archived", "stale", "unavailable"]),
+  error: EnvironmentAuthorizationError,
+});
 
 const WsManagerTodosRpc = Rpc.make(WS_METHODS.managerTodos, {
   payload: Schema.Struct({}),
@@ -2911,6 +2922,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsManagerTodosRpc,
+  WsManagerArchiveTodoRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
