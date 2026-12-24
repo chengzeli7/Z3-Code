@@ -11,6 +11,7 @@ export type Proposal =
 
 export const Topic = Schema.Struct({
   chatId: Schema.String,
+  topicKey: Schema.String,
   chatType: Schema.String,
   kind: Schema.String,
   latestMessageId: Schema.String,
@@ -48,7 +49,7 @@ function issueOf(text: string) {
   const issues = new Set<string>();
   const prose = text.replace(/https?:\/\/[^\s<>，。！？、）)\]]+/gi, (url) => {
     const key = /^https:\/\/linear\.app\/kaon-ai\/issue\/(APP-[1-9]\d{0,8})(?=[/?#]|$)/i.exec(
-      url,
+      url.replace(/[.,]+$/, ""),
     )?.[1];
     if (key) issues.add(key.toUpperCase());
     return " ";
@@ -74,12 +75,23 @@ function moduleOf(text: string) {
   return modules.size === 1 ? [...modules][0] : undefined;
 }
 
+// Chat requests often omit the channel name and put the object before the verb.
+// These signals only escalate to human review. They never authorize an action.
+const outbound =
+  /发送|发消息|发给|发到|发群|群发|转发|通知|回复|私聊|私信|告知|转告|留言|同步给|\b(?:send|reply|notify|publish|forward)\b/i;
+const operational =
+  /生产|线上|发布|发版|上线|回滚|部署|重启|待办|\b(?:production|deploy|rollback|transition|close|reopen|todo)\b/i;
+const trackerTarget = /状态|工单|linear|\b(?:status|issue|ticket)\b/i;
+const trackerWrite =
+  /改|更新|切换|流转|关闭|关掉|新建|创建|移到|设为|标记|删除|分配|指派|\b(?:update|change|move|set|create|assign|delete)\b/i;
+
 function classify(text: string): Proposal {
   if (
     workRefusal([], [text]) ||
-    /生产|线上|发布|发版|上线|[?？]|(?:修改?|更新|切换|流转|关闭|新建|创建).{0,24}(?:状态|工单|linear)|\b(?:production|deploy|send|publish|transition|close|reopen)\b/i.test(
-      text,
-    )
+    /[?？]/.test(text) ||
+    outbound.test(text) ||
+    operational.test(text) ||
+    (trackerTarget.test(text) && trackerWrite.test(text))
   )
     return "needs_owner";
   if (/需求不符|不符合需求|需求变更|与需求不一致/i.test(text)) return "check_requirement";
@@ -95,6 +107,7 @@ export function feishuSignal(topic: typeof Topic.Type): Signal | undefined {
   if (
     !message ||
     !topic.chatId ||
+    !topic.topicKey ||
     !topic.latestMessageId ||
     !Number.isSafeInteger(topic.messageVersion) ||
     topic.messageVersion < 1 ||
@@ -111,7 +124,7 @@ export function feishuSignal(topic: typeof Topic.Type): Signal | undefined {
   const privateChat = topic.kind === "p2p_dm";
   return {
     source: "feishu",
-    identity: JSON.stringify([topic.chatId, topic.latestMessageId]),
+    identity: JSON.stringify([topic.chatId, topic.topicKey]),
     revision: topic.messageVersion,
     issue: privateChat ? null : issue,
     proposal: privateChat || ambiguous ? "needs_owner" : classify(prose),

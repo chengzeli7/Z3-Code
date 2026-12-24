@@ -7,6 +7,7 @@ const later = "2026-12-23T15:09:00Z";
 function topic(content: string, latestMessageId = "m"): typeof Topic.Type {
   return {
     chatId: "room",
+    topicKey: "topic-" + latestMessageId,
     chatType: "group",
     kind: "at_me",
     latestMessageId,
@@ -69,6 +70,29 @@ it("does not fold a status request or production decision into an investigation"
   }
 });
 
+it.each([
+  "崩溃，把状态改成 Done",
+  "闪退，把 Linear 工单关掉",
+  "崩溃，发消息通知测试群",
+  "已出包，回复一下群里",
+  "闪退，私聊一下产品",
+  "闪退，加到待办",
+  "崩溃，直接回滚",
+  "crash, update status",
+])("keeps a separate owner decision for %s", (request) => {
+  const signal = feishuSignal(topic("APP-9 " + request))!;
+  expect(triage([assigned("APP-9"), signal])).toMatchObject({
+    folded: 0,
+    suggestions: [{ sources: ["linear"] }, { sources: ["feishu"], proposals: ["needs_owner"] }],
+  });
+});
+
+it.each([",", "."])("accepts a Linear URL followed by %s", (suffix) => {
+  expect(
+    feishuSignal(topic("https://linear.app/kaon-ai/issue/APP-32" + suffix + " crash"))?.issue,
+  ).toBe("APP-32");
+});
+
 it("ignores foreign URLs, partial identifiers and keys from earlier or unrelated messages", () => {
   for (const text of [
     "P-APP-9",
@@ -102,7 +126,11 @@ it("ignores foreign URLs, partial identifiers and keys from earlier or unrelated
 
 it("reduces out-of-order revisions before filtering and scopes Feishu IDs to the chat", () => {
   const base = topic("APP-1 闪退");
-  const revised = { ...topic("APP-2 需求不符"), messageVersion: 2 };
+  const revised = {
+    ...topic("APP-2 需求不符", "next"),
+    topicKey: base.topicKey,
+    messageVersion: 2,
+  };
   const latest = feishuSignal(revised)!;
   const result = triage([
     latest,

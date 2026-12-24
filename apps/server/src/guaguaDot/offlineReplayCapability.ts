@@ -49,6 +49,7 @@ export function runOfflineReplayCapability(input: unknown) {
           )
         : feishuSignal({
             chatId: "demo",
+            topicKey: messageId,
             chatType: "group",
             kind: "at_me",
             latestMessageId: messageId,

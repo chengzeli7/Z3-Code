@@ -54,7 +54,7 @@ it.effect("projects only current waiting cards without mutating SQLite or leakin
         );
         store.run(
           "bot/guagua/feishu/topic_v2/" + id,
-          JSON.stringify({ ...topic, chatId: id, ...fields }),
+          JSON.stringify({ ...topic, chatId: id, topicKey: id, ...fields }),
         );
       }
       add(
@@ -71,6 +71,7 @@ it.effect("projects only current waiting cards without mutating SQLite or leakin
       const before = yield* fs.readFile(path);
       const result = readTriage(path);
       expect(result).toEqual({
+        invalid: 0,
         repeated: 0,
         ignored: 0,
         folded: 1,
@@ -80,6 +81,25 @@ it.effect("projects only current waiting cards without mutating SQLite or leakin
       });
       expect(readTriage(path)).toEqual(result);
       expect(yield* fs.readFile(path)).toEqual(before);
+      db.prepare("UPDATE workflow_runs SET input_json=? WHERE run_id='linear'").run(
+        JSON.stringify({ checkedAtIso: "2026-12-23T15:09:00Z", changes: [null, ...changes] }),
+      );
+      expect(readTriage(path)).toEqual({ ...result, invalid: 1 });
+      add("invalid", {}, { threadId: null });
+      db.exec("UPDATE workflow_runs SET input_json=NULL WHERE run_id='linear'");
+      expect(readTriage(path)).toEqual({
+        invalid: 2,
+        repeated: 0,
+        ignored: 0,
+        folded: 0,
+        suggestions: [
+          { issue: "APP-7", sources: ["feishu"], proposals: ["investigate"], hints: [] },
+        ],
+      });
+      db.exec(
+        "UPDATE workflow_store SET value_json='broken' WHERE key='bot/guagua/feishu/topic_v2/invalid'",
+      );
+      expect(readTriage(path)).toMatchObject({ invalid: 2, suggestions: [{ issue: "APP-7" }] });
       db.exec("UPDATE workflow_runs SET status='completed'");
       expect(readTriage(path).suggestions).toEqual([]);
     } finally {
