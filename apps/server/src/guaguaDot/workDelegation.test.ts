@@ -498,3 +498,29 @@ it("upgrades delivered receipts and recovers after an observation failure withou
     "private-marker",
   );
 });
+
+it("does not upgrade a legacy watch claim into proof of delivery", async () => {
+  using db = new NodeSqlite.DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE voice_work(
+    workRequestId TEXT PRIMARY KEY,requestId TEXT UNIQUE,deliveryToken TEXT UNIQUE,
+    projectScope TEXT,payload TEXT,threadId TEXT,projectId TEXT,status TEXT,attempts INTEGER,
+    createdAt TEXT,reported INTEGER NOT NULL DEFAULT 0);
+    INSERT INTO voice_work VALUES('wid','one','token','z3-code','{}','manager','dot','failed',0,'then',1)`);
+  const open = () =>
+    makeDelegation(
+      db,
+      { resolveTarget: async () => null, deliver: async () => "blocked" },
+      vi.fn(),
+    );
+  const first = open();
+  const snapshot = first.lookup("wid", false);
+  expect(snapshot).toMatchObject({ status: "failed", deliveryAcknowledged: false });
+  expect(first.workResult("work_result", "one", "wid", "token")).toEqual(snapshot);
+  first.workResult("work_ack", "one", "wid", "token");
+  first.close();
+  const recovered = open();
+  expect(recovered.lookup("one", true)).toEqual({ ...snapshot, deliveryAcknowledged: true });
+  expect(recovered.workResult("work_result", "one", "wid", "token")).toEqual({
+    alreadyReported: true,
+  });
+});

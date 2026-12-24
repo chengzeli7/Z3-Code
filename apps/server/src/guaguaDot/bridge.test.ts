@@ -881,7 +881,7 @@ it("rechecks old pending Feishu sends without opening a manager turn", async () 
   expect(deliver).not.toHaveBeenCalled();
 });
 
-it("tracks concurrent runs independently and atomically consumes each result once across restarts", async () => {
+it("tracks concurrent runs independently and deduplicates acknowledged results across restarts", async () => {
   const { open, send, dbFile } = fixture();
   const deliver = vi.fn(async () => "delivered" as const);
   const states = new Map<string, import("./workDelegation.ts").Execution>();
@@ -900,6 +900,11 @@ it("tracks concurrent runs independently and atomically consumes each result onc
   const status = (requestId: string) => send({ requestId }, "status");
   expect(await status("A")).toMatchObject({ ...a, status: "delivered", executionConfirmed: false });
   expect(await send(a, "work_result")).toEqual({ pending: true });
+  expect(await send(a, "work_ack")).toEqual({ error: "not_ready" });
+  expect(await send(a, "work_ack", "bad")).toEqual({ error: "unauthorized" });
+  expect(await send({ ...a, deliveryAcknowledged: true }, "work_ack")).toEqual({
+    error: "invalid_request",
+  });
   expect(await send(a, "work_result", "bad")).toEqual({ error: "unauthorized" });
   expect(await send({ ...a, summary: "override" }, "work_result")).toEqual({
     error: "invalid_request",
@@ -931,21 +936,90 @@ it("tracks concurrent runs independently and atomically consumes each result onc
     .poll(() => status("A"))
     .toMatchObject({ ...a, status: "cancelled", summary: "执行轮次已取消" });
   const terminal = await status("A");
-  const claims = await Promise.all([send(a, "work_result"), send(a, "work_result")]);
-  expect(claims).toEqual(expect.arrayContaining([terminal, { alreadyReported: true }]));
-  expect(await send(b, "work_result")).toEqual(await status("B"));
+  expect(terminal).toMatchObject({ deliveryAcknowledged: false });
+  const reads = await Promise.all([send(a, "work_result"), send(a, "work_result")]);
+  expect(reads).toEqual([terminal, terminal]);
+  const other = await send(b, "work_result");
+  expect(other).toEqual(await status("B"));
   recovery.close();
   const disabled = await open();
   expect(await send(a, "work_result")).toEqual({ error: "forbidden" });
+  expect(await send(a, "work_ack")).toEqual({ error: "forbidden" });
   expect(await status("A")).toEqual(terminal);
   disabled.close();
+  const resumed = await open({}, undefined, channel);
+  for (const mismatch of [
+    { requestId: "B" },
+    { workRequestId: b.workRequestId },
+    { deliveryToken: b.deliveryToken },
+  ])
+    expect(await send({ ...a, ...mismatch }, "work_ack")).toEqual({ error: "not_found" });
+  expect(await send(a, "work_result")).toEqual(terminal);
+  const ack = { ...a, deliveryAcknowledged: true };
+  expect(await Promise.all([send(a, "work_ack"), send(a, "work_ack")])).toEqual([ack, ack]);
+  expect(await send(a, "work_result")).toEqual({ alreadyReported: true });
+  expect(await send(b, "work_result")).toEqual(other);
+  expect(await send(b, "work_ack")).toEqual({ ...b, deliveryAcknowledged: true });
+  resumed.close();
   await open({}, undefined, channel);
   expect(await send(a, "work_result")).toEqual({ alreadyReported: true });
-  expect(await send({ ...voice, requestId: "A" }, "work_request")).toEqual(terminal);
-  expect(await send({ workRequestId: a.workRequestId }, "status")).toEqual(terminal);
+  expect(await send(b, "work_result")).toEqual({ alreadyReported: true });
+  const confirmed = { ...terminal, deliveryAcknowledged: true };
+  expect(await send({ ...voice, requestId: "A" }, "work_request")).toEqual(confirmed);
+  expect(await send({ workRequestId: a.workRequestId }, "status")).toEqual(confirmed);
   expect(deliver).toHaveBeenCalledTimes(2);
   using db = new NodeSqlite.DatabaseSync(dbFile);
   expect(JSON.stringify(db.prepare("SELECT * FROM voice_work").all())).not.toContain(
     "private-marker",
   );
+});
+
+it("recovers a dropped result and retries a lost ack without duplicating a token-keyed chat", async () => {
+  const { open, send, root } = fixture();
+  const channel = {
+    resolveTarget,
+    deliver: vi.fn(async () => "delivered" as const),
+    observe: async () => ({ runId: "original", status: "succeeded" as const, started: true }),
+  };
+  const bridge = await open({}, undefined, channel);
+  const { workRequestId, deliveryToken } = await send(voice, "work_request");
+  const input = { requestId: voice.requestId, workRequestId, deliveryToken };
+  const status = () => send({ workRequestId }, "status");
+  await expect.poll(status).toMatchObject({ status: "succeeded", deliveryAcknowledged: false });
+  const done = await status();
+  const disconnectOnResponse = (action: string) =>
+    new Promise<void>((resolve, reject) => {
+      const dir = `${root}/guagua-dot`;
+      const auth = NodeFS.readFileSync(`${dir}/auth`, "utf8");
+      const socket = NodeNet.createConnection(`${dir}/api.sock`, () => {
+        socket.write(JSON.stringify({ auth, action, input }) + "\n");
+      });
+      socket.once("error", reject);
+      socket.once("data", () => {
+        socket.destroy();
+        resolve();
+      });
+    });
+  await disconnectOnResponse("work_result");
+  bridge.close();
+  const recovered = await open({}, undefined, channel);
+  expect(await status()).toEqual(done);
+  const result = await send(input, "work_result");
+  expect(result).toEqual(done);
+  // Model a chat sink with a durable idempotency key, including a consumer restart.
+  const post = (token: string) => {
+    using chat = new NodeSqlite.DatabaseSync(`${root}/chat.sqlite`);
+    chat.exec("CREATE TABLE IF NOT EXISTS messages(token TEXT PRIMARY KEY)");
+    return chat.prepare("INSERT INTO messages VALUES (?) ON CONFLICT DO NOTHING").run(token)
+      .changes;
+  };
+  expect(post(result.deliveryToken)).toBe(1);
+  expect(post((await send(input, "work_result")).deliveryToken)).toBe(0);
+  await disconnectOnResponse("work_ack");
+  recovered.close();
+  await open({}, undefined, channel);
+  expect(await status()).toEqual({ ...done, deliveryAcknowledged: true });
+  expect(await send(input, "work_ack")).toEqual({ ...input, deliveryAcknowledged: true });
+  expect(await send(input, "work_result")).toEqual({ alreadyReported: true });
+  expect(channel.deliver).toHaveBeenCalledTimes(1);
 });

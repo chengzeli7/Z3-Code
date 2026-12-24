@@ -215,7 +215,7 @@ it("keeps vetoes out of the work queue and preserves legacy status lookups", asy
   expect(await cli("status", { taskId: task.taskId })).toMatchObject({ requestId: "read" });
 });
 
-it("returns a terminal result to one watcher and leaves status readable", async () => {
+it("recovers a lost watch response after restart until the consumer acknowledges delivery", async () => {
   const { open, cli } = fixture();
   const bridge = await open({
     resolveTarget: async () => target,
@@ -239,13 +239,27 @@ it("returns a terminal result to one watcher and leaves status readable", async 
     executionConfirmed: true,
   });
   expect(await cli("watch", keys)).toEqual(done);
+  // Drop the received response before chat delivery. Reopen the same private ledger.
   bridge.close();
-  await open({
-    resolveTarget: async () => target,
-    deliver: async () => {
-      throw new Error("unexpected send");
-    },
-  });
-  expect(await cli("watch", keys)).toEqual({ alreadyReported: true });
+  const restart = () =>
+    open({
+      resolveTarget: async () => target,
+      deliver: async () => {
+        throw new Error("unexpected send");
+      },
+    });
+  const recovery = await restart();
   expect(await cli("status", { workRequestId })).toEqual(done);
+  expect(await cli("watch", keys)).toEqual(done);
+  expect(done.deliveryAcknowledged).toBe(false);
+  expect(await cli("ack", { requestId })).toEqual({ error: "invalid_request" });
+  expect(await cli("ack", { ...keys, deliveryToken: "other" })).toEqual({ error: "not_found" });
+  const ack = { ...keys, deliveryAcknowledged: true };
+  expect(await cli("ack", keys)).toEqual(ack);
+  recovery.close();
+  await restart();
+  expect(await cli("ack", keys)).toEqual(ack);
+  expect(await cli("watch", keys)).toEqual({ alreadyReported: true });
+  expect(await cli("status", { workRequestId })).toEqual({ ...done, deliveryAcknowledged: true });
+  expect(await cli("work_request", work)).toEqual({ ...done, deliveryAcknowledged: true });
 });

@@ -246,7 +246,7 @@ export async function startBridge(options: {
       if (handoff) return handoffReceipt(handoff);
       return delegation.lookup(id, requestId !== undefined) ?? { error: "not_found" };
     }
-    if (frame.action === "work_result") {
+    if (frame.action === "work_result" || frame.action === "work_ack") {
       const { workRequestId, deliveryToken } = input;
       if (
         Object.keys(input).length !== 3 ||
@@ -258,7 +258,7 @@ export async function startBridge(options: {
         !identifier.test(deliveryToken)
       )
         return { error: "invalid_request" };
-      return delegation.claim(requestId, workRequestId, deliveryToken);
+      return delegation.workResult(frame.action, requestId, workRequestId, deliveryToken);
     }
     if (frame.action === "work_request") {
       return delegation.accept(input, (id) => !!find(id, true) || !!findHandoff(id, true));

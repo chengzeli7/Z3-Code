@@ -28,17 +28,30 @@ class ReceiptTest(unittest.TestCase):
             with self.subTest(mismatch=mismatch):
                 self.assertIsNone(receipt("work_request", work, {**accepted, **mismatch}))
 
-    def test_bound_results_and_claims(self):
+    def test_bound_results_and_acknowledgements(self):
         keys = {key: accepted[key] for key in ("workRequestId", "requestId", "deliveryToken")}
-        done = {**accepted, "executionConfirmed": True, "status": "succeeded",
+        done = {**accepted, "executionConfirmed": True, "status": "succeeded", "deliveryAcknowledged": False,
                 "summary": "Commit 2e2d6f6512"}
         self.assertEqual(receipt("status", {"requestId": "original"}, done), done)
         self.assertEqual(receipt("work_request", work, done), done)
         self.assertEqual(receipt("watch", keys, done), done)
-        for bad in ({"summary": "Bearer private"}, {"executionConfirmed": False},
+        for bad in ({"deliveryAcknowledged": True}, {"deliveryAcknowledged": 0},
+                    {"summary": "Bearer private"}, {"executionConfirmed": False},
                     {"summary": "Commit 1234567890"}, {"summary": "Commit abcdefabcd"},
                     {"status": "waiting"}, {"deliveryToken": "wrong"}, {"requestId": "other"}):
             self.assertIsNone(receipt("watch", keys, {**done, **bad}))
+
+    def test_ack_checks_all_identifiers_and_never_infers_delivery(self):
+        keys = {key: accepted[key] for key in ("workRequestId", "requestId", "deliveryToken")}
+        ack = {**keys, "deliveryAcknowledged": True}
+        self.assertEqual(receipt("ack", keys, ack), ack)
+        for bad in ({"deliveryAcknowledged": 1}, {"deliveryAcknowledged": False},
+                    {"deliveryToken": "other"}, {"requestId": "other"}, {"workRequestId": "other"},
+                    {"summary": "unexpected"}):
+            self.assertIsNone(receipt("ack", keys, {**ack, **bad}))
+        for invalid in (True, 0, "false", None):
+            self.assertIsNone(receipt("status", {"requestId": "original"},
+                                      {**accepted, "deliveryAcknowledged": invalid}))
 
     def test_watch_only_repeats_pending_reads(self):
         keys = {key: accepted[key] for key in ("workRequestId", "requestId", "deliveryToken")}

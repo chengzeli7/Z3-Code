@@ -123,6 +123,7 @@ type Row = Target & {
   status: string;
   runId: string | null;
   started: number;
+  deliveryAcknowledged: number;
   summary: string | null;
   attempts: number;
   createdAt: string;
@@ -136,6 +137,7 @@ const receipt = (row: Row) => ({
   createdAt: row.createdAt,
   status: row.status,
   executionConfirmed: row.started === 1,
+  deliveryAcknowledged: row.deliveryAcknowledged === 1,
   ...(row.summary ? { summary: row.summary } : {}),
 });
 
@@ -213,7 +215,8 @@ export function makeDelegation(
     "runId TEXT",
     "started INTEGER NOT NULL DEFAULT 0",
     "summary TEXT",
-    "reported INTEGER NOT NULL DEFAULT 0",
+    // The previous reported bit only proved a read, never consumer delivery.
+    "deliveryAcknowledged INTEGER NOT NULL DEFAULT 0",
   ]) {
     if (!columns.has(definition.split(" ")[0]!))
       db.exec(`ALTER TABLE voice_work ADD COLUMN ${definition}`);
@@ -252,19 +255,29 @@ export function makeDelegation(
     const row = find(id, byRequest);
     return row ? receipt(row) : (old(id, byRequest) ?? (byRequest ? rejection(id) : undefined));
   };
-  // Status never consumes the result. Claim once before returning it, including
-  // across disconnects and restarts. The durable receipt remains queryable.
-  function claim(requestId: string, workRequestId: string, deliveryToken: string) {
+  // Watching is replayable. Only an explicit post-delivery acknowledgement
+  // changes the ledger. A lost acknowledgement reply is safe to retry.
+  function workResult(
+    action: "work_result" | "work_ack",
+    requestId: string,
+    workRequestId: string,
+    deliveryToken: string,
+  ) {
     if (!channel) return { error: "forbidden" };
     const row = find(workRequestId, false);
     if (!row || row.requestId !== requestId || row.deliveryToken !== deliveryToken)
       return { error: "not_found" };
     if (!["succeeded", "failed", "cancelled", "blocked"].includes(row.status))
-      return { pending: true };
-    const result = db
-      .prepare("UPDATE voice_work SET reported=1 WHERE workRequestId=? AND reported=0")
-      .run(workRequestId);
-    return result.changes ? receipt(row) : { alreadyReported: true };
+      return action === "work_ack" ? { error: "not_ready" } : { pending: true };
+    if (action === "work_result")
+      return row.deliveryAcknowledged === 1 ? { alreadyReported: true } : receipt(row);
+    db.prepare(`UPDATE voice_work SET deliveryAcknowledged=1
+      WHERE deliveryToken=? AND requestId=? AND workRequestId=? AND deliveryAcknowledged=0`).run(
+      deliveryToken,
+      requestId,
+      workRequestId,
+    );
+    return { requestId, workRequestId, deliveryToken, deliveryAcknowledged: true };
   }
   let stopped = false;
   let observing = false;
@@ -432,7 +445,7 @@ export function makeDelegation(
   }
   return {
     accept,
-    claim,
+    workResult,
     refresh,
     lookup,
     schedule,
