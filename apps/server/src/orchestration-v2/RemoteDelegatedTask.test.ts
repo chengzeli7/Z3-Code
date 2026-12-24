@@ -1004,6 +1004,103 @@ it.live.each(["launch", "scheduled send"] as const)(
     }).pipe(Effect.provide(layerDatabase)),
 );
 
+it.live.each(["rewatch", "push", "rerun"] as const)(
+  "attributes a reused watch and its final wake to the send that requested a %s",
+  (action) =>
+    Effect.gen(function* () {
+      const { parent, engine, snapshot } = yield* managerFixture;
+      const { threadId } = yield* seedLiveThread("reuse");
+      const key = { host: "github.com", repository: "example/project", number: 15 };
+      const watch = (id: string) =>
+        engine.dispatch({
+          type: "thread.pull-request.watch",
+          threadId,
+          commandId: CommandId.make(id),
+          ...key,
+          watching: true,
+          link: { url: "https://github.com/example/project/pull/15", source: "agent" },
+        });
+      yield* watch("initial");
+      const child = engine.getThreadProjection(threadId);
+      const original = (yield* child).thread.pullRequests![0]!.watch!;
+      const sync = {
+        type: "thread.pull-request-watch.sync",
+        threadId,
+        ...key,
+        startedAt: original.startedAt,
+      } as const;
+      yield* engine.dispatch({
+        ...sync,
+        commandId: CommandId.make("baseline"),
+        watch: { ...original, checksPending: action === "rewatch" },
+      });
+      yield* endChild(threadId, "completed");
+      const messageId = MessageId.make("send:resume");
+      yield* engine.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send:resume"),
+        threadId,
+        messageId,
+        text: "Continue checking this PR",
+        attachments: [],
+        createdBy: "agent",
+        creationSource: "mcp",
+        senderThreadId: parent.threadId,
+        dispatchMode: { type: "start_immediately" },
+      });
+      const runId = (yield* child).runs.at(-1)!.id;
+      yield* register({ threadId, runId }, undefined, { messageId, notifyOnCompletion: true });
+      if (action === "rewatch") yield* watch("again");
+      else
+        yield* engine.dispatch({
+          type: "thread.pull-request-watch.checks-reopen",
+          commandId: CommandId.make(action),
+          threadId,
+          ...(action === "push"
+            ? { afterPush: true as const, sourceRunId: runId }
+            : { pullRequest: key }),
+        });
+      yield* endChild(threadId, "completed", "Checks pending");
+      yield* reconcile;
+      assert.equal((yield* snapshot).messages.length, 0);
+      const current = (yield* child).thread.pullRequests![0]!.watch!;
+      assert.equal(current.startedAt, original.startedAt);
+      assert.equal(current.completionRunId, runId);
+      // A poll may have read the watch before the agent took ownership.
+      yield* engine.dispatch({
+        ...sync,
+        commandId: CommandId.make("pending"),
+        watch: { ...original, checksPending: true },
+        ...(current.pushedAt && { pushedAtBefore: current.pushedAt }),
+      });
+      yield* reconcile;
+      assert.equal((yield* snapshot).messages.length, 0);
+      yield* engine.dispatch({
+        ...sync,
+        commandId: CommandId.make("passed"),
+        watch: { ...original, checksPending: false },
+        checksPendingBefore: true,
+        wake: {
+          messageId: MessageId.make("pr:passed"),
+          text: "Checks passed",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "updated",
+            summary: "Checks passed",
+          },
+        },
+      });
+      yield* reconcile;
+      assert.equal((yield* snapshot).messages.length, 0);
+      const result = yield* endChild(threadId, "completed", "Verified checks");
+      yield* reconcile;
+      yield* reconcile;
+      const view = yield* snapshot;
+      assert.equal(view.messages.length, 1);
+      assert.isTrue(view.messages[0]!.id.endsWith(encodeURIComponent(result)));
+    }).pipe(Effect.provide(managerLayer)),
+);
+
 it.effect("wakes once per explicit launch and send across three runs of one thread", () =>
   Effect.gen(function* () {
     const { engine, parent, snapshot } = yield* managerFixture;
@@ -1434,6 +1531,42 @@ it.effect.each(["wait", "cancelled"] as const)("keeps a manager delegate silent 
     assert.isUndefined(view.runs[0]?.delegatedCompletion);
     assert.deepEqual(yield* Ref.get(yield* Offers), []);
   }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect.each(["timeout", "parent ended", "timeout after parent ended"] as const)(
+  "wakes the manager once when a blocking wait cannot read the result (%s)",
+  (reason) =>
+    Effect.gen(function* () {
+      const { engine, parent, snapshot } = yield* managerFixture;
+      yield* engine.dispatch({
+        ...pipeline(parent),
+        task: "Inspect disk usage",
+        completionWake: "settled_only",
+      });
+      const task = (yield* snapshot).subagents[0]!;
+      if (reason === "parent ended") yield* endChild(parent.threadId, "completed");
+      yield* endChild(task.childThreadId!, "completed");
+      yield* engine.recoverDelegatedTasks;
+      if (reason !== "parent ended") {
+        assert.deepEqual(yield* Ref.get(yield* Offers), []);
+        if (reason === "timeout after parent ended") yield* endChild(parent.threadId, "completed");
+        yield* engine.dispatch({
+          type: "delegated_task.wake-policy",
+          commandId: CommandId.make("timeout"),
+          parentThreadId: parent.threadId,
+          taskId: task.id,
+          completionWake: "always",
+        });
+      }
+      yield* engine.recoverDelegatedTasks;
+      const delivery = (yield* snapshot).runs[0]?.delegatedCompletion?.delivery;
+      assert.deepEqual(delivery?.taskIds, [task.id]);
+      const offers = yield* Ref.get(yield* Offers);
+      assert.deepEqual(
+        [...new Set(offers.map((o) => o.delegatedCompletion?.messageId))],
+        [delivery?.messageId],
+      );
+    }).pipe(Effect.provide(managerLayer)),
 );
 
 it.effect.each(["claimed", "read", "rotated", "legacy"] as const)(

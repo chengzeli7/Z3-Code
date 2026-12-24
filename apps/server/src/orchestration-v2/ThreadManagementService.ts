@@ -1361,10 +1361,10 @@ const make = Effect.gen(function* () {
             })).messages;
       const messagesByRun = Map.groupBy(laterMessages, (message) => message.runId);
       const dropped = new Set<RunId>();
-      // PR notifications carry the watch start, not a source run id. Match the run
-      // that started the watch so an independent send cannot extend this wait.
-      const ownsWatch = (startedAt: string) => {
+      // A later run can reuse a watch. Only older records need the timestamp fallback.
+      const ownsWatch = (startedAt: string, completionRunId: RunId | undefined) => {
         if (input.runId === undefined) return true;
+        if (completionRunId !== undefined) return !dropped.has(completionRunId);
         const at = DateTime.makeUnsafe(startedAt);
         return all.runs.some(
           (candidate) =>
@@ -1410,7 +1410,8 @@ const make = Effect.gen(function* () {
             : [];
         });
         if (watches.length > 0) {
-          if (!watches.some((watch) => ownsWatch(watch.watchStartedAt))) dropped.add(run.id);
+          if (!watches.some((watch) => ownsWatch(watch.watchStartedAt, watch.completionRunId)))
+            dropped.add(run.id);
           continue;
         }
         if (wakes.length > 0 || own.some((message) => message.notification === undefined))
@@ -1447,7 +1448,7 @@ const make = Effect.gen(function* () {
       // the result on, as that check does.
       const resultRun = progress.resultRun;
       const watches = threadPullRequestsOf(all.thread).filter(
-        (link) => link.watch && ownsWatch(link.watch.startedAt),
+        (link) => link.watch && ownsWatch(link.watch.startedAt, link.watch.completionRunId),
       );
       if (
         watches.length > 0 &&

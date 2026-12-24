@@ -39,12 +39,11 @@ export function receiptStatus(status: string): Receipt["status"] {
   }
 }
 
-// A pipeline owns its own follow-ups. Ordinary async delegates still owe the caller a wake.
+// Leave blocking waits to the delivery planner: they can time out or lose their parent turn.
 export function isManagerDelegateWake(task: OrchestrationV2Subagent): boolean {
   return (
     task.managerCompletionReceipt?.source === "delegate" &&
     task.managerCompletionReceipt.followUpOwnership === undefined &&
-    task.completionWake === "always" &&
     (task.status === "completed" || task.status === "failed")
   );
 }

@@ -1150,6 +1150,7 @@ describe("PullRequestSyncReactor", () => {
         ] as const) {
           const command = yield* Queue.take(fixture.reopenCommands);
           assert.isTrue(command.afterPush);
+          assert.equal(command.sourceRunId, `run:${threadId}:1`);
           assert.deepStrictEqual(
             [command.threadId, command.commandId],
             [threadId, `server:pr-push-checks:${threadId}:item:${threadId}:${item}`],

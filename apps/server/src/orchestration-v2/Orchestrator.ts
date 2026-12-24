@@ -1096,8 +1096,11 @@ function syncedPullRequestWatch(
   },
 ): ThreadPullRequestWatch | undefined {
   if (command.watch === null) return undefined;
-  // Only the agent sets `until`, so a read in flight keeps what the watch has now.
-  const watch = withUntil(command.watch, existing?.until ?? "checks");
+  // A host read in flight cannot change who now awaits this watch or for how long.
+  const watch = withUntil(
+    { ...command.watch, completionRunId: existing?.completionRunId },
+    existing?.until ?? "checks",
+  );
   // A push cleared the answer while this read was in flight, so its answer is the old head's.
   if (command.checksPendingBefore === undefined || existing?.checksPending !== undefined) {
     return watch;
@@ -5312,9 +5315,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (wake === undefined || outdated[0]) return;
       const { sections, ...wakeMessage } = wake;
-      const stamps = entries.map(({ entry, key }, index) => ({
+      const stamps = entries.map(({ entry, key, link }, index) => ({
         ...key,
         watchStartedAt: entry.startedAt,
+        ...(link?.watch?.completionRunId && { completionRunId: link.watch.completionRunId }),
         headSha: entry.includesRemarks === true ? null : (entry.watch?.headSha ?? null),
         ...(entry.watch === null ? { watchEnded: true } : {}),
         ...(entries.length > 1 && sections?.[index] !== undefined
@@ -5541,11 +5545,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
+    // A push event can arrive after the turn ends. Prefer its recorded run over a newer turn.
+    let watchRunId =
+      command.type === "thread.pull-request-watch.checks-reopen" ? command.sourceRunId : undefined;
     // Agent watches use the latest executed run to catch calls racing Stop; users can still watch.
     if (
-      command.type === "thread.pull-request.watch" &&
-      command.watching &&
-      command.link?.source === "agent"
+      (command.type === "thread.pull-request-watch.checks-reopen" && !watchRunId) ||
+      (command.type === "thread.pull-request.watch" &&
+        command.watching &&
+        command.link?.source === "agent")
     ) {
       const { runs } = yield* projectionStore
         .getThreadRecords(command.threadId, ["runs"], {
@@ -5554,7 +5562,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         })
         .pipe(mapDispatchError(command));
       const latest = latestExecutedRun(runs);
-      if (latest !== null && (yield* stopReachedRun(command, command.threadId, latest.id))) {
+      if (latest !== null && isLiveRun(latest)) watchRunId = latest.id;
+      if (
+        command.type === "thread.pull-request.watch" &&
+        latest !== null &&
+        (yield* stopReachedRun(command, command.threadId, latest.id))
+      ) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -6739,11 +6752,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           const pushedAt = command.afterPush ? DateTime.formatIso(now) : undefined;
           let changed = false;
           const pullRequests = linked.map((link) => {
-            if (!link.watch || (!command.afterPush && link.watch.checksPending === undefined)) {
+            if (
+              !link.watch ||
+              (!command.afterPush && link.watch.checksPending === undefined) ||
+              (command.pullRequest && !threadPullRequestKeysEqual(link, command.pullRequest))
+            ) {
               return link;
             }
             changed = true;
-            return { ...link, watch: withoutChecksAnswer(link.watch, pushedAt) };
+            return {
+              ...link,
+              watch: {
+                ...withoutChecksAnswer(link.watch, pushedAt),
+                ...(watchRunId && { completionRunId: watchRunId }),
+              },
+            };
           });
           return changed ? { ...thread, pullRequests } : thread;
         }
@@ -6791,7 +6814,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               : linked;
           const existing = links.find(visible);
           if (existing === undefined) return thread;
-          const watch =
+          let watch =
             command.type === "thread.pull-request-watch.sync"
               ? existing.watch?.startedAt === command.startedAt
                 ? syncedPullRequestWatch(existing.watch, command)
@@ -6844,6 +6867,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     },
                     command.until,
                   );
+          if (watch && watchRunId && watch.completionRunId !== watchRunId) {
+            watch = { ...watch, completionRunId: watchRunId };
+          }
           if (watch === existing.watch && links === linked) return thread;
           const final =
             command.type === "thread.pull-request-watch.sync" && watch === undefined
@@ -13220,7 +13246,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       completionWake: command.completionWake,
       updatedAt: now,
     };
-    // Finalization already offered for ended parent runs; another offer would duplicate the wake.
+    // If a blocking wait lost its turn between the child's finish and the
+    // upgrade, it has neither an acknowledgement nor an outstanding claim.
     const parentRun =
       task.runId === null
         ? undefined
@@ -13229,7 +13256,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.completionWake === "always" &&
       isTerminalDelegatedTaskStatus(task.status) &&
       parentRun !== undefined &&
-      hasLiveRun({ runs: [parentRun] })
+      (isLiveRun(parentRun) ||
+        (task.completionDelivery === undefined && isManagerDelegateWake(updatedTask)))
         ? yield* planDelegatedCompletionDelivery({
             parentProjection,
             parentRun,
