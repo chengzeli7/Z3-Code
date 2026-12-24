@@ -221,6 +221,22 @@ it.each([
 });
 
 it.each([
+  "不要修改测试环境和直接发布到生产",
+  "不改测试服和修改家机核心配置",
+  "Do not edit staging and deploy to production",
+  "特别部署到生产",
+  "个别调整生产配置",
+  "按级别调整线上流量",
+  "要不直接部署到生产",
+  "把线上 GrowthBook 开关关掉",
+  "把生产白名单删掉",
+  "把当前分支直接发生产",
+  "把线上流量设为 100%",
+  "停掉线上服务",
+  "启动生产任务",
+  "升级生产服务",
+  "只读排查线上问题后部署到生产",
+  "检查线上配置，但直接重启服务",
   "不改生产门禁，但要部署到生产",
   "不要发布测试环境，直接发布到生产",
   "不发飞书，改线上 GrowthBook",
@@ -239,6 +255,11 @@ it.each([
 });
 
 it.each([
+  "不要改代码和通知飞书群",
+  "不要改测试环境和发飞书给张三",
+  "Do not edit staging and send a Feishu message",
+  "特别通知飞书群",
+  "特别发飞书给张三",
   "帮我发飞书给张三",
   "把结果发送到飞书群",
   "飞书私聊小王说测试已过",
@@ -256,6 +277,11 @@ it.each([
 });
 
 it.each([
+  "feishu_group_message",
+  "lark_group_message",
+  "feishu_private_message",
+  "feishu_bot_message",
+  "write_feishu_group",
   "send_feishu",
   "send_feishu_group_message",
   "feishu_im_send",
@@ -278,6 +304,27 @@ it("never lets prose authorize production writes or home core changes", () => {
 });
 
 it.each([
+  "勿未经单独确认发布/重启/更改生产权限，新增回归用例",
+  "不改生产配置，更新单测",
+  "不改生产环境，修改 emochi 列表闪烁",
+  "检查线上配置，更新排查文档",
+  "不发飞书，完成后通知我",
+  "不发飞书，把改动推送到远端",
+  "读取飞书私聊记录，分析后回复结果",
+  "不得未经单独确认发布/重启/更改生产权限",
+  "不要未经确认部署生产",
+  "排查线上问题并改代码，提交并合并 PR",
+  "创建工作树排查线上问题",
+  "排查线上问题并推送分支开 PR",
+  "改 Z3 代码且不改生产门禁",
+  "修改本地配置不改生产门禁",
+  "Edit Z3 and do not deploy to production",
+  "Update Z3 without editing production config",
+  "完成后通知我（不发飞书）",
+  "修改 Z3 的 live preview 组件",
+  "更新 online status 图标",
+  "千万别发飞书",
+  "请别直接部署到生产",
   "改 Z3 代码不改生产门禁，正常提交并合 PR",
   "检查线上日志并推送分支，不部署生产",
   "不改生产门禁，只修改 Z3 配置",
@@ -323,4 +370,30 @@ it.each([
   "push branch to production",
 ])("retains the target of a production write: %s", (goal) => {
   expect(parseWork({ ...work, goal })).toEqual({ error: "production_blocked" });
+});
+
+it.each([
+  "在飞书查消息，查完直接私聊小王",
+  "不要发飞书群，直接私聊小王",
+  "飞书群里，通知大家 PR 合并了",
+  "不改代码但要特别通知飞书群",
+])("keeps an explicit follow-up send in scope: %s", (goal) => {
+  expect(parseWork({ ...work, goal })).toEqual({ error: "feishu_blocked" });
+});
+
+it.each([
+  "检查生产 GrowthBook，把开关打开",
+  "先查询线上配置，再把流量调到 50%",
+  "不改生产配置，直接重启服务",
+])("keeps an explicit follow-up operation in scope: %s", (goal) => {
+  expect(parseWork({ ...work, goal })).toEqual({ error: "production_blocked" });
+});
+
+it.each([
+  "不要在飞书代发群聊或私信",
+  "检查生产 GrowthBook，修改本地代码和单测",
+  "查看飞书消息，完成后通知我",
+  "检查线上配置，重启本地 Z3",
+])("does not infer authority or a write from read-only context: %s", (goal) => {
+  expect(parseWork({ ...work, goal })).toEqual({ ...work, goal });
 });

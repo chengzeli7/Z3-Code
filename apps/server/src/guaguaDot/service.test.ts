@@ -395,6 +395,17 @@ it.live("dispatches voice work through the real socket into one manager message 
           }),
         );
         assert.deepEqual(outbound, { error: "feishu_blocked" });
+        for (const [requestId, goal, error] of [
+          ["mixed-target", "不要修改测试环境和直接发布到生产", "production_blocked"],
+          ["positive-send", "特别通知飞书群", "feishu_blocked"],
+        ] as const) {
+          const denied = yield* Effect.promise(() =>
+            send("work_request", { ...input, requestId, goal }),
+          );
+          assert.deepEqual(denied, { error });
+          const receipt = yield* Effect.promise(() => send("status", { requestId }));
+          expect(receipt).toEqual({ requestId, error, rejectedAt: expect.any(String) });
+        }
         const first = yield* Effect.promise(() => send("work_request", input));
         expect(first).toMatchObject({
           status: "accepted",
@@ -415,6 +426,8 @@ it.live("dispatches voice work through the real socket into one manager message 
         assert.lengthOf(records.runs, 1);
         const text = records.messages[0]!.text;
         assert.include(text, "直接执行研发和 Z3 任务");
+        assert.include(text, "生产 GrowthBook、家机 Air Core 配置");
+        assert.include(text, "变更目标环境不明时先核实");
         assert.include(text, "飞书群聊、私聊外发须停下等承泽另行确认");
         assert.deepEqual(JSON.parse(text.split("\n").at(-1)!), {
           workRequestId: first.workRequestId,
