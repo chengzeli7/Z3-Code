@@ -25,7 +25,6 @@ import {
 import type { ManagerCompletionReceipt, ScopedThreadRef } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
-  ArchiveIcon,
   ChevronRightIcon,
   CheckIcon,
   CircleAlertIcon,
@@ -251,15 +250,7 @@ type GoalActions = Pick<WorkProps, "relay" | "open" | "onBringToChat"> & {
   archiveTodo: ArchiveTodo | null;
 };
 
-function ArchiveTodoButton({
-  input,
-  archive,
-  compact,
-}: {
-  input: ArchiveInput;
-  archive: ArchiveTodo;
-  compact: boolean;
-}) {
+function ArchiveTodoButton({ input, archive }: { input: ArchiveInput; archive: ArchiveTodo }) {
   const gt = useGT();
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -268,7 +259,7 @@ function ArchiveTodoButton({
     <Button
       type="button"
       variant={armed ? "outline" : "ghost-muted"}
-      size={compact && !armed ? "icon-xs" : "micro"}
+      size="micro"
       data-archive-todo={input.id}
       aria-label={label}
       title={label}
@@ -287,7 +278,7 @@ function ArchiveTodoButton({
         void archive(input).finally(() => setBusy(false));
       }}
     >
-      {compact && !armed ? <ArchiveIcon aria-hidden /> : label}
+      {label}
     </Button>
   );
 }
@@ -434,13 +425,12 @@ function GoalRow({
     for (const match of text.matchAll(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/gi))
       prs.add(match[0]);
   }
-  const archiveAction = (entry: WorkGoal["todos"][number], compact: boolean) =>
+  const archiveAction = (entry: WorkGoal["todos"][number]) =>
     archiveTodo && entry.id && entry.revision !== undefined && goal.phase !== "done" ? (
       <ArchiveTodoButton
         key={JSON.stringify([entry.id, entry.revision])}
         input={{ id: entry.id, revision: entry.revision }}
         archive={archiveTodo}
-        compact={compact}
       />
     ) : null;
   const todo = goal.todos[0];
@@ -520,7 +510,6 @@ function GoalRow({
             >{gt`Quote`}</Button>
           </div>
         )}
-        {!expanded && goal.todos.length === 1 && todo && archiveAction(todo, true)}
       </div>
       {direct &&
         goal.steps.map((step) =>
@@ -561,7 +550,7 @@ function GoalRow({
           ))}
           {goal.todos.map((entry, index) => {
             const showQuote = !direct && goal.phase !== "done";
-            const remove = archiveAction(entry, false);
+            const remove = archiveAction(entry);
             if (!showQuote && !entry.threadId && !remove) return null;
             return (
               <div
@@ -845,7 +834,7 @@ function WorkPanel({
     >
       <div
         ref={contentRef}
-        className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-6 wrap-anywhere"
+        className="min-h-0 overflow-y-auto overscroll-contain px-3 pb-6 wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         <GoalList
           items={groups.decisions}

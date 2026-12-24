@@ -2556,7 +2556,7 @@ it("keeps chat focus and goal order across two background tasks and replayed out
   expect(editor.element().textContent).toContain("请继续，保留草稿");
 });
 
-it("archives only the confirmed manager todo from collapsed and expanded cards", async () => {
+it("archives only the confirmed manager todo from expanded details", async () => {
   await page.viewport(1440, 900);
   const style = document.createElement("style");
   style.textContent = stylesheet;
@@ -2623,7 +2623,15 @@ it("archives only the confirmed manager todo from collapsed and expanded cards",
     document.querySelector<HTMLButtonElement>(
       '[data-work-phase]:not([inert]) [data-archive-todo="' + id + '"]',
     );
-  await vi.waitFor(() => expect(button("T258")).not.toBeNull());
+  const rows = () => document.querySelectorAll<HTMLElement>("[data-work-phase]:not([inert])");
+  await vi.waitFor(() => expect(rows()).toHaveLength(2));
+  const scroller = document.querySelector<HTMLElement>("[data-manager-activity] > div")!;
+  expect(getComputedStyle(scroller).scrollbarWidth).toBe("none");
+  expect(getComputedStyle(scroller).overflowY).toBe("auto");
+  expect(scroller.querySelector("[data-archive-todo]")).toBeNull();
+  const expand = async (row: HTMLElement) =>
+    userEvent.click(row.querySelector<HTMLButtonElement>("button[aria-expanded=false]")!);
+  await expand(rows()[0]!);
   const click = async (id: string) => userEvent.click(button(id)!);
   expect(button("T258")?.getAttribute("aria-label")).toBe("移出待办");
   await click("T258");
@@ -2631,23 +2639,23 @@ it("archives only the confirmed manager todo from collapsed and expanded cards",
   expect(calls).toEqual([]);
   await click("T258");
   await vi.waitFor(() => expect(calls).toEqual(["T258"]));
-  await vi.waitFor(() =>
-    expect(button("T258")?.closest("li")?.textContent).toContain("Changed task"),
-  );
+  await vi.waitFor(() => expect(rows()[0]?.textContent).toContain("Changed task"));
+  if (!button("T258")) await expand(rows()[0]!);
   await click("T258");
   expect(button("T258")?.textContent).toBe("确认移出");
   await click("T258");
-  await vi.waitFor(() => expect(button("T258")).toBeNull());
-  expect(button("T2580")).not.toBeNull();
-  const row = button("T2580")!.closest<HTMLElement>("[data-work-phase]")!;
-  await userEvent.click(row.querySelector<HTMLButtonElement>("button[aria-expanded]")!);
+  await vi.waitFor(() => expect(rows()).toHaveLength(1));
+  const row = rows()[0]!;
+  expect(row.textContent).toContain("2580");
+  expect(button("T2580")).toBeNull();
+  await expand(row);
   expect(button("T2580")?.textContent).toBe("移出待办");
   expect(row.textContent).toContain("引用");
   expect(row.textContent).toContain("打开会话");
   expect(row.scrollWidth).toBeLessThanOrEqual(row.clientWidth);
   await click("T2580");
   await click("T2580");
-  await vi.waitFor(() => expect(button("T2580")).toBeNull());
+  await vi.waitFor(() => expect(rows()).toHaveLength(0));
   expect(calls).toEqual(["T258", "T258", "T2580"]);
   expect(items).toEqual([]);
 });
