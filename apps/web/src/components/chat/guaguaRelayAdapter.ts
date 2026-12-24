@@ -53,6 +53,9 @@ interface GuaguaQuestionCardBase {
 }
 
 interface FeishuRoute {
+  readonly messageCount?: number | null;
+  readonly context?: string | null;
+  readonly messageAt?: string | null;
   readonly clusterKey?: string | null;
   readonly topicKey?: string | null;
   readonly chatId?: string | null;
@@ -343,15 +346,33 @@ function filterActiveSnapshotQuestions(
       );
     }
   }
+  // The replacement question can arrive before the old run disappears, even without tags.
+  const newest = new Map<string, WorkflowQuestion>();
+  for (const question of snapshot.questions) {
+    const run = runsById.get(question.runId);
+    if (run && (!isActiveRunStatus(run.status) || run.endedAt !== null)) continue;
+    if (classifyGuaguaQuestionKind(question, run) !== "feishu") continue;
+    const data = asRecord(asRecord(question.request)?.data);
+    const topic = readString(data, "topicKey") ?? readFeishuPreviewTags(run?.tags)?.topicKey;
+    if (!topic) continue;
+    const version = readNumber(data, "messageVersion") ?? 0;
+    const current = revisions.get(topic) ?? 0;
+    if (
+      version < current ||
+      (version === current && (newest.get(topic)?.askedAt ?? "") > question.askedAt)
+    )
+      continue;
+    revisions.set(topic, version);
+    newest.set(topic, question);
+  }
   const active: WorkflowQuestion[] = [];
   let unlistedCount = 0;
   for (const question of snapshot.questions) {
     const run = runsById.get(question.runId);
-    if (revisions.size > 0) {
+    if (revisions.size > 0 && classifyGuaguaQuestionKind(question, run) === "feishu") {
       const data = asRecord(asRecord(question.request)?.data);
       const topic = readString(data, "topicKey") ?? readFeishuPreviewTags(run?.tags)?.topicKey;
-      const version = readNumber(data, "messageVersion");
-      if (topic && version !== null && version < (revisions.get(topic) ?? 0)) continue;
+      if (topic && newest.get(topic) !== question) continue;
     }
     if (run !== undefined) {
       if (!isActiveRunStatus(run.status) || run.endedAt !== null) continue;
@@ -1484,6 +1505,13 @@ function isRunActiveForWorkingTab(run: WorkflowRun): boolean {
   if (!isActiveRunStatus(run.status) || run.endedAt !== null) {
     return false;
   }
+  // V9 publishes a preview only after triage. Its sole answer never sends a message.
+  if (
+    run.workflow === "guagua-feishu-topic" &&
+    run.version === 9 &&
+    readFeishuPreviewTags(run.tags)?.stage !== "drafting"
+  )
+    return false;
   // Never surface internal periodic heartbeat pollers in the user-facing "In progress" list.
   if (POLLER_WORKFLOWS.has(run.workflow)) {
     return false;
@@ -1582,6 +1610,12 @@ export function adaptGuaguaRelayModel(input: {
         clusterKey: readString(data, "clusterKey"),
         chatId: readString(data, "chatId"),
         messageVersion: readNumber(data, "messageVersion"),
+        messageCount: readNumber(data, "messageCount") ?? readNumber(data, "messageVersion"),
+        messageAt:
+          radarTimestamp(readNumber(data, "latestMessageMs")) ??
+          readFeishuPreviewTags(run?.tags)?.messageAt ??
+          null,
+        context: compactGuaguaQuoteText(readString(data, "context") ?? ""),
         targetLabel: readString(data, "targetLabel"),
         senderName: readString(data, "senderName") ?? "",
         quote: compactGuaguaQuoteText(readString(data, "quote") ?? ""),
@@ -1853,8 +1887,10 @@ export interface GuaguaFeishuPreview extends FeishuRoute {
   readonly senderName: string | null;
   readonly chatName: string | null;
   readonly quote: string | null;
-  /** When the colleague's latest message landed, as ISO time. */
-  readonly messageAt: string | null;
+}
+
+function radarTimestamp(ms: number | null): string | null {
+  return ms !== null && ms > 0 && ms <= 8.64e15 ? new Date(ms).toISOString() : null;
 }
 
 const FEISHU_PREVIEW_TAG_PREFIX = "feishu:";
@@ -1895,7 +1931,9 @@ export function readFeishuPreviewTags(
     senderName,
     chatName: fields.get("chat") ?? null,
     quote: quote ? compactGuaguaQuoteText(quote) : null,
-    messageAt: Number.isFinite(atMs) && atMs > 0 ? new Date(atMs).toISOString() : null,
+    messageAt: radarTimestamp(atMs),
+    messageCount: Number(fields.get("count")) || Number(fields.get("version")) || null,
+    context: compactGuaguaQuoteText(fields.get("context") ?? ""),
   };
 }
 
@@ -2046,16 +2084,34 @@ export function focusGuaguaRelayModelOnFeishu(
 
 export type FeishuSource = GuaguaFeishuCard | GuaguaWorkingRunItem;
 
+export function feishuSourceKey(source: FeishuSource) {
+  const route = source.kind === "feishu" ? source : source.feishuPreview;
+  return route?.topicKey ? "topic:" + route.topicKey : "run:" + source.runId;
+}
+
 export function groupFeishuSources(
   sources: ReadonlyArray<FeishuSource>,
   overrides: ReadonlyMap<string, string>,
 ) {
   const groups = new Map<string, FeishuSource[]>();
+  const latest = new Map<string, FeishuSource>();
+  const version = (source: FeishuSource) =>
+    (source.kind === "feishu" ? source : source.feishuPreview)?.messageVersion ?? 0;
   for (const source of sources) {
+    const key = feishuSourceKey(source);
+    const previous = latest.get(key);
+    if (
+      !previous ||
+      version(source) > version(previous) ||
+      (version(source) === version(previous) && source.kind === "feishu")
+    )
+      latest.set(key, source);
+  }
+  for (const source of latest.values()) {
     const route = source.kind === "feishu" ? source : source.feishuPreview;
     const key =
       overrides.get(source.runId) ??
-      (route?.clusterKey ? "cluster:" + route.clusterKey : "run:" + source.runId);
+      (route?.clusterKey ? "cluster:" + route.clusterKey : feishuSourceKey(source));
     const group = groups.get(key) ?? [];
     group.push(source);
     groups.set(key, group);

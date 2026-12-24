@@ -1264,6 +1264,69 @@ describe("Feishu focus mode", () => {
 });
 
 describe("manager inbox", () => {
+  it("hides incomplete radar classifications and never labels a dismissal as sending", () => {
+    const workflow = "guagua-feishu-topic";
+    const model = adaptGuaguaRelayModel({
+      snapshot: {
+        workflows: [],
+        questions: [],
+        runs: ["review", "drafting", "asking"].map((stage) =>
+          makeRun({
+            runId: stage,
+            workflow,
+            version: 9,
+            status: "running",
+            tags: ["feishu:stage:" + stage],
+          }),
+        ),
+      },
+    });
+    expect(model.working).toMatchObject([{ runId: "drafting" }]);
+  });
+
+  it("deduplicates pending questions and badges by exact topic even without preview tags", () => {
+    const workflow = "guagua-feishu-topic";
+    const messages = ["group:root", "group:root", "group:other", "dm:p2p", "dm:p2p"];
+    const snapshot: WorkflowRunsSnapshot = {
+      workflows: [],
+      runs: messages.map((_, i) => makeRun({ runId: String(i), workflow })),
+      questions: messages
+        .map((topic, i) =>
+          makeQuestion({
+            runId: String(i),
+            name: "decide-0",
+            request: {
+              title: "Radar",
+              choices: ["暂不回复"],
+              data: {
+                guaguaCardKind: "feishu",
+                topicKey: "feishu:" + topic,
+                messageVersion: i + 1,
+                messageCount: i + 1,
+                context: "context " + i,
+                latestMessageMs: NOW_MS,
+                quote: "message " + i,
+              },
+            },
+          }),
+        )
+        .reverse(),
+    };
+    const model = adaptGuaguaRelayModel({ snapshot });
+    expect(model.needs).toMatchObject([{ code: "F1" }, { code: "F2" }, { code: "F3" }]);
+    expect(model.needs).toMatchObject([
+      {
+        runId: "1",
+        messageCount: 2,
+        context: "context 1",
+        messageAt: new Date(NOW_MS).toISOString(),
+      },
+      { runId: "2" },
+      { runId: "4", quote: "message 4" },
+    ]);
+    expect(summarizeGuaguaRelaySnapshot(snapshot).pendingFeishuCount).toBe(3);
+  });
+
   it("hides a superseded question immediately but keeps other topics and the new preview", () => {
     const topic = "feishu:chat:root";
     const workflow = "guagua-feishu-topic";

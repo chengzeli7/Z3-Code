@@ -240,7 +240,7 @@ describe("BackgroundRelayRail", () => {
     expect(screen.container.querySelector('[data-guagua-kind="pr"]')).not.toBeNull();
   });
 
-  it("aligns header badge with workflowNeeds, persists drafts across tone switches & collapse, guards 800-char limit, separates live merge vs defer, supports multi-line handoff rework and orphan dismiss", async () => {
+  it("aligns header badge with workflowNeeds, keeps Feishu read-only across collapse, separates live merge vs defer, supports multi-line handoff rework and orphan dismiss", async () => {
     using _reset = resetGuaguaStore();
     const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
       async () => true,
@@ -274,31 +274,9 @@ describe("BackgroundRelayRail", () => {
     // Unlisted open questions notice renders when snapshot has older open questions outside window.
     expect(screen.container.querySelector("[data-guagua-unlisted-notice]")).not.toBeNull();
 
-    // Feishu card: primary button stays concise ("Send") across tabs and edits; draft persists.
-    const primaryBtn = screen.container.querySelector<HTMLButtonElement>(
-      '[data-guagua-primary-action="F1"]',
-    )!;
-    expect(primaryBtn.textContent).toBe("Send");
-
-    const draftArea = screen.container.querySelector<HTMLTextAreaElement>(
-      '[data-guagua-draft-input="F1"]',
-    )!;
-    await userEvent.clear(draftArea);
-    await userEvent.type(draftArea, "我先帮你合，顺便找 Sam 加权限");
-    expect(primaryBtn.textContent).toBe("Send");
-    expect(screen.container.querySelector('[data-guagua-final-preview="F1"]')).not.toBeNull();
-
-    await userEvent.click(screen.getByRole("button", { name: "Short" }));
-    expect(primaryBtn.textContent).toBe("Send");
-    expect(
-      screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')?.value,
-    ).toBe("收到，我先帮你合。");
-    await userEvent.click(screen.getByRole("button", { name: "Steady" }));
-    expect(
-      screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')?.value,
-    ).toBe("我先帮你合，顺便找 Sam 加权限");
-
-    // Collapse & re-expand preserves persisted draft.
+    const radar = () => screen.container.querySelector('[data-guagua-card="F1"]')!;
+    expect(radar().querySelector("textarea, [data-guagua-primary-action]")).toBeNull();
+    expect(radar().querySelector("a")?.href).toBe("https://example.feishu.cn/x");
     await screen.rerender(
       <BackgroundRelayRail
         environmentId={ENV_ID}
@@ -327,34 +305,7 @@ describe("BackgroundRelayRail", () => {
         onOpenThread={onOpenThread}
       />,
     );
-    expect(
-      screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')?.value,
-    ).toBe("我先帮你合，顺便找 Sam 加权限");
-
-    // Over 800-char limit disables primary submit.
-    await act(() => {
-      useGuaguaRailStore.getState().setDraft(`${ENV_ID}:run-f1:decide-0:steady`, "x".repeat(805));
-    });
-    expect(
-      screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')
-        ?.disabled,
-    ).toBe(true);
-    expect(
-      screen.container.querySelector<HTMLElement>('[data-guagua-draft-count="F1"]')?.textContent,
-    ).toBe("805/800");
-
-    // Non-whitelisted URL disables primary submit and shows inline validation error.
-    await act(() => {
-      useGuaguaRailStore
-        .getState()
-        .setDraft(`${ENV_ID}:run-f1:decide-0:steady`, "看下 https://evil.example.com/phish");
-    });
-    expect(
-      screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')
-        ?.disabled,
-    ).toBe(true);
-    expect(screen.container.querySelector('[data-guagua-draft-error="F1"]')).not.toBeNull();
-
+    expect(radar().querySelector("textarea, [data-guagua-primary-action]")).toBeNull();
     // Bring to chat passes rich structured card context without requiring prompt text injection.
     await userEvent.click(
       screen.container.querySelector<HTMLButtonElement>('[data-guagua-bring-to-chat="F1"]')!,
@@ -368,26 +319,18 @@ describe("BackgroundRelayRail", () => {
       targetLabel: "飞书 · Android 原生",
       summary: "林舟询问 PR #1985 合入权限",
       quote: "1985 已经全绿，麻烦看下合入权限？",
-      body: "full body for F1",
-      choices: ["发稳妥版", "发简短版", "edit_send", "暂不回复"],
+      body: "full body for F1\nhttps://example.feishu.cn/x",
+      choices: ["暂不回复"],
       shadowMode: false,
       dismissChoiceValue: "暂不回复",
     });
 
-    // Restore valid edited draft and submit.
-    await act(() => {
-      useGuaguaRailStore
-        .getState()
-        .setDraft(`${ENV_ID}:run-f1:decide-0:steady`, "我先帮你合，顺便找 Sam 加权限");
-    });
-    await userEvent.click(
-      screen.container.querySelector<HTMLButtonElement>('[data-guagua-primary-action="F1"]')!,
-    );
+    expect(onAnswerQuestion).not.toHaveBeenCalled();
+    await userEvent.click(radar().querySelector<HTMLButtonElement>("[data-guagua-dismiss]")!);
     expect(onAnswerQuestion).toHaveBeenCalledWith({
       runId: "run-f1",
       name: "decide-0",
-      choice: "edit_send",
-      reason: "我先帮你合，顺便找 Sam 加权限",
+      choice: "暂不回复",
     });
     // Submitting F1 immediately enters stage-1 fade without blocking P1 below it.
     expect(
@@ -816,18 +759,21 @@ describe("BackgroundRelayRail", () => {
       />,
     );
 
-    const trialPrimaryBtn = screen.container.querySelector<HTMLButtonElement>(
-      '[data-guagua-primary-action="F1"]',
-    )!;
-    // Trial badge and "(trial)" button suffix are retired globally.
-    expect(trialPrimaryBtn.textContent).toBe("Send");
-    expect(screen.container.textContent).not.toContain("Trial");
-    await userEvent.click(trialPrimaryBtn);
-    expect(
-      screen.container.querySelector<HTMLElement>("[data-guagua-execution-banner]")?.dataset
-        .guaguaExecutionBanner,
-    ).toBe("pending");
-
+    expect(screen.container.querySelector('[data-guagua-primary-action="F1"]')).toBeNull();
+    await act(() =>
+      useGuaguaRailStore.getState().trackSubmission(ENV_ID, {
+        key: "run-f-trial:decide-0",
+        runId: "run-f-trial",
+        questionName: "decide-0",
+        code: "F1",
+        cardKind: "feishu",
+        title: "林舟确认发布时间",
+        choice: "采用稳妥版（影子仅记录）",
+        shadowMode: true,
+        instantDismiss: false,
+        submittedAt: "2026-12-08T02:01:01.000Z",
+      }),
+    );
     // Snapshot refresh reports the workflow run completed -> banner turns into explicit trial receipt.
     const completedSnapshot: WorkflowRunsSnapshot = {
       workflows: [],
@@ -1491,10 +1437,10 @@ describe("BackgroundRelayRail", () => {
     await userEvent.click(workingTab);
 
     expect(screen.container.querySelector('[data-guagua-working="R1"]')?.textContent).toContain(
-      "Drafting reply…",
+      "Reading conversation…",
     );
     expect(screen.container.querySelector('[data-guagua-working="R2"]')?.textContent).toContain(
-      "New message arrived, updating draft…",
+      "Updating conversation…",
     );
     expect(screen.container.querySelector('[data-guagua-working="R3"]')?.textContent).toContain(
       "Watching CI & reviews…",
@@ -2207,29 +2153,49 @@ describe("manager inbox", () => {
     await screen.rerender(inbox({ ...base, counts: empty.counts }));
     expect(compact()).toBeNull();
     expect(screen.container.textContent).not.toContain("排查繁体文案回归");
-    expect(screen.container.querySelector('[data-guagua-primary-action="F1"]')).not.toBeNull();
+    expect(screen.container.querySelector('[data-guagua-dismiss="F1"]')).not.toBeNull();
   });
 
-  it("never applies edits to a newer message within the same question", async () => {
+  it("updates one topic in place with the latest time, count, context and action target", async () => {
     using _reset = resetGuaguaStore();
-    const base = makeViewModel();
-    const card = base.needs[0];
-    if (card?.kind !== "feishu") throw new Error("Missing fixture");
-    const show = (messageVersion: number) =>
-      inbox({
-        ...base,
-        needs: [
-          { ...card, chatId: "group", messageVersion, steadyDraft: "reply " + messageVersion },
-        ],
-        counts: { ...base.counts, unlistedOpenQuestions: 0 },
-      });
-    await using screen = await render(show(1));
-    const draft = () =>
-      screen.container.querySelector<HTMLTextAreaElement>('[data-guagua-draft-input="F1"]')!;
-    await userEvent.type(draft(), " old");
-    expect(draft().value).toContain("old");
-    await screen.rerender(show(2));
-    expect(draft().value).toBe("reply 2");
+    const { group, model } = draftFixture(1);
+    const answer = vi.fn(async (_input: GuaguaAnswerInput) => true);
+    const latest = {
+      ...group,
+      key: "new:decide-0",
+      runId: "new",
+      messageVersion: 2,
+      messageCount: 2,
+      summary: "林舟请你确认这次回归是否包含登录",
+      context: "林舟 · 请确认回归范围",
+      quote: "@李承泽",
+      messageAt: "2026-12-08T03:09:00.000Z",
+    };
+    await using screen = await render(inbox({ ...model, needs: [group] }, answer), {
+      locale: "zh",
+    });
+    screen.container.style.width = "312px";
+    const card = screen.container.querySelector<HTMLElement>('[data-guagua-kind="feishu"]')!;
+    const first = card.textContent;
+    await screen.rerender(inbox({ ...model, needs: [group, latest] }, answer));
+    expect(screen.container.querySelectorAll('[data-guagua-kind="feishu"]')).toHaveLength(1);
+    expect(screen.container.querySelector('[data-guagua-kind="feishu"]')).toBe(card);
+    expect(card.textContent).not.toEqual(first);
+    expect(card.textContent).toContain("2 条消息");
+    expect(card.textContent).toContain("打开飞书");
+    expect(card.textContent).toContain("交给小米粥");
+    expect(card.textContent).toContain("忽略");
+    expect(card.clientWidth).toBeGreaterThan(0);
+    expect(card.textContent).toContain("请确认回归范围");
+    expect(card.textContent).toContain("@李承泽");
+    expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+    expect(card.querySelector("textarea, [data-guagua-primary-action]")).toBeNull();
+    await userEvent.click(card.querySelector<HTMLButtonElement>("[data-guagua-dismiss]")!);
+    expect(answer).toHaveBeenCalledWith({
+      runId: "new",
+      name: group.questionName,
+      choice: "暂不回复",
+    });
   });
 
   function draftFixture(messageVersion = 4) {
@@ -2301,44 +2267,18 @@ describe("manager inbox", () => {
     return { group, dm, model, preview };
   }
 
-  it("clears only the selected revision when two version numbers share a prefix", async () => {
+  it("never exposes quick send while a preview becomes actionable", async () => {
     using _reset = resetGuaguaStore();
-    const show = (version: number) => inbox(draftFixture(version).preview);
-    await using screen = await render(show(40));
-    const area = () =>
-      screen.container.querySelector<HTMLTextAreaElement>("[data-guagua-feishu-preview] textarea")!;
-    await userEvent.type(area(), "keep");
-    await screen.rerender(show(4));
-    await userEvent.type(area(), "remove");
-    await userEvent.clear(area());
-    await screen.rerender(show(40));
-    expect(area().value).toBe("keep");
-  });
-
-  it("clearing a preview restores the incoming steady reply and its send choice", async () => {
-    using _reset = resetGuaguaStore();
-    const { group, model, preview } = draftFixture();
+    const { model, preview } = draftFixture();
     const answer = vi.fn(async (_input: GuaguaAnswerInput) => true);
     await using screen = await render(inbox(preview, answer));
     const root = screen.container;
-    const area = root.querySelector<HTMLTextAreaElement>("[data-guagua-feishu-preview] textarea")!;
-    await userEvent.type(area, "temporary");
-    await userEvent.clear(area);
-    expect(useGuaguaRailStore.getState().draftsByKey).toEqual({});
+    expect(root.querySelector("[data-guagua-feishu-preview]")).not.toBeNull();
+    expect(root.querySelector("textarea, [data-guagua-primary-action]")).toBeNull();
     await screen.rerender(inbox(model, answer));
-    expect(root.querySelector<HTMLTextAreaElement>('[data-chat-id="team"] textarea')?.value).toBe(
-      group.steadyDraft,
-    );
-    const send = root.querySelector<HTMLButtonElement>(
-      '[data-chat-id="team"] [data-guagua-primary-action]',
-    )!;
-    expect(send.disabled).toBe(false);
-    await userEvent.click(send);
-    expect(answer).toHaveBeenCalledWith({
-      runId: group.runId,
-      name: group.questionName,
-      choice: group.steadyChoiceValue,
-    });
+    expect(root.querySelector("textarea, [data-guagua-primary-action]")).toBeNull();
+    expect(root.textContent).not.toContain("private-draft");
+    expect(answer).not.toHaveBeenCalled();
   });
 
   it("keeps the inbox open for decisions outside the recent run window", async () => {
@@ -2403,7 +2343,7 @@ describe("manager inbox", () => {
     );
   });
 
-  it("keeps edits across enrichment and regrouping and submits each source independently", async () => {
+  it("regroups related topics while dismissing each source independently", async () => {
     using _reset = resetGuaguaStore();
     const { group, dm, model, preview } = draftFixture();
     const answer = vi.fn(async (_input: GuaguaAnswerInput) => true);
@@ -2412,9 +2352,7 @@ describe("manager inbox", () => {
     const groups = () => root.querySelectorAll("[data-feishu-group]");
     expect(groups()).toHaveLength(1);
     expect(root.textContent).toContain("new-body");
-    expect(root.textContent).toContain("Drafting reply");
-    const area = root.querySelector<HTMLTextAreaElement>("[data-guagua-feishu-preview] textarea")!;
-    await userEvent.type(area, "my edit");
+    expect(root.textContent).toContain("Reading conversation");
     await screen.rerender(inbox(model, answer));
     expect(root.querySelector("[data-guagua-feishu-preview]")).toBeNull();
     expect(root.textContent).toContain("Related messages");
@@ -2426,28 +2364,18 @@ describe("manager inbox", () => {
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(groups()).toHaveLength(1);
-    expect(root.querySelector<HTMLTextAreaElement>('[data-chat-id="team"] textarea')?.value).toBe(
-      "my edit",
-    );
-    await userEvent.click(
-      root.querySelector<HTMLButtonElement>(
-        '[data-topic-key="feishu:team:root"] [data-guagua-primary-action]',
-      )!,
-    );
-    expect(answer).toHaveBeenNthCalledWith(1, {
-      runId: group.runId,
-      name: group.questionName,
-      choice: "edit_send",
-      reason: "my edit",
-    });
-    await userEvent.click(
-      root.querySelector<HTMLButtonElement>('[data-chat-id="dm"] [data-guagua-primary-action]')!,
-    );
-    expect(answer).toHaveBeenNthCalledWith(2, {
-      runId: dm.runId,
-      name: dm.questionName,
-      choice: "发稳妥版",
-    });
+    for (const source of [group, dm]) {
+      await userEvent.click(
+        root.querySelector<HTMLButtonElement>(
+          '[data-chat-id="' + source.chatId + '"] [data-guagua-dismiss]',
+        )!,
+      );
+      expect(answer).toHaveBeenCalledWith({
+        runId: source.runId,
+        name: source.questionName,
+        choice: "暂不回复",
+      });
+    }
   });
 });
 

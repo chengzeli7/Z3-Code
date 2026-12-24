@@ -28,7 +28,6 @@ import {
 } from "react";
 import { cn } from "~/lib/utils";
 import {
-  guaguaDraftKey,
   guaguaDraftQuestionPrefix,
   guaguaOrphanKey,
   useGuaguaRailStore,
@@ -62,7 +61,7 @@ import {
   type FeishuSource,
   summarizeGuaguaRelaySnapshot,
   resolveGuaguaExecutionOutcome,
-  validateFeishuEditDraft,
+  feishuSourceKey,
   type GuaguaBriefMetricTone,
   type GuaguaCardKind,
   type GuaguaExecutionReceiptKind,
@@ -82,7 +81,6 @@ import {
 
 const TWO_STEP_ARM_MS = 3500;
 const FEEDBACK_BANNER_MS = 5000;
-const FEISHU_DRAFT_MAX_CHARS = 800;
 
 const EMPTY_PENDING_SUBMISSIONS: ReadonlyArray<GuaguaTrackedSubmission> = [];
 const EMPTY_RECENT_RECEIPTS: ReadonlyArray<GuaguaExecutionReceipt> = [];
@@ -136,9 +134,9 @@ function formatWorkingStatusLabel(
     case "feishu": {
       const detailOrTitle = `${item.detail ?? ""} ${item.title ?? ""}`;
       if (item.stepKind === "recheck_wait" || FEISHU_REDRAFT_DETAIL_RE.test(detailOrTitle)) {
-        return gt`New message arrived, updating draft…`;
+        return gt`Updating conversation…`;
       }
-      return gt`Drafting reply…`;
+      return gt`Reading conversation…`;
     }
     case "pr_watch":
       return gt`Watching CI & reviews…`;
@@ -355,13 +353,19 @@ function CardHeaderRow(props: {
   );
 }
 
-function feishuDraftKey(
-  input: Parameters<typeof guaguaDraftKey>[0],
-  version: number | null | undefined,
-) {
-  // Keep a delimiter after the revision so prefix deletion cannot match a longer number.
-  return guaguaDraftKey(
-    version == null ? input : { ...input, questionName: input.questionName + ":v" + version },
+function FeishuSourceLink({ url }: { readonly url: string | null | undefined }) {
+  if (!url || !/^https:\/\/(?:[a-z0-9-]+\.)*(?:feishu\.cn|larksuite\.com)\//i.test(url))
+    return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="ms-auto inline-flex min-h-6 items-center gap-1 text-3xs text-muted-foreground hover:text-foreground"
+    >
+      <T>Open in Feishu</T>
+      <ExternalLinkIcon aria-hidden="true" className="size-3" />
+    </a>
   );
 }
 
@@ -376,84 +380,15 @@ function FeishuDecisionCard(props: {
 }) {
   const gt = useGT();
   const { card, environmentId } = props;
-  const hasStructuredDraft = card.steadyDraft.length > 0 || card.shortDraft.length > 0;
-  const hasShort = card.shortDraft.length > 0 && card.shortChoiceValue !== null;
-  const [variant, setVariant] = useState<"steady" | "short">("steady");
   const [busy, setBusy] = useState(false);
-  const [showFull, setShowFull] = useState(!hasStructuredDraft && Boolean(card.body));
-
-  const draftKey = feishuDraftKey(
-    {
-      environmentId,
-      runId: card.runId,
-      questionName: card.questionName,
-      tone: variant,
-    },
-    card.chatId ? card.messageVersion : null,
-  );
-  const persistedDraft = useGuaguaRailStore((state) => state.draftsByKey[draftKey]);
-  const setStoredDraft = useGuaguaRailStore((state) => state.setDraft);
+  const legacy = !card.quote && !card.messageCount && Boolean(card.body);
+  const [showFull, setShowFull] = useState(legacy);
   const clearDraftsForQuestion = useGuaguaRailStore((state) => state.clearDraftsForQuestion);
-
-  const baseDraft = variant === "short" && hasShort ? card.shortDraft : card.steadyDraft;
-  const currentText = persistedDraft !== undefined ? persistedDraft : baseDraft;
-  const draftValidation = validateFeishuEditDraft(currentText, FEISHU_DRAFT_MAX_CHARS);
-  const baseNormalized = validateFeishuEditDraft(baseDraft, FEISHU_DRAFT_MAX_CHARS).normalizedText;
-  const charCount = draftValidation.charCount;
-  const exceedsLimit = draftValidation.issue === "too_long";
-
-  const isEdited =
-    persistedDraft !== undefined &&
-    baseDraft.length > 0 &&
-    draftValidation.normalizedText !== baseNormalized &&
-    card.editSendChoiceValue !== null;
-  const editBlockedIssue = isEdited ? draftValidation.issue : null;
-
-  // Guard against blind sending on legacy live cards that lack structured draft text.
-  const requiresNativeVerification = !card.shadowMode && !hasStructuredDraft;
-
-  const primaryChoice = requiresNativeVerification
-    ? null
-    : isEdited
-      ? card.editSendChoiceValue
-      : variant === "short" && card.shortChoiceValue
-        ? card.shortChoiceValue
-        : (card.steadyChoiceValue ?? card.choices[0]?.value ?? null);
-
-  const primaryLabel = gt({ context: "verb, sends a Feishu reply" })`Send`;
   const displayQuote = card.quote ? compactGuaguaQuoteText(card.quote) : null;
-
   const displayTitle = card.summary || card.title;
-
-  const submitPrimary = async () => {
-    if (!primaryChoice || busy || !props.canAnswer) return;
-    if (isEdited && editBlockedIssue !== null) return;
-    setBusy(true);
-    const ok = await props.onSubmit(
-      {
-        runId: card.runId,
-        name: card.questionName,
-        choice: primaryChoice,
-        ...(isEdited ? { reason: draftValidation.normalizedText } : {}),
-      },
-      {
-        code: card.code,
-        cardKind: "feishu",
-        title: displayTitle,
-        shadowMode: card.shadowMode,
-      },
-    );
-    if (ok) {
-      clearDraftsForQuestion(
-        guaguaDraftQuestionPrefix({
-          environmentId,
-          runId: card.runId,
-          questionName: card.questionName,
-        }),
-      );
-    }
-    setBusy(false);
-  };
+  const count = card.messageCount ?? 1;
+  const link = card.links[0]?.url;
+  const label = card.targetLabel ?? gt`Feishu message`;
 
   const submitDismiss = async () => {
     if (!card.dismissChoiceValue || busy || !props.canAnswer) return;
@@ -495,16 +430,31 @@ function FeishuDecisionCard(props: {
     >
       <CardHeaderRow
         code={card.code}
-        label={card.targetLabel ?? gt`Feishu message`}
-        timestamp={card.askedAt}
+        label={
+          card.senderName && !label.includes(card.senderName)
+            ? label + " · " + card.senderName
+            : label
+        }
+        timestamp={card.messageAt ?? card.askedAt}
         timestampFormat={props.timestampFormat}
-        badge={card.urgency}
+        badge={count > 1 ? gt`${{ count }} messages` : card.urgency === "P0" ? card.urgency : null}
         badgeTone="info"
       />
 
-      <p className="line-clamp-2 break-words text-xs font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
-        {displayTitle}
-      </p>
+      {card.context ? (
+        <p
+          data-feishu-context
+          className="line-clamp-2 text-2xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]"
+        >
+          {card.context}
+        </p>
+      ) : null}
+      {displayTitle !== displayQuote &&
+      displayTitle !== [card.context, displayQuote].filter(Boolean).join(" → ") ? (
+        <p className="line-clamp-2 break-words text-xs font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
+          {displayTitle}
+        </p>
+      ) : null}
 
       {displayQuote ? (
         <blockquote className="min-w-0 overflow-x-hidden border-l-2 border-border pl-2 text-2xs leading-relaxed text-muted-foreground break-words [overflow-wrap:anywhere]">
@@ -512,132 +462,22 @@ function FeishuDecisionCard(props: {
         </blockquote>
       ) : null}
 
-      {hasStructuredDraft ? (
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            {hasShort ? (
-              <div
-                className="inline-flex w-fit items-center gap-0.5 rounded-md bg-muted/80 p-0.5"
-                role="group"
-                aria-label={gt`Draft tone`}
-              >
-                <button
-                  type="button"
-                  aria-pressed={variant === "steady"}
-                  onClick={() => {
-                    if (variant !== "steady") setVariant("steady");
-                  }}
-                  className={cn(
-                    "cursor-pointer rounded px-2 py-0.5 text-3xs transition-colors",
-                    variant === "steady"
-                      ? "bg-background font-medium text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <T>Steady</T>
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={variant === "short"}
-                  onClick={() => {
-                    if (variant !== "short") setVariant("short");
-                  }}
-                  className={cn(
-                    "cursor-pointer rounded px-2 py-0.5 text-3xs transition-colors",
-                    variant === "short"
-                      ? "bg-background font-medium text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <T>Short</T>
-                </button>
-              </div>
-            ) : (
-              <span className="text-3xs text-muted-foreground">
-                <T>Draft</T>
-              </span>
-            )}
-            <span
-              data-guagua-draft-count={card.code}
-              className={cn(
-                "text-3xs tabular-nums",
-                exceedsLimit ? "font-semibold text-destructive" : "text-muted-foreground",
-              )}
-            >
-              {charCount}/{FEISHU_DRAFT_MAX_CHARS}
-            </span>
-          </div>
-
-          <textarea
-            aria-label={gt`Feishu reply draft`}
-            data-guagua-draft-input={card.code}
-            rows={3}
-            value={currentText}
-            readOnly={card.editSendChoiceValue === null}
-            onChange={(event) => setStoredDraft(draftKey, event.target.value)}
-            className={cn(
-              "min-h-14 w-full resize-y rounded-lg border bg-card px-2 py-1.5 text-xs leading-relaxed text-foreground focus-visible:outline-none",
-              exceedsLimit ||
-                editBlockedIssue === "forbidden_content" ||
-                editBlockedIssue === "disallowed_url"
-                ? "border-destructive focus-visible:border-destructive"
-                : "border-border/80 focus-visible:border-ring",
-            )}
-          />
-
-          {exceedsLimit ? (
-            <p className="text-3xs text-destructive">
-              <T>Exceeds the 800-character limit. Shorten before sending.</T>
-            </p>
-          ) : editBlockedIssue === "forbidden_content" ? (
-            <p data-guagua-draft-error={card.code} className="text-3xs text-destructive">
-              <T>Remove code fences, HTML tags, secrets, or local paths before sending.</T>
-            </p>
-          ) : editBlockedIssue === "disallowed_url" ? (
-            <p data-guagua-draft-error={card.code} className="text-3xs text-destructive">
-              <T>
-                Contains a link outside the allowed domains. Remove or replace it before sending.
-              </T>
-            </p>
-          ) : isEdited && editBlockedIssue === null ? (
-            <p
-              data-guagua-final-preview={card.code}
-              className="rounded-md bg-muted/60 px-2 py-1 text-3xs leading-snug text-muted-foreground"
-            >
-              {gt`Will send edited text (${{ count: charCount }} chars)`}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-
       {showFull && card.body ? (
         <RelayMarkdownBody text={card.body} fullBodyCode={card.code} maxHeightClass="max-h-44" />
       ) : null}
 
       <div className="flex flex-wrap items-center gap-1 pt-0.5">
-        {requiresNativeVerification ? (
+        {legacy ? (
           <Link
             to="/workflows"
             search={{ env: environmentId, run: card.runId }}
             data-guagua-native-detail={card.code}
-            className="inline-flex h-6 items-center gap-1 rounded-md border border-border bg-secondary px-2 text-3xs font-medium text-foreground hover:bg-accent"
+            className="inline-flex items-center gap-1 text-3xs"
           >
             <T>Review in Workflows</T>
             <ArrowUpRightIcon aria-hidden="true" className="size-3" />
           </Link>
-        ) : primaryChoice ? (
-          <Button
-            type="button"
-            size="micro"
-            variant="default"
-            data-guagua-primary-action={card.code}
-            disabled={busy || !props.canAnswer || (isEdited && editBlockedIssue !== null)}
-            onClick={() => void submitPrimary()}
-          >
-            {busy ? gt`Submitting…` : primaryLabel}
-          </Button>
         ) : null}
-
         <Button
           type="button"
           size="micro"
@@ -653,15 +493,15 @@ function FeishuDecisionCard(props: {
               targetLabel: card.targetLabel,
               summary: card.summary,
               quote: card.quote,
-              body: card.body,
-              choices: card.choices.map((choice) => choice.value),
+              body: [card.context, card.body, link].filter(Boolean).join("\n"),
+              choices: card.dismissChoiceValue ? [card.dismissChoiceValue] : [],
               shadowMode: card.shadowMode,
               dismissChoiceValue: card.dismissChoiceValue,
             })
           }
         >
           <MessageSquarePlusIcon />
-          <T>Bring to chat</T>
+          <T>Ask in chat</T>
         </Button>
 
         {card.dismissChoiceValue ? (
@@ -678,7 +518,7 @@ function FeishuDecisionCard(props: {
         ) : null}
 
         <div className="ms-auto flex items-center gap-1.5">
-          {card.body ? (
+          {legacy ? (
             <Button
               type="button"
               size="micro"
@@ -689,28 +529,7 @@ function FeishuDecisionCard(props: {
               {showFull ? <T>Collapse</T> : <T>Details</T>}
             </Button>
           ) : null}
-          {!requiresNativeVerification ? (
-            <Link
-              to="/workflows"
-              search={{ env: environmentId, run: card.runId }}
-              data-guagua-native-link={card.code}
-              className="inline-flex items-center gap-0.5 text-3xs text-muted-foreground hover:text-foreground"
-            >
-              <T>Native</T>
-              <ArrowUpRightIcon aria-hidden="true" className="size-2.5" />
-            </Link>
-          ) : null}
-          {card.links[0] ? (
-            <a
-              href={card.links[0].url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-0.5 text-3xs text-muted-foreground hover:text-foreground"
-            >
-              <T>Source</T>
-              <ExternalLinkIcon aria-hidden="true" className="size-2.5" />
-            </a>
-          ) : null}
+          <FeishuSourceLink url={link} />
         </div>
       </div>
     </article>
@@ -1313,8 +1132,6 @@ function feishuSourceLabel(
  * run's preview tags, so it shows up seconds after the colleague hits send, before any model call.
  */
 function FeishuPreviewCard(props: {
-  readonly environmentId: EnvironmentId;
-  readonly canAnswer: boolean;
   readonly item: Extract<GuaguaWorkingItem, { readonly kind: "workflow-run" }>;
   readonly timestampFormat: TimestampFormat;
   readonly canCancelWorkflow: boolean;
@@ -1324,18 +1141,7 @@ function FeishuPreviewCard(props: {
   const gt = useGT();
   const { item } = props;
   const preview = item.feishuPreview ?? null;
-  const draftKey = preview?.questionName
-    ? feishuDraftKey(
-        {
-          environmentId: props.environmentId,
-          runId: item.runId,
-          questionName: preview.questionName,
-          tone: "steady",
-        },
-        preview.chatId ? preview.messageVersion : null,
-      )
-    : null;
-  const text = useGuaguaRailStore((state) => (draftKey ? state.draftsByKey[draftKey] : undefined));
+  const count = preview?.messageCount ?? 1;
   const sender = preview?.senderName ?? null;
   const where = preview?.chatName ?? null;
   const heading = sender
@@ -1356,35 +1162,30 @@ function FeishuPreviewCard(props: {
         label={feishuSourceLabel(gt, preview?.kind ?? null)}
         timestamp={preview?.messageAt ?? item.updatedAt}
         timestampFormat={props.timestampFormat}
-        badge={null}
+        badge={count > 1 ? gt`${{ count }} messages` : null}
         badgeTone="info"
       />
       <p className="line-clamp-1 break-words text-xs font-medium leading-snug text-foreground [overflow-wrap:anywhere]">
         {heading}
       </p>
+      {preview?.context ? (
+        <p
+          data-feishu-context
+          className="line-clamp-2 text-2xs text-muted-foreground [overflow-wrap:anywhere]"
+        >
+          {preview.context}
+        </p>
+      ) : null}
       {preview?.quote ? (
         <blockquote className="line-clamp-3 min-w-0 overflow-x-hidden border-l-2 border-info/40 pl-2 text-2xs leading-relaxed text-muted-foreground break-words [overflow-wrap:anywhere]">
           {preview.quote}
         </blockquote>
       ) : null}
-      {draftKey && props.canAnswer ? (
-        <textarea
-          aria-label={gt`Feishu reply draft`}
-          rows={2}
-          className="min-h-14 w-full resize-y rounded-lg border border-border/80 bg-card px-2 py-1.5 text-xs leading-relaxed focus-visible:border-ring"
-          value={text ?? ""}
-          onChange={(event) => {
-            const store = useGuaguaRailStore.getState();
-            const value = event.target.value;
-            if (value === "") store.clearDraftsForQuestion(draftKey);
-            else store.setDraft(draftKey, value);
-          }}
-        />
-      ) : null}
       <div className="flex items-center justify-between gap-2 pt-0.5">
         <span role="status" className="min-w-0 truncate text-2xs text-muted-foreground">
           {formatWorkingStatusLabel(gt, item)}
         </span>
+        <FeishuSourceLink url={item.subjectUrl} />
         {props.canCancelWorkflow && props.onCancelWorkflowRun !== undefined ? (
           <Button
             type="button"
@@ -2477,7 +2278,7 @@ export function BackgroundRelayRail(props: {
     }
     if (item.kind === "feishu") {
       return (
-        <ExitAnimatedCard key={item.key} exitPhase={exitPhase}>
+        <ExitAnimatedCard key={feishuSourceKey(item)} exitPhase={exitPhase}>
           <FeishuDecisionCard
             environmentId={environmentId}
             card={item}
@@ -2619,7 +2420,7 @@ export function BackgroundRelayRail(props: {
         </div>
       ) : null}
       {members.map((item) => (
-        <div key={item.runId} className="flex min-w-0 flex-col gap-1">
+        <div key={feishuSourceKey(item)} className="flex min-w-0 flex-col gap-1">
           {sources.length > 1 ? (
             <div className="flex min-w-0 items-center justify-between gap-1 px-1 text-3xs text-muted-foreground">
               <span className="truncate">
@@ -2664,8 +2465,6 @@ export function BackgroundRelayRail(props: {
           ) : (
             <FeishuPreviewCard
               item={item}
-              environmentId={environmentId}
-              canAnswer={props.canAnswer}
               timestampFormat={props.timestampFormat}
               canCancelWorkflow={props.canCancelWorkflow ?? props.canAnswer}
               cancelling={cancellingRunIds.has(item.runId)}
