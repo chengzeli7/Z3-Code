@@ -2,6 +2,9 @@
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import patch
+import io
+import json
 
 
 cli = runpy.run_path(str(Path(__file__).with_name("guagua-dot")))
@@ -24,6 +27,36 @@ class ReceiptTest(unittest.TestCase):
                          {"taskId": "other"}, {"threadId": None}, {"status": "running"}):
             with self.subTest(mismatch=mismatch):
                 self.assertIsNone(receipt("work_request", work, {**accepted, **mismatch}))
+
+    def test_bound_results_and_claims(self):
+        keys = {key: accepted[key] for key in ("workRequestId", "requestId", "deliveryToken")}
+        done = {**accepted, "executionConfirmed": True, "status": "succeeded",
+                "summary": "Commit 2e2d6f6512"}
+        self.assertEqual(receipt("status", {"requestId": "original"}, done), done)
+        self.assertEqual(receipt("work_request", work, done), done)
+        self.assertEqual(receipt("watch", keys, done), done)
+        for bad in ({"summary": "Bearer private"}, {"executionConfirmed": False},
+                    {"summary": "Commit 1234567890"}, {"summary": "Commit abcdefabcd"},
+                    {"status": "waiting"}, {"deliveryToken": "wrong"}, {"requestId": "other"}):
+            self.assertIsNone(receipt("watch", keys, {**done, **bad}))
+
+    def test_watch_only_repeats_pending_reads(self):
+        keys = {key: accepted[key] for key in ("workRequestId", "requestId", "deliveryToken")}
+        invoke = cli["invoke"]
+        with patch.dict(invoke.__globals__) as env, patch("sys.argv", ["guagua-dot", "watch"]), \
+                patch("sys.stdin", io.TextIOWrapper(io.BytesIO(json.dumps(keys).encode()))), \
+                patch("time.sleep") as sleep:
+            responses = iter([{"pending": True}, {"alreadyReported": True}])
+            calls = []
+
+            def exchange(action, payload):
+                calls.append((action, payload))
+                return next(responses)
+
+            env["exchange"] = exchange
+            self.assertEqual(invoke(), {"alreadyReported": True})
+            self.assertEqual(calls, [("watch", keys)] * 2)
+            sleep.assert_called_once_with(3)
 
     def test_status_checks_the_requested_key(self):
         for key in ("workRequestId", "requestId"):

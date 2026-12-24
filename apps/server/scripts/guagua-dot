@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import stat
 import sys
+import time
 import unicodedata
 
 
@@ -17,7 +18,7 @@ def unique(pairs):
     return result
 
 
-LIMITS = {"dispatch": 4096, "status": 4096, "handoff": 8192, "work_request": 32768}
+LIMITS = {"dispatch": 4096, "status": 4096, "watch": 4096, "handoff": 8192, "work_request": 32768}
 SCOPES = ("z3-code", "emochi-android", "android-pr-review-bot", "flow-main", "general")
 WORK_FIELDS = {"requestId", "projectScope", "goal", "acceptanceCriteria",
                "explicitActions", "voiceConfirmedSummary"}
@@ -38,6 +39,9 @@ def bounded(value, limit):
 def valid(action, value):
     if not isinstance(value, dict):
         return False
+    if action == "watch":
+        return (set(value) == {"requestId", "workRequestId", "deliveryToken"}
+                and all(identifier(item) for item in value.values()))
     if action == "status":
         if len(value) != 1:
             return False
@@ -81,6 +85,15 @@ def receipt(action, payload, reply):
             return {"error": error, "requestId": reply["requestId"], "rejectedAt": reply["rejectedAt"]}
         return {"error": error}
 
+    if action == "watch":
+        if (set(reply) == {"pending"} and reply["pending"] is True
+                or set(reply) == {"alreadyReported"} and reply["alreadyReported"] is True):
+            return reply
+        if (not valid("watch", payload) or any(reply.get(k) != v for k, v in payload.items())
+                or reply.get("status") not in ("succeeded", "failed", "cancelled", "blocked")
+                or "threadId" not in reply):
+            return None
+
     kinds = reply.keys() & {"workRequestId", "taskId", "handoffId"}
     if len(kinds) != 1:
         return None
@@ -94,7 +107,7 @@ def receipt(action, payload, reply):
             return None
         if reply["requestId" if key == "requestId" else kind] != expected:
             return None
-    elif (kind != {"work_request": "workRequestId", "dispatch": "taskId", "handoff": "handoffId"}[action]
+    elif action != "watch" and (kind != {"work_request": "workRequestId", "dispatch": "taskId", "handoff": "handoffId"}[action]
           or reply["requestId"] != payload["requestId"]):
         return None
 
@@ -103,10 +116,10 @@ def receipt(action, payload, reply):
         fields.update(("projectScope", "threadId"))
         if action == "work_request" and reply.get("projectScope") != payload["projectScope"]:
             return None
-        # Only historical sandbox rows omit threadId and may report execution states.
+        # Historical sandbox rows omit threadId. Never consume those as voice results.
         if action == "work_request" or "threadId" in reply:
             if not identifier(reply.get("threadId")) or reply.get("status") not in (
-                "accepted", "delivered", "blocked", "failed"
+                "accepted", "delivered", "running", "waiting", "succeeded", "cancelled", "blocked", "failed"
             ):
                 return None
         if not identifier(reply.get("deliveryToken")) or not reply.get("createdAt"):
@@ -120,8 +133,29 @@ def receipt(action, payload, reply):
     result = {key: val for key, val in reply.items() if key in fields}
     if any(val is not None and not isinstance(val, str) for val in result.values()):
         return None
-    if kind == "workRequestId" and result["status"] == "delivered":
-        result["executionConfirmed"] = False
+    if kind == "workRequestId" and "threadId" in reply:
+        status = result["status"]
+        confirmed = reply.get("executionConfirmed")
+        if "executionConfirmed" in reply:
+            if (type(confirmed) is not bool
+                    or status in ("accepted", "delivered", "blocked") and confirmed
+                    or status in ("running", "waiting", "succeeded") and not confirmed):
+                return None
+            result["executionConfirmed"] = confirmed
+        elif status in ("running", "waiting", "succeeded", "cancelled"):
+            return None
+        elif status == "delivered":
+            result["executionConfirmed"] = False
+        summary = reply.get("summary")
+        if "summary" in reply:
+            allowed = {"failed": ("投递失败", "执行轮次失败"), "blocked": ("投递被阻止",),
+                       "cancelled": ("执行轮次已取消",), "succeeded": ("执行轮次已完成",)}
+            if (not isinstance(summary, str) or summary not in allowed.get(status, ())
+                    and not (status == "succeeded" and re.fullmatch(r"Commit (?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{10}", summary))):
+                return None
+            result["summary"] = summary
+        elif status in ("succeeded", "cancelled"):
+            return None
     return result
 
 
@@ -140,6 +174,14 @@ def invoke():
     except (ValueError, RecursionError, UnicodeError):
         return {"error": "invalid_request"}
 
+    while True:
+        reply = exchange(action, payload)
+        if action != "watch" or reply != {"pending": True}:
+            return reply
+        time.sleep(3)
+
+
+def exchange(action, payload):
     # Keep the installed helper's private, single-request transport. No endpoint
     # arguments, redirects, automatic retries or fallback to another action.
     directory = Path.home() / ".z3-code" / "userdata" / "guagua-dot"
@@ -152,7 +194,7 @@ def invoke():
             info = path.lstat()
             if not check(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                 return {"error": "unauthorized"}
-        frame = {"action": action, "input": payload, "auth": token.read_text("ascii")}
+        frame = {"action": "work_result" if action == "watch" else action, "input": payload, "auth": token.read_text("ascii")}
         encoded = json.dumps(frame, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
         if len(encoded) > (32768 if action == "work_request" else 8192):
             return {"error": "invalid_request"}

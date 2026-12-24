@@ -453,3 +453,48 @@ it.each([
 ])("keeps diagnosis, development and explicit prohibitions open: %s", (goal) => {
   expect(parseWork({ ...work, goal })).toEqual({ ...work, goal });
 });
+
+it("upgrades delivered receipts and recovers after an observation failure without another send", async () => {
+  using db = new NodeSqlite.DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE voice_work(
+    workRequestId TEXT PRIMARY KEY,requestId TEXT UNIQUE,deliveryToken TEXT UNIQUE,
+    projectScope TEXT,payload TEXT,threadId TEXT,projectId TEXT,status TEXT,attempts INTEGER,createdAt TEXT);
+    INSERT INTO voice_work VALUES('wid','one','token','z3-code','{}','manager','dot','delivered',0,'then')`);
+  const deliver = vi.fn(async () => "delivered" as const);
+  const observe = vi
+    .fn(async () => ({
+      runId: "original",
+      status: "succeeded" as const,
+      started: true,
+      commit: "Bearer private-marker",
+    }))
+    .mockRejectedValueOnce(new Error("offline"));
+  const channel = { resolveTarget: async () => null, deliver, observe };
+  const delegation = makeDelegation(db, channel, vi.fn());
+  delegation.refresh();
+  await expect.poll(() => observe.mock.calls.length).toBe(1);
+  expect(delegation.lookup("one", true)).toMatchObject({
+    status: "delivered",
+    executionConfirmed: false,
+  });
+  delegation.refresh();
+  await expect
+    .poll(() => delegation.lookup("wid", false))
+    .toMatchObject({
+      status: "succeeded",
+      summary: "执行轮次已完成",
+      executionConfirmed: true,
+      deliveryToken: "token",
+    });
+  const done = delegation.lookup("wid", false);
+  delegation.close();
+  const recovered = makeDelegation(db, channel, vi.fn());
+  recovered.schedule();
+  recovered.refresh();
+  expect(recovered.lookup("one", true)).toEqual(done);
+  expect(observe).toHaveBeenCalledTimes(2);
+  expect(deliver).not.toHaveBeenCalled();
+  expect(JSON.stringify(db.prepare("SELECT * FROM voice_work").all())).not.toContain(
+    "private-marker",
+  );
+});

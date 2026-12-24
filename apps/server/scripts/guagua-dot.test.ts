@@ -200,6 +200,7 @@ it("keeps vetoes out of the work queue and preserves legacy status lookups", asy
   expect(await cli("status", { workRequestId: accepted.workRequestId })).toEqual({
     ...accepted,
     status: "blocked",
+    summary: "投递被阻止",
   });
   expect(deliveries.map((item) => item.work)).toEqual([minimal]);
   const note = await cli("handoff", { requestId: "note", kind: "plan", text: "仅供参考" });
@@ -212,4 +213,39 @@ it("keeps vetoes out of the work queue and preserves legacy status lookups", asy
     allowedActions: ["read_only"],
   });
   expect(await cli("status", { taskId: task.taskId })).toMatchObject({ requestId: "read" });
+});
+
+it("returns a terminal result to one watcher and leaves status readable", async () => {
+  const { open, cli } = fixture();
+  const bridge = await open({
+    resolveTarget: async () => target,
+    deliver: async () => "delivered",
+    observe: async () => ({
+      runId: "one",
+      status: "succeeded",
+      started: true,
+      commit: "2e2d6f6512",
+    }),
+  });
+  const { requestId, workRequestId, deliveryToken } = await cli("work_request", work);
+  const keys = { requestId, workRequestId, deliveryToken };
+  expect(await cli("watch", { requestId })).toEqual({ error: "invalid_request" });
+  expect(await cli("watch", { ...keys, deliveryToken: "other" })).toEqual({ error: "not_found" });
+  const done = await cli("status", { requestId });
+  expect(done).toMatchObject({
+    ...keys,
+    status: "succeeded",
+    summary: "Commit 2e2d6f6512",
+    executionConfirmed: true,
+  });
+  expect(await cli("watch", keys)).toEqual(done);
+  bridge.close();
+  await open({
+    resolveTarget: async () => target,
+    deliver: async () => {
+      throw new Error("unexpected send");
+    },
+  });
+  expect(await cli("watch", keys)).toEqual({ alreadyReported: true });
+  expect(await cli("status", { workRequestId })).toEqual(done);
 });

@@ -14,7 +14,13 @@ import { makeGuaguaManagerRoleResolver } from "../orchestration-v2/guaguaManager
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
-import { type Delivery, workMessage } from "./workDelegation.ts";
+import {
+  type Delivery,
+  type Execution,
+  type WorkBinding,
+  isShortCommit,
+  workMessage,
+} from "./workDelegation.ts";
 import { ServerRuntimeStartup } from "../serverRuntimeStartup.ts";
 import { type Handoff, type Notice, startBridge } from "./bridge.ts";
 
@@ -182,6 +188,84 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
     });
     return "delivered" as const;
   });
+  // Only the durable user-message link may establish ownership. Never use
+  // the manager's latest turn, a time window or a matching reply.
+  const observe = Effect.fn("GuaguaDot.observe")(function* (binding: WorkBinding) {
+    const threadId = ThreadId.make(binding.threadId);
+    const messageId = MessageId.make(`dot:voice:${binding.workRequestId}`);
+    const source =
+      binding.runId === null
+        ? (yield* projections.getThreadRecords(threadId, ["runs"], { runForMessageId: messageId }))
+            .runs[0]
+        : yield* projections.getRun(threadId, RunId.make(binding.runId));
+    if (!source || source.threadId !== threadId || source.userMessageId !== messageId) return;
+    const runId = source.id;
+    let record = source;
+    if (source.status === "completed" || source.status === "interrupted") {
+      // A finished parent may still owe a delegated answer. Keep the original
+      // binding even when a linked completion wake writes the final response.
+      const settled = yield* threads.waitForThread({
+        threadId,
+        projectId: ProjectId.make(binding.projectId),
+        runId,
+        timeoutMs: 1,
+        untilDelegatedWorkSettled: true,
+      });
+      if (settled.timedOut || !settled.resultRun)
+        return { runId, status: "waiting", started: true } satisfies Execution;
+      let ancestor = settled.resultRun;
+      const seen = new Set<RunId>();
+      while (ancestor.id !== runId) {
+        if (seen.has(ancestor.id) || ancestor.threadId !== threadId) return;
+        seen.add(ancestor.id);
+        const message = ancestor.restartContinuationOfRunId
+          ? undefined
+          : yield* projections.getRunMessage(threadId, ancestor.id);
+        const parentId =
+          ancestor.restartContinuationOfRunId ??
+          message?.delegatedCompletion?.parentRunId ??
+          message?.notification?.sourceRunId;
+        if (!parentId) return;
+        const parent = yield* projections.getRun(threadId, parentId);
+        if (!parent) return;
+        ancestor = parent;
+      }
+      record = settled.resultRun;
+    }
+    const started = source.startedAt !== null || record.startedAt !== null;
+    switch (record.status) {
+      case "starting":
+      case "preparing":
+      case "queued":
+        return { runId, status: "delivered", started: false } satisfies Execution;
+      case "waiting":
+      case "running":
+        return { runId, status: record.status, started: true } satisfies Execution;
+      case "cancelled":
+      case "interrupted":
+      case "rolled_back":
+        return { runId, status: "cancelled", started } satisfies Execution;
+      case "failed":
+        return { runId, status: "failed", started } satisfies Execution;
+      case "completed": {
+        // A bare short commit is the only free-form answer we can release.
+        // Never persist a transcript, tool output, provider error or attachment.
+        const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
+          messageRunIds: [record.id],
+          messageRoles: ["assistant"],
+          recentMessageLimit: 1,
+        });
+        const answer = messages[0];
+        const commit = answer?.runId === record.id && !answer.streaming ? answer.text.trim() : "";
+        return {
+          runId,
+          status: "succeeded",
+          started: true,
+          ...(isShortCommit(commit) ? { commit } : {}),
+        } satisfies Execution;
+      }
+    }
+  });
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const inbox = yield* Effect.acquireRelease(
     Effect.tryPromise({
@@ -194,6 +278,7 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
           work: {
             resolveTarget: () => run(resolveHandoffTarget),
             deliver: (delivery) => run(deliver(delivery)),
+            observe: (binding) => run(observe(binding)),
           },
           ready: () => run(manager.pipe(Effect.map((thread) => thread !== null))),
           publish: (notice) => run(publish(notice)),

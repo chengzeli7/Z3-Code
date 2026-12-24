@@ -3,7 +3,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
-import { CommandId, EventId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EventId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -17,6 +17,7 @@ import {
   TEST_PROVIDER_INSTANCE_ID,
   TEST_PROVIDER_DRIVER,
   makePersistenceLayers,
+  makeMessage,
   makeRun,
   makeThread,
   runEvent,
@@ -467,5 +468,63 @@ it.live("dispatches voice work through the real socket into one manager message 
       after.runs.filter((run) => run.status === "queued"),
       1,
     );
+    // Same answer, different outcomes. No status requests drive the refresh.
+    const first = after.runs.find((run) => run.status !== "queued")!;
+    const second = after.runs.find((run) => run.status === "queued")!;
+    const reply = (runId: RunId) => ({
+      id: EventId.make(`reply:${runId}`),
+      type: "message.updated" as const,
+      threadId: id,
+      runId,
+      occurredAt: now,
+      payload: makeMessage(id, MessageId.make(`reply:${runId}`), now, {
+        runId,
+        text: "2e2d6f6512",
+      }),
+    });
+    yield* sink.write({
+      events: [
+        reply(second.id),
+        runEvent("voice-failed", "run.updated", {
+          ...second,
+          status: "failed",
+          startedAt: now,
+          completedAt: now,
+        }),
+        reply(first.id),
+        runEvent("voice-complete", "run.updated", {
+          ...first,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+        }),
+      ],
+    });
+    yield* Effect.promise(async () => {
+      using check = new NodeSqlite.DatabaseSync(path.join(dir, "tasks.sqlite"), {
+        readOnly: true,
+      });
+      await expect
+        .poll(() => check.prepare("SELECT status FROM voice_work ORDER BY requestId").all(), {
+          timeout: 6000,
+        })
+        .toEqual([{ status: "succeeded" }, { status: "failed" }]);
+      const a = await send("status", { requestId: input.requestId });
+      const b = await send("status", { requestId: "voice-2" });
+      expect(a).toMatchObject({
+        status: "succeeded",
+        executionConfirmed: true,
+        summary: "Commit 2e2d6f6512",
+      });
+      expect(b).toMatchObject({
+        status: "failed",
+        executionConfirmed: true,
+        summary: "执行轮次失败",
+      });
+      expect(a.deliveryToken).not.toBe(b.deliveryToken);
+      expect(first.userMessageId).toBe(`dot:voice:${a.workRequestId}`);
+      expect(second.userMessageId).toBe(`dot:voice:${b.workRequestId}`);
+      expect(await send("work_request", input)).toEqual(a);
+    });
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );

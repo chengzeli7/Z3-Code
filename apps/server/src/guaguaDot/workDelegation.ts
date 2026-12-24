@@ -14,7 +14,19 @@ type Work = {
 };
 type Target = { threadId: string; projectId: string };
 export type Delivery = Target & { workRequestId: string; work: Work };
+export type WorkBinding = Target & {
+  requestId: string;
+  workRequestId: string;
+  runId: string | null;
+};
+export type Execution = {
+  runId: string;
+  status: "delivered" | "running" | "waiting" | "succeeded" | "failed" | "cancelled";
+  started: boolean;
+  commit?: string;
+};
 export type WorkChannel = {
+  observe?: (binding: WorkBinding) => Promise<Execution | undefined>;
   resolveTarget: () => Promise<Target | null>;
   deliver: (delivery: Delivery) => Promise<"delivered" | "blocked">;
 };
@@ -109,11 +121,42 @@ type Row = Target & {
   projectScope: string;
   payload: string;
   status: string;
+  runId: string | null;
+  started: number;
+  summary: string | null;
   attempts: number;
   createdAt: string;
 };
-const receipt = ({ payload: _payload, projectId: _project, attempts: _attempts, ...rest }: Row) =>
-  rest;
+const receipt = (row: Row) => ({
+  workRequestId: row.workRequestId,
+  requestId: row.requestId,
+  deliveryToken: row.deliveryToken,
+  projectScope: row.projectScope,
+  threadId: row.threadId,
+  createdAt: row.createdAt,
+  status: row.status,
+  executionConfirmed: row.started === 1,
+  ...(row.summary ? { summary: row.summary } : {}),
+});
+
+export function isShortCommit(value: string) {
+  return /^[0-9a-f]{10}$/.test(value) && /[a-f]/.test(value) && /[0-9]/.test(value);
+}
+
+function resultSummary(execution: Execution) {
+  switch (execution.status) {
+    case "succeeded":
+      return execution.commit && isShortCommit(execution.commit)
+        ? `Commit ${execution.commit}`
+        : "执行轮次已完成";
+    case "failed":
+      return "执行轮次失败";
+    case "cancelled":
+      return "执行轮次已取消";
+    default:
+      return null;
+  }
+}
 
 // SQLite cannot widen a CHECK in place. Keep the original hashes and timestamps
 // when upgrading the production-only ledger, including on a second startup.
@@ -160,6 +203,24 @@ export function makeDelegation(
   );
   CREATE INDEX IF NOT EXISTS voice_work_recent ON voice_work(createdAt);
   CREATE UNIQUE INDEX IF NOT EXISTS voice_work_pending ON voice_work(status) WHERE status='accepted';`);
+  const columns = new Set(
+    db
+      .prepare("PRAGMA table_info(voice_work)")
+      .all()
+      .map((row) => row.name),
+  );
+  for (const definition of [
+    "runId TEXT",
+    "started INTEGER NOT NULL DEFAULT 0",
+    "summary TEXT",
+    "reported INTEGER NOT NULL DEFAULT 0",
+  ]) {
+    if (!columns.has(definition.split(" ")[0]!))
+      db.exec(`ALTER TABLE voice_work ADD COLUMN ${definition}`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS voice_work_tracking ON voice_work(status)
+    WHERE status IN ('delivered','running','waiting');
+    CREATE UNIQUE INDEX IF NOT EXISTS voice_work_run ON voice_work(threadId,runId) WHERE runId IS NOT NULL;`);
   initializeRejections(db);
   const hasTable = (name: string) =>
     db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
@@ -191,7 +252,61 @@ export function makeDelegation(
     const row = find(id, byRequest);
     return row ? receipt(row) : (old(id, byRequest) ?? (byRequest ? rejection(id) : undefined));
   };
+  // Status never consumes the result. Claim once before returning it, including
+  // across disconnects and restarts. The durable receipt remains queryable.
+  function claim(requestId: string, workRequestId: string, deliveryToken: string) {
+    if (!channel) return { error: "forbidden" };
+    const row = find(workRequestId, false);
+    if (!row || row.requestId !== requestId || row.deliveryToken !== deliveryToken)
+      return { error: "not_found" };
+    if (!["succeeded", "failed", "cancelled", "blocked"].includes(row.status))
+      return { pending: true };
+    const result = db
+      .prepare("UPDATE voice_work SET reported=1 WHERE workRequestId=? AND reported=0")
+      .run(workRequestId);
+    return result.changes ? receipt(row) : { alreadyReported: true };
+  }
   let stopped = false;
+  let observing = false;
+  async function reconcile() {
+    if (stopped || observing || !channel?.observe) return;
+    observing = true;
+    try {
+      const rows = db
+        .prepare(`SELECT requestId,workRequestId,threadId,projectId,runId FROM voice_work
+        WHERE status IN ('delivered','running','waiting')`)
+        .all() as WorkBinding[];
+      for (const binding of rows) {
+        if (stopped) return;
+        try {
+          const current = await channel.observe(binding);
+          if (stopped) return;
+          if (!current || (binding.runId !== null && binding.runId !== current.runId)) continue;
+          db.prepare(`UPDATE voice_work SET runId=?,status=?,started=max(started,?),summary=?
+            WHERE workRequestId=? AND requestId=? AND status IN ('delivered','running','waiting')
+            AND (runId IS NULL OR runId=?) AND (runId IS NULL OR status<>? OR started<?)`).run(
+            current.runId,
+            current.status,
+            Number(current.started),
+            resultSummary(current),
+            binding.workRequestId,
+            binding.requestId,
+            current.runId,
+            current.status,
+            Number(current.started),
+          );
+        } catch {
+          // A missing projection or transient read error must not settle other requests.
+          continue;
+        }
+      }
+    } finally {
+      observing = false;
+    }
+  }
+  function refresh() {
+    void reconcile().catch(retry);
+  }
   let busy = false;
   let rerun = false;
   async function drain(channel: WorkChannel, deferRetry: () => void) {
@@ -201,7 +316,8 @@ export function makeDelegation(
     if (!row) return;
     const work = readPayload(row.payload);
     let status: string;
-    if (!work) status = "blocked";
+    if (!work || work.requestId !== row.requestId || work.projectScope !== row.projectScope)
+      status = "blocked";
     else {
       try {
         status = await channel.deliver({
@@ -222,11 +338,14 @@ export function makeDelegation(
         status = "failed";
       }
     }
-    if (!stopped)
-      db.prepare("UPDATE voice_work SET status=? WHERE workRequestId=?").run(
+    if (!stopped) {
+      db.prepare("UPDATE voice_work SET status=?, summary=? WHERE workRequestId=?").run(
         status,
+        status === "failed" ? "投递失败" : status === "blocked" ? "投递被阻止" : null,
         row.workRequestId,
       );
+      if (status === "delivered") refresh();
+    }
   }
   function schedule() {
     if (stopped || !channel) return;
@@ -313,6 +432,8 @@ export function makeDelegation(
   }
   return {
     accept,
+    claim,
+    refresh,
     lookup,
     schedule,
     close: () => {

@@ -689,6 +689,7 @@ it("restores pending voice work only when enabled and never reassigns the target
   expect(await send({ requestId: voice.requestId }, "status")).toEqual({
     ...receipt,
     status: "blocked",
+    summary: "投递被阻止",
   });
 });
 
@@ -767,10 +768,15 @@ it("bounds failed delivery attempts and leaves the channel usable for a fresh re
     expect(await send({ requestId: voice.requestId }, "status")).toEqual({
       ...receipt,
       status: attempt === 3 ? "failed" : "accepted",
+      ...(attempt === 3 ? { summary: "投递失败" } : {}),
     });
     bridge.retryPending();
   }
-  expect(await send(voice, "work_request")).toEqual({ ...receipt, status: "failed" });
+  expect(await send(voice, "work_request")).toEqual({
+    ...receipt,
+    status: "failed",
+    summary: "投递失败",
+  });
   expect(deliver).toHaveBeenCalledTimes(3);
   expect(
     await send(
@@ -873,4 +879,73 @@ it("rechecks old pending Feishu sends without opening a manager turn", async () 
     status: "blocked",
   });
   expect(deliver).not.toHaveBeenCalled();
+});
+
+it("tracks concurrent runs independently and atomically consumes each result once across restarts", async () => {
+  const { open, send, dbFile } = fixture();
+  const deliver = vi.fn(async () => "delivered" as const);
+  const states = new Map<string, import("./workDelegation.ts").Execution>();
+  const channel = {
+    resolveTarget,
+    deliver,
+    observe: async ({ requestId }: { requestId: string }) => states.get(requestId),
+  };
+  const bridge = await open({}, undefined, channel);
+  const submit = async (requestId: string) => {
+    const { workRequestId, deliveryToken } = await send({ ...voice, requestId }, "work_request");
+    return { requestId, workRequestId, deliveryToken };
+  };
+  const a = await submit("A");
+  const b = await submit("B");
+  const status = (requestId: string) => send({ requestId }, "status");
+  expect(await status("A")).toMatchObject({ ...a, status: "delivered", executionConfirmed: false });
+  expect(await send(a, "work_result")).toEqual({ pending: true });
+  expect(await send(a, "work_result", "bad")).toEqual({ error: "unauthorized" });
+  expect(await send({ ...a, summary: "override" }, "work_result")).toEqual({
+    error: "invalid_request",
+  });
+  for (const mismatch of [
+    { requestId: "B" },
+    { workRequestId: b.workRequestId },
+    { deliveryToken: b.deliveryToken },
+  ])
+    expect(await send({ ...a, ...mismatch }, "work_result")).toEqual({ error: "not_found" });
+  states.set("A", { runId: "a", status: "running", started: true });
+  states.set("B", { runId: "b", status: "waiting", started: true });
+  bridge.retryPending();
+  await expect
+    .poll(() => status("B"))
+    .toMatchObject({ ...b, status: "waiting", executionConfirmed: true });
+  expect(await status("A")).toMatchObject({ ...a, status: "running", executionConfirmed: true });
+  bridge.close();
+  states.set("A", { runId: "b", status: "succeeded", started: true, commit: "deadbeef00" });
+  states.set("B", { runId: "b", status: "failed", started: true, commit: "private-marker" });
+  const recovery = await open({}, undefined, channel);
+  await expect
+    .poll(() => status("B"))
+    .toMatchObject({ ...b, status: "failed", summary: "执行轮次失败" });
+  expect(await status("A")).toMatchObject({ ...a, status: "running" });
+  states.set("A", { runId: "a", status: "cancelled", started: true });
+  recovery.retryPending();
+  await expect
+    .poll(() => status("A"))
+    .toMatchObject({ ...a, status: "cancelled", summary: "执行轮次已取消" });
+  const terminal = await status("A");
+  const claims = await Promise.all([send(a, "work_result"), send(a, "work_result")]);
+  expect(claims).toEqual(expect.arrayContaining([terminal, { alreadyReported: true }]));
+  expect(await send(b, "work_result")).toEqual(await status("B"));
+  recovery.close();
+  const disabled = await open();
+  expect(await send(a, "work_result")).toEqual({ error: "forbidden" });
+  expect(await status("A")).toEqual(terminal);
+  disabled.close();
+  await open({}, undefined, channel);
+  expect(await send(a, "work_result")).toEqual({ alreadyReported: true });
+  expect(await send({ ...voice, requestId: "A" }, "work_request")).toEqual(terminal);
+  expect(await send({ workRequestId: a.workRequestId }, "status")).toEqual(terminal);
+  expect(deliver).toHaveBeenCalledTimes(2);
+  using db = new NodeSqlite.DatabaseSync(dbFile);
+  expect(JSON.stringify(db.prepare("SELECT * FROM voice_work").all())).not.toContain(
+    "private-marker",
+  );
 });
