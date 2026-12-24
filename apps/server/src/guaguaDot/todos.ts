@@ -1,3 +1,4 @@
+import { parseTodoFields } from "@t3tools/shared/guaguaTodo";
 import { ThreadId, type ManagerTodo } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { guaguaDotEnabled } from "./enabled.ts";
@@ -27,9 +28,7 @@ export function parseManagerTodos(text: string) {
     }
     const body = group && /^-\s+\[ \]\s+(.+)/.exec(line)?.[1]?.trim();
     if (!body || !group) continue;
-    const fields = body.split(/\s+\|\s+/);
-    const target = /^threadId:([\w:.-]+)$/.exec(fields.at(-1) ?? "")?.[1];
-    if (target) fields.pop();
+    const { fields, target } = parseTodoFields(body);
     const structured = fields.length >= 3 && /^T\d+$/.test(fields[0]!);
     const title = structured
       ? fields.slice(2, fields.length >= 4 ? -1 : undefined).join(" | ")

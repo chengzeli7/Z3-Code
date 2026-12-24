@@ -1,3 +1,4 @@
+import { parseTodoFields } from "@t3tools/shared/guaguaTodo";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { ThreadId, type EnvironmentId, type ManagerTodo } from "@t3tools/contracts";
 import {
@@ -26,13 +27,11 @@ export function readCompletedGoals(text: string): ManagerTodo[] {
   for (const line of text.split(/\r?\n/).reverse()) {
     const body = /^-\s+\[[xX]\]\s+(.+)$/.exec(line)?.[1];
     if (!body) continue;
-    const fields = body.split(/\s+\|\s+/);
+    const { fields, target } = parseTodoFields(body);
     // Historical ledgers used both "date T123 | category" and "date | T123".
     const id = fields[0]?.replace(/^\d{4}-\d{2}-\d{2}\s+/, "") ?? "";
     const key = /^\d{4}-\d{2}-\d{2}$/.test(id) ? fields[1] : id;
     if (!key || !/^T\d+(?:\+T\d+)*(?:-R\d+)?$/.test(key)) continue;
-    const target = /^threadId:([\w:.-]+)$/.exec(fields.at(-1) ?? "")?.[1];
-    if (target) fields.pop();
     if (!fields[2]) continue;
     const status = fields.length > 3 ? fields.pop()! : null;
     entries.push({
@@ -48,11 +47,16 @@ export function readCompletedGoals(text: string): ManagerTodo[] {
 
 export function shortWorkTitle(raw: string) {
   // The ledger keeps the brief after a colon and prompts after the first line.
-  return splitTodoTitle(workLinkLabels(raw))
+  const heading = splitTodoTitle(workLinkLabels(raw))
     .heading.split("\n")[0]!
     .replace(/^[【[]?T\d+[】\]]?[ ·:：-]+/i, "")
     .replace(/[：:]$/, "")
     .trim();
+  const characters = Array.from(heading);
+  if (characters.length <= 48) return heading;
+  const prefix = characters.slice(0, 47).join("");
+  const boundary = prefix.search(/[。；，;,]|\.\s/);
+  return boundary > 0 ? prefix.slice(0, boundary).trimEnd() : prefix.trimEnd() + "…";
 }
 
 export function stepTime(item: WorkStep) {

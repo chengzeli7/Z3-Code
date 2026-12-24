@@ -810,6 +810,7 @@
       "types": "./src/turnFoldReplies.ts",
       "import": "./src/turnFoldReplies.ts"
     },
+    "./guaguaTodo": "./src/guaguaTodo.ts",
     "./guaguaManagerThread": {
       "types": "./src/guaguaManagerThread.ts",
       "import": "./src/guaguaManagerThread.ts"

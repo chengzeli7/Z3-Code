@@ -69,3 +69,25 @@ it.live("follows atomic saves, deletion and recreation without polling or duplic
     assert.deepEqual(seen, ["Build", "Review", null, "Retry"]);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it("separates opaque thread bindings from goals and statuses", () => {
+  const target = "thread:delegated-task:command%3Amcp%3Alaunch";
+  const items = parseManagerTodos(
+    [
+      "## Waiting",
+      `- [ ] T1 | Work | Review: logs | waiting | threadId:${target}`,
+      `- [ ] T2 | Work | Build | threadId:${target}`,
+      "- [ ] T3 | Work | Ship | threadId:mcp:launch:test | queued",
+      "- [ ] T4 | Work | Test | pending threadId:mcp:test",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    items?.map(({ title, status, threadId }) => [title, status, threadId]),
+    [
+      ["Review: logs", "waiting", target],
+      ["Build", null, target],
+      ["Ship", "queued", "mcp:launch:test"],
+      ["Test", "pending", "mcp:test"],
+    ],
+  );
+});

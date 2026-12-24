@@ -299,12 +299,22 @@ it("keeps waiting reasons through step completion and does not claim unrelated r
   expect(groups.active.map((g) => g.key)).toEqual(["remote"]);
 });
 
-it("keeps the whole heading while leaving the brief in goal details", () => {
+it("bounds the heading while leaving the brief in goal details", () => {
   expect(shortWorkTitle("【Z3 Code】修复回执（等待外部验收）：" + "说明".repeat(160))).toBe(
     "修复回执（等待外部验收）",
   );
   expect(shortWorkTitle("【Android】验证生图\n" + "只读".repeat(160))).toBe("验证生图");
-  expect(shortWorkTitle("a".repeat(170))).toBe("a".repeat(170));
+  expect(shortWorkTitle("a".repeat(170))).toBe("a".repeat(47) + "…");
+  expect(shortWorkTitle("Review: check the logs")).toBe("Review");
+  const title = "核对构建结果，" + "检查日志".repeat(15);
+  const archive = readCompletedGoals(
+    `- [x] T1 | Work | ${title} | done | threadId:thread:delegated-task:command%3Amcp`,
+  );
+  const [goal] = projectWork({ ...base, archive }).done;
+  expect(goal?.title).toBe(title);
+  expect(goal?.status).toBe("done");
+  expect(archive[0]?.threadId).toBe("thread:delegated-task:command%3Amcp");
+  expect(shortWorkTitle(title)).toBe("核对构建结果");
 });
 
 it("reads dated and bundled completions and disambiguates reused IDs across projects", () => {
