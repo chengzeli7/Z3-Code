@@ -3630,6 +3630,7 @@ const make = Effect.gen(function* () {
           const result = yield* threadManagement
             .dispatch({
               type: "delegated_task.request",
+              ...(input.resourceClass === undefined ? {} : { resourceClass: input.resourceClass }),
               ...(pinned ? { allowFallback: false } : {}),
               ...(explicit ? { modelSelectionExplicit: true } : {}),
               ...(routed.fallback ? { initialFallback: routed.fallback.initialFallback } : {}),

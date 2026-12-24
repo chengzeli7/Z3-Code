@@ -87,6 +87,53 @@ describe("buildRuntimeInstructions", () => {
     assert.isBelow(new TextEncoder().encode(block).length, 4000);
   });
 
+  it("guides only the manager toward risk-based review, an honest first receipt and concise delivery", () => {
+    const runtime = {
+      harness: "Codex",
+      model: "custom-model",
+      modelName: "Custom 🦊 Model",
+      reasoningEffort: "xhigh",
+      agentFeedback: "auto",
+    } as const;
+    const manager = buildRuntimeInstructions({
+      ...runtime,
+      assistantDisplayName: {
+        role: "manager",
+        name: "小米粥",
+        conciseReplies: true,
+        backgroundCoordinator: true,
+      },
+    });
+    assert.include(manager, "@pipeline implement,verify");
+    assert.include(manager, "no extra review");
+    assert.include(manager, "ordinary 0–1 independent review");
+    assert.include(manager, "high-risk independent cross-vendor review");
+    assert.include(manager, "Honor requested reviews and gates");
+    assert.include(manager, "received is not started");
+    assert.include(manager, "Simple questions: answer directly");
+    assert.include(manager, "grants no memory or persona writes");
+    assert.isAtMost(new TextEncoder().encode(manager).length, 4000);
+
+    const child = buildRuntimeInstructions({
+      ...runtime,
+      assistantDisplayName: { role: "delegated", name: "小米粥" },
+    });
+    assert.notInclude(child, "send_to_user");
+    const legacy = buildRuntimeInstructions({
+      ...runtime,
+      assistantDisplayName: { role: "manager", name: "Guagua" },
+    });
+    assert.notInclude(legacy, "send_to_user");
+    const originalCoordinator = buildRuntimeInstructions({
+      ...runtime,
+      assistantDisplayName: { role: "manager", name: "Guagua", backgroundCoordinator: true },
+    });
+    assert.include(originalCoordinator, "@pipeline implement,review+fix");
+    assert.notInclude(originalCoordinator, "send_to_user");
+    assert.include(manager, "send_to_user once before tools");
+    assert.notInclude(child, "@pipeline implement,verify");
+  });
+
   it("injects assistant display name into runtime_info for manager and delegated turns without affecting default output", () => {
     const baseline = buildRuntimeInstructions({ harness: "Antigravity", model: "gemini-4-neon" });
     assert.equal(

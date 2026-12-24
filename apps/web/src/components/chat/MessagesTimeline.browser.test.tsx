@@ -1849,6 +1849,38 @@ it.each(["steer", "promoted_queued_to_steer"] as const)(
   },
 );
 
+it.each([true, false])(
+  "renders each manager acknowledgement once on replay (cards %s)",
+  async (cards) => {
+    setup();
+    const runId = RunId.make("manager-ack");
+    const acknowledgement = {
+      kind: "sent-message" as const,
+      id: "ack-first",
+      runId,
+      text: "Checking locally.",
+      createdAt: "2026-12-24T00:00:00Z",
+    };
+    await using screen = await renderTimeline(
+      [
+        message("Please check", { runId }, "question"),
+        acknowledgement,
+        { ...acknowledgement },
+        { ...acknowledgement, id: "ack-second" },
+        message("Check finished.", { role: "assistant", runId }, "result"),
+      ],
+      { managerTasks: cards ? [] : undefined, hideBackgroundRelayTurns: true },
+    );
+    expect(screen.text()).toContain("Check finished.");
+    for (const id of ["ack-first", "ack-second"]) {
+      const rows = screen.container.querySelectorAll('[data-message-id="' + id + '"]');
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.textContent).toContain(acknowledgement.text);
+      expect(rows[0]!.getBoundingClientRect().height).toBeGreaterThan(0);
+    }
+  },
+);
+
 it.each(["ordinary", "manager", "without-receipts"] as const)(
   "shows completed response actions without hovering (%s thread)",
   async (mode) => {

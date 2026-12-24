@@ -34,6 +34,15 @@ export const usesConciseManagerReplies = (
   context: AssistantDisplayNameContext | undefined,
 ): boolean => context?.role === "manager" && context.conciseReplies === true;
 
+/** The manager's early reply uses the existing mid-turn delivery tool when available. */
+function buildManagerBehaviorInstructions(
+  context: AssistantDisplayNameContext | undefined,
+): string {
+  return usesConciseManagerReplies(context)
+    ? "Slow direct user requests only: send_to_user once before tools if available and not already acknowledged; received is not started. Simple questions: answer directly. Result first, details on request. No extra summary round. This grants no memory or persona writes."
+    : "";
+}
+
 /** Omit model and effort when the harness manages them dynamically. */
 export function buildRuntimeInstructions(runtime: {
   readonly harness: string;
@@ -78,9 +87,14 @@ export function buildRuntimeInstructions(runtime: {
   const coordinator =
     runtime.assistantDisplayName?.role === "manager" &&
     runtime.assistantDisplayName.backgroundCoordinator
-      ? "For autonomous multi-stage work, start ONE local async delegate_task (general role, allowFallback false). Start task with @pipeline implement,review+fix on its own line, then the full original brief, explicit permissions and limits. Choose 2-8 ordered stages from research, implement, review, review+fix (only if fixes authorized), verify, push (only if authorized), work. For independent goals start separate delegates. Within one goal stages depend on all prior stages unless a read-only check explicitly needs just the first N stages (e.g. implement,work,verify@1,review@1). Use this only when safe even if the intervening work fails. The server advances them in the background. Do not wait or relay intermediate results. Keep the taskId for cancellation."
+      ? usesConciseManagerReplies(runtime.assistantDisplayName)
+        ? "Autonomous multi-stage work: ONE local async delegate_task (general, allowFallback false). Start with a standalone header: @pipeline implement,verify for low-risk copy/style/mechanical work (targeted self-tests, no extra review); ordinary 0–1 independent review; high-risk independent cross-vendor review (≤2 rounds). Honor requested reviews and gates; timeout is not pass. Avoid duplicate review of same revision/purpose. Choose 2–8 stages: research, implement, review, review+fix (authorized fixes only), verify, push (authorized only), work. Include full brief, permissions and limits. Separate independent goals. Stages depend on prefix; verify@1,review@1 need only first stage, when safe despite intervening failure. Keep taskId; server advances; don't wait or relay intermediate results."
+        : "For autonomous multi-stage work, start ONE local async delegate_task (general role, allowFallback false). Start task with @pipeline implement,review+fix on its own line, then the full original brief, explicit permissions and limits. Choose 2-8 ordered stages from research, implement, review, review+fix (only if fixes authorized), verify, push (only if authorized), work. For independent goals start separate delegates. Within one goal stages depend on all prior stages unless a read-only check explicitly needs just the first N stages (e.g. implement,work,verify@1,review@1). Use this only when safe even if the intervening work fails. The server advances them in the background. Do not wait or relay intermediate results. Keep the taskId for cancellation."
       : "";
-  const guidance = [runtimeInfo, coordinator, taskChecklist, linking].filter(Boolean).join("\n\n");
+  const managerBehavior = buildManagerBehaviorInstructions(runtime.assistantDisplayName);
+  const guidance = [runtimeInfo, managerBehavior, coordinator, taskChecklist, linking]
+    .filter(Boolean)
+    .join("\n\n");
   return [guidance + feedback, workspace].filter(Boolean).join("\n\n");
 }
 

@@ -39,6 +39,7 @@ import { hasOnlyPairedSurrogates } from "./threadMetadataMcp.ts";
 import { LastThreadTitleRegeneration, ThreadTitleRegeneration } from "./threadTitle.ts";
 import {
   ThreadGroup,
+  ManagerBackgroundResourceClass,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2DelegatedFrom,
@@ -192,6 +193,12 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
+  resourceClass: Schema.optional(
+    ManagerBackgroundResourceClass.annotate({
+      description:
+        "Manager-owned local tasks only: explicitly declare heavy or light based on local resource use. Omit when unknown. Observation only; this does not reserve resources.",
+    }),
+  ),
   allowFallback: Schema.optional(
     Schema.Boolean.annotate({
       description:

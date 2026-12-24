@@ -4,6 +4,7 @@ import {
   MessageId,
   ProjectId,
   RuntimeRequestId,
+  RunId,
   ThreadId,
   TurnItemId,
   NodeId,
@@ -558,4 +559,21 @@ it("keeps Dot deliveries in history without admitting generic system notices or 
       "dot:voice:job",
     ]);
   }
+});
+
+it("shows a delivered mid-turn receipt once across history replay, without dropping distinct receipts", () => {
+  const first = {
+    kind: "sent-message" as const,
+    id: "ack-once",
+    createdAt: "2026-12-24T00:00:00Z",
+    runId: RunId.make("receipt-run"),
+    text: "收到，我先查一下。",
+  };
+  const differentDelivery = { ...first, id: "ack-next" };
+  const conversation = managerTimeline([first, first, differentDelivery]).conversation;
+  expect(conversation.map((entry) => entry.id)).toEqual(["ack-once", "ack-next"]);
+  expect(conversation[0]).toMatchObject({
+    kind: "message",
+    message: { role: "assistant", text: first.text, streaming: false },
+  });
 });

@@ -112,6 +112,7 @@ export type TimelineEntry = (
       readonly kind: "message";
       readonly createdAt: string;
       readonly message: ChatMessage;
+      readonly deliveredMidTurn?: boolean;
       readonly projectedItem?: OrchestrationV2ProjectedTurnItem;
     }
   | {

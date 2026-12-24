@@ -1188,8 +1188,21 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+export const ManagerBackgroundResourceClass = Schema.Literals(["heavy", "light"]);
+export type ManagerBackgroundResourceClass = typeof ManagerBackgroundResourceClass.Type;
+
+export const ManagerResourceObservation = Schema.Struct({
+  heavy: NonNegativeInt,
+  light: NonNegativeInt,
+  unclassified: NonNegativeInt,
+  decision: Schema.Literals(["within_limit", "would_wait", "unknown"]),
+});
+
 // A receipt belongs to the thread which requested the work, even after a manager rotation.
 export const ManagerCompletionReceipt = Schema.Struct({
+  // Observation only; no permission or admission is derived from these values.
+  resourceClass: Schema.optional(ManagerBackgroundResourceClass),
+  resourceObservation: Schema.optional(ManagerResourceObservation),
   /** Explicit launch or send. Older receipts and implicit sends stay silent. */
   launchNoticeLink: Schema.optional(Schema.String),
   /** A steer may request a wake after an earlier reply on the same run. */
@@ -4155,6 +4168,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    resourceClass: Schema.optional(ManagerBackgroundResourceClass),
     modelSelectionExplicit: Schema.optional(Schema.Boolean),
     allowFallback: Schema.optional(Schema.Boolean),
     initialFallback: Schema.optional(InitialModelFallback),

@@ -38,6 +38,27 @@ describe("Manager reply instructions", () => {
     );
   });
 
+  it("does not contradict risk-based review and keeps dispatch guidance manager-only", () => {
+    const manager = t3CodeOrchestrationSections(true, {
+      conciseManagerReplies: true,
+      themeRouting: true,
+      separateBrowserInstructions: true,
+    });
+    const text = manager.join("\n");
+    assert.include(text, "same goal, exact revision and purpose");
+    assert.notInclude(text, "Start a new `delegate_task` by default for reviews");
+    assert.include(text, "GPT-6.3 Astra with serviceTier default only");
+    assert.include(text, "never priority, ultrafast or persistent");
+    assert.include(text, "at most one heavy and two light");
+    assert.include(text, "25% hard memory guard");
+    assert.include(text, "Never bypass actual admission");
+    assert.isTrue(manager.every((section) => new TextEncoder().encode(section).length <= 4000));
+    assert.notInclude(
+      t3CodeOrchestrationSections().join("\n"),
+      "Manager dispatch and local resources",
+    );
+  });
+
   it("refreshes ACP guidance when entering and leaving the company manager role", () => {
     const state = {
       interactionMode: "default",

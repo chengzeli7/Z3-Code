@@ -129,6 +129,7 @@ export function dotDeliveryText({ item }: OrchestrationV2ProjectedTurnItem): str
 export function managerTimeline(entries: readonly TimelineEntry[]) {
   const conversation: TimelineEntry[] = [];
   const deliveries: EventRow[] = [];
+  const sentMessageIds = new Set<string>();
   for (const entry of entries) {
     const projectedItem =
       entry.kind === "work"
@@ -141,9 +142,14 @@ export function managerTimeline(entries: readonly TimelineEntry[]) {
     } else if (entry.kind === "message" && !isCompactionCommandMessage(entry.message)) {
       conversation.push(entry);
     } else if (entry.kind === "sent-message") {
+      // The same delivered mid-turn message can appear again during history catch-up.
+      // Dedupe by durable entry identity, not text: different turns may legitimately say the same thing.
+      if (sentMessageIds.has(entry.id)) continue;
+      sentMessageIds.add(entry.id);
       // send_to_user carries a delivered reply. Only its text belongs in the bubble.
       conversation.push({
         kind: "message",
+        deliveredMidTurn: true,
         ...(entry.attempt ? { attempt: entry.attempt } : {}),
         id: entry.id,
         createdAt: entry.createdAt,

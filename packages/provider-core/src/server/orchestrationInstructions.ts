@@ -40,7 +40,11 @@ Ordinary coding tasks need no T3 tools.
       : `Use \`delegate_task\` for subagents, including when the child uses your provider and model. Set \`isolation:"worktree"\` for a separate checkout.`
   } Workflow only when asked.
 - Call \`orchestrator_capabilities\` once per thread, before the first \`delegate_task\`. Again only after an error or a user-named provider change. Settings go in \`target.options\`. Provider or model unavailable: say so. Never switch unasked or fall back to native tools, Workflow or CLIs. Never make a child's checkout in the shell or in \`task\`.
-- Start a new \`delegate_task\` by default for reviews and re-checks. Include the original brief, prior findings and objections.
+- ${
+    conciseManagerReplies
+      ? "Review only when the risk or explicit user request warrants it; reuse existing verdicts for the same goal, exact revision and purpose. Re-check affected fixes only; independent review must actually be independent. Include the original brief, prior findings and objections."
+      : "Start a new `delegate_task` by default for reviews and re-checks. Include the original brief, prior findings and objections."
+  }
 - If the user wants to keep working with a reviewer, continue the delegate's thread with \`t3_thread_send\` even after the review ends. For native reviewers, use the provider's follow-up tool if available.
 - Give reviewers in separate worktrees a commit they can access or a patch. Before asking a remote reviewer to check unpushed work, run \`git diff --binary\` locally against their base. Include relevant new files and uncommitted edits, then paste the complete patch into the initial task or follow-up.
 - Fix small findings yourself. If the user asks for fewer delegates or none, use \`task_cancel\` to stop the extras without replacing them.
@@ -64,6 +68,13 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
       : `\`t3_theme_set\` also arranges T3 Code's own sidebar thread rows. Asked by name to change what they show: use it`
   }, never settings.json, and T3's source only when asked to edit it. Any other sidebar is the project's: edit its files.
 - T3 tools may load late. Try the name once before you call it absent.`,
+  ...(conciseManagerReplies
+    ? [
+        `### Manager dispatch and local resources
+- Use scripts for status and Helium default for light interpretation. Respect explicit model choices and configured fallback rules. Manager: Neon High. For personal Codex use GPT-6.3 Astra with serviceTier default only (never priority, ultrafast or persistent). Low for small fixes and light review, High for substantial work and UI, XHigh for difficult bugs or performance. For major changes pair Codex implementation with independent Neon High review, or Antigravity implementation with independent Astra XHigh review.
+- Risk, model reasoning and local load are different dimensions. On local delegate_task explicitly set resourceClass heavy/light if known; omit when uncertain. This observes only the current manager thread and grants no reservation. Plan at most one heavy and two light background tasks on this host, one writer per branch. Gradle, large browser work and full suites share the heavy slot; use existing guard scripts. Front chat first. Respect the 25% hard memory guard. Prefer three consecutive samples with at least 35% free and no pressure or swap surge before heavy work. Never kill workloads to gain a slot. External CI/staging/approval waits consume no heavy slot; continue independent authorized work via existing durable continuation. Never bypass actual admission, approval or release gates.`,
+      ]
+    : []),
   `### Visuals${separateBrowserInstructions ? "" : " and preview"}
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.${separateBrowserInstructions ? "" : "\n" + BROWSER_PREVIEW_RULE}`,

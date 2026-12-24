@@ -18,6 +18,7 @@ import {
   isGuaguaManagerThread,
 } from "@t3tools/shared/guaguaManagerThread";
 import { advanceCoordinator, coordinatorStage, managerPlan } from "./managerCoordinator.ts";
+import { observeManagerResources } from "./managerResourceObservation.ts";
 import { makeManagerReceipts, finishManagerTask, type ManagerReceipts } from "./managerReceipts.ts";
 import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import { resolveGuaguaLockedPinOrder } from "@t3tools/shared/pinOrderKey";
@@ -49,6 +50,7 @@ import {
   isProviderNativeSubagentThread,
   MessageId,
   type NodeId,
+  type ManagerBackgroundResourceClass,
   type ModelSelection,
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
@@ -11927,6 +11929,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const readManagerResourceObservation = Effect.fn("Orchestrator.readManagerResourceObservation")(
+    function* (
+      parentThreadId: ThreadId,
+      requested: ManagerBackgroundResourceClass,
+      exclude?: NodeId,
+    ) {
+      // Observation cannot interfere with a launch if the optional read fails.
+      const records = yield* projectionStore
+        .getThreadRecords(parentThreadId, ["subagents"], {
+          subagentStatuses: ["pending", "running"],
+        })
+        .pipe(Effect.option);
+      return Option.isSome(records)
+        ? observeManagerResources(
+            requested,
+            records.value.subagents.filter((task) => task.id !== exclude),
+          )
+        : undefined;
+    },
+  );
+
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
@@ -12008,6 +12031,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const binding = yield* managerReceipts
         .delegate(parentProjection.thread, parentRun.id, taskNodeId, childThreadId)
         .pipe(mapDispatchError(command));
+      // Observe only verified manager-owned, explicitly classified local delegates.
+      // Keep the snapshot on the existing receipt. It never grants a slot.
+      const resourceBinding =
+        command.resourceClass !== undefined && binding.managerCompletionReceipt !== undefined
+          ? {
+              ...binding,
+              managerCompletionReceipt: {
+                ...binding.managerCompletionReceipt,
+                resourceClass: command.resourceClass,
+                resourceObservation: yield* readManagerResourceObservation(
+                  command.parentThreadId,
+                  command.resourceClass,
+                ),
+              },
+            }
+          : binding;
       const plan =
         binding.managerCompletionReceipt && command.creationSource === "mcp"
           ? managerPlan(command.task)
@@ -12028,15 +12067,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       };
       const first = plan ? coordinatorStage(plan, initialCursor) : undefined;
       const receipt =
-        first && binding.managerCompletionReceipt
+        first && resourceBinding.managerCompletionReceipt
           ? {
               managerCompletionReceipt: {
-                ...binding.managerCompletionReceipt,
+                ...resourceBinding.managerCompletionReceipt,
                 followUpOwnership: initialCursor,
               },
               progress: first.progress,
             }
-          : binding;
+          : resourceBinding;
       const childThread: OrchestrationV2AppThread = {
         ...makeSubagentChildThread({
           parentThread: parentProjection.thread,
@@ -18254,6 +18293,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         followUpOwnership: decision.cursor,
         status: paused ? ("approval_pending" as const) : ("running" as const),
         requestId: undefined,
+        ...(!paused && receipt.resourceClass !== undefined
+          ? {
+              resourceObservation: yield* readManagerResourceObservation(
+                parentThreadId,
+                receipt.resourceClass,
+                task.id,
+              ),
+            }
+          : {}),
       };
       if (!paused) {
         const key = "manager-stage:" + task.id + ":" + childRun.id;

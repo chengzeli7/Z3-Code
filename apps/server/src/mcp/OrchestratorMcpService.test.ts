@@ -3052,6 +3052,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           const input = {
             task: "@pipeline research,review\nInspect A only.",
             mode: "wait",
+            resourceClass: "heavy",
             allowFallback: true,
           } as const;
           const role = yield* service
@@ -3075,6 +3076,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             type: "delegated_task.request",
             allowFallback: false,
             completionWake: "always",
+            resourceClass: "heavy",
           });
         }).pipe(Effect.provide(layer));
       }),

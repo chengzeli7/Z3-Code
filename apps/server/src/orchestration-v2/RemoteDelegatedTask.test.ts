@@ -1757,6 +1757,135 @@ const pipeline = (
     creationSource: "mcp",
   }) as const;
 
+it.effect("observes classified manager delegates on the durable receipt without gating work", () =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    const requests = [
+      { key: "heavy-a", resourceClass: "heavy" },
+      { key: "heavy-b", resourceClass: "heavy" },
+      { key: "light-a", resourceClass: "light" },
+      { key: "light-b", resourceClass: "light" },
+      { key: "light-c", resourceClass: "light" },
+    ] as const;
+    for (const request of requests) {
+      yield* engine.dispatch({
+        ...pipeline(parent, "implement,verify"),
+        commandId: CommandId.make(request.key),
+        title: request.key,
+        resourceClass: request.resourceClass,
+      });
+    }
+    const tasks = (yield* snapshot).subagents;
+    assert.equal(tasks.length, 5);
+    const observation = (title: string) =>
+      tasks.find((task) => task.title === title)?.managerCompletionReceipt?.resourceObservation;
+    assert.deepEqual(observation("heavy-a"), {
+      heavy: 0,
+      light: 0,
+      unclassified: 0,
+      decision: "within_limit",
+    });
+    assert.deepEqual(observation("heavy-b"), {
+      heavy: 1,
+      light: 0,
+      unclassified: 0,
+      decision: "would_wait",
+    });
+    assert.deepEqual(observation("light-c"), {
+      heavy: 2,
+      light: 2,
+      unclassified: 0,
+      decision: "would_wait",
+    });
+    const child = tasks.find((task) => task.title === "heavy-a")!.childThreadId!;
+    yield* endChild(child, "completed", "DONE");
+    yield* engine.recoverDelegatedTasks;
+    const continued = (yield* snapshot).subagents.find((task) => task.title === "heavy-a")!;
+    assert.deepEqual(continued.managerCompletionReceipt?.resourceObservation, {
+      heavy: 1,
+      light: 3,
+      unclassified: 0,
+      decision: "would_wait",
+    });
+    assert.equal(continued.managerCompletionReceipt?.followUpOwnership?.index, 1);
+    // An approval wait is not a running local reservation.
+    yield* endChild(child, "completed", "APPROVAL_PENDING");
+    yield* engine.recoverDelegatedTasks;
+    yield* engine.dispatch({
+      ...pipeline(parent, "implement,verify"),
+      commandId: CommandId.make("heavy-c"),
+      title: "heavy-c",
+      resourceClass: "heavy",
+    });
+    const afterPause = (yield* snapshot).subagents.find((task) => task.title === "heavy-c")!;
+    assert.deepEqual(afterPause.managerCompletionReceipt?.resourceObservation, {
+      heavy: 1,
+      light: 3,
+      unclassified: 0,
+      decision: "would_wait",
+    });
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("serializes concurrent observations and drops terminal work from the next snapshot", () =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    const request = (id: string) => ({
+      ...pipeline(parent),
+      commandId: CommandId.make(id),
+      task: "Read local state",
+      title: id,
+      resourceClass: "light" as const,
+    });
+    const ids = ["concurrent-a", "concurrent-b", "concurrent-c"];
+    yield* Effect.forEach(ids, (id) => engine.dispatch(request(id)), { concurrency: 3 });
+    yield* engine.dispatch(request("concurrent-b"));
+    const tasks = (yield* snapshot).subagents;
+    assert.equal(tasks.length, 3);
+    const observations = tasks.map((task) => task.managerCompletionReceipt!.resourceObservation!);
+    assert.deepEqual(observations.map((item) => item.light).sort(), [0, 1, 2]);
+    assert.equal(observations.filter((item) => item.decision === "would_wait").length, 1);
+    const outcomes = ["completed", "failed", "cancelled"] as const;
+    yield* Effect.forEach(tasks, (task, index) => endChild(task.childThreadId!, outcomes[index]!), {
+      concurrency: 3,
+    });
+    yield* engine.recoverDelegatedTasks;
+    yield* engine.dispatch(request("after-terminal"));
+    const after = (yield* snapshot).subagents.find((task) => task.title === "after-terminal")!;
+    assert.deepEqual(after.managerCompletionReceipt?.resourceObservation, {
+      heavy: 0,
+      light: 0,
+      unclassified: 0,
+      decision: "within_limit",
+    });
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("does not infer resources for unclassified manager delegates", () =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    yield* engine.dispatch(pipeline(parent, "implement,verify"));
+    const first = (yield* snapshot).subagents[0]!;
+    assert.isUndefined(first.managerCompletionReceipt?.resourceClass);
+    assert.isUndefined(first.managerCompletionReceipt?.resourceObservation);
+    yield* engine.dispatch({
+      ...pipeline(parent, "implement,verify"),
+      commandId: CommandId.make("classified-after-unknown"),
+      title: "classified-after-unknown",
+      resourceClass: "light",
+    });
+    const classified = (yield* snapshot).subagents.find(
+      (task) => task.title === "classified-after-unknown",
+    )!;
+    assert.deepEqual(classified.managerCompletionReceipt?.resourceObservation, {
+      heavy: 0,
+      light: 0,
+      unclassified: 1,
+      decision: "unknown",
+    });
+  }).pipe(Effect.provide(managerLayer)),
+);
+
 it.effect(
   "recovers two pipelines across SQLite boots without replaying checks or interrupting chat",
   () =>
@@ -2010,16 +2139,18 @@ it.live("runs two pipelines through a fake provider while B and C stay ordered i
       const { engine, parent, snapshot } = yield* managerFixture;
       const threadId = parent.threadId;
 
-      yield* engine.dispatch(pipeline(parent));
+      yield* engine.dispatch({ ...pipeline(parent), resourceClass: "heavy" });
       yield* engine.dispatch({
         ...pipeline(parent),
         commandId: CommandId.make("other-pipeline"),
         title: "Other",
+        resourceClass: "heavy",
         task: "@pipeline work,verify\nIndependent timeout",
       });
       const initial = yield* snapshot;
       const task = initial.subagents.find((t) => t.title === "A")!;
       const other = initial.subagents.find((t) => t.title === "Other")!;
+      assert.equal(other.managerCompletionReceipt?.resourceObservation?.decision, "would_wait");
       const sink = yield* EventSink.EventSinkV2;
       const now = yield* DateTime.now;
       yield* sink.write({
@@ -2095,6 +2226,7 @@ it.live("runs two pipelines through a fake provider while B and C stay ordered i
             ?.status,
           "running",
         );
+        assert.equal(current.managerCompletionReceipt?.resourceObservation?.heavy, 1);
         assert.equal(
           current.managerCompletionReceipt?.status,
           expected.endsWith("PASS") ? "completed" : "running",
@@ -2198,7 +2330,7 @@ it.effect("ordinary coding threads keep normal delegation even with a pipeline h
   Effect.gen(function* () {
     const { engine, parent, snapshot, rotate } = yield* managerFixture;
     yield* rotate("new-manager");
-    const request = pipeline(parent);
+    const request = { ...pipeline(parent), resourceClass: "heavy" as const };
     yield* engine.dispatch(request);
     const task = (yield* snapshot).subagents[0]!;
     assert.isUndefined(task.managerCompletionReceipt);

@@ -856,6 +856,7 @@ function deriveTerminalAssistantMessageIds(timelineEntries: ReadonlyArray<Timeli
     }
     if (
       message.role !== "assistant" ||
+      timelineEntry.deliveredMidTurn ||
       (timelineEntry.projectedItem?.item.type === "assistant_message" &&
         timelineEntry.projectedItem.item.delivery === "async")
     ) {
@@ -900,8 +901,9 @@ function retainedAssistantReplyEntryIds(
   for (const entry of timelineEntries) {
     if (
       entry.kind === "message" &&
-      entry.projectedItem?.item.type === "assistant_message" &&
-      entry.projectedItem.item.phase === "final_answer"
+      (entry.deliveredMidTurn ||
+        (entry.projectedItem?.item.type === "assistant_message" &&
+          entry.projectedItem.item.phase === "final_answer"))
     )
       replyEntryIds.add(entry.id);
 
@@ -1218,7 +1220,7 @@ function timelineEntryToTurnFoldReplyEntry(entry: TimelineEntry): TurnFoldReplyE
       id: entry.id,
       text: entry.message.text,
       phase: assistantItem?.phase,
-      delivery: assistantItem?.delivery,
+      delivery: entry.deliveredMidTurn ? "async" : assistantItem?.delivery,
     };
   }
   if (entry.kind === "work") {
