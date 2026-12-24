@@ -3407,6 +3407,21 @@ const make = Effect.gen(function* () {
       }
       const { scope, parent } =
         pipelineCaller ?? (yield* loadThreadCaller(callerScope, "delegate_task"));
+      // A manager has a durable result path. Never tie its provider tool call
+      // to a local child's duration, even if the caller requested a blocking wait.
+      const waitInline =
+        input.mode === "wait" &&
+        !coordinator &&
+        !(
+          receipts?.enabled &&
+          (yield* receipts
+            .owns(parent.thread)
+            .pipe(
+              Effect.mapError(() =>
+                failure("orchestration_error", "Unable to verify the manager identity."),
+              ),
+            ))
+        );
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -3649,7 +3664,7 @@ const make = Effect.gen(function* () {
               // Async delegations wake the parent on every child terminal; wait
               // delegations deliver through the blocking tool call until `awaitTask`
               // gives up the wait (timeout, cancelled call) and upgrades the wake.
-              completionWake: input.mode === "wait" && !coordinator ? "settled_only" : "always",
+              completionWake: waitInline ? "settled_only" : "always",
             })
             .pipe(
               Effect.mapError((error) =>
@@ -3689,7 +3704,7 @@ const make = Effect.gen(function* () {
               runId: childRunEvent.event.payload.id,
             });
           }
-          return yield* input.mode === "wait" &&
+          return yield* waitInline &&
           !taskEvent.event.payload.managerCompletionReceipt?.followUpOwnership
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
             : restore(readTask(scope, taskId, false, true));
@@ -4479,13 +4494,22 @@ const make = Effect.gen(function* () {
         scope.client?.linked === true
           ? Math.min(MAX_WAIT_TIMEOUT_MS, Math.max(1, input.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS))
           : yield* validateThreadWaitTimeoutMs(input.timeoutMs);
+      // A local manager delegate already wakes its owner on completion. Keep
+      // the usual wait response (including approval state) but yield promptly.
+      const receipts = threadManagement.managerReceipts;
+      const managerWait =
+        parent &&
+        receipts?.enabled &&
+        target.thread.lineage.relationshipToParent === "subagent" &&
+        target.thread.lineage.parentThreadId === parent.thread.id &&
+        (yield* receipts.owns(parent.thread).pipe(Effect.orElseSucceed(() => false)));
       const result = yield* threadManagement
         .waitForThread({
           projectId: target.thread.projectId,
           threadId: input.threadId,
           ...(input.runId === undefined ? {} : { runId: input.runId }),
           ...(scope.questionCursor !== undefined ? { questionCursor: scope.questionCursor } : {}),
-          timeoutMs,
+          timeoutMs: managerWait ? Math.min(timeoutMs, 1000) : timeoutMs,
           ...(input.untilDelegatedWorkSettled === true ? { untilDelegatedWorkSettled: true } : {}),
           ...(input.untilOutput === true ? { untilOutput: true } : {}),
         })

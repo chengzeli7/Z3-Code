@@ -1008,6 +1008,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
       const childThreadId = ThreadId.make("thread:mcp-next-child");
       const taskId = NodeId.make("node:mcp-next-task");
       let finished = false;
+      let manager = false;
+      let waitBudget: number | undefined;
       let firstRun = false;
       let paused = false;
       let pendingRequest: "live" | "message" | null = null;
@@ -1057,6 +1059,11 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         makeThreadProjection(childThreadId, {
           thread: {
             title: "Child task",
+            lineage: {
+              relationshipToParent: "subagent",
+              parentThreadId,
+              rootThreadId: parentThreadId,
+            },
             forkedFrom: { type: "node", nodeId: taskId },
           },
           runs: [childRun()],
@@ -1100,6 +1107,16 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
         const waiting = yield* service.waitForThread(scope, { threadId: childThreadId });
         assert.isTrue(waiting.timedOut);
         assert.equal(waiting.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+        assert.isAbove(waitBudget!, 1000);
+        manager = true;
+        const brief = yield* service.waitForThread(scope, {
+          threadId: childThreadId,
+          timeoutMs: 45000,
+        });
+        assert.equal(waitBudget, 1000);
+        assert.equal(brief.next, ORCHESTRATOR_MCP_RUNNING_TASK_NEXT);
+        yield* service.waitForThread(scope, { threadId: childThreadId, timeoutMs: 100 });
+        assert.equal(waitBudget, 100);
 
         // A child waiting on a question or approval needs an answer, not a wake.
         pendingRequest = "live";
@@ -1150,12 +1167,19 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService", (it) => {
                   ),
                 getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
                 getProjectThreadRecords: () => Effect.succeed(childProjection()),
-                waitForThread: () =>
-                  Effect.succeed({
+                managerReceipts: {
+                  ...real.managerReceipts!,
+                  enabled: true,
+                  owns: () => Effect.succeed(manager),
+                },
+                waitForThread: (input) => {
+                  waitBudget = input.timeoutMs;
+                  return Effect.succeed({
                     threadId: childThreadId,
                     run: childRun(),
                     timedOut: !finished || firstRun,
-                  }),
+                  });
+                },
                 dispatch: () => Effect.succeed(emptyDispatchResult),
               }),
           }),
@@ -3077,6 +3101,15 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
             allowFallback: false,
             completionWake: "always",
             resourceClass: "heavy",
+          });
+          const ordinary = yield* service.delegateTask(scope, {
+            task: "Inspect slow logs",
+            mode: "wait",
+          });
+          assert.equal(ordinary.status, "running");
+          assert.deepInclude(commands[1], {
+            type: "delegated_task.request",
+            completionWake: "always",
           });
         }).pipe(Effect.provide(layer));
       }),

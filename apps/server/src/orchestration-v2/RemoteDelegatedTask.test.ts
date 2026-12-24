@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  ComposerContextId,
   EnvironmentId,
   EventId,
   MessageId,
@@ -3134,4 +3135,340 @@ it.effect.each(["wake", "restart", "restart-after-wake", "unrelated", "cycle"] a
       assert.equal((yield* snapshot).runs.length, 1);
       assert.equal((yield* Ref.get(yield* Offers)).length, 0);
     }).pipe(Effect.provide(managerLayer)),
+);
+
+const finishForeground = (threadId: ThreadId) =>
+  Effect.gen(function* () {
+    const engine = yield* Orchestrator.OrchestratorV2;
+    const run = (yield* engine.getThreadProjection(threadId)).runs.find(
+      (r) => r.status === "running" || r.status === "starting",
+    )!;
+    const now = yield* DateTime.now;
+    yield* (yield* EventSink.EventSinkV2).write({
+      events: [
+        {
+          type: "run.updated",
+          threadId,
+          runId: run.id,
+          id: EventId.make("finish:" + run.id),
+          occurredAt: now,
+          payload: {
+            ...run,
+            status: "completed",
+            startedAt: run.startedAt ?? now,
+            completedAt: now,
+          },
+        },
+      ],
+    });
+  });
+
+function managerQuestion(threadId: ThreadId, text: string) {
+  return {
+    type: "message.dispatch",
+    commandId: CommandId.make("user:" + text),
+    messageId: MessageId.make("message:" + text),
+    threadId,
+    text,
+    attachments: [],
+    createdBy: "user",
+    creationSource: "web",
+    dispatchMode: { type: "queue_after_active" },
+  } as const;
+}
+
+const heldManagerLayer = (fake: ReturnType<typeof makeCapturingCodexAdapter>) =>
+  Layer.mergeAll(
+    ProviderReplayHarness.layerWithRegistry(
+      { name: "manager-latency" },
+      ProviderAdapterRegistry.layerFromAdapters([fake]),
+      { databaseLayer: layerDatabase, responseStreamingMode: "paragraph" },
+    ),
+    ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+    NodeServices.layer,
+  ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" })));
+
+it.live("answers three manager questions while a slow investigation is still blocked", () =>
+  Effect.gen(function* () {
+    const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const release = yield* Deferred.make<void>();
+    const blocked = yield* Deferred.make<void>();
+    const investigation = "排查飞书机器人连接一直超时的问题";
+    const fake = makeCapturingCodexAdapter(captured, {
+      modelSelection,
+      response: (input) => "answer " + input.message.text,
+      holdTurn: (input) =>
+        input.message.text.includes(investigation)
+          ? Deferred.succeed(blocked, undefined).pipe(Effect.andThen(Deferred.await(release)))
+          : undefined,
+    });
+    const layer = heldManagerLayer(fake);
+    yield* Effect.gen(function* () {
+      const { engine, parent, snapshot } = yield* managerFixture;
+      const threadId = parent.threadId;
+      yield* finishForeground(threadId);
+      const send = engine.dispatch(managerQuestion(threadId, investigation));
+      yield* send;
+      yield* send;
+      const accepted = yield* snapshot;
+      assert.lengthOf(accepted.subagents, 1);
+      const child = accepted.subagents[0]!.childThreadId!;
+      assert.equal(accepted.runs.at(-1)?.status, "completed");
+      assert.lengthOf(
+        accepted.turnItems.filter((i) => i.type === "assistant_message" && i.delivery === "async"),
+        1,
+      );
+      yield* Deferred.await(blocked);
+      const questions = ["第一问", "第二问", "第三问"];
+      for (const q of questions) yield* engine.dispatch(managerQuestion(threadId, q));
+      yield* engine
+        .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "turn-item.updated" })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "assistant_message" &&
+              event.payload.text === "answer 第三问" &&
+              !event.payload.streaming,
+          ),
+          Stream.runHead,
+          Effect.timeout("5 seconds"),
+        );
+      assert.equal((yield* engine.getThreadProjection(child)).runs[0]?.status, "running");
+      assert.deepEqual(
+        (yield* Ref.get(captured)).filter((t) => t.threadId === threadId).map((t) => t.text),
+        questions,
+      );
+      assert.lengthOf(
+        (yield* Ref.get(captured)).filter((t) => t.threadId === child),
+        1,
+      );
+    }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)), Effect.provide(layer));
+  }),
+);
+
+it.effect(
+  "prioritizes manager input after SQLite restart and drains two launch notices exactly once",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* Effect.gen(function* () {
+        const { engine, parent } = yield* managerFixture;
+        for (const name of ["alpha", "beta"]) {
+          const child = yield* seedLiveThread(name);
+          yield* register(child);
+          yield* endChild(child.threadId, "completed");
+        }
+        yield* reconcile;
+        yield* engine.dispatch(managerQuestion(parent.threadId, "latest"));
+        yield* finishForeground(parent.threadId);
+        return parent.threadId;
+      }).pipe(Effect.provide(receiptBoot(sql)));
+      for (const phase of ["question", "batch", "replay"]) {
+        yield* Effect.gen(function* () {
+          const engine = yield* Orchestrator.OrchestratorV2;
+          yield* engine.resumeQueuedRuns;
+          yield* reconcile;
+          const view = yield* engine.getThreadProjection(threadId);
+          const current = view.runs.filter((r) => r.status === "starting");
+          assert.lengthOf(current, 1);
+          const message = view.messages.find((m) => m.id === current[0]!.userMessageId)!;
+          if (phase === "question") {
+            assert.equal(message.text, "latest");
+            assert.lengthOf(
+              view.runs.filter((r) => r.status === "queued"),
+              2,
+            );
+            yield* finishForeground(threadId);
+          } else {
+            assert.lengthOf(
+              view.runs.filter((r) => r.status === "queued"),
+              0,
+            );
+            for (const name of ["thread:alpha", "thread:beta"])
+              assert.equal(message.text.split("t3_thread_read threadId " + name).length, 2);
+            assert.lengthOf(
+              view.turnItems.filter((i) => i.type === "notification"),
+              1,
+            );
+          }
+        }).pipe(Effect.provide(receiptBoot(sql)), Effect.scoped);
+      }
+    }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.live("acknowledges three steers once each before a held provider can advance", () =>
+  Effect.gen(function* () {
+    const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const release = yield* Deferred.make<void>();
+    const fake = makeCapturingCodexAdapter(captured, {
+      modelSelection,
+      response: "finished",
+      partialResponse: "working",
+      holdTurn: Deferred.await(release),
+    });
+    yield* Effect.gen(function* () {
+      const { engine, parent, snapshot } = yield* managerFixture;
+      const threadId = parent.threadId;
+      yield* finishForeground(threadId);
+      yield* engine.dispatch(managerQuestion(threadId, "hold"));
+      yield* engine
+        .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "turn-item.updated" })
+        .pipe(
+          Stream.filter(
+            ({ event }) =>
+              event.type === "turn-item.updated" &&
+              event.payload.type === "assistant_message" &&
+              event.payload.text === "working",
+          ),
+          Stream.runHead,
+          Effect.timeout("5 seconds"),
+        );
+      const targetRunId = (yield* snapshot).runs.at(-1)!.id;
+      for (const text of ["one", "two", "three"]) {
+        const send = engine.dispatch({
+          ...managerQuestion(threadId, text),
+          dispatchMode: { type: "steer_active", targetRunId },
+        });
+        yield* send;
+        yield* send;
+      }
+      const view = yield* snapshot;
+      assert.equal(view.runs.at(-1)?.status, "running");
+      assert.deepEqual(
+        view.messages.filter((m) => m.role === "user").map((m) => m.text),
+        ["hold", "one", "two", "three"],
+      );
+      const receipts = view.turnItems.filter(
+        (i) => i.type === "assistant_message" && i.delivery === "async",
+      );
+      assert.equal(new Set(receipts.map((i) => i.id)).size, 3);
+      assert.lengthOf(receipts, 3);
+      assert.lengthOf(yield* Ref.get(captured), 1);
+    }).pipe(
+      Effect.ensuring(Deferred.succeed(release, undefined)),
+      Effect.provide(heldManagerLayer(fake)),
+    );
+  }),
+);
+
+it.live(
+  "preserves image evidence and returns the investigation result once across SQLite boots",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const image = { name: "image.png", mimeType: "image/png", sizeBytes: 100 };
+      const start = yield* Effect.gen(function* () {
+        const { engine, parent, snapshot } = yield* managerFixture;
+        yield* finishForeground(parent.threadId);
+        const input = {
+          ...managerQuestion(parent.threadId, "我飞书@了没反应"),
+          attachments: [{ type: "image", id: "image-1", ...image }],
+          context: {
+            version: 1,
+            records: [
+              {
+                version: 1,
+                kind: "image",
+                label: image.name,
+                contextId: ComposerContextId.make("image-1"),
+                attachmentId: "image-1",
+                ...image,
+              },
+            ],
+          },
+        } as const;
+        yield* engine.dispatch(input);
+        const task = (yield* snapshot).subagents[0]!;
+        const child = yield* engine.getThreadProjection(task.childThreadId!);
+        assert.deepEqual(child.messages[0]?.context, input.context);
+        assert.deepEqual(child.messages[0]?.attachments, input.attachments);
+        return { input, task };
+      }).pipe(Effect.provide(receiptBoot(sql)));
+      yield* Effect.gen(function* () {
+        const { input, task } = start;
+        const engine = yield* Orchestrator.OrchestratorV2;
+        yield* engine.dispatch(input);
+        yield* endChild(task.childThreadId!, "completed", "Socket timed out");
+        yield* engine.recoverDelegatedTasks;
+        yield* engine
+          .streamStoredEventsFrom({
+            threadId: input.threadId,
+            afterSequence: 0,
+            eventType: "message.updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "message.updated" && !!event.payload.delegatedCompletion,
+            ),
+            Stream.runHead,
+            Effect.timeout("5 seconds"),
+          );
+        yield* engine.recoverDelegatedTasks;
+        const view = yield* engine.getThreadProjection(input.threadId);
+        assert.lengthOf(view.subagents, 1);
+        assert.equal(view.subagents[0]?.result, "Socket timed out");
+        assert.deepEqual(
+          view.messages.flatMap((m) => m.delegatedCompletion?.taskIds ?? []),
+          [task.id],
+        );
+        assert.lengthOf(
+          view.turnItems.filter((i) => i.type === "assistant_message" && i.delivery === "async"),
+          1,
+        );
+      }).pipe(Effect.provide(receiptBoot(sql)), Effect.scoped);
+    }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect.each(["rotated", "worktree", "context"] as const)(
+  "keeps a %s investigation on the normal planning path",
+  (reason) =>
+    Effect.gen(function* () {
+      const { engine, parent, snapshot, rotate } = yield* managerFixture;
+      yield* finishForeground(parent.threadId);
+      if (reason === "rotated") yield* rotate("another-manager");
+      const text =
+        reason === "worktree"
+          ? "排查构建错误，在独立工作树处理"
+          : reason === "context"
+            ? "排查刚才的构建错误"
+            : "排查构建流水线失败";
+      yield* engine.dispatch(managerQuestion(parent.threadId, text));
+      const view = yield* snapshot;
+      assert.equal(view.runs.at(-1)?.status, "starting");
+      assert.isEmpty(view.subagents);
+      assert.isEmpty(view.turnItems.filter((item) => item.type === "assistant_message"));
+    }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect(
+  "does not start an older launch notice in the pre-dispatch drain before a user send",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = yield* Effect.gen(function* () {
+        const { parent } = yield* managerFixture;
+        const child = yield* seedLiveThread("old-notice");
+        yield* register(child);
+        yield* endChild(child.threadId, "completed");
+        yield* reconcile;
+        yield* finishForeground(parent.threadId);
+        return parent.threadId;
+      }).pipe(Effect.provide(receiptBoot(sql)));
+      yield* Effect.gen(function* () {
+        const engine = yield* Orchestrator.OrchestratorV2;
+        const input = managerQuestion(threadId, "foreground");
+        yield* engine.dispatch(input);
+        const after = yield* engine.getThreadProjection(threadId);
+        assert.equal(
+          after.runs.find((run) => run.userMessageId.startsWith("message:launch-notice:"))?.status,
+          "queued",
+        );
+        assert.equal(
+          after.runs.find((run) => run.userMessageId === input.messageId)?.status,
+          "starting",
+        );
+      }).pipe(Effect.provide(receiptBoot(sql)), Effect.scoped);
+    }).pipe(Effect.provide(layerDatabase)),
 );
