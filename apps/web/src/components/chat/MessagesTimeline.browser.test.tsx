@@ -57,7 +57,8 @@ import {
 import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
 import { thoughtPreviewMarkdown } from "./TimelineWorkEntryRow.logic";
 import { wordsHast } from "~/markdown/wordsHast";
-import { TimelineRowCtx } from "./timelineRowContext";
+import { TimelineRowActivityCtx, TimelineRowCtx } from "./timelineRowContext";
+import { ThinkingTimelineRow } from "./TimelineWorkGroupRows";
 import { collectThreadFindRanges } from "./threadFindHighlights";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { rememberTimelinePosition } from "./timelineScrollAnchoring";
@@ -3803,6 +3804,60 @@ describe("P0 thinking status row and subagent aggregation", () => {
       ui([thought, message("Done", { role: "assistant", runId, streaming: true }, "reply")]),
     );
     expect(indicator()).toBeNull();
+  });
+
+  it("rearms the first stall timeout when progress beats the initial delayed hint", async () => {
+    setup();
+    using _timers = fakeTimers({ now: new Date("2026-12-16T06:53:00Z") });
+    const onInterrupt = vi.fn();
+    const ui = (label: string) => (
+      <TimelineRowCtx
+        value={
+          {
+            managerChat: true,
+            activeThreadEnvironmentId: ENVIRONMENT_ID,
+            pendingApprovals: new Map(),
+            canOperateThread: true,
+            onInterrupt,
+          } as never
+        }
+      >
+        <TimelineRowActivityCtx
+          value={{
+            isWorking: true,
+            isCompacting: false,
+            isRevertingCheckpoint: false,
+            awaitingUser: false,
+            isPreparingWorktree: false,
+            providerStartingLabel: null,
+            providerStarting: null,
+            latestRunId: runId,
+            backgroundWorktreeSetup: null,
+            liveAnswerPreview: null,
+          }}
+        >
+          <ThinkingTimelineRow
+            row={{
+              kind: "thinking",
+              id: "stall",
+              createdAt: "2026-12-16T06:50:00Z",
+              label,
+            }}
+          />
+        </TimelineRowActivityCtx>
+      </TimelineRowCtx>
+    );
+    await using screen = await render(ui("First stage"), { locale: "zh", router: false });
+    await screen.rerender(ui("Second stage"));
+    const hint = () => screen.container.querySelector('button[aria-label="中断当前思考"]');
+    await act(() => {
+      vi.advanceTimersByTime(119_000);
+    });
+    expect(hint()).toBeNull();
+    await act(() => {
+      vi.advanceTimersByTime(2_000);
+    });
+    expect(hint()).not.toBeNull();
   });
 
   it("updates expanded reasoning from its own atom without reinstalling visibility listeners", async () => {

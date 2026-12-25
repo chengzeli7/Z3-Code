@@ -710,7 +710,8 @@ function useThinkingStallState(input: {
       } else {
         wakeTimer = window.setTimeout(() => {
           wakeTimer = undefined;
-          publish(toServerClock(environmentId, Date.now()));
+          // Progress since mount may require a new deadline instead of an immediate hint.
+          sync(true);
         }, 0);
       }
       if (!showElapsed) return;

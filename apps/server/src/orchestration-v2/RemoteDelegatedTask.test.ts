@@ -1324,6 +1324,34 @@ it.effect.each(["peer", "disposed", "active"] as const)(
     }).pipe(Effect.provide(managerLayer)),
 );
 
+it.effect.each([false, true])(
+  "keeps the Dot-disabled receipt loop awake only for explicit watches (explicit=%s)",
+  (explicit) =>
+    Effect.gen(function* () {
+      const { parent } = yield* managerFixture;
+      const child = yield* seedLiveThread("wake-policy");
+      yield* register(child, undefined, {
+        messageId: MessageId.make("wake-policy"),
+        notifyOnCompletion: explicit ? true : undefined,
+      });
+      const threads = yield* ThreadManagementService;
+      const receipts = threads.managerReceipts!;
+      const checks: NonNullable<Parameters<typeof reconcileManagerReceipts>[1]> = new Map();
+      const sweep = reconcileManagerReceipts(here, checks).pipe(
+        Effect.provideService(ThreadManagementService, {
+          ...threads,
+          managerReceipts: { ...receipts, enabled: false },
+        }),
+      );
+      for (let pass = 0; pass < 2; pass++) {
+        yield* receipts.wakePending.close;
+        yield* sweep;
+        assert.isTrue(checks.has(parent.threadId));
+        assert.equal(receipts.wakePending.isOpen(), explicit);
+      }
+    }).pipe(Effect.provide(Layer.merge(Tracker.layer, managerLayer))),
+);
+
 it.effect("skips idle manager receipts until the fallback or a child-only event", () =>
   Effect.gen(function* () {
     const { snapshot } = yield* managerFixture;

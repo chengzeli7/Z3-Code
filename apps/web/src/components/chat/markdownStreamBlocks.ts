@@ -143,13 +143,16 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
     if (headingText === undefined) return false;
     // Preserve literal intraword underscores. Emphasis and complex spans need the full parser.
     const remainingSyntax = headingText
-      .replace(/`[\w./-]+`|\*\*[\w./-]+\*\*/g, "x")
-      .replace(/(?<=[\p{L}\p{N}])_+(?=[\p{L}\p{N}])/gu, "x");
+      .replace(/(?<=[\p{L}\p{N}])_+(?=[\p{L}\p{N}])/gu, "x")
+      .replace(/`[\w./-]+`|\*\*[\p{L}\p{N}./-]+\*\*/gu, "x");
     if (remainingSyntax !== headingText) hadFormattedHeading = true;
     if (/[`*_~[\]<&\\!$]|:(?!\s|$)/.test(remainingSyntax)) return true;
     const key = githubHeadingSlug(headingText);
     if (!key) return false;
-    nestedHeading ||= !/^ {0,3}#/.test(line) || insightIndent !== null;
+    // Indented continuations can belong to a list even without a fence. Only
+    // block-initial indentation is unambiguous for the top-level ID rewrite.
+    const topLevel = line.startsWith("#") || (lineStart === blockStart && /^ {1,3}#/.test(line));
+    nestedHeading ||= !topLevel || insightIndent !== null;
     const previous = closedSuffixes ?? suffixes;
     let count = pending.get(key) ?? previous.get(key) ?? 0;
     let slug = key;
@@ -192,6 +195,8 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
         (fenceIndent > 0 && /^ *[^ \t]/.test(line.slice(0, fenceIndent))) ||
         (fenceIndent >= 2 && (list === "fence" || (list === "item" && closer && !opener)))
       ) {
+        // The fallback scan can count code as headings. Never apply its IDs to the tree.
+        nestedHeading = true;
         const rest = source.slice(lineStart);
         if (HTML_BLOCK_PATTERN.test(rest) || UNCLOSED_HTML_PATTERN.test(rest)) return null;
         mayHaveHtml ||= rest.includes("<");

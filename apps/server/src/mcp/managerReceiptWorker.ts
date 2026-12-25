@@ -29,6 +29,7 @@ type ReceiptChecks = Map<
     sequences: Map<ThreadId, number>;
     due: number;
     failures: number;
+    keepAwake: boolean;
   }
 >;
 export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(function* (
@@ -45,7 +46,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
     track: (
       id: ThreadId,
     ) => Effect.Effect<void, Effect.Error<ReturnType<typeof threads.getThreadEventSequence>>>,
-    pollRemote: () => void,
+    poll: { remote: boolean; keepAwake: boolean },
     retry: () => void,
   ) {
     const receipt =
@@ -53,11 +54,12 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         ? item.managerCompletionReceipt
         : undefined;
     if (!receipt || receipt.parentThreadId !== item.threadId || !receipt.childThreadId) return;
+    if (receipt.followUpOwnership?.pausedRunId) return;
     if (!receipts.enabled) {
       if (receipt.source !== "launch" || receipt.launchNoticeLink === undefined) return;
+      poll.keepAwake = true;
       yield* receipts.wakePending.open;
     }
-    if (receipt.followUpOwnership?.pausedRunId) return;
     const { childThreadId: threadId, requestedRunId: runId, environmentId } = receipt;
     const progress = (requestId: string | undefined, title: string) => {
       const status = requestId ? "approval_pending" : "running";
@@ -115,7 +117,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
       );
     });
     if (environmentId !== undefined) {
-      pollRemote();
+      poll.remote = true;
       if (Option.isNone(peer)) return;
       const parent = yield* threads.getThreadShell(item.threadId);
       if (!parent) return;
@@ -262,7 +264,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         }
       }
       if (!dirty) {
-        if (!receipts.enabled) yield* receipts.wakePending.open;
+        if (!receipts.enabled && last.keepAwake) yield* receipts.wakePending.open;
         continue;
       }
     }
@@ -273,7 +275,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
       if (!sequences.has(id)) sequences.set(id, version);
     });
     yield* track(threadId);
-    let remote = false;
+    const poll = { remote: false, keepAwake: false };
     let failed = false;
     const retry = () => {
       failed = true;
@@ -285,14 +287,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
     yield* Effect.forEach(
       records.turnItems,
       (item) =>
-        reconcile(
-          item,
-          track,
-          () => {
-            remote = true;
-          },
-          retry,
-        ).pipe(
+        reconcile(item, track, poll, retry).pipe(
           Effect.timeout("8 seconds"),
           Effect.tapCause(() => Effect.sync(retry)),
           Effect.ignoreCause({ log: true }),
@@ -301,8 +296,8 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
     );
     // Remote peers have no local sequence. Keep their independent polling cadence.
     const failures = failed ? Math.min(5, (last?.failures ?? 0) + 1) : 0;
-    const delay = failed ? Math.min(60_000, 3000 * 2 ** failures) : remote ? 0 : 60_000;
-    checks?.set(threadId, { sequences, due: now + delay, failures });
+    const delay = failed ? Math.min(60_000, 3000 * 2 ** failures) : poll.remote ? 0 : 60_000;
+    checks?.set(threadId, { sequences, due: now + delay, failures, keepAwake: poll.keepAwake });
   }
 });
 

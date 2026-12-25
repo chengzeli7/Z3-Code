@@ -2064,3 +2064,26 @@ it("keeps streamed heading targets unique across blocks and leaves cached trees 
   await screen.rerender(reply(prefix.replace("src/foo_bar.ts", "src/baz_bar.ts") + "body"));
   expect(ids().at(-1)).toBe(base);
 });
+
+it.each([
+  { text: "## foo\n\n- item\n  ## foo\n## bar", ids: ["foo", "foo-1", "bar"] },
+  { text: "## foo\n\n  ```\n## foo\n  ```\n## bar", ids: ["foo", "bar"] },
+  { text: "## a\n\n## **_a_**", ids: ["a", "a-1"] },
+])("preserves rendered heading IDs while streaming $text", async ({ text, ids }) => {
+  setup();
+  const reply = (source: string, isStreaming: boolean) => (
+    <ChatMarkdown
+      text={source}
+      isStreaming={isStreaming}
+      streamingId="ambiguous-headings"
+      cwd={undefined}
+    />
+  );
+  await using screen = await render(reply(text.slice(0, text.lastIndexOf("##")), true));
+  for (const streaming of [true, false]) {
+    await screen.rerender(reply(text, streaming));
+    expect([...screen.container.querySelectorAll("h2")].map((heading) => heading.id)).toEqual(
+      ids.map((slug) => "user-content-" + slug),
+    );
+  }
+});

@@ -162,3 +162,20 @@ it("keeps a completed prefix for repeated path headings and tracks suffix collis
   expect(more?.headingIds?.get(4)).toEqual(["srcfoo_barts-3"]);
   expect(splitMarkdownStreamBlocks("## _italic_\n\ntext")).toBeNull();
 });
+
+it.each([
+  "## foo\n\n- item\n  ## foo\n## bar",
+  "## foo\n\n1. item\n   ## foo\n## bar",
+  "## foo\n\n ```\n## foo\n ```\n## bar",
+  "## foo\n\n   ~~~\n## foo\n   ~~~\n## bar",
+  "## a\n\n## **_a_**",
+])("defers ambiguous stream headings to the document parser: %j", (text) => {
+  expect(splitMarkdownStreamBlocks(text)).toBeNull();
+});
+
+it("remembers a nested heading across checkpoints without disabling safe splits", () => {
+  const prefix = "- item\n  ## pending\n\n";
+  expect(splitMarkdownStreamBlocks(prefix + "Body")?.finished).toEqual([prefix]);
+  expect(splitMarkdownStreamBlocks(prefix + "Body\n\n## pending")).toBeNull();
+  expect(splitMarkdownStreamBlocks("Intro\n\n  ~~~\n## code\n  ~~~\n## bar")).not.toBeNull();
+});
