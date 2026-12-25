@@ -12387,9 +12387,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       start.contextHandoffId === null &&
       !start.freshContext &&
       backgroundInvestigation(command);
-    // An already executing tool is owned by its provider. Confirm the steer
-    // independently of its next usage_update, without cancelling or resending it.
-    if (!delegate && item.inputIntent !== "steer" && item.inputIntent !== "queued_turn") return;
+    if (!delegate || !start) return;
     if (!(yield* managerReceipts.owns(thread).pipe(mapDispatchError(command)))) return;
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -12400,9 +12398,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       occurredAt: now,
       providerInstanceId: itemEvent.providerInstanceId,
     };
-    const text = delegate
-      ? "收到，已交给后台处理，结果会回到这里。"
-      : "收到这条消息了，当前任务还在进行。";
     yield* emitEvent({
       ...common,
       type: "turn-item.updated",
@@ -12427,11 +12422,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         startedAt: now,
         updatedAt: now,
         completedAt: now,
-        text,
+        text: "收到，已交给后台处理，结果会回到这里。",
         streaming: false,
       },
     });
-    if (!delegate || !start) return;
     const projection = yield* getProjectionWithPendingEvents(thread.id, events, {
       keepRunIds: [runId],
       omitOlderCompletedRuns: true,

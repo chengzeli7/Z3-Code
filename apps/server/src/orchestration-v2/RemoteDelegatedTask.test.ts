@@ -3297,7 +3297,7 @@ it.effect(
     }).pipe(Effect.provide(layerDatabase)),
 );
 
-it.live("acknowledges three steers once each before a held provider can advance", () =>
+it.live("deduplicates steers and queued input without posting acknowledgments", () =>
   Effect.gen(function* () {
     const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
     const release = yield* Deferred.make<void>();
@@ -3333,17 +3333,20 @@ it.live("acknowledges three steers once each before a held provider can advance"
         yield* send;
         yield* send;
       }
+      const queued = engine.dispatch(managerQuestion(threadId, "queued"));
+      yield* queued;
+      yield* queued;
       const view = yield* snapshot;
-      assert.equal(view.runs.at(-1)?.status, "running");
+      assert.equal(view.runs.find((run) => run.id === targetRunId)?.status, "running");
+      assert.equal(view.runs.at(-1)?.status, "queued");
       assert.deepEqual(
         view.messages.filter((m) => m.role === "user").map((m) => m.text),
-        ["hold", "one", "two", "three"],
+        ["hold", "one", "two", "three", "queued"],
       );
       const receipts = view.turnItems.filter(
         (i) => i.type === "assistant_message" && i.delivery === "async",
       );
-      assert.equal(new Set(receipts.map((i) => i.id)).size, 3);
-      assert.lengthOf(receipts, 3);
+      assert.lengthOf(receipts, 0);
       assert.lengthOf(yield* Ref.get(captured), 1);
     }).pipe(
       Effect.ensuring(Deferred.succeed(release, undefined)),
