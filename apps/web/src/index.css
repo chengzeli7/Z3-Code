@@ -3763,9 +3763,13 @@ code {
   text-underline-offset: 0.2em;
 }
 
-/* A steer the agent reads right away never flashes the label. */
-[data-manager-unread] {
-  animation: manager-fade-in 200ms ease-out 800ms both;
+/* A message the server takes right away never says it is sending. */
+[data-manager-delivery] {
+  animation: manager-fade-in 200ms ease-out both;
+}
+
+[data-manager-delivery="sending"] {
+  animation-delay: 1.5s;
 }
 
 @keyframes manager-fade-in {

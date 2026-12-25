@@ -94,7 +94,11 @@ import type { ChatMarkdownContextReference } from "../ChatMarkdown";
 import { cn } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
-import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
+import {
+  formatChatTimestampTooltip,
+  formatDayAwareTimestamp,
+  formatShortTimestamp,
+} from "../../timestampFormat";
 import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
@@ -1080,9 +1084,6 @@ function UserTimelineRow({
       </div>
     ) : null;
 
-  const unreadClassName = ctx.managerChat
-    ? cn("transition-opacity duration-300", row.awaitingRead && "opacity-70")
-    : undefined;
   // Touch shows actions all the time, and narrow lanes have no room beside the
   // bubble, so both keep the actions on their own line.
   const floatActions = (ctx.managerChat || row.groupedWithNext === true) && !coarsePointer;
@@ -1186,7 +1187,7 @@ function UserTimelineRow({
         />
       ) : null}
       {mediaAboveText ? (
-        <div className={cn("flex max-w-[80%] justify-end", unreadClassName)}>
+        <div className="flex max-w-[80%] justify-end">
           {/* The heading leads the media so screen readers reach it before the images. */}
           <MessageAuthorHeading>{author}</MessageAuthorHeading>
           {mediaBlock}
@@ -1194,7 +1195,7 @@ function UserTimelineRow({
       ) : null}
       {filesAboveText ? (
         <div
-          className={cn("flex max-w-[80%] flex-col items-end gap-1", unreadClassName)}
+          className="flex max-w-[80%] flex-col items-end gap-1"
           onCopyCapture={onBodyCopyCapture}
         >
           {mediaAboveText ? null : <MessageAuthorHeading>{author}</MessageAuthorHeading>}
@@ -1208,7 +1209,6 @@ function UserTimelineRow({
       <div
         className={cn(
           "relative min-w-0 max-w-[80%] rounded-2xl text-message-foreground",
-          unreadClassName,
           (mediaAboveText || filesAboveText || row.groupedWithPrevious) && "rounded-tr-md",
           row.groupedWithNext && "rounded-br-md",
           BUBBLE_CHIP_CLASS_NAME,
@@ -1407,18 +1407,27 @@ function UserTimelineRow({
         ) : null}
       </div>
       {!ctx.managerChat && <UserMessageProjectedStatus row={row} />}
-      {row.awaitingRead && !row.groupedWithNext ? (
+      {row.delivery ? (
         // Sits in the gap below the row, or over a narrow lane's hidden actions, so appearing
         // and leaving never move the messages.
         <span
-          data-manager-unread=""
+          key={row.delivery.state}
+          data-manager-delivery={row.delivery.state}
           className={cn(
-            "pointer-events-none absolute end-1 top-full mt-0.5 text-2xs leading-none text-muted-foreground",
+            "pointer-events-none absolute end-1 top-full mt-0.5 text-2xs leading-none text-muted-foreground tabular-nums",
             floatActions &&
               "@max-[37rem]:top-auto @max-[37rem]:bottom-2 @max-[37rem]:group-hover:invisible",
           )}
         >
-          {gt({ context: "status under a sent message the agent has not read yet" })`Unread`}
+          {row.delivery.state === "read"
+            ? gt({
+                context: "receipt under a sent message, with the time the agent read it",
+              })`Read ${{ time: formatShortTimestamp(row.delivery.readAt ?? row.createdAt, ctx.timestampFormat) }}`
+            : row.delivery.state === "delivered"
+              ? gt({
+                  context: "receipt under a sent message the agent has not read yet",
+                })`Delivered`
+              : gt`Sending…`}
         </span>
       ) : null}
       {note ? (

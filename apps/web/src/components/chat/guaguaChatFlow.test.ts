@@ -17,41 +17,54 @@ import {
   visibleItems,
   type Item,
 } from "./guaguaChatFlow.fixtures";
+import { createManagerMessageOrder } from "./managerMessageOrder";
 import { deriveMessagesTimelineRows } from "./MessagesTimeline.logic";
 import { loneImageFrameSize } from "./TimelineUserMessageRow.logic";
 
-function rowsOf(
-  items: readonly Item[],
-  latestRun = running,
-  optimisticMessages: ChatMessage[] = [],
-) {
-  const isWorking = latestRun.status === "running";
-  const entries = deriveTimelineEntriesFromVisibleTurnItems({
-    visibleTurnItems: visibleItems(items),
-    optimisticMessages,
-  });
-  const manager = managerTimeline(entries);
-  const raw = deriveMessagesTimelineRows({
-    timelineEntries: manager.conversation,
-    isWorking,
-    latestRun,
-    runningRunId: isWorking ? live : null,
-    hideReplyFoldHeaders: true,
-    turnDiffSummaries: [],
-    supportsConversationRollback: false,
-  });
-  return quietManagerRows(withManagerTasks(raw, [], manager.deliveries), {
-    entries,
-    latestRun,
-    runningRunId: isWorking ? live : null,
-    isWorking,
-  });
+/** The thread keeps a message out of its items until the message's own run starts. */
+const waits = (item: Item) =>
+  item.type === "user_message" && item.inputIntent === "queued_turn" && item.status === "pending";
+
+/** One open chat: rows keep their places from one update to the next, as on screen. */
+function openChat() {
+  const place = createManagerMessageOrder();
+  return (items: readonly Item[], latestRun = running, optimisticMessages: ChatMessage[] = []) => {
+    const isWorking = latestRun.status === "running" || latestRun.status === "starting";
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems: visibleItems(items).filter(({ item }) => !waits(item)),
+      queuedTurnItems: visibleItems(items).filter(({ item }) => waits(item)),
+      optimisticMessages,
+      sentMessages: items.flatMap((item) =>
+        item.type === "user_message" ? [{ id: item.messageId, createdAt: at(item.ordinal) }] : [],
+      ),
+    });
+    const manager = managerTimeline(entries);
+    const raw = deriveMessagesTimelineRows({
+      timelineEntries: manager.conversation,
+      isWorking,
+      latestRun,
+      runningRunId: isWorking ? live : null,
+      hideReplyFoldHeaders: true,
+      turnDiffSummaries: [],
+      supportsConversationRollback: false,
+    });
+    return quietManagerRows(withManagerTasks(raw, [], manager.deliveries), {
+      entries,
+      queued: manager.queued,
+      place: (rows, liveRunId) => place("manager", rows, liveRunId),
+      latestRun,
+      runningRunId: isWorking ? live : null,
+      isWorking,
+    });
+  };
 }
+/** The same thread opened fresh, as after a reload. */
+const rowsOf = (...args: Parameters<ReturnType<typeof openChat>>) => openChat()(...args);
 const flow = (rows: ReturnType<typeof rowsOf>) =>
   rows.map((row) => {
     if (row.kind === "thinking") return "…";
     if (row.kind !== "message") return row.kind;
-    return row.message.id + (row.awaitingRead ? "?" : "");
+    return row.message.id + (row.delivery ? ` ${row.delivery.state}` : "");
   });
 const optimistic = (id: string, second: number): ChatMessage => ({
   id: MessageId.make(id),
@@ -65,24 +78,51 @@ const optimistic = (id: string, second: number): ChatMessage => ({
 });
 
 describe("messages sent while the manager is answering", () => {
-  it("never reorders the two questions and shows one wait, always where the next answer lands", () => {
-    const q1 = ask("q1", 1);
-    const tool = command("t1", 2);
-    expect(flow(rowsOf([q1, tool]))).toEqual(["q1", "…"]);
-    expect(flow(rowsOf([q1, tool], running, [optimistic("q2", 3)]))).toEqual(["q1", "…", "q2?"]);
-    expect(flow(rowsOf([q1, tool, steer("q2", 3, "committed")]))).toEqual(["q1", "…", "q2?"]);
-    expect(flow(rowsOf([q1, tool, steer("q2", 3, "pending")]))).toEqual(["q1", "…", "q2?"]);
-    // The first answer streams in place of the wait. The steer below does not hide that.
-    expect(flow(rowsOf([q1, tool, steer("q2", 3, "pending"), reply("a1", 4, true)]))).toEqual([
+  const q1 = ask("q1", 1);
+  const tool = command("t1", 2);
+
+  it("stacks quick messages at the end and answers below them all", () => {
+    const chat = openChat();
+    expect(flow(chat([q1, tool]))).toEqual(["q1 read", "…"]);
+    expect(flow(chat([q1, tool], running, [optimistic("q2", 3)]))).toEqual([
+      "q1",
+      "q2 sending",
+      "…",
+    ]);
+    expect(flow(chat([q1, tool, steer("q2", 3, "committed")]))).toEqual([
+      "q1",
+      "q2 delivered",
+      "…",
+    ]);
+    const two = [q1, tool, steer("q2", 3, "pending"), steer("q3", 4, "pending")];
+    expect(flow(chat(two))).toEqual(["q1", "q2", "q3 delivered", "…"]);
+    const read = [q1, tool, steer("q2", 3, "read"), steer("q3", 4, "read")];
+    expect(flow(chat(read))).toEqual(["q1", "q2", "q3 read", "…"]);
+    expect(flow(chat([...read, reply("a1", 6, true)]))).toEqual(["q1", "q2", "q3", "a1"]);
+    expect(flow(chat([...read, reply("a1", 6)], settled("completed")))).toEqual([
+      "q1",
+      "q2",
+      "q3",
+      "a1",
+    ]);
+  });
+
+  it("leaves a message below the reply it interrupted, and waits below it", () => {
+    const chat = openChat();
+    chat([q1, tool]);
+    expect(flow(chat([q1, tool, reply("a1", 3, true)]))).toEqual(["q1", "a1"]);
+    // The reply is still streaming above, so the end of the chat shows the wait.
+    expect(flow(chat([q1, tool, reply("a1", 3, true)], running, [optimistic("q2", 4)]))).toEqual([
       "q1",
       "a1",
-      "q2?",
+      "q2 sending",
+      "…",
     ]);
-    // The server moves the steer behind the answer once it is read.
-    const read = [q1, tool, reply("a1", 4), steer("q2", 3, "read")];
-    expect(flow(rowsOf(read))).toEqual(["q1", "a1", "q2", "…"]);
-    expect(flow(rowsOf([...read, reply("a2", 6, true)]))).toEqual(["q1", "a1", "q2", "a2"]);
-    expect(flow(rowsOf([...read, reply("a2", 6)], settled("completed")))).toEqual([
+    const pending = [q1, tool, steer("q2", 4, "pending"), reply("a1", 3, true)];
+    expect(flow(chat(pending))).toEqual(["q1", "a1", "q2 delivered", "…"]);
+    const read = [q1, tool, reply("a1", 3), steer("q2", 4, "read")];
+    expect(flow(chat(read))).toEqual(["q1", "a1", "q2 read", "…"]);
+    expect(flow(chat([...read, reply("a2", 6)], settled("completed")))).toEqual([
       "q1",
       "a1",
       "q2",
@@ -90,68 +130,130 @@ describe("messages sent while the manager is answering", () => {
     ]);
   });
 
-  it("treats a steer from a provider without receipts as read once the turn moves on", () => {
-    const items = [ask("q1", 1), command("t1", 2), steer("q2", 3, "committed")];
-    expect(flow(rowsOf(items))).toEqual(["q1", "…", "q2?"]);
-    expect(flow(rowsOf([...items, command("t2", 4)]))).toEqual(["q1", "q2", "…"]);
+  it("never moves a message the server reorders once the agent has read it", () => {
+    // Both messages were on screen before the reply began. The server puts the reply first.
+    const before = [q1, tool, steer("q2", 3, "pending"), reply("a1", 5, true)];
+    const after = [q1, tool, reply("a1", 5), steer("q2", 3, "read"), reply("a2", 8)];
+    const chat = openChat();
+    expect(flow(chat(before))).toEqual(["q1", "q2", "a1"]);
+    expect(flow(chat(after))).toEqual(["q1", "q2", "a1", "a2", "…"]);
+    // A reload reads the same way.
+    expect(flow(rowsOf(after))).toEqual(["q1", "q2", "a1", "a2", "…"]);
   });
 
-  it("keeps three quick messages in order while only the first has been read", () => {
-    const head = [ask("q1", 1), command("t1", 2)];
-    // q3 is committed but not yet marked pending when the first answer arrives.
-    expect(
-      flow(
-        rowsOf([
-          ...head,
-          steer("q2", 3, "pending"),
-          steer("q3", 4, "committed"),
-          reply("a1", 5, true),
-        ]),
-      ),
-    ).toEqual(["q1", "a1", "q2?", "q3?"]);
-    const partial = [
-      ...head,
-      reply("a1", 5),
-      steer("q2", 3, "read"),
-      steer("q3", 4, "pending"),
-      steer("q4", 6, "pending"),
-    ];
-    expect(flow(rowsOf(partial))).toEqual(["q1", "a1", "q2", "…", "q3?", "q4?"]);
-    const rows = rowsOf([...partial, reply("a2", 7, true)]);
-    expect(flow(rows)).toEqual(["q1", "a1", "q2", "a2", "q3?", "q4?"]);
-    const waiting = rows.filter((row) => row.kind === "message" && row.awaitingRead);
-    expect(waiting).toMatchObject([
-      { groupedWithPrevious: false, groupedWithNext: true },
-      { groupedWithPrevious: true, groupedWithNext: false },
+  it("adds whatever arrives later at the end, even when its clock is behind", () => {
+    const chat = openChat();
+    chat([q1, tool]);
+    // This device's clock is ahead: the bubble is stamped 9, then a reply stamped 5 arrives.
+    chat([q1, tool], running, [optimistic("q2", 9)]);
+    expect(flow(chat([q1, tool, reply("a1", 5)], running, [optimistic("q2", 9)]))).toEqual([
+      "q1",
+      "q2",
+      "a1",
+      "…",
+    ]);
+    expect(flow(chat([q1, tool, reply("a1", 5), steer("q2", 6, "read")]))).toEqual([
+      "q1",
+      "q2",
+      "a1",
+      "…",
     ]);
   });
 
-  it("rebuilds the same order after a reconnect, whatever the local clock said", () => {
-    const items = [
-      ask("q1", 1),
-      reply("a1", 30),
-      steer("q2", 3, "read"),
-      steer("q3", 2, "pending"),
-    ];
-    expect(flow(rowsOf(items))).toEqual(["q1", "a1", "q2", "…", "q3?"]);
-    // The same message still held locally is not repeated.
-    expect(flow(rowsOf(items, running, [optimistic("q3", 99)]))).toEqual([
+  it("keeps five quick messages in the order they were sent through partial reads", () => {
+    const chat = openChat();
+    const states = [
+      [],
+      ["committed"],
+      ["pending", "committed"],
+      ["pending", "pending", "committed"],
+      ["read", "pending", "pending", "pending"],
+      ["read", "read", "read", "read"],
+    ] as const;
+    for (const state of states) {
+      const items = [q1, tool, ...state.map((value, i) => steer(`q${i + 2}`, i + 3, value))];
+      const ids = ["q1", ...state.map((_, i) => `q${i + 2}`)];
+      const last =
+        state.at(-1) === "pending" || state.at(-1) === "committed" ? "delivered" : "read";
+      expect(flow(chat(items))).toEqual([...ids.slice(0, -1), `${ids.at(-1)} ${last}`, "…"]);
+    }
+  });
+
+  it("loads older messages above and never between the ones on screen", () => {
+    const old = RunId.make("old");
+    const chat = openChat();
+    const place = [ask("q1", 11), reply("a1", 12), steer("q2", 13, "read")];
+    chat(place);
+    expect(flow(chat([ask("p1", 1, old), reply("p2", 2, false, old), ...place]))).toEqual([
+      "p1",
+      "p2",
+      "q1",
+      "a1",
+      "q2 read",
+      "…",
+    ]);
+  });
+
+  it("keeps every reply once the turn ends, so nothing on screen disappears", () => {
+    const items = [q1, reply("a1", 2), tool, reply("a2", 4)];
+    expect(flow(rowsOf(items))).toEqual(["q1", "a1", "a2", "…"]);
+    expect(flow(rowsOf(items, settled("completed")))).toEqual(["q1", "a1", "a2"]);
+  });
+
+  it("shows a queued message where it was sent, before and after its own turn starts", () => {
+    const next = RunId.make("next");
+    const chat = openChat();
+    const wait = [q1, reply("a1", 2, true)];
+    chat(wait, running, [optimistic("q2", 3)]);
+    // The server queued it behind a turn that cannot take it, such as a compaction.
+    expect(flow(chat([...wait, ask("q2", 3, next, true)], running, [optimistic("q2", 3)]))).toEqual(
+      ["q1", "a1", "q2 delivered", "…"],
+    );
+    const done = [q1, reply("a1", 2), reply("a2", 5)];
+    expect(flow(chat([...done, ask("q2", 3, next, true)], settled("completed")))).toEqual([
       "q1",
       "a1",
       "q2",
-      "…",
-      "q3?",
+      "a2",
     ]);
+    // Its item starts late, but its place is when it was sent.
+    const started = {
+      ...ask("q2", 3, next),
+      inputIntent: "queued_turn",
+      startedAt: at(20),
+    } as Item;
+    const run = { ...running, runId: next, startedAt: DateTime.formatIso(at(20)) };
+    expect(flow(chat([...done, started], run))).toEqual(["q1", "a1", "q2", "a2", "…"]);
+    expect(flow(rowsOf([...done, started], run))).toEqual(["q1", "a1", "q2", "a2", "…"]);
   });
 
-  it("hands an unread message to the queue without showing it twice", () => {
-    const items = [ask("q1", 1), reply("a1", 2), ask("q2", 3, live, true)];
-    expect(flow(rowsOf(items, settled("completed"), [optimistic("q2", 3)]))).toEqual(["q1", "a1"]);
+  it("says delivered until the turn runs, then when it was read", () => {
+    const delivery = (rows: ReturnType<typeof rowsOf>) =>
+      rows.flatMap((row) => (row.kind === "message" && row.delivery ? [row.delivery] : []));
+    const starting = { ...running, status: "starting" as const, startedAt: null };
+    expect(delivery(rowsOf([], running, [optimistic("q1", 1)]))).toEqual([{ state: "sending" }]);
+    expect(delivery(rowsOf([q1], starting))).toEqual([{ state: "delivered" }]);
+    expect(delivery(rowsOf([q1]))).toEqual([{ state: "read", readAt: running.startedAt }]);
+    const read = { ...steer("q2", 3, "read"), completedAt: at(7) } as Item;
+    expect(delivery(rowsOf([q1, read]))).toEqual([
+      { state: "read", readAt: DateTime.formatIso(at(7)) },
+    ]);
+    // The turn ended without confirming it read this one.
+    const dropped = { ...steer("q2", 3, "pending"), status: "cancelled" } as Item;
+    expect(delivery(rowsOf([q1, dropped], settled("interrupted")))).toEqual([
+      { state: "delivered" },
+    ]);
+    expect(delivery(rowsOf([q1, reply("a1", 2)], settled("completed")))).toEqual([]);
+  });
+
+  it("treats a steer from a provider without receipts as read once the turn moves on", () => {
+    const items = [q1, tool, steer("q2", 3, "committed")];
+    expect(flow(rowsOf(items))).toEqual(["q1", "q2 delivered", "…"]);
+    expect(flow(rowsOf([...items, command("t2", 4)]))).toEqual(["q1", "q2 read", "…"]);
   });
 
   it("joins bubbles across hidden steps, so one block has one avatar", () => {
-    const rows = rowsOf([ask("q1", 1), command("t1", 2), steer("q2", 3, "read"), command("t2", 6)]);
-    expect(flow(rows)).toEqual(["q1", "q2", "…"]);
+    const rows = rowsOf([q1, tool, steer("q2", 3, "read"), command("t2", 6)]);
     expect(rows).toMatchObject([
       { groupedWithNext: true, groupedWithPrevious: false },
       { groupedWithNext: false, groupedWithPrevious: true },
@@ -160,7 +262,7 @@ describe("messages sent while the manager is answering", () => {
   });
 
   it("gives the wait an avatar only when the reply landing there gets one", () => {
-    const items = [ask("q1", 1), reply("a1", 2), command("t1", 3)];
+    const items = [q1, reply("a1", 2), command("t1", 3)];
     expect(rowsOf(items).at(-1)).not.toHaveProperty("showAssistantAvatar");
     const landed = rowsOf([...items, reply("a2", 4, true)]).at(-1);
     expect(landed).toMatchObject({ showAssistantAvatar: false });
@@ -180,7 +282,7 @@ describe("manager reply actions", () => {
       ask("q1", 1),
       reply("progress", 2),
       reply("a1", 3),
-      steer("q2", 2, "read"),
+      steer("q2", 4, "read"),
       reply("a2", 5),
     ];
     expect(actions(rowsOf(items, settled("completed")))).toEqual(["a1 hover", "a2"]);
@@ -188,9 +290,10 @@ describe("manager reply actions", () => {
     expect(actions(rowsOf(items))).toEqual(["a1"]);
   });
 
-  it("waits while an unread message leaves the answer above it open", () => {
-    const items = [ask("q1", 1), reply("a1", 3), steer("q2", 4, "pending")];
-    expect(actions(rowsOf(items))).toEqual([]);
+  it("makes room under a streaming reply as soon as a message lands below it", () => {
+    const items = [ask("q1", 1), steer("q2", 4, "pending"), reply("a1", 3, true)];
+    expect(actions(rowsOf(items))).toEqual(["a1"]);
+    expect(actions(rowsOf([ask("q1", 1), reply("a1", 3, true)]))).toEqual([]);
   });
 });
 
@@ -237,7 +340,7 @@ describe("unfinished manager turns", () => {
 
   it("stays quiet while the turn runs, after it recovers, and for turns you did not start", () => {
     const recovering = [ask("q1", 1), failure("e1", 2)];
-    expect(flow(rowsOf(recovering))).toEqual(["q1", "…"]);
+    expect(flow(rowsOf(recovering))).toEqual(["q1 read", "…"]);
     expect(flow(rowsOf([...recovering, reply("a1", 3)], settled("completed")))).toEqual([
       "q1",
       "a1",

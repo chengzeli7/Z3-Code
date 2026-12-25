@@ -303,6 +303,8 @@ function AssistantMessageMeta({
         alwaysVisible || (!message.streaming && !revealOnHover)
           ? "opacity-100"
           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
+        // The buttons come when the reply ends. The room is there before, so nothing below moves.
+        ctx.managerChat && "min-h-6 pointer-coarse:min-h-8",
         className,
       )}
     >

@@ -171,6 +171,7 @@ import {
   prepareTurnAttachments,
   restoreComposerDraft,
 } from "./chatViewSend";
+import { environmentReconnection, trackOutgoingMessage } from "./instantSend";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -287,6 +288,8 @@ interface ComposerSendInput {
   readonly activeEnvironmentUnavailable: boolean;
   readonly isSendBusy: boolean;
   readonly sendQueuesBehindSetup: boolean;
+  /** Messages show as sent at once and never wait for you: a manager chat reads like a messenger. */
+  readonly sendsInstantly: boolean;
   readonly isDraftHeroState: boolean;
   readonly panelAnimationsActive: boolean;
   readonly panelAnimationDurationMs: number;
@@ -391,6 +394,7 @@ export function useComposerSend(input: ComposerSendInput) {
     activeEnvironmentUnavailable,
     isSendBusy,
     sendQueuesBehindSetup,
+    sendsInstantly,
     isDraftHeroState,
     panelAnimationsActive,
     panelAnimationDurationMs,
@@ -581,7 +585,10 @@ export function useComposerSend(input: ComposerSendInput) {
       notifyDirectAnnotationAttached();
       return;
     }
-    if ((isSendBusy && !sendQueuesBehindSetup) || sendInFlightRef.current) {
+    // Instant sends leave one by one in the order you sent them, so an earlier one still on its
+    // way does not hold this one back from the screen.
+    const instant = sendsInstantly && isServerThread && !queuedRunEdit.isEditing;
+    if ((isSendBusy && !sendQueuesBehindSetup && !instant) || sendInFlightRef.current) {
       if (directAnnotation) {
         notifyDirectAnnotationAttached();
       } else if (
@@ -618,7 +625,7 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       return;
     }
-    if (activeEnvironmentUnavailable) {
+    if (activeEnvironmentUnavailable && !instant) {
       const toastSlot = environmentUnavailableSendToastSlotRef.current;
       environmentUnavailableSendToastSlotRef.current =
         (toastSlot + 1) % ENVIRONMENT_UNAVAILABLE_SEND_TOAST_TRAIL_SIZE;
@@ -1207,7 +1214,12 @@ export function useComposerSend(input: ComposerSendInput) {
       resumeCompactionTokens,
       keepFullHistory,
       phase,
-      dispatchMode,
+      // Behind a message the server is still starting, this one joins that turn. After a lost
+      // connection only the server knows what is running, so it decides.
+      dispatchMode:
+        instant && dispatchMode === "auto" && isSendBusy && !activeEnvironmentUnavailable
+          ? "steer"
+          : dispatchMode,
       freshContext: freshArm !== undefined,
     });
     if (missingWorktreeBaseBranch) {
@@ -1340,6 +1352,7 @@ export function useComposerSend(input: ComposerSendInput) {
       setThreadError(threadIdForSend, attachmentCapabilitiesBeforeUpload.fileBlockReason);
       return;
     }
+    const reconnection = instant ? environmentReconnection(environmentId) : null;
     const turnUsesAttachmentUploads =
       composerFilesSnapshot.length > 0
         ? attachmentCapabilitiesBeforeUpload.supportsAttachmentUploads
@@ -1576,8 +1589,8 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
     if (sendQueuesBehindSetup) {
-      setSetupQueueSendThreadKey(activeThreadKey);
-    } else if (isCurrentRouteThread()) {
+      if (!instant) setSetupQueueSendThreadKey(activeThreadKey);
+    } else if (reconnection === null && isCurrentRouteThread()) {
       beginLocalDispatch({
         providerInstanceId: ctxSelectedModelSelection.instanceId,
         preparingWorktree: multipleModelSelections !== null || prepareWorktree,
@@ -1593,12 +1606,21 @@ export function useComposerSend(input: ComposerSendInput) {
       );
     }
 
-    const turnAttachmentsPromise = prepareTurnAttachments({
-      environmentId,
-      attachments: composerAttachmentsSnapshot,
-      usesAttachmentUploads: turnUsesAttachmentUploads,
-      draftTarget: composerDraftTarget,
-    });
+    const prepareAttachments = () =>
+      prepareTurnAttachments({
+        environmentId,
+        attachments: composerAttachmentsSnapshot,
+        usesAttachmentUploads: turnUsesAttachmentUploads,
+        draftTarget: composerDraftTarget,
+      });
+    const turnAttachmentsPromise =
+      reconnection === null
+        ? prepareAttachments()
+        : reconnection.then(() => {
+            // Uploads tried while offline have failed by now.
+            if (turnUsesAttachmentUploads) startDraftAttachmentUploads(composerAttachmentsSnapshot);
+            return prepareAttachments();
+          });
     if (multipleModelSelections !== null) {
       if (quotedGuaguaCard !== null) {
         useGuaguaRailStore.getState().clearQuotedCard(routeThreadKey);
@@ -1636,12 +1658,17 @@ export function useComposerSend(input: ComposerSendInput) {
       createdAt: messageCreatedAt,
       updatedAt: messageCreatedAt,
       streaming: false,
-      ...(shouldQueueBehindActiveRun
-        ? { inputIntent: "queued_turn" as const }
-        : phase === "running" && dispatchMode === "steer"
+      ...(instant
+        ? phase === "running" || phase === "connecting" || isSendBusy
           ? { inputIntent: "steer" as const }
-          : {}),
+          : {}
+        : shouldQueueBehindActiveRun
+          ? { inputIntent: "queued_turn" as const }
+          : phase === "running" && dispatchMode === "steer"
+            ? { inputIntent: "steer" as const }
+            : {}),
     };
+    const outgoing = instant ? trackOutgoingMessage(threadIdForSend, optimisticMessage) : undefined;
     // After leaving the thread during an upload, its previews were already released and the
     // message is never shown, so tracking them would keep them alive past the thread.
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
@@ -1672,7 +1699,7 @@ export function useComposerSend(input: ComposerSendInput) {
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
     clearComposerDraftContent(
       composerDraftTarget,
-      composerAttachmentsSnapshot.length > 0
+      composerAttachmentsSnapshot.length > 0 || reconnection !== null
         ? { keepSavedUntil: turnAttachmentsPromise }
         : undefined,
     );
@@ -1684,6 +1711,10 @@ export function useComposerSend(input: ComposerSendInput) {
       promptRef.current = "";
       composerRef.current?.resetCursorState();
     }
+    // The draft now belongs to the next message, which can go right behind this one.
+    if (instant) sendInFlightRef.current = false;
+    if (reconnection !== null) await reconnection;
+    if (outgoing?.turn) await outgoing.turn;
 
     const title = deriveComposerSendTitle(sendSnapshot, m);
     const threadCreateModelSelection = createModelSelection(
@@ -1830,6 +1861,7 @@ export function useComposerSend(input: ComposerSendInput) {
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
+          ...(instant ? { resendUntilAnswered: true } : {}),
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,
@@ -1922,6 +1954,7 @@ export function useComposerSend(input: ComposerSendInput) {
       }
     }
 
+    outgoing?.settle();
     if (failure !== null) {
       if (isLocalDraftThread && draftId && draftThread) {
         const failureError = squashAtomCommandFailure(failure);
@@ -2098,7 +2131,7 @@ export function useComposerSend(input: ComposerSendInput) {
         }
       }
     }
-    sendInFlightRef.current = false;
+    if (!instant) sendInFlightRef.current = false;
     setSetupQueueSendThreadKey((current) => (current === activeThreadKey ? null : current));
     if (!turnStartSucceeded) {
       setDockedDraftHeroThreadKey((currentThreadKey) =>

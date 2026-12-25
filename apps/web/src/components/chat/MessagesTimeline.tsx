@@ -8,6 +8,7 @@ import {
   isManagerConversationRow,
   type ManagerActivity,
 } from "./guaguaActivity.logic";
+import { createManagerMessageOrder } from "./managerMessageOrder";
 import type { CSSProperties } from "react";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
@@ -814,6 +815,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   );
   // Silent receipts depend on the server launch environment. Chat presentation follows identity.
   const managerChat = hideBackgroundRelayTurns || managerTasks !== undefined;
+  const [placeManagerMessages] = useState(createManagerMessageOrder);
   const manager = managerChat ? managerTimeline(timelineEntries) : null;
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries: manager?.conversation ?? timelineEntries,
@@ -847,9 +849,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const visibleRows = manager
     ? quietManagerRows(withManagerTasks(rawRows, managerTasks ?? [], manager.deliveries), {
         entries: timelineEntries,
+        queued: manager.queued,
+        place: (messages, liveRunId) => placeManagerMessages(listIdentityKey, messages, liveRunId),
         latestRun,
         runningRunId,
         isWorking,
+        isCompacting,
       })
     : rawRows;
   const expressions = useGuaguaExpressions(

@@ -2,6 +2,7 @@ import type { ThreadStructure, ThreadStructureRuntime } from "@t3tools/client-ru
 import { mSource, msg, plural, part } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import {
+  type OrchestrationV2ConversationMessage,
   type AssetResource,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ExecutionNode,
@@ -618,6 +619,12 @@ export interface TimelineEntriesInput {
   readonly attempts?: ReadonlyArray<OrchestrationV2RunAttempt>;
   readonly nodes?: ReadonlyArray<OrchestrationV2ExecutionNode>;
   readonly plans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
+  /** Messages waiting for a turn of their own, where the conversation shows them as sent. */
+  readonly queuedTurnItems?: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+  /** When queued messages were sent. Their items only start when their runs do. */
+  readonly sentMessages?: ReadonlyArray<
+    Pick<OrchestrationV2ConversationMessage, "id" | "createdAt">
+  >;
   readonly resolve?: MessageResolver;
   readonly locale?: string;
 }
@@ -664,7 +671,9 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         : [],
     ),
   );
-  for (const row of input.visibleTurnItems) {
+  for (const row of input.queuedTurnItems?.length
+    ? [...input.visibleTurnItems, ...input.queuedTurnItems]
+    : input.visibleTurnItems) {
     const { item } = row;
     if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
     if (item.type === "checkpoint") continue;
@@ -672,7 +681,8 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
     if (
       item.type === "user_message" &&
       item.inputIntent === "queued_turn" &&
-      item.status === "pending"
+      item.status === "pending" &&
+      !input.queuedTurnItems?.includes(row)
     ) {
       queuedMessageIds.add(item.messageId);
       continue;
@@ -682,7 +692,11 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       foldedAnswerRunIdByMessageId.get(item.messageId) === item.runId
     )
       continue;
-    const createdAt = projectedItemCreatedAt(row);
+    const sent =
+      item.type === "user_message" && item.inputIntent === "queued_turn"
+        ? input.sentMessages?.find((message) => message.id === item.messageId)
+        : undefined;
+    const createdAt = sent ? DateTime.formatIso(sent.createdAt) : projectedItemCreatedAt(row);
     const attempt = resolveAttempt(item);
     const attemptMetadata = attempt === undefined ? {} : { attempt };
     if (item.type === "notification") {
@@ -1073,6 +1087,7 @@ function reuseTimelineEntries(
     input.visibleTurnItems.length < before.visibleTurnItems.length ||
     !shallow(input.optimisticMessages, before.optimisticMessages) ||
     !shallow(input.anchoredMessages, before.anchoredMessages) ||
+    !shallow(input.queuedTurnItems, before.queuedTurnItems) ||
     !shallow(input.attachmentUrlById, before.attachmentUrlById) ||
     !shallow(input.attempts, before.attempts) ||
     !shallow(input.nodes, before.nodes) ||
@@ -1085,7 +1100,9 @@ function reuseTimelineEntries(
   // Keep full projection until committed items interleave and deduplicate anchored/optimistic messages.
   if (
     appended &&
-    (input.optimisticMessages.length > 0 || (input.anchoredMessages?.length ?? 0) > 0)
+    (input.optimisticMessages.length > 0 ||
+      (input.anchoredMessages?.length ?? 0) > 0 ||
+      (input.queuedTurnItems?.length ?? 0) > 0)
   ) {
     return null;
   }
@@ -1128,6 +1145,7 @@ function reuseTimelineEntries(
       : deriveTimelineEntriesFromVisibleTurnItems({
           ...input,
           visibleTurnItems: changedItems,
+          queuedTurnItems: [],
           optimisticMessages: [],
           anchoredMessages: [],
         });

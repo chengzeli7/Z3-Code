@@ -2,6 +2,7 @@ import {
   MessageId,
   NodeId,
   TurnItemId,
+  type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   ProjectId,
   PlanId,
@@ -28,6 +29,7 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
@@ -57,6 +59,7 @@ import {
   answerRpc,
   assistantItem,
   dispatchedCommands,
+  dropConnection,
   emitThreadEvent,
   installFakeEnvironment,
   rejectPendingCommand,
@@ -3177,4 +3180,270 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   }
   expect(errors.mock.calls.filter(([text]) => !/act\(/.test(String(text)))).toEqual([]);
   errors.mockRestore();
+});
+
+const rectOf = (element: Element) => element.getBoundingClientRect();
+const SENT_AT = DateTime.makeUnsafe("2026-03-17T20:44:00.000Z");
+
+async function openMessenger(name: string, running: boolean) {
+  await page.viewport(1280, 900);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  const projectId = ProjectId.make(`${name}-project`);
+  const history = threadWithHistory(name, 1);
+  const manager = {
+    ...history,
+    projectId,
+    title: "小米粥",
+    pinned: true as const,
+    runs: running ? [runningRun(history.id, `${name}-run-0`, 1, `${name}-user-0`)] : history.runs,
+    items: running ? history.items.slice(0, 1) : history.items,
+  };
+  const other = threadWithHistory(`${name}-other`, 1);
+  const environment = installFakeEnvironment([manager, other], {
+    acceptCommands: true,
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const route = `/${ENVIRONMENT_ID}/${manager.id}`;
+  const router = getRouter(createMemoryHistory({ initialEntries: [route] }));
+  await router.load();
+  const app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  await expect.element(page.getByTestId("composer-editor")).toBeVisible();
+  await expect.element(page.getByText(`${name}: question 0`).first()).toBeVisible();
+  return {
+    manager,
+    other,
+    router,
+    route,
+    [Symbol.asyncDispose]: async () => {
+      await app[Symbol.asyncDispose]();
+      environment[Symbol.dispose]();
+      style.remove();
+    },
+  };
+}
+
+const managerChat = () => document.querySelector<HTMLElement>("[data-manager-chat]")!;
+/** What the chat shows, top to bottom. */
+const shownInChat = () =>
+  [...managerChat().querySelectorAll<HTMLElement>("[data-timeline-row-id]")]
+    .filter((row) => row.checkVisibility())
+    .sort((a, b) => rectOf(a).top - rectOf(b).top)
+    .map((row) => {
+      if (row.dataset.timelineRowKind === "thinking") return "…";
+      const text = row.querySelector("[data-user-message-bubble], [data-thread-find-text]");
+      // Drop the heading for screen readers and the time on the bubble.
+      return (text?.textContent ?? "")
+        .trim()
+        .replace(/^你/, "")
+        .replace(/(\d+\/\d+ )?\d+:\d+( [AP]M)?$/, "");
+    });
+const receipts = () =>
+  [...managerChat().querySelectorAll<HTMLElement>("[data-manager-delivery]")].map(
+    (label) => label.textContent,
+  );
+const sendText = async (text: string) => {
+  await cdp().send("Input.insertText", { text });
+  await userEvent.keyboard("{Enter}");
+};
+const sentMessages = () =>
+  dispatchedCommands().filter((command) => command.type === "message.dispatch");
+/** Nothing asks for a press, and every bubble is a solid one. */
+const expectNoQueue = () => {
+  expect(document.querySelector("[data-thread-queue]")).toBeNull();
+  expect(document.body.textContent).not.toMatch(/立即发送|仍在发送上一条|未连接：消息未发送/);
+  for (const bubble of managerChat().querySelectorAll("[data-user-message-bubble]")) {
+    const style = getComputedStyle(bubble);
+    expect([style.opacity, style.borderStyle === "dashed"]).toEqual(["1", false]);
+  }
+};
+const sentItem = (
+  threadId: ThreadId,
+  sent: { readonly messageId: MessageId; readonly text: string },
+  runId: RunId,
+  ordinal: number,
+  fields: Partial<Extract<OrchestrationV2TurnItem, { type: "user_message" }>> = {},
+): OrchestrationV2TurnItem => ({
+  ...assistantItem(threadId, runId, `item-${sent.messageId}`, ordinal, sent.text),
+  id: TurnItemId.make(`item-${sent.messageId}`),
+  type: "user_message",
+  messageId: sent.messageId,
+  attachments: [],
+  inputIntent: "steer",
+  createdBy: "user",
+  creationSource: "web",
+  startedAt: SENT_AT,
+  completedAt: SENT_AT,
+  updatedAt: SENT_AT,
+  ...fields,
+});
+
+it("puts five quick messages on screen at once and sends them in order", async () => {
+  await using opened = await openMessenger("burst", false);
+  const { manager } = opened;
+  await userEvent.click(page.getByTestId("composer-editor"));
+  const texts = ["一", "二", "三", "四", "五"];
+  for (const [index, text] of texts.entries()) {
+    await sendText(text);
+    // On screen before the server has answered anything, and the composer is ready again.
+    await vi.waitFor(() =>
+      expect(shownInChat().slice(-index - 2)).toEqual([...texts.slice(0, index + 1), "…"]),
+    );
+    expect(page.getByTestId("composer-editor").element().textContent?.trim()).toBe("");
+    expectNoQueue();
+  }
+  await vi.waitFor(() => expect(sentMessages().map((command) => command.text)).toEqual(texts));
+  // They sit together, each just below the last, with one receipt line for the whole stack.
+  const bubbles = [...managerChat().querySelectorAll("[data-user-message-bubble]")].slice(-5);
+  for (const [index, bubble] of bubbles.entries()) {
+    if (index > 0)
+      expect(rectOf(bubble).top - rectOf(bubbles[index - 1]!).bottom).toBeLessThanOrEqual(8);
+  }
+  expect(receipts()).toHaveLength(1);
+
+  const run = runningRun(manager.id, "burst-run", 2, sentMessages()[0]!.messageId);
+  await act(() => emitThreadEvent(manager.id, { type: "run.updated", payload: run }));
+  for (const [index, command] of sentMessages().entries()) {
+    const fields = index === 0 ? { inputIntent: "turn_start" as const } : {};
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "turn-item.updated",
+        payload: sentItem(manager.id, command, run.id, 10 + index, fields),
+      }),
+    );
+  }
+  await vi.waitFor(() => expect(receipts()).toEqual(["已送达"]));
+  expect(shownInChat().slice(-6)).toEqual([...texts, "…"]);
+});
+
+it("lets a photo leave before the text typed right after it", async () => {
+  await using _opened = await openMessenger("photo", false);
+  using _uploads = acceptAttachmentUploads();
+  let finishUpload = () => {};
+  using _slow = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
+    this: XMLHttpRequest,
+  ) {
+    finishUpload = () => this.dispatchEvent(new ProgressEvent("load"));
+  });
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  const input = document.querySelector<HTMLInputElement>(
+    'form[data-chat-composer-form] input[type="file"]',
+  )!;
+  const files = new DataTransfer();
+  files.items.add(new File([PNG], "photo.png", { type: "image/png" }));
+  input.files = files.files;
+  await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+  await vi.waitFor(() =>
+    expect(
+      document.querySelector('form[data-chat-composer-form] img[alt="photo.png"]'),
+    ).toBeTruthy(),
+  );
+  await userEvent.click(editor);
+  await sendText("看这张");
+  await vi.waitFor(() => expect(shownInChat().slice(-2)).toEqual(["看这张", "…"]));
+  await sendText("你觉得呢");
+  await vi.waitFor(() => expect(shownInChat().slice(-3)).toEqual(["看这张", "你觉得呢", "…"]));
+  expectNoQueue();
+  expect(sentMessages()).toHaveLength(0);
+  finishUpload();
+  await vi.waitFor(() =>
+    expect(sentMessages().map((command) => [command.text, command.attachments.length])).toEqual([
+      [expect.stringContaining("看这张"), 1],
+      ["你觉得呢", 0],
+    ]),
+  );
+});
+
+it("shows messages sent while offline and delivers them once connected", async () => {
+  await using opened = await openMessenger("offline", false);
+  const { router, route, other } = opened;
+  const restore = await dropConnection();
+  using _online = { [Symbol.dispose]: restore };
+  await expect.element(page.getByText(/重新连接|重连|未连接/).first()).toBeVisible();
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await sendText("断线一");
+  await sendText("断线二");
+  await vi.waitFor(() => expect(shownInChat().slice(-2)).toEqual(["断线一", "断线二"]));
+  expectNoQueue();
+  expect(sentMessages()).toHaveLength(0);
+  await vi.waitFor(() => expect(receipts()).toEqual(["正在发送…"]));
+  // Leaving the chat neither hides nor drops them.
+  await router.navigate({ to: `/${ENVIRONMENT_ID}/${other.id}` });
+  await vi.waitFor(() => expect(managerChat()).toBeNull());
+  await router.navigate({ to: route });
+  await vi.waitFor(() => expect(shownInChat().slice(-2)).toEqual(["断线一", "断线二"]));
+  restore();
+  await vi.waitFor(
+    () => expect(sentMessages().map((command) => command.text)).toEqual(["断线一", "断线二"]),
+    { timeout: 10_000 },
+  );
+  await vi.waitFor(() => expect(shownInChat().slice(-3, -1)).toEqual(["断线一", "断线二"]));
+});
+
+it("shows a message the server queued as sent, and passes it on without a press", async () => {
+  await using opened = await openMessenger("queued", true);
+  const { manager } = opened;
+  await vi.waitFor(() => expect(shownInChat().at(-1)).toBe("…"));
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await sendText("压缩时发的");
+  await vi.waitFor(() => expect(shownInChat().slice(-2)).toEqual(["压缩时发的", "…"]));
+  const sent = await vi.waitFor(() => {
+    expect(sentMessages()).toHaveLength(1);
+    return sentMessages()[0]!;
+  });
+  const queued: OrchestrationV2Run = {
+    ...runningRun(manager.id, "queued-next", 2, sent.messageId),
+    status: "queued",
+    startedAt: null,
+    queueHeld: true,
+  };
+  const item = sentItem(manager.id, sent, queued.id, 20, {
+    inputIntent: "queued_turn",
+    status: "pending",
+    startedAt: null,
+    completedAt: null,
+  });
+  const message = {
+    id: sent.messageId,
+    threadId: manager.id,
+    runId: queued.id,
+    nodeId: null,
+    role: "user" as const,
+    text: sent.text,
+    attachments: [],
+    streaming: false,
+    createdBy: "user" as const,
+    creationSource: "web" as const,
+    createdAt: SENT_AT,
+    updatedAt: SENT_AT,
+  };
+  await act(async () => {
+    await emitThreadEvent(manager.id, { type: "run.updated", payload: queued });
+    await emitThreadEvent(manager.id, { type: "message.updated", payload: message });
+    await emitThreadEvent(manager.id, { type: "turn-item.updated", payload: item });
+  });
+  await vi.waitFor(() => expect(receipts()).toEqual(["已送达"]));
+  expect(shownInChat().slice(-2)).toEqual(["压缩时发的", "…"]);
+  expectNoQueue();
+  // The turn ahead ends with the queue still held, as after a restart.
+  await act(() =>
+    emitThreadEvent(manager.id, {
+      type: "run.updated",
+      payload: { ...manager.runs[0]!, status: "completed", completedAt: SENT_AT },
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().filter(({ type }) => type === "queued-run.start")).toMatchObject([
+      { runId: queued.id },
+    ]),
+  );
+  expect(shownInChat().at(-1)).toBe("压缩时发的");
+  expectNoQueue();
 });

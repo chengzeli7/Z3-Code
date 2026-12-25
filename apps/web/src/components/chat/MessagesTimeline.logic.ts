@@ -567,6 +567,11 @@ export type TimelineLatestRun = Pick<
   "runId" | "status" | "startedAt" | "completedAt" | "turnEnded"
 >;
 
+export interface MessageDelivery {
+  readonly state: "sending" | "delivered" | "read";
+  readonly readAt?: string;
+}
+
 const INLINE_AGENT_LIMIT = 3;
 
 type TurnAgents = {
@@ -579,7 +584,7 @@ type AgentDisclosure = {
   readonly expanded: boolean;
 };
 
-const LIVE_ACTIVITY_ROW_ID = "live-activity-row";
+export const LIVE_ACTIVITY_ROW_ID = "live-activity-row";
 export const SUBAGENT_WAIT_GROUP_ID = `subagent-wait:${LIVE_ACTIVITY_ROW_ID}`;
 
 export type MessagesTimelineRow = MessagesTimelineRowContent & {
@@ -741,8 +746,8 @@ type MessagesTimelineRowContent =
       /** Set when the message above is a steer too, so the label shows once. */
       continuesSteer?: boolean;
       guaguaAvatarSrc?: string;
-      /** The running turn has not picked up this manager steer yet. */
-      awaitingRead?: boolean;
+      /** How far your latest message to the manager got, until its reply lands below. */
+      delivery?: MessageDelivery;
       /** An earlier manager reply keeps its actions out of sight until hovered. */
       actionsOnHover?: boolean;
       /** Anchors the model brand avatar once per assistant turn at the start of its visible body. */
@@ -968,20 +973,16 @@ function retainedAssistantReplyEntryIds(
   return replyEntryIds;
 }
 
-/** The last reply above each steer. The manager has no fold to reopen, so it stays in view. */
-function repliesBeforeSteers(entries: ReadonlyArray<TimelineEntry>): ReadonlyArray<string> {
-  const ids: string[] = [];
-  let reply: string | null = null;
-  for (const entry of entries) {
-    if (entry.kind !== "message") continue;
-    if (entry.message.role === "assistant") {
-      if (entry.message.text.trim()) reply = entry.id;
-    } else if (entry.message.role === "user") {
-      if (reply !== null && timelineEntryIsSteer(entry)) ids.push(reply);
-      reply = null;
-    }
-  }
-  return ids;
+/** Manager replies never fold away: the chat has no fold to reopen, and a bubble you saw stays. */
+function managerReplies(entries: ReadonlyArray<TimelineEntry>): ReadonlyArray<string> {
+  return entries.flatMap((entry) =>
+    entry.kind === "message" &&
+    entry.message.role === "assistant" &&
+    entry.attempt?.status !== "superseded" &&
+    entry.message.text.trim()
+      ? [entry.id]
+      : [],
+  );
 }
 
 function deriveSupersededAttemptFolds(
@@ -2486,7 +2487,7 @@ export function deriveMessagesTimelineRows(
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: new Set([
             ...retainedAssistantReplyIds,
-            ...(input.hideReplyFoldHeaders ? repliesBeforeSteers(timelineEntries) : []),
+            ...(input.hideReplyFoldHeaders ? managerReplies(timelineEntries) : []),
             ...deriveFoldRetainedAssistantEntryIds(input.timelineEntries, separateWakeRunIds),
           ]),
           resolve,
@@ -4095,7 +4096,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.groupedWithPrevious === bm.groupedWithPrevious &&
         a.continuesSteer === bm.continuesSteer &&
         a.guaguaAvatarSrc === bm.guaguaAvatarSrc &&
-        a.awaitingRead === bm.awaitingRead &&
+        a.delivery?.state === bm.delivery?.state &&
+        a.delivery?.readAt === bm.delivery?.readAt &&
         a.actionsOnHover === bm.actionsOnHover &&
         a.showAssistantAvatar === bm.showAssistantAvatar
       );

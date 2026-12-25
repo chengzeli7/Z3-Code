@@ -54,6 +54,7 @@ import {
   resolveDraftHeroState,
   resolveThreadErrorBanner,
 } from "./ChatView.logic";
+import { queuedManagerTurnItems, useManagerQueueDelivery } from "./chat/useManagerQueueDelivery";
 import { useQueuedRunEdit } from "./chat/useQueuedRunEdit";
 import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
@@ -540,6 +541,7 @@ import type { CodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplat
 const EMPTY_FEEDBACK_SUBMISSIONS: ReadonlyArray<CodexFeedbackSubmission> = [];
 const EMPTY_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const EMPTY_TURN_ITEMS: ThreadStructure["turnItems"] = [];
+const NO_QUEUED_TURN_ITEMS: ReturnType<typeof queuedManagerTurnItems> = [];
 const EMPTY_RUNS: ThreadStructure["runs"] = [];
 const EMPTY_AUTO_UPDATE_ENVIRONMENTS: ReadonlyArray<EnvironmentPresentation> = [];
 const EMPTY_COMPOSER_BANNER_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
@@ -1946,6 +1948,13 @@ export default function ChatView(props: ChatViewProps) {
     compactionRunning,
     activeRunId: activeRuntime?.activeRunId,
   });
+  useManagerQueueDelivery({
+    enabled: hideBackgroundRelayTurns && canOperateThread && !activeEnvironmentUnavailable,
+    environmentId,
+    threadId,
+    projection: serverProjection,
+    canSteer,
+  });
   const isWorking = deriveTimelineWorking({
     phase,
     isSendBusy,
@@ -2024,10 +2033,17 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
   const openFileAttachmentStable = useStableCallback(openFileAttachment);
+  const queuedTurnItems =
+    serverProjection !== null && hideBackgroundRelayTurns
+      ? queuedManagerTurnItems(serverProjection)
+      : NO_QUEUED_TURN_ITEMS;
   const { timelineAttachmentUrlById } = useAttachmentPreviewHandoff({
     environmentId,
     threadId,
-    serverVisibleTurnItems,
+    serverVisibleTurnItems:
+      queuedTurnItems.length > 0
+        ? [...serverVisibleTurnItems, ...queuedTurnItems]
+        : serverVisibleTurnItems,
     handoff: optimisticState.handoff,
     blobPreviews: optimisticBlobPreviews,
     setOptimisticUserMessages: setHeldOptimisticUserMessages,
@@ -2050,6 +2066,10 @@ export default function ChatView(props: ChatViewProps) {
           attempts: serverProjection.attempts,
           nodes: serverProjection.nodes,
           plans: serverProjection.plans,
+          // The manager chat shows a queued message where it was sent, never in a queue.
+          ...(hideBackgroundRelayTurns
+            ? { queuedTurnItems, sentMessages: serverProjection.messages }
+            : {}),
         }),
   };
   const needsChatViewWorkEntries =
@@ -4077,6 +4097,7 @@ export default function ChatView(props: ChatViewProps) {
     activeEnvironmentUnavailable,
     isSendBusy,
     sendQueuesBehindSetup,
+    sendsInstantly: hideBackgroundRelayTurns,
     isDraftHeroState,
     panelAnimationsActive,
     panelAnimationDurationMs,
@@ -4324,7 +4345,10 @@ export default function ChatView(props: ChatViewProps) {
 
   const shownThreadSyncPhase = activeEnvironmentUnavailable ? null : delayedThreadSyncPhase;
   const hasThreadNow = attentionNow !== null || workNow !== null || goalNow !== null;
-  const queuedRunCount = serverProjection ? getUserQueuedThreadRuns(serverProjection).length : 0;
+  const queuedRunCount =
+    serverProjection && !hideBackgroundRelayTurns
+      ? getUserQueuedThreadRuns(serverProjection).length
+      : 0;
   // The queue control is mounted for every server thread but joins the footer only while it shows
   // something, by its own rule: an optimistic message stops counting once the server has it.
   const hasQueuedTurns =
@@ -4835,7 +4859,13 @@ export default function ChatView(props: ChatViewProps) {
                   {...(activeProject && !runsOutsideHostCheckout
                     ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
                     : {})}
-                  isWorking={isWorking}
+                  isWorking={
+                    isWorking ||
+                    // What you just sent is being answered, even before the server says so.
+                    (hideBackgroundRelayTurns &&
+                      !activeEnvironmentUnavailable &&
+                      optimisticUserMessages.length > 0)
+                  }
                   runlessWorkActive={runlessWorkStartedAt !== null}
                   isCompacting={isCompacting}
                   awaitingUser={
@@ -4996,7 +5026,6 @@ export default function ChatView(props: ChatViewProps) {
                         : undefined
                     }
                   >
-                    {hideBackgroundRelayTurns && hasQueuedTurns ? queuedRunsControl : null}
                     <ChildThreadApprovals threadRef={activeThreadRef} />
                     {composerTaskProgress !== null && (
                       <ComposerTaskProgress key={routeThreadKey} progress={composerTaskProgress} />
@@ -5066,7 +5095,9 @@ export default function ChatView(props: ChatViewProps) {
                                 canSteer={canSteer}
                                 canInterrupt={canInterruptRunningThread}
                                 isSendBusy={
-                                  (isSendBusy && !sendQueuesBehindSetup) ||
+                                  (isSendBusy &&
+                                    !sendQueuesBehindSetup &&
+                                    !hideBackgroundRelayTurns) ||
                                   (setupQueueSendThreadKey !== null &&
                                     setupQueueSendThreadKey === activeThreadKey) ||
                                   queuedRunEdit.isSaving ||

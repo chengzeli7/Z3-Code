@@ -3611,7 +3611,7 @@ describe("P0 thinking status row and subagent aggregation", () => {
   );
 
   it.each(["steer", "wake"])(
-    "keeps a single quiet manager wait where the next reply lands on %s",
+    "keeps a single quiet manager wait below the last message on %s",
     async (scenario) => {
       setup();
       __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
@@ -3687,9 +3687,9 @@ describe("P0 thinking status row and subagent aggregation", () => {
       expect(wait.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
       const last = [...root.querySelectorAll("[data-message-role]")].at(-1)!;
       if (scenario === "steer") {
-        // The follow-up has not been read. The next reply still answers the message above it.
-        expect(wait.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-          last.getBoundingClientRect().top,
+        // Below everything you sent, whether or not it has been read yet.
+        expect(wait.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+          last.getBoundingClientRect().bottom,
         );
         // Too narrow for gutter avatars, so like a reply it keeps to the lane without one.
         expect(wait.querySelector("[data-guagua-avatar]")!.checkVisibility()).toBe(false);

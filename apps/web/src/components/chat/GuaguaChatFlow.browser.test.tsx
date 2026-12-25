@@ -92,72 +92,113 @@ const text = (item: Item, value: string) => ({ ...item, text: value }) as Item;
 const box = (element: Element) => element.getBoundingClientRect();
 const row = (root: HTMLElement, id: string) =>
   root.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!;
-const wait = (root: HTMLElement) =>
-  root.querySelector<HTMLElement>('[data-timeline-row-kind="thinking"]');
 const shown = (root: HTMLElement) =>
   [...root.querySelectorAll<HTMLElement>("[data-timeline-row-id]")]
     .filter((element) => element.checkVisibility())
     .sort((a, b) => box(a).top - box(b).top)
     .map((element) => element.dataset.messageId ?? element.dataset.timelineRowKind);
 
-it("holds the place of the next answer between two quick questions, without moving sideways", async () => {
+const bubble = (root: HTMLElement, id: string) =>
+  row(root, id).querySelector<HTMLElement>("[data-user-message-bubble], [data-thread-find-text]")!;
+const receipts = (root: HTMLElement) => [
+  ...root.querySelectorAll<HTMLElement>("[data-manager-delivery]"),
+];
+
+it("stacks quick messages like a messenger, with one receipt and one wait below them", async () => {
   using _chat = await managerChat(1280);
   const { ui } = harness(1000);
-  const q1 = text(ask("q1", 1), "这些不会自动更新吗？");
-  const q2 = (state: "committed" | "pending" | "read") =>
-    text(steer("q2", 3, state), "是我们今天优化的那几项");
-  const a1 = (streaming: boolean) => text(reply("a1", 4, streaming), "会的，合入以后自动生效。");
   const tool = command("t1", 2);
+  const q1 = text(ask("q1", 1), "123");
+  const q = (n: number, state: "committed" | "pending" | "read") =>
+    text(steer(`q${n}`, n + 1, state), String(n).repeat(4));
   await using screen = await render(ui([q1, tool]), { locale: "zh" });
   const root = screen.container;
   await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "thinking"]));
+  expect(receipts(root)[0]!.textContent).toMatch(/^已读 \d{1,2}:\d{2}/);
 
-  for (const state of ["committed", "pending"] as const) {
-    await screen.rerender(ui([q1, tool, q2(state)]));
-    await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "thinking", "q2"]));
+  /** Every message on screen, by its place inside the scrolled chat. */
+  const places = () => {
+    const top = box(row(root, "q1")).top;
+    return new Map(
+      [...root.querySelectorAll<HTMLElement>("[data-message-id]")].map((element) => [
+        element.dataset.messageId!,
+        box(element).top - top,
+      ]),
+    );
+  };
+  const step = async (items: Item[], order: string[], label: RegExp | null, overrides = {}) => {
+    const before = places();
+    await screen.rerender(ui(items, overrides));
+    await vi.waitFor(() => expect(shown(root)).toEqual(order));
+    // Nothing already on screen moves when something new arrives.
+    await vi.waitFor(() => {
+      const after = places();
+      for (const [id, top] of before) expect([id, after.get(id)]).toEqual([id, top]);
+    });
+    expect(receipts(root).map((element) => element.textContent)).toEqual(
+      label ? [expect.stringMatching(label)] : [],
+    );
+  };
+  const wait = "thinking";
+  await step([q1, tool, q(2, "committed")], ["q1", "q2", wait], /^已送达$/);
+  await step([q1, tool, q(2, "pending")], ["q1", "q2", wait], /^已送达$/);
+  await step([q1, tool, q(2, "read")], ["q1", "q2", wait], /^已读 /);
+  const stack = [q1, tool, q(2, "read"), q(3, "read"), q(4, "pending"), q(5, "committed")];
+  await step(stack, ["q1", "q2", "q3", "q4", "q5", wait], /^已送达$/);
+
+  // Solid bubbles, close together, the receipt just under the last and the wait under that.
+  for (const [upper, lower] of [
+    ["q1", "q2"],
+    ["q4", "q5"],
+  ] as const) {
+    expect(box(bubble(root, lower)).top - box(bubble(root, upper)).bottom).toBeLessThanOrEqual(8);
   }
-  const avatar = wait(root)!.querySelector("[data-guagua-avatar]")!;
+  for (const id of ["q1", "q5"]) expect(getComputedStyle(bubble(root, id)).opacity).toBe("1");
+  const receipt = box(receipts(root)[0]!);
+  expect(receipt.top).toBeGreaterThanOrEqual(box(bubble(root, "q5")).bottom);
+  expect(receipt.bottom).toBeLessThanOrEqual(box(row(root, "q5")).bottom);
+  expect(box(bubble(root, "q5")).right - receipt.right).toBeLessThanOrEqual(8);
+  const avatar = root.querySelector('[data-timeline-row-kind="thinking"] [data-guagua-avatar]')!;
   await vi.waitFor(() => expect(avatar.checkVisibility()).toBe(true));
   // The list clips its rows, so the avatar has to fit inside its own.
+  const waitRow = avatar.closest("[data-timeline-row-id]")!;
   expect(box(avatar).height).toBe(40);
-  expect(box(avatar).top).toBeGreaterThanOrEqual(box(wait(root)!).top);
-  expect(box(avatar).bottom).toBeLessThan(box(wait(root)!).bottom);
+  expect(box(avatar).top).toBeGreaterThanOrEqual(box(waitRow).top);
+  expect(box(avatar).bottom).toBeLessThan(box(waitRow).bottom);
   const waiting = {
     avatar: box(avatar),
     bubble: box(root.querySelector("[data-manager-thinking]")!),
   };
-  const label = root.querySelector("[data-manager-unread]")!;
-  expect(label.textContent).toBe("待读");
-  const labelStyle = getComputedStyle(label);
-  expect([labelStyle.animationDelay, labelStyle.animationFillMode]).toEqual(["0.8s", "both"]);
-  expect(box(label).bottom).toBeLessThanOrEqual(box(row(root, "q2")).bottom);
-  await vi.waitFor(() =>
-    expect(
-      getComputedStyle(row(root, "q2").querySelector("[data-user-message-bubble]")!).opacity,
-    ).toBe("0.7"),
-  );
-  await vi.waitFor(() => expect(getComputedStyle(label).opacity).toBe("1"), { timeout: 3000 });
-  expect(root.querySelector('[aria-label*="取消"]')).toBeNull();
 
-  await screen.rerender(ui([q1, tool, q2("pending"), a1(true)]));
-  await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "a1", "q2"]));
-  const landed = row(root, "a1");
-  expect(box(landed.querySelector("[data-guagua-avatar]")!).left).toBe(waiting.avatar.left);
-  expect(box(landed.querySelector("[data-guagua-avatar]")!).top).toBeCloseTo(waiting.avatar.top, 0);
-  expect(box(landed.querySelector("[data-thread-find-text]")!).left).toBe(waiting.bubble.left);
+  // The reply takes the wait's place without moving sideways, and the receipt is done.
+  const read = [q1, tool, ...[2, 3, 4, 5].map((n) => q(n, "read"))];
+  const a1 = (streaming: boolean) => text(reply("a1", 8, streaming), "连续发的消息都收到了。");
+  await step([...read, a1(true)], ["q1", "q2", "q3", "q4", "q5", "a1"], null);
+  const landed = row(root, "a1").querySelector("[data-guagua-avatar]")!;
+  expect(box(landed).left).toBe(waiting.avatar.left);
+  expect(box(landed).top).toBeCloseTo(waiting.avatar.top, 0);
+  expect(box(bubble(root, "a1")).left).toBe(waiting.bubble.left);
 
-  await screen.rerender(ui([q1, tool, a1(false), q2("read")]));
-  await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "a1", "q2", "thinking"]));
-  expect(root.querySelector("[data-manager-unread]")).toBeNull();
-  await screen.rerender(
-    ui([q1, tool, a1(false), q2("read"), text(reply("a2", 6), "对，三项都在里面。")], {
-      latestRun: settled("completed"),
-    }),
-  );
-  await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "a1", "q2", "a2"]));
-  for (const id of ["a1", "a2"]) {
-    expect(row(root, id).querySelector('[aria-label="复制消息"]')).toBeTruthy();
-  }
+  // One more lands under the streaming reply. The reply ends and the server moves things around.
+  const q6 = (state: "pending" | "read") => text(steer("q6", 9, state), "再来一条");
+  const order = ["q1", "q2", "q3", "q4", "q5", "a1", "q6"];
+  await step([...read, q6("pending"), a1(true)], [...order, wait], /^已送达$/);
+  await step([...read, a1(false), q6("read")], [...order, wait], /^已读 /);
+  const done = [...read, a1(false), q6("read"), text(reply("a2", 12), "这条也到了。")];
+  await step(done, [...order, "a2"], null, { latestRun: settled("completed") });
+});
+
+it("keeps a message where it was sent when the server files the reply before it", async () => {
+  using _chat = await managerChat(1280);
+  const { ui } = harness(1000);
+  const head = [ask("q1", 1), command("t1", 2)];
+  await using screen = await render(ui([...head, steer("q2", 3, "pending"), reply("a1", 5, true)]));
+  const root = screen.container;
+  await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "q2", "a1"]));
+  const top = box(row(root, "q2")).top;
+  await screen.rerender(ui([...head, reply("a1", 5), steer("q2", 3, "read")]));
+  await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "q2", "a1", "thinking"]));
+  expect(box(row(root, "q2")).top).toBe(top);
 });
 
 it("leaves the reading position alone while steers arrive and are answered", async () => {
@@ -174,18 +215,22 @@ it("leaves the reading position alone while steers arrive and are answered", asy
     expect(node.scrollTop).toBeGreaterThan(400);
     return node as HTMLElement;
   });
-  scroller.scrollTop = 200;
-  await vi.waitFor(() => expect(listRef.current!.getState().isFollowingEnd).toBe(false));
-  const anchor = [...scroller.querySelectorAll<HTMLElement>("[data-message-id]")].find(
-    (element) => box(element).top > box(scroller).top + 40,
-  )!;
-  // Newly mounted rows are still replacing their estimated heights.
+  // Reading starts once the opening scroll to the end has let go and rows keep their size.
   let previousTop: number | undefined;
-  const top = await vi.waitFor(() => {
+  const { anchor, top } = await vi.waitFor(() => {
+    if (scroller.scrollTop !== 200) {
+      scroller.scrollTop = 200;
+      previousTop = undefined;
+    }
+    expect(listRef.current!.getState().isFollowingEnd).toBe(false);
+    const view = box(scroller);
+    const element = [...scroller.querySelectorAll<HTMLElement>("[data-message-id]")].find(
+      (candidate) => box(candidate).top > view.top + 40 && box(candidate).top < view.bottom,
+    )!;
     const last = previousTop;
-    previousTop = box(anchor).top;
+    previousTop = box(element).top;
     expect(previousTop).toBe(last);
-    return previousTop;
+    return { anchor: element, top: previousTop };
   });
   const tail = [
     [steer("q2", 3, "pending"), steer("q3", 4, "committed")],
@@ -321,7 +366,7 @@ it("says which message was left unfinished", async () => {
   expect(screen.container.textContent).toContain("已停止");
 });
 
-it("moves an unread image message as one piece and crops a long screenshot", async () => {
+it("keeps an image message whole and crops a long screenshot", async () => {
   using _chat = await managerChat(1280);
   const canvas = document.createElement("canvas");
   canvas.width = 300;
@@ -348,13 +393,13 @@ it("moves an unread image message as one piece and crops a long screenshot", asy
   const head = [ask("q1", 1), command("t1", 2), steer("q2", 3, "pending")];
   await using screen = await render(ui([], { timelineEntries: entries(head) }), { locale: "zh" });
   const root = screen.container;
-  await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "thinking", "q2"]));
+  await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "q2", "thinking"]));
   await expect.element(screen.getByText("长图")).toBeVisible();
   const img = root.querySelector<HTMLImageElement>('img[alt="long.png"]')!;
   expect([box(img).width, box(img).height]).toEqual([180, 320]);
   expect(getComputedStyle(img).objectPosition).toBe("50% 0%");
   const src = img.src;
   await screen.rerender(ui([], { timelineEntries: entries([...head, reply("a1", 4, true)]) }));
-  await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "a1", "q2"]));
+  await vi.waitFor(() => expect(shown(root)).toEqual(["q1", "q2", "a1"]));
   expect(root.querySelector<HTMLImageElement>('img[alt="long.png"]')!.src).toBe(src);
 });

@@ -16,8 +16,10 @@ import type { TimelineEntry } from "../../session-logic";
 import {
   deriveUnreadSteerIds,
   deriveUnsettledRunId,
+  LIVE_ACTIVITY_ROW_ID,
   messageIsSteer,
   timelineEntryFailedItem,
+  type MessageDelivery,
   type MessagesTimelineRow,
   type TimelineLatestRun,
 } from "./MessagesTimeline.logic";
@@ -124,6 +126,7 @@ export function collectManagerActivity(
 }
 
 type EventRow = Extract<MessagesTimelineRow, { kind: "event" }>;
+type MessageRow = Extract<MessagesTimelineRow, { kind: "message" }>;
 
 export function dotDeliveryText({ item }: OrchestrationV2ProjectedTurnItem): string | null {
   // Match the server's durable delivery IDs, never display labels or tool output.
@@ -148,6 +151,8 @@ export function dotDeliveryText({ item }: OrchestrationV2ProjectedTurnItem): str
 // Retain user-role relay markers until routing has removed their associated replies.
 export function managerTimeline(entries: readonly TimelineEntry[]) {
   const conversation: TimelineEntry[] = [];
+  // Sent, but waiting for a turn of their own. They have no part in any turn's folding yet.
+  const queued: MessageRow[] = [];
   const deliveries: EventRow[] = [];
   const sentMessageIds = new Set<string>();
   for (const entry of entries) {
@@ -159,6 +164,22 @@ export function managerTimeline(entries: readonly TimelineEntry[]) {
           : undefined;
     if (projectedItem && dotDeliveryText(projectedItem) !== null) {
       deliveries.push({ kind: "event", id: entry.id, createdAt: entry.createdAt, projectedItem });
+    } else if (
+      entry.kind === "message" &&
+      projectedItem?.item.type === "user_message" &&
+      projectedItem.item.inputIntent === "queued_turn" &&
+      projectedItem.item.status === "pending"
+    ) {
+      queued.push({
+        kind: "message",
+        id: entry.id,
+        createdAt: entry.createdAt,
+        message: entry.message,
+        projectedItem,
+        showAssistantMeta: false,
+        showAssistantCopyButton: false,
+        assistantCopyStreaming: false,
+      });
     } else if (entry.kind === "message" && !isCompactionCommandMessage(entry.message)) {
       conversation.push(entry);
     } else if (entry.kind === "sent-message") {
@@ -185,7 +206,7 @@ export function managerTimeline(entries: readonly TimelineEntry[]) {
       });
     }
   }
-  return { conversation, deliveries };
+  return { conversation, deliveries, queued };
 }
 
 // Keep the original projection position, even when a late result updates an older turn.
@@ -249,6 +270,13 @@ type UnfinishedRow = Extract<MessagesTimelineRow, { kind: "manager-unfinished" }
 /** What the rows cannot tell on their own: the thread's full timeline and its live run. */
 interface ManagerTurnState {
   readonly entries: readonly TimelineEntry[];
+  readonly queued?: readonly MessagesTimelineRow[];
+  /** Puts the visible messages in the order they appeared. */
+  readonly place: (
+    rows: readonly MessagesTimelineRow[],
+    liveRunId: RunId | null,
+  ) => MessagesTimelineRow[];
+  readonly isCompacting?: boolean;
   readonly latestRun: TimelineLatestRun | null;
   readonly runningRunId?: RunId | null | undefined;
   readonly isWorking: boolean;
@@ -326,6 +354,34 @@ function withUnfinishedTurns(
   });
 }
 
+const UNREAD_RUN_STATUSES = new Set(["queued", "preparing", "starting"]);
+
+/** Delivered once the server has it, read once the turn that takes it is running. */
+function messageDelivery(
+  row: MessageRow,
+  unread: ReadonlySet<string>,
+  turn: ManagerTurnState | undefined,
+): MessageDelivery {
+  const item = row.projectedItem?.item;
+  if (item === undefined) return { state: "sending" };
+  // A cancelled steer was never confirmed read, so it does not claim to be.
+  if (item.status !== "completed" || unread.has(row.id)) return { state: "delivered" };
+  if (!messageIsSteer(row.message) && turn?.latestRun) {
+    const { latestRun, isWorking } = turn;
+    if (latestRun.runId === item.runId) {
+      if (UNREAD_RUN_STATUSES.has(latestRun.status) || latestRun.startedAt === null)
+        return { state: "delivered" };
+      return { state: "read", readAt: latestRun.startedAt };
+    }
+    // Its run is not in the summary yet.
+    if (isWorking) return { state: "delivered" };
+  }
+  return {
+    state: "read",
+    readAt: item.completedAt ? DateTime.formatIso(item.completedAt) : row.createdAt,
+  };
+}
+
 /**
  * Decides what depends on neighbours, once hidden steps are out of the way: joined bubbles,
  * one avatar per answer, and an action bar under the last reply to each message.
@@ -334,9 +390,11 @@ function annotateManagerRows(
   rows: MessagesTimelineRow[],
   unread: ReadonlySet<string>,
   active: RunId | null,
+  turn?: ManagerTurnState,
 ): MessagesTimelineRow[] {
   const userMessage = (row: MessagesTimelineRow | undefined) =>
     row?.kind === "message" && row.message.role === "user" ? row.message : null;
+  const lastMessage = rows.findLast((row) => row.kind === "message");
   const avatarRuns = new Set<RunId | null>();
   const annotated = rows.map((row, index): MessagesTimelineRow => {
     if (row.kind === "thinking") {
@@ -352,7 +410,7 @@ function annotateManagerRows(
         groupedWithNext: userMessage(rows[index + 1]) !== null,
         continuesSteer:
           previous !== null && messageIsSteer(row.message) && messageIsSteer(previous),
-        awaitingRead: unread.has(row.id),
+        ...(row === lastMessage ? { delivery: messageDelivery(row, unread, turn) } : {}),
       };
     }
     const { runId } = row.message;
@@ -362,24 +420,23 @@ function annotateManagerRows(
   });
 
   let latest = true;
-  // Whether a later message closed the turn segment above it, and whether that segment's
-  // last reply is already found. An unread steer closes nothing: the reply may continue.
+  // Whether a later message closed the replies above it, and whether their last is already
+  // found. Its bar takes its room at once, even mid-stream, so nothing below moves later.
   let closed = false;
   let found = false;
   for (let index = annotated.length - 1; index >= 0; index -= 1) {
     const row = annotated[index]!;
     if (row.kind !== "message") continue;
     if (row.message.role === "user") {
-      if (!row.awaitingRead) {
-        closed = true;
-        found = false;
-      }
+      closed = true;
+      found = false;
       continue;
     }
-    const settled = closed || active === null || row.message.runId !== active;
+    const settled = active === null || row.message.runId !== active;
     const last = !found;
     found = true;
-    const showAssistantMeta = row.showAssistantMeta || (last && settled && !row.message.streaming);
+    const showAssistantMeta =
+      row.showAssistantMeta || (last && (closed || (settled && !row.message.streaming)));
     if (!showAssistantMeta) continue;
     annotated[index] = {
       ...row,
@@ -398,25 +455,27 @@ export function quietManagerRows(rows: MessagesTimelineRow[], turn?: ManagerTurn
     ? deriveUnsettledRunId(turn.latestRun, turn.runningRunId ?? null)
     : null;
   const unread = turn?.isWorking ? deriveUnreadSteerIds(turn.entries, active) : new Set<string>();
-  let visible = rows.filter(isManagerConversationRow);
-  if (turn) visible = withUnfinishedTurns(visible, unfinishedTurns(turn, active));
+  let visible = rows.concat(turn?.queued ?? []).filter(isManagerConversationRow);
+  if (turn) {
+    visible = turn.place(visible, turn.latestRun?.runId ?? null);
+    visible = withUnfinishedTurns(visible, unfinishedTurns(turn, active));
+  }
   // Rebuild a single inert wait. No group, label, disclosure or tool payload.
-  // It holds the place of the next reply, which answers what the agent already read.
+  // It is always last, below everything you sent, until a reply streams there instead.
   const wait = rows.findLast((row) => row.kind === "thinking");
-  if (wait) {
-    let index = visible.length;
-    for (let above = index - 1; above >= 0; above -= 1) {
-      const row = visible[above]!;
-      if (unread.has(row.id)) index = above;
-      else if (row.kind === "message") break;
-    }
-    visible.splice(index, 0, {
+  const streaming = (row: MessagesTimelineRow | undefined) =>
+    row?.kind === "message" && row.message.role === "assistant" && row.message.streaming;
+  const working =
+    wait !== undefined ||
+    (turn?.isWorking === true && (turn.isCompacting === true || visible.some(streaming)));
+  if (working && !streaming(visible.at(-1))) {
+    visible.push({
       kind: "thinking",
-      id: wait.id,
-      createdAt: wait.createdAt,
+      id: wait?.id ?? LIVE_ACTIVITY_ROW_ID,
+      createdAt: wait?.createdAt ?? null,
     });
   }
-  return annotateManagerRows(visible, unread, active);
+  return annotateManagerRows(visible, unread, active, turn);
 }
 
 export function workLinkLabels(text: string) {

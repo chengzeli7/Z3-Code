@@ -563,7 +563,11 @@ const client = new Proxy(handlers, {
     }),
 });
 
-const session: EnvironmentConnectionLease["session"] = {
+/** Set while the connection is down. New attempts wait on it, like a host that does not answer. */
+let outage: Promise<void> | null = null;
+let closeSession = Deferred.makeUnsafe<never, ConnectionAttemptError>();
+
+const openSession = (): EnvironmentConnectionLease["session"] => ({
   client: client as unknown as WsRpcProtocolClient,
   initialConfig: Effect.sync(serverConfig),
   subscribeServerConfig: subscribeConfig,
@@ -571,8 +575,27 @@ const session: EnvironmentConnectionLease["session"] = {
   probe: Effect.void,
   inboundFrames: Effect.succeed(0),
   awaitingReply: Effect.succeed(false),
-  closed: Effect.never,
-};
+  closed: Deferred.await(closeSession),
+});
+
+/** Drops the live connection until the returned function brings the environment back. */
+export async function dropConnection(): Promise<() => void> {
+  let restore = () => {};
+  outage = new Promise<void>((resolve) => (restore = resolve)).then(() => {
+    outage = null;
+  });
+  const closing = closeSession;
+  closeSession = Deferred.makeUnsafe();
+  // Loaded now, since at import time its module waits on the driver this file stands in for.
+  const { ConnectionTransientError } = await import("@t3tools/client-runtime/connection");
+  await Effect.runPromise(
+    Deferred.fail(
+      closing,
+      new ConnectionTransientError({ reason: "network", detail: "Connection lost" }),
+    ),
+  );
+  return restore;
+}
 
 /** Stands in for client-runtime's ConnectionDriver: every connection opens the session above. */
 export const fakeDriver = {
@@ -580,8 +603,8 @@ export const fakeDriver = {
     entry: ConnectionCatalogEntry,
   ): Effect.Effect<EnvironmentConnectionLease, ConnectionAttemptError, Scope.Scope> =>
     // Like the real driver, a connection is not up until its session is ready.
-    session.ready.pipe(
-      Effect.as({
+    Effect.promise(async () => outage).pipe(
+      Effect.map(() => ({
         prepared: {
           environmentId: ENVIRONMENT_ID,
           label: descriptor.label,
@@ -590,9 +613,9 @@ export const fakeDriver = {
           httpAuthorization: null,
           target: entry.target,
         },
-        session,
+        session: openSession(),
         refusedRouteIds: [],
-      }),
+      })),
     ),
   preflight: () => Effect.succeed(true),
   checkHost: () => Effect.succeed<RouteCheck>("unchecked"),

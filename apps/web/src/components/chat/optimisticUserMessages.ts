@@ -6,6 +6,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import type { SetStateAction } from "react";
 import { type ChatMessage, isImageAttachment } from "../../types";
 import { collectUserMessageBlobPreviewUrls } from "../ChatView.logic";
+import { outgoingMessages } from "./instantSend";
 
 /**
  * Messages shown before the server echoes them. An acknowledged message leaves `messages` in the
@@ -19,8 +20,9 @@ export interface OptimisticUserMessages {
   readonly handoff: Readonly<Record<string, ReadonlyArray<string | null>>>;
 }
 
+/** What a view opens with: nothing, or the instant sends it left behind still on their way. */
 export function emptyOptimisticUserMessages(threadId: ThreadId): OptimisticUserMessages {
-  return { threadId, messages: [], handoff: {} };
+  return { threadId, messages: outgoingMessages(threadId), handoff: {} };
 }
 
 /**
@@ -32,7 +34,13 @@ export function reconcileOptimisticUserMessages(
   threadId: ThreadId,
   acknowledgedIds: ReadonlySet<MessageId>,
 ): OptimisticUserMessages {
-  if (state.threadId !== threadId) return emptyOptimisticUserMessages(threadId);
+  if (state.threadId !== threadId) {
+    return reconcileOptimisticUserMessages(
+      emptyOptimisticUserMessages(threadId),
+      threadId,
+      acknowledgedIds,
+    );
+  }
   if (!state.messages.some((message) => acknowledgedIds.has(message.id))) return state;
   const messages: ChatMessage[] = [];
   const handoff: Record<string, ReadonlyArray<string | null>> = { ...state.handoff };

@@ -89,21 +89,23 @@ export function useGuaguaExpressions(
   // owns the avatar. Use the final message before the next user/steer.
   let last: Reply | undefined;
   let current = true;
+  let answered = false;
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index]!;
     if (row.kind !== "message") continue;
     if (row.message.role === "user") {
-      // The reply above an unread steer is still the live one.
-      if (row.awaitingRead) continue;
-      current = false;
+      answered = true;
       last = undefined;
       continue;
     }
     if (row.message.role !== "assistant") continue;
     if (!last || last.message.runId !== row.message.runId) last = row;
     if (!row.showAssistantAvatar) continue;
-    const live = current && (!latestRun || latestRun.runId === row.message.runId);
-    const saved = live ? undefined : previous.get(row.id);
+    const latest = current && (!latestRun || latestRun.runId === row.message.runId);
+    // A message sent while the reply streams lands below it. The reply stays live until it ends,
+    // then its own outcome shows even though the turn works on.
+    const live = latest && (!answered || last.message.streaming);
+    const saved = latest ? undefined : previous.get(row.id);
     const status = (live ? latestRun?.status : undefined) ?? last.projectedItem?.item.status;
     const avatar =
       saved ??

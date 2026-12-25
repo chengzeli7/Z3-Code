@@ -4836,6 +4836,22 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return;
           }
           composerDraftClearedKeys.add(threadKey);
+          // Messages can go out back to back while an earlier one still waits to leave.
+          const waiting = options?.keepSavedUntil
+            ? get().sendingDraftsByThreadKey[threadKey]
+            : undefined;
+          const sending: ComposerThreadDraftState = waiting
+            ? {
+                ...current,
+                prompt: [waiting.prompt, current.prompt].filter((text) => text.trim()).join("\n\n"),
+                images: [...waiting.images, ...current.images],
+                files: [...waiting.files, ...current.files],
+                persistedAttachments: [
+                  ...waiting.persistedAttachments,
+                  ...current.persistedAttachments,
+                ],
+              }
+            : current;
           const nextDraft: ComposerThreadDraftState = {
             ...current,
             ...composerDraftContent(createEmptyThreadDraft()),
@@ -4852,14 +4868,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...(options?.keepSavedUntil && {
                 sendingDraftsByThreadKey: {
                   ...state.sendingDraftsByThreadKey,
-                  [threadKey]: current,
+                  [threadKey]: sending,
                 },
               }),
             };
           });
           const release = () =>
             set((state) => {
-              if (state.sendingDraftsByThreadKey[threadKey] !== current) return state;
+              if (state.sendingDraftsByThreadKey[threadKey] !== sending) return state;
               const { [threadKey]: _released, ...rest } = state.sendingDraftsByThreadKey;
               return { sendingDraftsByThreadKey: rest };
             });
