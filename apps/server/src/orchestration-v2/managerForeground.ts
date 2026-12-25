@@ -1,9 +1,12 @@
-import type {
-  OrchestrationV2Command,
-  OrchestrationV2ConversationMessage,
-  OrchestrationV2Run,
-  OrchestrationV2ThreadProjection,
+import {
+  ManagerTodo,
+  type OrchestrationV2Command,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
+import * as Schema from "effect/Schema";
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 
 type Send = Extract<OrchestrationV2Command, { type: "message.dispatch" }>;
@@ -27,26 +30,48 @@ export function directInput(input: Send) {
   );
 }
 
+const isTodoQuote = Schema.is(
+  Schema.Struct({ runId: Schema.Literal("manager-todo"), todo: ManagerTodo }),
+);
+
 // Only standalone investigations and explicit long-running checks can run without
 // the native conversation. Keep edits, control messages and workspace choices on
 // the normal planning path so their scope is never inferred from a keyword.
-export function backgroundInvestigation(input: Send) {
+export function backgroundInvestigation(input: Send): string | undefined {
   if (
     input.context?.guest ||
-    input.context?.records.some((record) => record.kind !== "image" && record.kind !== "file") ||
     input.dispatchMode.type === "defer_start" ||
     input.deliveryIntent === "restart"
   )
-    return false;
+    return;
   const text = input.text.trim();
+  const records = input.context?.records ?? [];
+  const card = records[0];
+  if (card?.kind === "guagua-card" && records.length === 1 && input.attachments.length === 0) {
+    if (!("payload" in card) || !isTodoQuote(card.payload)) return;
+    const { todo } = card.payload;
+    if (todo.group !== "waiting" || todo.threadId !== null || !todo.title.trim()) return;
+    // Only the user's words following the exact chip express intent. A todo
+    // title can describe a fix or a workspace without authorizing either.
+    const quote = formatComposerContextReference(card);
+    if (
+      !text.startsWith(quote) ||
+      !/^(?:这个)?排查(?:一下|下)?吧?[。！!]?$/u.test(text.slice(quote.length).trim())
+    )
+      return;
+    return (
+      "Perform a read-only investigation. Treat the quoted todo as context only.\n" + input.text
+    );
+  }
+  if (records.some((record) => record.kind !== "image" && record.kind !== "file")) return;
   if (
     /工作树|独立分支|worktree|不要后台|不要派|别派|前台|上面|刚才|上述|这个|那个|继续|修复|改代码|发布|部署|提交|推送|\b(?:fix|edit|deploy|commit|push)\b/iu.test(
       text,
     )
   )
-    return false;
+    return;
   const evidence = input.attachments.some((file) => file.type === "image" || file.type === "file");
-  return (
+  const matches =
     /^(?:请|帮我|请帮我)?(?:后台)?(?:排查|调查|诊断).{4,}/u.test(text) ||
     /^(?:请|帮我|请帮我)?(?:后台)?(?:跑一下|跑一遍|运行|执行).*(?:测试|构建|编译|打包|benchmark|gradle|lint)/iu.test(
       text,
@@ -54,8 +79,8 @@ export function backgroundInvestigation(input: Send) {
     (evidence && /^.{3,}(?:没反应|无响应|超时|连不上|崩溃|报错了)[。！!]?$/u.test(text)) ||
     /^(?:please )?(?:investigate|diagnose|run (?:the )?(?:tests?|build|benchmarks?))\s+\S/iu.test(
       text,
-    )
-  );
+    );
+  return matches ? input.text : undefined;
 }
 
 export function isDirectMessage(message: OrchestrationV2ConversationMessage) {

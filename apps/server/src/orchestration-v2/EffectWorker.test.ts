@@ -186,6 +186,36 @@ it.effect(
     ),
 );
 
+it.effect("releases the only delegate slot on failure while the original scope is still open", () =>
+  Effect.gen(function* () {
+    const launches = yield* DelegateLaunches.DelegateLaunches;
+    const instance = ProviderInstanceId.make("codex");
+    const first = RunAttemptId.make("failed-launch");
+    const next = RunAttemptId.make("independent-launch");
+    const slot = { capacity: 1, release: Effect.void };
+    const active = yield* launches.acquire(instance, threadId, first, slot);
+    assert.isTrue(yield* active.valid);
+    const waiting = yield* Deferred.make<void>();
+    const independent = yield* launches
+      .acquire(instance, ThreadId.make("other-parent"), next, {
+        ...slot,
+        release: Deferred.succeed(waiting, undefined),
+      })
+      .pipe(Effect.forkScoped);
+    yield* Deferred.await(waiting);
+    yield* TestClock.adjust(1);
+    assert.isUndefined(independent.pollUnsafe());
+    yield* launches.finish(first, false);
+    yield* TestClock.adjust(1);
+    assert.isDefined(independent.pollUnsafe());
+    const admission = yield* Fiber.join(independent);
+    assert.isTrue(yield* admission.valid);
+    yield* launches.finish(next, true);
+  }).pipe(
+    Effect.provide(DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty))),
+  ),
+);
+
 const lockedIndexMessage =
   "Git's index is locked. Wait for other Git operations to finish, then try again.";
 const rollbackCheckpointId = CheckpointId.make("checkpoint:effect-worker-rollback");

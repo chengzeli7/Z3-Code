@@ -12381,13 +12381,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const nodeId = item.nodeId;
     const runEvent = pending.find((event) => event.type === "run.created" && event.runId === runId);
     const start = runEvent?.type === "run.created" ? runEvent.payload : undefined;
-    const delegate =
+    const task =
       start?.status === "starting" &&
       thread.interactionMode === "default" &&
       start.contextHandoffId === null &&
       !start.freshContext &&
       backgroundInvestigation(command);
-    if (!delegate || !start) return;
+    if (!task || !start) return;
     if (!(yield* managerReceipts.owns(thread).pipe(mapDispatchError(command)))) return;
     const now = yield* DateTime.now;
     const emitEvent = emit(events, command);
@@ -12439,7 +12439,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         parentThreadId: thread.id,
         parentRunId: runId,
         parentNodeId: nodeId,
-        task: command.text,
+        task,
         modelSelection: start.modelSelection,
         runtimeMode: thread.runtimeMode,
         interactionMode: thread.interactionMode,

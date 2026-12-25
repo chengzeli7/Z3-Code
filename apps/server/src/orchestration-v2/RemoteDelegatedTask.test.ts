@@ -50,6 +50,7 @@ import { CodexProviderCapabilities } from "./Adapters/CodexAdapterSupport.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
 import * as Orchestrator from "./Orchestrator.ts";
+import { backgroundInvestigation } from "./managerForeground.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -3245,6 +3246,85 @@ const heldManagerLayer = (fake: ReturnType<typeof makeCapturingCodexAdapter>) =>
     ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
     NodeServices.layer,
   ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" })));
+
+const waitingTodo = {
+  version: 1,
+  kind: "guagua-card",
+  contextId: ComposerContextId.make("guagua-card_manager-todo_12345678_abcdef01"),
+  label: "Z3 Dot · 修复旧 worktree 清理脚本报错",
+  payload: {
+    runId: "manager-todo",
+    code: "T42",
+    title: "Z3 Dot · 修复旧 worktree 清理脚本报错",
+    questionName: "12345678",
+    todo: {
+      id: "T42",
+      title: "修复旧 worktree 清理脚本报错",
+      project: "Z3 Dot",
+      revision: 1,
+      group: "waiting",
+      status: "待排查",
+      threadId: null,
+    },
+  },
+} as const;
+const todoQuote = `[${waitingTodo.label}](t3-context://v1/guagua-card/${waitingTodo.contextId})`;
+
+it.live("acknowledges a quoted waiting todo once without waiting for the provider", () =>
+  Effect.gen(function* () {
+    const { engine, parent, snapshot } = yield* managerFixture;
+    yield* finishForeground(parent.threadId);
+    const input = {
+      ...managerQuestion(parent.threadId, todoQuote + " 这个排查下吧"),
+      context: { version: 1, records: [waitingTodo] },
+    } as const;
+    const send = engine.dispatch(input);
+    const accepted = yield* send.pipe(Effect.andThen(snapshot), Effect.timeout("2 seconds"));
+    assert.equal(accepted.runs.at(-1)?.status, "completed");
+    assert.lengthOf(
+      accepted.turnItems.filter((i) => i.type === "assistant_message" && i.delivery === "async"),
+      1,
+    );
+    yield* send;
+    const replay = yield* snapshot;
+    assert.lengthOf(
+      replay.turnItems.filter((i) => i.type === "assistant_message"),
+      1,
+    );
+    assert.lengthOf(replay.subagents, 1);
+    const child = yield* engine.getThreadProjection(replay.subagents[0]!.childThreadId!);
+    assert.deepEqual(child.messages[0]?.context, input.context);
+    assert.include(child.messages[0]!.text, input.text);
+    assert.include(child.messages[0]!.text, "read-only");
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it("keeps ambiguous todo requests on the foreground path", () => {
+  const message = managerQuestion(ThreadId.make("manager"), todoQuote + " 这个排查下吧");
+  const context = { version: 1, records: [waitingTodo] } as const;
+  for (const text of [
+    todoQuote,
+    todoQuote + " 怎么回事？",
+    todoQuote + " 这个排查下吧，修好再提交",
+    todoQuote + " 不要后台，排查一下",
+    message.text.replace(waitingTodo.contextId, "other"),
+  ]) {
+    assert.isUndefined(backgroundInvestigation({ ...message, text, context }));
+  }
+  for (const fields of [{ group: "decision" }, { group: "working" }, { threadId: "active" }]) {
+    const todo = { ...waitingTodo.payload.todo, ...fields };
+    const card = { ...waitingTodo, payload: { ...waitingTodo.payload, todo } };
+    assert.isUndefined(
+      backgroundInvestigation({ ...message, context: { version: 1, records: [card] } }),
+    );
+  }
+  assert.isUndefined(
+    backgroundInvestigation({
+      ...message,
+      context: { version: 1, records: [waitingTodo, waitingTodo] },
+    }),
+  );
+});
 
 it.live("answers three manager questions while a slow investigation is still blocked", () =>
   Effect.gen(function* () {
