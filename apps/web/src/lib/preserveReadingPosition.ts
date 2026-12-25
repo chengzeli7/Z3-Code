@@ -39,6 +39,7 @@ export function preserveReadingPosition(
   let width: number | null = null;
   let anchor: { range: Range; top: number; container: Node } | null = null;
   let frame: number | null = null;
+  let captureFrame: number | null = null;
   let scrollSettleTimer: ReturnType<typeof setTimeout> | null = null;
   let wheelActive = false;
 
@@ -49,7 +50,12 @@ export function preserveReadingPosition(
     }
   };
 
+  const cancelCapture = () => {
+    if (captureFrame !== null) cancelAnimationFrame(captureFrame);
+    captureFrame = null;
+  };
   const capture = () => {
+    cancelCapture();
     width ??= scroller.clientWidth;
     if (frame !== null || scroller.clientWidth !== width) return;
     anchor = null;
@@ -142,12 +148,19 @@ export function preserveReadingPosition(
     });
   });
   scroller.addEventListener("scroll", handleScroll, { passive: true });
-  scroller.addEventListener("input", capture);
+  // The editor emits input and selectionchange for the same edit. Wait for DOM writes
+  // to finish, and let an intervening scroll or resize satisfy the pending capture.
+  const captureAfterEdit = () => {
+    if (wheelActive || frame !== null || captureFrame !== null) return;
+    captureFrame = requestAnimationFrame(capture);
+  };
+  scroller.addEventListener("input", captureAfterEdit);
   const captureSelection = () => {
-    if (document.activeElement === scroller) capture();
+    if (document.activeElement === scroller) captureAfterEdit();
   };
   if (scroller.isContentEditable) document.addEventListener("selectionchange", captureSelection);
   const interrupt = () => {
+    cancelCapture();
     if (frame !== null) {
       cancelAnimationFrame(frame);
       frame = null;
@@ -160,10 +173,11 @@ export function preserveReadingPosition(
   scroller.addEventListener("touchmove", interrupt, { passive: true });
   return () => {
     stop();
+    cancelCapture();
     clearScrollSettleTimer();
     if (frame !== null) cancelAnimationFrame(frame);
     scroller.removeEventListener("scroll", handleScroll);
-    scroller.removeEventListener("input", capture);
+    scroller.removeEventListener("input", captureAfterEdit);
     document.removeEventListener("selectionchange", captureSelection);
     scroller.removeEventListener("wheel", interrupt);
     scroller.removeEventListener("touchmove", interrupt);

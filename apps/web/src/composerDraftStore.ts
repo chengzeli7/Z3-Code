@@ -182,7 +182,7 @@ function mergeDraftRecord<V>(
 ): Record<string, V> {
   const merged = { ...stored };
   for (const key of new Set([...Object.keys(local), ...Object.keys(baseline)])) {
-    if (Equal.equals(local[key], baseline[key])) continue;
+    if (local[key] === baseline[key] || Equal.equals(local[key], baseline[key])) continue;
     const value = local[key];
     if (value === undefined) delete merged[key];
     else if (mergeChanged && baseline[key] !== undefined)
@@ -234,6 +234,47 @@ function mergeComposerDraftStates(
   };
 }
 
+// The store replaces changed records. Cache by identity so an edit does not walk every
+// context or encode an unchanged data URL. The on-disk value remains one atomic v9 snapshot.
+const draftSnapshots = new WeakMap<ComposerThreadDraftState, PersistedComposerThreadDraftState>();
+const draftJson = new WeakMap<PersistedComposerThreadDraftState, string>();
+const attachmentJson = new WeakMap<PersistedComposerThreadDraftState["attachments"], string>();
+
+function encodeDraft(draft: PersistedComposerThreadDraftState): string {
+  // A different tab may have left a malformed record. Preserve it for the normal hydration filter.
+  if (!draft || typeof draft.prompt !== "string" || !Array.isArray(draft.attachments)) {
+    return JSON.stringify(draft);
+  }
+  const cached = draftJson.get(draft);
+  if (cached !== undefined) return cached;
+  const { attachments, ...fields } = draft;
+  let images = attachmentJson.get(attachments);
+  if (images === undefined) {
+    images = JSON.stringify(attachments);
+    attachmentJson.set(attachments, images);
+  }
+  // All variable strings (including keys and the prompt) go through the JSON encoder.
+  const encoded = JSON.stringify(fields).slice(0, -1) + ',"attachments":' + images + "}";
+  draftJson.set(draft, encoded);
+  return encoded;
+}
+
+function encodeDraftSnapshot(state: PersistedComposerDraftStoreState, version: number | undefined) {
+  const { draftsByThreadKey, ...metadata } = state;
+  const entries = Object.entries(draftsByThreadKey).map(
+    ([key, draft]) => JSON.stringify(key) + ":" + encodeDraft(draft),
+  );
+  return (
+    '{"state":' +
+    JSON.stringify(metadata).slice(0, -1) +
+    ',"draftsByThreadKey":{' +
+    entries.join(",") +
+    "}}" +
+    (version === undefined ? "" : ',"version":' + JSON.stringify(version)) +
+    "}"
+  );
+}
+
 function serializeComposerDraftState(value: StorageValue<ComposerPersistState>): string | null {
   if (!("capturedState" in value.state)) {
     return JSON.stringify({ state: value.state, version: value.version });
@@ -258,9 +299,28 @@ function serializeComposerDraftState(value: StorageValue<ComposerPersistState>):
   );
   const merged =
     stored && baseline ? mergeComposerDraftStates(stored, local, baseline, cleared) : local;
-  const text = JSON.stringify({ state: merged, version: value.version });
+  const text = encodeDraftSnapshot(merged, value.version);
   composerDraftPendingWrite = { text, local, merged, cleared };
   return text;
+}
+
+// Automatic writes can wait for idle time. An explicit flush (send, attachment verification,
+// page exit) must still serialize and merge against current storage synchronously.
+let idleWrite: number | undefined;
+let flushing = false;
+function cancelIdleWrite() {
+  if (idleWrite !== undefined) window.cancelIdleCallback(idleWrite);
+  idleWrite = undefined;
+}
+
+function flushComposerDrafts(): boolean {
+  cancelIdleWrite();
+  flushing = true;
+  try {
+    return composerDebouncedStorage.flush();
+  } finally {
+    flushing = false;
+  }
 }
 
 const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPersistState>>(
@@ -295,7 +355,24 @@ const composerDebouncedStorage = createDeferredStorage<StorageValue<ComposerPers
       composerDraftClearedKeys.clear();
     },
   },
-  serializeComposerDraftState,
+  (value) => {
+    if (
+      !flushing &&
+      "capturedState" in value.state &&
+      typeof window !== "undefined" &&
+      typeof window.requestIdleCallback === "function"
+    ) {
+      idleWrite ??= window.requestIdleCallback(
+        () => {
+          idleWrite = undefined;
+          flushComposerDrafts();
+        },
+        { timeout: 500 },
+      );
+      return null;
+    }
+    return serializeComposerDraftState(value);
+  },
   COMPOSER_PERSIST_DEBOUNCE_MS,
 );
 
@@ -307,14 +384,19 @@ const composerPersistStorage: PersistStorage<ComposerPersistState> = {
     }
     return JSON.parse(raw) as StorageValue<ComposerPersistState>;
   },
-  setItem: (name, value) => composerDebouncedStorage.setItem(name, value),
-  removeItem: (name) => composerDebouncedStorage.removeItem(name),
+  setItem: (name, value) => {
+    cancelIdleWrite();
+    composerDebouncedStorage.setItem(name, value);
+  },
+  removeItem: (name) => {
+    cancelIdleWrite();
+    composerDebouncedStorage.removeItem(name);
+  },
 };
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
-  window.addEventListener("beforeunload", () => {
-    composerDebouncedStorage.flush();
-  });
+  window.addEventListener("beforeunload", flushComposerDrafts);
+  window.addEventListener("pagehide", flushComposerDrafts);
 }
 
 export const PersistedComposerImageAttachment = Schema.Struct({
@@ -2538,9 +2620,7 @@ export function partializeComposerDraftStoreState(
       )
       .map(([threadKey]) => threadKey),
   );
-  const persistedDraftsByThreadKey: DeepMutable<
-    PersistedComposerDraftStoreState["draftsByThreadKey"]
-  > = {};
+  const persistedDraftsByThreadKey: Record<string, PersistedComposerThreadDraftState> = {};
   const draftKeys = new Set([
     ...Object.keys(state.draftsByThreadKey),
     ...Object.keys(state.sendingDraftsByThreadKey),
@@ -2558,6 +2638,13 @@ export function partializeComposerDraftStoreState(
         : live;
     if (!draft) continue;
     if (state.draftThreadsByThreadKey[threadKey] !== undefined && !keptSessionKeys.has(threadKey)) {
+      continue;
+    }
+    // Unfinished uploads depend on the latest cross-tab snapshot, not only the live draft.
+    const cacheable = !sending && draft.persistedAttachments.length >= draft.images.length;
+    const cached = cacheable ? draftSnapshots.get(draft) : undefined;
+    if (cached) {
+      persistedDraftsByThreadKey[threadKey] = cached;
       continue;
     }
     // Keep the last save while an edit is encoding or failed. Only the write may
@@ -2664,22 +2751,20 @@ export function partializeComposerDraftStoreState(
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
     };
+    if (cacheable) draftSnapshots.set(draft, persistedDraft);
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
-  const persistedDraftThreadsByThreadKey: DeepMutable<
-    PersistedComposerDraftStoreState["draftThreadsByThreadKey"]
-  > = {};
+  const persistedDraftThreadsByThreadKey: Record<string, PersistedDraftThreadState> = {};
   for (const [threadKey, draftThread] of Object.entries(state.draftThreadsByThreadKey)) {
     if (!keptSessionKeys.has(threadKey)) {
       continue;
     }
-    const { worktreeRepositories, ...persistedDraftThread } = draftThread;
-    persistedDraftThreadsByThreadKey[threadKey] = {
-      ...persistedDraftThread,
-      // The turn is dispatched only after its uploads finish, so a reload restores an unsent draft.
-      ...(state.sendingDraftsByThreadKey[threadKey] !== undefined && { promotedTo: null }),
-      ...(worktreeRepositories ? { worktreeRepositories: [...worktreeRepositories] } : {}),
-    };
+    // Keep the immutable session reference for text-only edits. A reload during upload
+    // must restore an unsent draft, even if the live session has already been promoted.
+    persistedDraftThreadsByThreadKey[threadKey] =
+      state.sendingDraftsByThreadKey[threadKey] === undefined
+        ? draftThread
+        : { ...draftThread, promotedTo: null };
   }
   return {
     draftsByThreadKey: persistedDraftsByThreadKey,
@@ -2802,7 +2887,7 @@ function verifyPersistedAttachments(
   let saved: ReadonlyArray<PersistedComposerImageAttachment> = [];
   let deferred = false;
   try {
-    deferred = !composerDebouncedStorage.flush();
+    deferred = !flushComposerDrafts();
     if (!deferred) saved = readPersistedAttachmentsFromStorage(threadKey);
   } catch {}
   set((state) => {
@@ -5069,7 +5154,7 @@ export function clearComposerDraftsEnvironment(environmentId: EnvironmentId): vo
     removedThreadKeys.has(draftKey) || draftKeyBelongsToEnvironment(draftKey, environmentId);
   clearComposerDraftHistoryWhere(removed);
   clearPendingKeysWhere(removed);
-  composerDebouncedStorage.flush();
+  flushComposerDrafts();
 }
 
 export function useComposerThreadDraft(threadRef: ComposerThreadTarget): ComposerThreadDraftState {

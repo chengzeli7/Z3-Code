@@ -667,6 +667,39 @@ describe("composerDraftStore context persistence", () => {
     const seedSettings = (uploader: DraftActions) =>
       uploader.setRuntimeMode(threadRef, "approval-required");
 
+    it("defers the debounced write to idle but flushes the latest edit on page hide", async () => {
+      const request = vi.fn(() => 42);
+      const cancel = vi.fn();
+      Object.assign(window, { requestIdleCallback: request, cancelIdleCallback: cancel });
+      const editor = (await openStore()).getState();
+      editor.setPrompt(threadRef, "draft");
+      await vi.advanceTimersByTimeAsync(300);
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(sharedStorage.getItem(COMPOSER_DRAFT_STORAGE_KEY)).toBeNull();
+      editor.setPrompt(threadRef, "leaving");
+      expect(cancel).toHaveBeenCalledWith(42);
+      window.dispatchEvent(new Event("pagehide"));
+      expect(savedDraft().prompt).toBe("leaving");
+    });
+
+    it("reuses serialized images while editing text and preserves the stored schema", async () => {
+      const editor = (await openStore()).getState();
+      const large = { ...image, dataUrl: "data:image/png;base64," + "AAAA".repeat(65536) };
+      editor.setPrompt(threadRef, "draft");
+      editor.addImages(threadRef, hydrateImagesFromPersisted([large]));
+      await editor.syncPersistedAttachments(threadRef, [large]);
+      await vi.advanceTimersByTimeAsync(300);
+      const stringify = vi.spyOn(JSON, "stringify");
+      editor.setPrompt(threadRef, 'edited "one"\ntwo');
+      await vi.advanceTimersByTimeAsync(300);
+      const inputs = stringify.mock.calls.map(([value]) => value);
+      stringify.mockRestore();
+      expect(savedDraft()).toMatchObject({ prompt: 'edited "one"\ntwo', attachments: [large] });
+      expect(inputs.filter((input) => JSON.stringify(input)?.includes(large.dataUrl)).length).toBe(
+        0,
+      );
+    });
+
     it("keeps the first image the other tab saved when this tab edits the prompt", async () => {
       const editor = await openEditorBeforeUpload(seedText);
       editor.setPrompt(threadRef, "edited draft");

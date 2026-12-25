@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
 
+import { fakeTimers } from "../../test/render";
 import { preserveReadingPosition } from "./preserveReadingPosition";
 
 describe("preserveReadingPosition", () => {
@@ -32,4 +33,32 @@ describe("preserveReadingPosition", () => {
 
     await vi.waitFor(() => expect(Math.abs(markerTop() - before)).toBeLessThan(2));
   });
+});
+
+it("coalesces input and selection changes into one caret capture per frame", () => {
+  using _timers = fakeTimers();
+  const scroller = document.createElement("div");
+  scroller.contentEditable = "true";
+  scroller.style.cssText = "width: 300px; height: 100px; overflow: auto; line-height: 20px;";
+  scroller.innerHTML = "<p>Editor line</p>".repeat(40);
+  document.body.append(scroller);
+  onTestFinished(() => scroller.remove());
+  scroller.focus();
+  document.getSelection()?.collapse(scroller.children[20]!.firstChild!, 2);
+  scroller.scrollTop = (scroller.children[20] as HTMLElement).offsetTop - 40;
+  const stop = preserveReadingPosition(scroller);
+  onTestFinished(stop);
+  scroller.dispatchEvent(new Event("scroll"));
+  const reads = vi.spyOn(scroller, "getBoundingClientRect");
+  for (let key = 0; key < 4; key++) {
+    scroller.dispatchEvent(new Event("input"));
+    document.dispatchEvent(new Event("selectionchange"));
+  }
+  expect(reads).not.toHaveBeenCalled();
+  vi.advanceTimersToNextFrame();
+  expect(reads).toHaveBeenCalledTimes(1);
+  scroller.dispatchEvent(new Event("input"));
+  stop();
+  vi.advanceTimersToNextFrame();
+  expect(reads).toHaveBeenCalledTimes(1);
 });
