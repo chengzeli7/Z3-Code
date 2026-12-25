@@ -2727,6 +2727,8 @@ export type ManagerLedgerUpdate = typeof ManagerLedgerUpdate.Type;
 export const ManagerLedgerUpdateResult = Schema.Struct({
   status: Schema.Literals(["ok", "stale", "blocked", "unavailable"]),
   message: Schema.optional(Schema.String),
+  /** After a reorder, the revision the next one has to name. */
+  orderRevision: Schema.optional(Schema.Int),
 });
 export type ManagerLedgerUpdateResult = typeof ManagerLedgerUpdateResult.Type;
 

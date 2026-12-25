@@ -1,4 +1,10 @@
-import { projectWork, readCompletedGoals, shortWorkTitle } from "./guaguaWork";
+import {
+  movedOrder,
+  projectWork,
+  readCompletedGoals,
+  receiptDismissKey,
+  shortWorkTitle,
+} from "./guaguaWork";
 import {
   EnvironmentId,
   MessageId,
@@ -288,8 +294,13 @@ it("keeps distinct goal IDs separate even with identical titles, matching parent
     step("a", "running", "build", "Same title"),
     step("b", "running", "build", "Same title"),
   ];
-  const { active } = projectWork({ ...base, todos: [target, { ...target, id: "T13" }], tasks });
-  expect(active.map((g) => g.key)).toEqual(["T12", "T13", "a", "b"]);
+  const { active, background } = projectWork({
+    ...base,
+    todos: [target, { ...target, id: "T13" }],
+    tasks,
+  });
+  expect(active.map((g) => g.key)).toEqual(["T12", "T13"]);
+  expect(background.map((g) => g.key)).toEqual(["a", "b"]);
   expect(
     projectWork({
       ...base,
@@ -339,7 +350,7 @@ it("keeps waiting reasons through step completion and does not claim unrelated r
   });
   expect(groups.waiting[0]?.status).toBe("Awaiting review");
   expect(groups.waiting[0]?.steps).toHaveLength(1);
-  expect(groups.active.map((g) => g.key)).toEqual(["remote"]);
+  expect(groups.background.map((g) => g.key)).toEqual(["remote"]);
 });
 
 it("bounds the heading while leaving the brief in goal details", () => {
@@ -629,4 +640,112 @@ it("shows a delivered mid-turn receipt once across history replay, without dropp
     kind: "message",
     message: { role: "assistant", text: first.text, streaming: false },
   });
+});
+
+type Shell = Parameters<typeof projectWork>[0]["shells"][number];
+function shell(id: string, runId: string, status = "running", more: Partial<Shell> = {}) {
+  return {
+    id: ThreadId.make(id),
+    environmentId: env,
+    projectId: ProjectId.make("web"),
+    title: id,
+    lineage: {},
+    pullRequests: [],
+    archivedAt: null,
+    settledOverride: null,
+    settledAt: null,
+    updatedAt: "2026-12-25T00:00:00Z",
+    latestRun: { runId: RunId.make(runId), status },
+    ...more,
+  } as unknown as Shell;
+}
+function failure(key: string, child: string, run: string) {
+  const entry = step(key, "failed", child, "API Error");
+  return { ...entry, receipt: { ...entry.receipt, requestedRunId: RunId.make(run) } };
+}
+
+it("retires a failed run once its thread moves on, settles, is archived or is dismissed", () => {
+  const failed = failure("old", "child", "run-1");
+  const project = (shells: Shell[], dismissed = {}) =>
+    projectWork({ ...base, todos: [], tasks: [failed], shells, dismissed });
+  const [goal] = project([shell("child", "run-1", "failed")]).decisions;
+  expect(goal?.attention).toEqual([failed]);
+  // The failing thread names the project the card belongs to.
+  expect(goal?.threads[0]?.projectId).toBe("web");
+  for (const shells of [
+    [shell("child", "run-2", "running")],
+    [shell("child", "run-2", "completed")],
+    [shell("child", "run-1", "failed", { archivedAt: "2026-12-25T00:00:00Z" })],
+    [shell("child", "run-1", "failed", { settledOverride: "settled" })],
+    [shell("other", "run-9")],
+  ]) {
+    expect(project(shells).decisions).toEqual([]);
+  }
+  // Nothing has loaded yet, which says nothing about the thread.
+  expect(project([]).decisions).toHaveLength(1);
+  const live = [shell("child", "run-1", "failed")];
+  const key = receiptDismissKey(failed);
+  expect(project(live, { [key]: String(failed.updatedAt) }).decisions).toEqual([]);
+  expect(project(live, { [key]: String(failed.updatedAt - 1) }).decisions).toHaveLength(1);
+});
+
+it("shows one card when several runs of the same thread failed", () => {
+  const tasks = [failure("a", "child", "run-1"), failure("b", "child", "run-2")];
+  const groups = projectWork({
+    ...base,
+    todos: [],
+    tasks,
+    shells: [shell("child", "run-2", "failed")],
+  });
+  expect(groups.decisions.map((goal) => goal.key)).toEqual(["b"]);
+});
+
+const ledger = {
+  phase: "dispatch" as const,
+  overdue: false,
+  note: null,
+  waitKind: null,
+  waitFor: null,
+  changedAt: null,
+  question: null,
+  facts: [],
+};
+
+it("places ledger tasks where the ledger says, whatever receipts and threads suggest", () => {
+  const todo = (id: string, group: "decision" | "working" | "waiting" | "memo", phase: string) => ({
+    ...target,
+    id,
+    group,
+    status: null,
+    threadId: ThreadId.make("thread-" + id),
+    ledger: { ...ledger, phase: phase as typeof ledger.phase },
+  });
+  const groups = projectWork({
+    ...base,
+    todos: [
+      todo("T4", "working", "failed"),
+      todo("T1", "working", "running"),
+      todo("T2", "working", "dispatch"),
+      todo("T3", "waiting", "waiting"),
+      todo("T5", "memo", "memo"),
+      todo("T6", "decision", "question"),
+    ],
+    tasks: [failure("f", "thread-T4", "run-1"), step("w", "running", "thread-T3", "Running")],
+    shells: [shell("thread-T4", "run-1", "failed"), shell("thread-T3", "run-3")],
+  });
+  const keys = (goals: { key: string }[]) => goals.map((goal) => goal.key);
+  expect(keys(groups.active)).toEqual(["T4", "T1", "T2"]);
+  expect(groups.active.map((goal) => goal.phase)).toEqual(["queued", "running", "queued"]);
+  expect(keys(groups.waiting)).toEqual(["T3"]);
+  expect(keys(groups.memos)).toEqual(["T5"]);
+  expect(keys(groups.decisions)).toEqual(["T6"]);
+  expect(groups.background).toEqual([]);
+});
+
+it("moves one task within bounds and reports when nothing changes", () => {
+  const ids = ["T1", "T2", "T3"];
+  expect(movedOrder(ids, "T3", 0)).toEqual(["T3", "T1", "T2"]);
+  expect(movedOrder(ids, "T1", 9)).toEqual(["T2", "T3", "T1"]);
+  expect(movedOrder(ids, "T1", -1)).toBeNull();
+  expect(movedOrder(ids, "T9", 1)).toBeNull();
 });

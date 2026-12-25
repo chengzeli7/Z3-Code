@@ -4656,7 +4656,7 @@ export default function ChatView(props: ChatViewProps) {
       focus="inbox"
       {...(managerTasks
         ? {
-            renderActivity: (inbox, relay) => (
+            renderActivity: (inbox, relay, radar) => (
               <GuaguaActivity
                 key={activeThreadKey}
                 tasks={managerTasks}
@@ -4666,6 +4666,7 @@ export default function ChatView(props: ChatViewProps) {
                 toggle={toggleBackgroundRelayInlineCollapsedStable}
                 threadRef={routeThreadRef}
                 inbox={inbox}
+                radar={radar}
                 relay={relay}
               />
             ),

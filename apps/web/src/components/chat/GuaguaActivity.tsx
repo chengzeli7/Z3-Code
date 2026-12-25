@@ -14,8 +14,19 @@ import {
   useThreadWorkspace,
 } from "../../state/entities";
 import { useProjectFileQuery } from "../files/projectFilesQueryState";
+import { useGuaguaRailStore } from "../../backgroundRelayStore";
 import {
+  LedgerActions,
+  LinearRow,
+  QuestionOptions,
+  useLedgerStatus,
+  type UpdateLedger,
+} from "./GuaguaLedger";
+import {
+  ledgerOf,
+  movedOrder,
   projectWork,
+  receiptDismissKey,
   shortWorkTitle,
   readCompletedGoals,
   stepTime,
@@ -31,8 +42,21 @@ import {
   Clock3Icon,
   XIcon,
   ArrowUpRightIcon,
+  ArrowUpToLineIcon,
+  GripVerticalIcon,
 } from "lucide-react";
-import { useRef, useState, useEffect, type ReactNode } from "react";
+import {
+  DndContext,
+  type DragEndEvent,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { useRef, useState, useEffect, type CSSProperties, type ReactNode } from "react";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -47,7 +71,11 @@ import {
   type ManagerActivity,
 } from "./guaguaActivity.logic";
 import { buildManagerTodoQuote, type GuaguaBringToChatInput } from "./guaguaCardQuote";
-import type { GuaguaRelayViewModel, GuaguaWorkingItem } from "./guaguaRelayAdapter";
+import {
+  isRadarOnly,
+  type GuaguaRelayViewModel,
+  type GuaguaWorkingItem,
+} from "./guaguaRelayAdapter";
 import type { TimelineRowSharedState } from "./timelineRowContext";
 
 type BringToChat = (card: GuaguaBringToChatInput) => void;
@@ -248,6 +276,20 @@ type ArchiveInput = { id: string; revision: number };
 type ArchiveTodo = (input: ArchiveInput) => Promise<void>;
 type GoalActions = Pick<WorkProps, "relay" | "open" | "onBringToChat"> & {
   archiveTodo: ArchiveTodo | null;
+  updateLedger: UpdateLedger;
+};
+type GoalRowProps = GoalActions & {
+  goal: WorkGoal;
+  onExit: ((key: string) => void) | null;
+  /** Present on rows whose place in the list can change. */
+  order?: {
+    position: number;
+    style: CSSProperties;
+    dragging: boolean;
+    ref: (node: HTMLElement | null) => void;
+    handle: ReactNode;
+    toTop: (() => void) | null;
+  };
 };
 
 function ArchiveTodoButton({ input, archive }: { input: ArchiveInput; archive: ArchiveTodo }) {
@@ -283,15 +325,67 @@ function ArchiveTodoButton({ input, archive }: { input: ArchiveInput; archive: A
   );
 }
 
+function SortableGoalRow({
+  position,
+  move,
+  ...props
+}: GoalRowProps & { position: number; move: (key: string, to: number) => void }) {
+  const gt = useGT();
+  const { goal } = props;
+  const { listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
+    useSortable({ id: goal.key });
+  const name = shortWorkTitle(goal.title);
+  return (
+    <GoalRow
+      {...props}
+      order={{
+        position,
+        dragging: isDragging,
+        ref: setNodeRef,
+        style: { transform: CSS.Translate.toString(transform), transition },
+        toTop: position > 1 ? () => move(goal.key, 0) : null,
+        handle: (
+          <button
+            ref={setActivatorNodeRef}
+            {...listeners}
+            type="button"
+            data-work-order={position}
+            aria-label={gt`Reorder ${{ name }}, position ${{ position }}`}
+            aria-keyshortcuts="ArrowUp ArrowDown"
+            className="group/order flex w-6 shrink-0 cursor-grab touch-none items-start justify-end self-stretch pt-2 text-2xs leading-4 font-medium text-muted-foreground tabular-nums hover:text-foreground focus-visible:outline-ring active:cursor-grabbing"
+            onKeyDown={(event) => {
+              const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+              if (!step) return;
+              event.preventDefault();
+              move(goal.key, position - 1 + step);
+            }}
+          >
+            <span className="group-hover/order:hidden group-focus-visible/order:hidden">
+              {position}
+            </span>
+            <GripVerticalIcon
+              aria-hidden
+              className="hidden size-3.5 group-hover/order:block group-focus-visible/order:block"
+            />
+          </button>
+        ),
+      }}
+    />
+  );
+}
+
 function GoalList({
   items,
   decision,
+  reorder,
   ...actions
 }: GoalActions & {
   items: WorkGoal[];
   decision?: { count: number; inbox: ReactNode };
+  reorder?: (key: string, to: number) => void;
 }) {
   const gt = useGT();
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [snapshot, setSnapshot] = useState({ items, displayed: items });
   const live = new Set(items.map((item) => item.key));
@@ -312,18 +406,46 @@ function GoalList({
       displayed: current.displayed.filter((item) => item.key !== key),
     }));
   });
+  const keys = items.map((item) => item.key);
   const list = (
     <ul>
-      {snapshot.displayed.map((goal) => (
-        <GoalRow
-          key={goal.key}
-          goal={goal}
-          {...actions}
-          onExit={live.has(goal.key) ? null : finish}
-        />
-      ))}
+      {snapshot.displayed.map((goal) =>
+        reorder && live.has(goal.key) && ledgerOf(goal) ? (
+          <SortableGoalRow
+            key={goal.key}
+            goal={goal}
+            {...actions}
+            onExit={null}
+            position={keys.indexOf(goal.key) + 1}
+            move={reorder}
+          />
+        ) : (
+          <GoalRow
+            key={goal.key}
+            goal={goal}
+            {...actions}
+            onExit={live.has(goal.key) ? null : finish}
+          />
+        ),
+      )}
     </ul>
   );
+  if (reorder) {
+    return (
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        modifiers={[restrictToVerticalAxis, restrictToParentElement]}
+        onDragEnd={(event: DragEndEvent) => {
+          if (event.over) reorder(String(event.active.id), keys.indexOf(String(event.over.id)));
+        }}
+      >
+        <SortableContext items={keys} strategy={verticalListSortingStrategy}>
+          {list}
+        </SortableContext>
+      </DndContext>
+    );
+  }
   if (!decision) return list;
   if (!decision.count && !snapshot.displayed.length) return decision.inbox;
   return (
@@ -348,13 +470,14 @@ function GoalRow({
   open,
   onBringToChat,
   archiveTodo,
+  updateLedger,
   relay,
   onExit,
-}: GoalActions & {
-  goal: WorkGoal;
-  onExit: ((key: string) => void) | null;
-}) {
+  order,
+}: GoalRowProps) {
   const gt = useGT();
+  const ledgerStatus = useLedgerStatus();
+  const dismiss = useGuaguaRailStore((state) => state.dismissOrphans);
   const [expanded, setExpanded] = useState(false);
   const animateExit = useStableCallback((node: HTMLLIElement | null) => {
     if (!node || !onExit) return;
@@ -382,7 +505,8 @@ function GoalRow({
     (shell &&
       projects.find((p) => p.environmentId === shell.environmentId && p.id === shell.projectId)
         ?.title);
-  const request = goal.steps.find((step) => "receipt" in step && needsAttention(step.receipt));
+  const ledger = ledgerOf(goal);
+  const request = goal.attention[0];
   const latest =
     request ?? goal.steps.find((step) => !("receipt" in step) || step.receipt.status === "running");
   const label = {
@@ -390,6 +514,7 @@ function GoalRow({
     running: gt`Executing`,
     queued: gt`Queued`,
     waiting: gt`Waiting externally`,
+    memo: gt({ context: "work panel" })`Memo`,
     done: gt`Completed`,
   }[goal.phase];
   const progress =
@@ -397,21 +522,23 @@ function GoalRow({
       ? latest.row.item.progress
       : null;
   const workflow = latest && "kind" in latest && latest.kind === "workflow-run" ? latest : null;
-  const status =
-    request && "receipt" in request
-      ? request.receipt.status === "failed"
-        ? gt`Failed`
-        : gt`Needs approval or an answer`
-      : (goal.phase === "running" ? progress : null) ||
-        goal.status ||
-        (workflow?.workflowKind === "pr_watch"
-          ? gt`Watching CI & reviews…`
-          : workflow?.subtitle || workflow?.detail);
+  const status = request
+    ? request.receipt.status === "failed"
+      ? gt`Failed`
+      : gt`Needs approval or an answer`
+    : (goal.phase === "running" ? progress : null) ||
+      goal.status ||
+      (workflow?.workflowKind === "pr_watch"
+        ? gt`Watching CI & reviews…`
+        : workflow?.subtitle || workflow?.detail);
   const title =
     shortWorkTitle(goal.title) ||
     shortWorkTitle(goal.threads[0]?.title ?? "") ||
     gt`Background task`;
   const prs = new Set(goal.threads.flatMap((thread) => thread.pullRequests.map((pr) => pr.url)));
+  for (const fact of ledger?.facts ?? []) {
+    if (fact.kind === "pr" && fact.url) prs.add(fact.url);
+  }
   for (const text of [
     goal.title,
     ...goal.steps.map((step) =>
@@ -435,17 +562,21 @@ function GoalRow({
     ) : null;
   const todo = goal.todos[0];
   const direct = goal.phase === "decision";
+  const troubled = ledger?.phase === "failed" || ledger?.phase === "bounced";
   const framed = direct || expanded;
   const innerDividerClass = direct ? "border-warning/20" : "border-border/70";
   return (
     <li
-      ref={onExit ? animateExit : undefined}
+      ref={onExit ? animateExit : order?.ref}
+      style={order?.style}
       inert={!!onExit}
+      data-ledger-phase={ledger?.phase}
       data-work-phase={goal.phase}
       data-work-card={framed ? "" : undefined}
       className={cn(
         "min-w-0",
         onExit && "overflow-hidden",
+        order?.dragging && "relative z-10 rounded-xl bg-card shadow-md",
         direct
           ? "manager-decision my-1.5 rounded-xl"
           : expanded
@@ -454,6 +585,7 @@ function GoalRow({
       )}
     >
       <div className="flex items-center">
+        {order?.handle}
         <button
           type="button"
           aria-expanded={expanded}
@@ -478,7 +610,7 @@ function GoalRow({
                 aria-hidden
                 className={cn(
                   "mt-1.25 size-1.5 shrink-0 rounded-full",
-                  direct
+                  direct || troubled
                     ? "bg-warning"
                     : goal.phase === "done"
                       ? "bg-success"
@@ -488,8 +620,9 @@ function GoalRow({
                 )}
               />
               <span data-work-status="" className="min-w-0 whitespace-pre-line">
-                {label}
-                {status && status !== label ? " · " + status : ""}
+                {ledger
+                  ? ledgerStatus(ledger)
+                  : label + (status && status !== label ? " · " + status : "")}
               </span>
             </span>
           </span>
@@ -501,6 +634,19 @@ function GoalRow({
             )}
           />
         </button>
+        {order?.toTop && (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost-muted"
+            data-work-to-top=""
+            aria-label={gt`Move to top`}
+            title={gt`Move to top`}
+            onClick={order.toTop}
+          >
+            <ArrowUpToLineIcon />
+          </Button>
+        )}
         {direct && todo && (
           <div className={cn(expanded ? "pe-2" : "pe-1")}>
             <Button
@@ -511,14 +657,27 @@ function GoalRow({
           </div>
         )}
       </div>
+      {direct && todo && updateLedger && <QuestionOptions todo={todo} update={updateLedger} />}
       {direct &&
-        goal.steps.map((step) =>
-          "receipt" in step && needsAttention(step.receipt) && step.receipt.childThreadId ? (
-            <div key={step.id} className={cn("px-2.5", expanded ? "pb-2.5" : "pb-2")}>
-              <OpenTask task={step} open={open} />
-            </div>
-          ) : null,
-        )}
+        goal.attention.map((task) => (
+          <div
+            key={task.id}
+            className={cn("flex flex-wrap gap-1.5 px-2.5", expanded ? "pb-2.5" : "pb-2")}
+          >
+            <OpenTask task={task} open={open} />
+            {task.receipt.status === "failed" && !ledger && (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost-muted"
+                data-dismiss-failure={task.id}
+                onClick={() =>
+                  dismiss([{ key: receiptDismissKey(task), updatedAt: String(task.updatedAt) }])
+                }
+              >{gt`Ignore`}</Button>
+            )}
+          </div>
+        ))}
       {expanded && (
         <div
           className={cn(
@@ -536,7 +695,24 @@ function GoalRow({
               {entry.title} · {entry.status}
             </p>
           ))}
-          {goal.status && <p className="text-muted-foreground">{goal.status}</p>}
+          {(ledger?.note ?? goal.status) && (
+            <p className="whitespace-pre-wrap text-muted-foreground">
+              {ledger?.note ?? goal.status}
+            </p>
+          )}
+          {ledger?.facts.map((fact) =>
+            fact.url && fact.kind !== "pr" ? (
+              <a
+                key={fact.kind + fact.ref}
+                className="block text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground"
+                target="_blank"
+                rel="noreferrer"
+                href={fact.url}
+              >
+                {fact.title || fact.ref}
+              </a>
+            ) : null,
+          )}
           {Array.from(prs).map((url) => (
             <a
               key={url}
@@ -550,7 +726,12 @@ function GoalRow({
           ))}
           {goal.todos.map((entry, index) => {
             const showQuote = !direct && goal.phase !== "done";
-            const remove = archiveAction(entry);
+            const remove =
+              ledger && updateLedger ? (
+                <LedgerActions todo={entry} update={updateLedger} />
+              ) : ledger ? null : (
+                archiveAction(entry)
+              );
             if (!showQuote && !entry.threadId && !remove) return null;
             return (
               <div
@@ -664,9 +845,11 @@ function Disclosure({
   toggle,
   labelClassName,
   secondary,
+  summary,
 }: {
   label: string;
-  count: number;
+  summary?: string;
+  count: number | string;
   expanded: boolean;
   toggle: () => void;
   labelClassName?: string;
@@ -683,7 +866,8 @@ function Disclosure({
       onClick={toggle}
     >
       <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0", expanded && "rotate-90")} />
-      <span className={cn("min-w-0 flex-1 truncate font-medium", labelClassName)}>{label}</span>
+      <span className={cn("shrink-0 font-medium", labelClassName)}>{label}</span>
+      <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary}</span>
       <span className="shrink-0 tabular-nums">{count}</span>
     </button>
   );
@@ -699,6 +883,7 @@ type WorkProps = {
   open: OpenThread;
   threadRef: ScopedThreadRef;
   inbox: ReactNode;
+  radar?: { count: number; list: ReactNode };
   relay: WorkRelay;
   toggle: () => void;
 };
@@ -709,6 +894,7 @@ function WorkPanel({
   onBringToChat,
   threadRef,
   inbox,
+  radar,
   relay,
   pending,
 }: WorkProps & { pending: number }) {
@@ -720,6 +906,10 @@ function WorkPanel({
     Schema.Boolean,
   );
   const [recent, setRecent] = useLocalStorage("t3code:work-recent:" + key, false, Schema.Boolean);
+  const [seenAt, setSeenAt] = useLocalStorage("t3code:work-waiting-seen:" + key, "", Schema.String);
+  const [memos, setMemos] = useState(false);
+  const [background, setBackground] = useState(false);
+  const [linearOpen, setLinearOpen] = useState(false);
   const [history, setHistory] = useState(false);
   const [log, setLog] = useState(false);
   const [limit, setLimit] = useState(20);
@@ -733,6 +923,19 @@ function WorkPanel({
   const archiveCommand = useAtomCommand(serverEnvironment.archiveManagerTodo, {
     reportFailure: false,
   });
+  const canUpdate = useAtomValue(
+    serverEnvironment.updateManagerLedger.permissionAtom(threadRef.environmentId),
+  );
+  const ledgerCommand = useAtomCommand(serverEnvironment.updateManagerLedger, {
+    reportFailure: false,
+  });
+  // Shows the order just asked for until the feed reaches the revision that contains it.
+  const [moved, setMoved] = useState<{
+    ids: readonly string[];
+    settledAt: number | null;
+  } | null>(null);
+  const orderWrites = useRef({ next: null as readonly string[] | null, busy: false, revision: 0 });
+  const dismissed = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
   const [removed, setRemoved] = useState<ReadonlySet<WorkGoal["todos"][number]>>(new Set());
   const workspace = useThreadWorkspace(threadRef);
   const project = useProject(
@@ -758,10 +961,25 @@ function WorkPanel({
     tasks,
     working: relay.working,
     shells,
+    dismissed,
   });
+  const orderRevision = query.data?.orderRevision;
+  if (moved && moved.settledAt !== null && (orderRevision ?? 0) >= moved.settledAt) setMoved(null);
+  const orderOf = new Map(moved?.ids.map((id, index) => [id, index]));
+  const active = moved
+    ? groups.active.toSorted(
+        (a, b) => (orderOf.get(a.key) ?? Infinity) - (orderOf.get(b.key) ?? Infinity),
+      )
+    : groups.active;
+  const linear = query.data?.linear ?? [];
+  const urgentLinear = linear.filter((item) => item.urgent);
+  const shownLinear = linearOpen ? linear : urgentLinear;
+  const changed = groups.waiting.filter(
+    (goal) => (ledgerOf(goal)?.changedAt ?? "") > seenAt,
+  ).length;
   const decisionCount = pending + groups.decisions.length;
   const outcomes = groups.done.slice(0, 5);
-  const past = groups.done.slice(recent ? outcomes.length : 0);
+  const past = groups.done.slice(outcomes.length);
   const archiveTodo: ArchiveTodo = async (input) => {
     const entry = query.data?.items?.find(
       (item) => item.id === input.id && item.revision === input.revision,
@@ -786,11 +1004,71 @@ function WorkPanel({
     }
     query.refresh();
   };
+  const writeLedger = async (input: Parameters<NonNullable<UpdateLedger>>[0]) => {
+    const result = await ledgerCommand({ environmentId: threadRef.environmentId, input });
+    const status = result._tag === "Success" ? result.value.status : "unavailable";
+    if (status !== "ok") {
+      toastManager.add({
+        type: "error",
+        title:
+          status === "stale"
+            ? gt`This changed meanwhile. Check the refreshed list.`
+            : status === "blocked"
+              ? gt`Answer the open question first`
+              : gt`Could not update the task list`,
+      });
+      query.refresh();
+    }
+    if (enabled) refreshArchive();
+    return result._tag === "Success" ? result.value : null;
+  };
+  // Quick moves in a row each build on the one before, so they go out one after another.
+  const writeOrder = useStableCallback(async (ids: readonly string[], feedRevision: number) => {
+    const writes = orderWrites.current;
+    writes.next = ids;
+    if (writes.busy) return;
+    writes.busy = true;
+    while (writes.next) {
+      const wanted = writes.next;
+      writes.next = null;
+      const revision = Math.max(writes.revision, feedRevision);
+      const result = await writeLedger({ action: "reorder", ids: wanted, orderRevision: revision });
+      if (result?.status !== "ok") {
+        writes.next = null;
+        setMoved(null);
+      } else {
+        const settledAt = result.orderRevision ?? revision + 1;
+        writes.revision = settledAt;
+        if (!writes.next) setMoved((current) => current && { ...current, settledAt });
+      }
+    }
+    writes.busy = false;
+  });
+  const updateLedger: UpdateLedger =
+    canUpdate && !query.error && orderRevision !== undefined ? writeLedger : null;
+  const reorder =
+    updateLedger && orderRevision !== undefined
+      ? (id: string, to: number) => {
+          const ids = movedOrder(
+            active.filter((goal) => ledgerOf(goal)).map((goal) => goal.key),
+            id,
+            to,
+          );
+          if (!ids) return;
+          setMoved({ ids, settledAt: null });
+          void writeOrder(ids, orderRevision);
+        }
+      : undefined;
+  const toggleWaiting = () => {
+    setSeenAt(new Date().toISOString());
+    setWaiting(!waiting);
+  };
   const actions = {
     relay,
     open,
     onBringToChat,
     archiveTodo: canArchive && !query.error ? archiveTodo : null,
+    updateLedger,
   };
   const rows = (items: WorkGoal[]) => <GoalList items={items} {...actions} />;
   const today = new Date(useNowMinute(log) + "Z").toDateString();
@@ -834,28 +1112,92 @@ function WorkPanel({
         ) : (
           !query.data && <p className="py-2 text-xs text-muted-foreground">{gt`Loading…`}</p>
         )}
+        {radar && radar.count > 0 && (
+          <section data-manager-radar="">
+            <h3 className="mt-2 flex min-h-7 items-center justify-between px-2.5 text-2xs font-medium tabular-nums">
+              <span>{gt`Feishu radar`}</span>
+              <span>{radar.count}</span>
+            </h3>
+            {radar.list}
+          </section>
+        )}
+        {linear.length > 0 && (
+          <section data-manager-linear="">
+            <Disclosure
+              label={gt`Linear updates`}
+              count={
+                urgentLinear.length
+                  ? gt`${{ count: linear.length }} · ${{ urgent: urgentLinear.length }} urgent`
+                  : linear.length
+              }
+              expanded={linearOpen}
+              toggle={() => setLinearOpen(!linearOpen)}
+            />
+            {shownLinear.length > 0 && (
+              <ul>
+                {shownLinear.map((item) => (
+                  <LinearRow
+                    key={item.key}
+                    item={item}
+                    update={updateLedger}
+                    onBringToChat={onBringToChat}
+                  />
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
         <section data-manager-todos="working">
           <h3 className="mt-2 flex min-h-7 items-center justify-between px-2.5 text-2xs font-medium tabular-nums">
             <span className="text-success-foreground">{gt`In progress`}</span>
-            <span>{groups.active.length}</span>
+            <span>{active.length}</span>
           </h3>
-          {rows(groups.active)}
+          <GoalList items={active} {...actions} {...(reorder ? { reorder } : {})} />
         </section>
         <section data-manager-todos="waiting">
           <Disclosure
             label={gt`Waiting externally`}
             labelClassName="text-(--manager-waiting-foreground)"
-            count={groups.waiting.length}
+            count={
+              changed
+                ? gt`${{ count: groups.waiting.length }} · ${{ changed }} updated`
+                : groups.waiting.length
+            }
             expanded={waiting}
-            toggle={() => setWaiting(!waiting)}
+            toggle={toggleWaiting}
           />
           {waiting && rows(groups.waiting)}
         </section>
+        {groups.memos.length > 0 && (
+          <section data-manager-todos="memo">
+            <Disclosure
+              secondary
+              label={gt({ context: "work panel section" })`Memos`}
+              count={groups.memos.length}
+              expanded={memos}
+              toggle={() => setMemos(!memos)}
+            />
+            {memos && rows(groups.memos)}
+          </section>
+        )}
+        {groups.background.length > 0 && (
+          <section data-manager-background="">
+            <Disclosure
+              secondary
+              label={gt`Background activity`}
+              summary={shortWorkTitle(groups.background[0]!.title)}
+              count={groups.background.length}
+              expanded={background}
+              toggle={() => setBackground(!background)}
+            />
+            {background && rows(groups.background)}
+          </section>
+        )}
         <section data-work-results="">
           <Disclosure
-            label={gt`Recent outcomes`}
+            label={gt`Completed`}
             labelClassName="text-(--manager-outcomes-foreground)"
-            count={outcomes.length}
+            count={groups.done.length}
             expanded={recent}
             toggle={() => setRecent(!recent)}
           />
@@ -865,60 +1207,66 @@ function WorkPanel({
               <Button size="xs" variant="outline" onClick={archive.refresh}>{gt`Retry`}</Button>
             </div>
           )}
-          {recent && rows(outcomes)}
-        </section>
-        <section data-work-history="">
-          <Disclosure
-            secondary
-            label={gt`Completed history`}
-            count={past.length}
-            expanded={history}
-            toggle={() => setHistory(!history)}
-          />
-          {history && rows(past)}
-        </section>
-        <section data-work-log="">
-          <Disclosure
-            secondary
-            label={gt`Activity log`}
-            count={tasks.length + auditItems.length}
-            expanded={log}
-            toggle={() => setLog(!log)}
-          />
-          {log &&
-            [true, false].map((current) => {
-              const group = page.filter(
-                (step) => (new Date(stepTime(step)).toDateString() === today) === current,
-              );
-              return group.length ? (
-                <div key={String(current)}>
-                  <h3 className="mt-4 mb-1 text-2xs font-medium text-muted-foreground">
-                    {current ? gt`Today` : gt`Earlier`}
-                  </h3>
-                  <ul className="divide-y divide-border/50">
-                    {group.map((step) => (
-                      <li key={"receipt" in step ? step.id : step.key}>
-                        {"receipt" in step ? (
-                          <ActivityItem task={step} open={open} />
-                        ) : (
-                          <RelayItem
-                            item={step}
-                            open={open}
-                            review={() => contentRef.current?.scrollTo(0, 0)}
-                          />
-                        )}
-                      </li>
-                    ))}
-                  </ul>
+          {recent && (
+            <>
+              {rows(outcomes)}
+              {past.length > 0 && (
+                <div data-work-history="">
+                  <Disclosure
+                    secondary
+                    label={gt`Completed history`}
+                    count={past.length}
+                    expanded={history}
+                    toggle={() => setHistory(!history)}
+                  />
+                  {history && rows(past)}
                 </div>
-              ) : null;
-            })}
-          {entries.length > limit && (
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              onClick={() => setLimit(limit + 20)}
-            >{gt`Show more`}</Button>
+              )}
+              <div data-work-log="">
+                <Disclosure
+                  secondary
+                  label={gt`Activity log`}
+                  count={tasks.length + auditItems.length}
+                  expanded={log}
+                  toggle={() => setLog(!log)}
+                />
+                {log &&
+                  [true, false].map((current) => {
+                    const group = page.filter(
+                      (step) => (new Date(stepTime(step)).toDateString() === today) === current,
+                    );
+                    return group.length ? (
+                      <div key={String(current)}>
+                        <h3 className="mt-4 mb-1 text-2xs font-medium text-muted-foreground">
+                          {current ? gt`Today` : gt`Earlier`}
+                        </h3>
+                        <ul className="divide-y divide-border/50">
+                          {group.map((step) => (
+                            <li key={"receipt" in step ? step.id : step.key}>
+                              {"receipt" in step ? (
+                                <ActivityItem task={step} open={open} />
+                              ) : (
+                                <RelayItem
+                                  item={step}
+                                  open={open}
+                                  review={() => contentRef.current?.scrollTo(0, 0)}
+                                />
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null;
+                  })}
+                {entries.length > limit && (
+                  <Button
+                    size="xs"
+                    variant="ghost-muted"
+                    onClick={() => setLimit(limit + 20)}
+                  >{gt`Show more`}</Button>
+                )}
+              </div>
+            </>
           )}
         </section>
       </div>
@@ -929,14 +1277,22 @@ function WorkPanel({
 export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
   const gt = useGT();
   const { relay, toggle, visible: shown } = props;
+  // Ordinary Feishu messages have their own section and count.
+  const needs = relay.needs.filter((item) => !isRadarOnly(item));
   const pending = Math.max(
-    relay.needs.length + relay.alerts.length,
-    relay.counts.unlistedOpenQuestions,
+    needs.length + relay.alerts.length,
+    relay.counts.unlistedOpenQuestions - (relay.needs.length - needs.length),
   );
-  const firstDecision = relay.needs[0] ?? relay.alerts[0];
+  // The same subscription the panel uses. A question must stay visible while the panel is closed.
+  const todos = useEnvironmentQuery(
+    serverEnvironment.managerTodos({ environmentId: props.threadRef.environmentId, input: {} }),
+  );
+  const asked = todos.data?.items?.filter((item) => item.ledger && item.group === "decision") ?? [];
+  const outstanding = pending + asked.length;
+  const firstDecision = needs[0] ?? relay.alerts[0] ?? asked[0];
   return (
     <>
-      {!shown && pending > 0 && (
+      {!shown && outstanding > 0 && (
         <button
           type="button"
           data-manager-pending=""
@@ -945,7 +1301,7 @@ export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
         >
           <CircleAlertIcon className="size-4 shrink-0 text-warning-foreground" aria-hidden />
           <span className="shrink-0 font-medium text-warning-foreground">
-            {gt({ context: "manager activity status" })`Needs attention`} · {pending}
+            {gt({ context: "manager activity status" })`Needs attention`} · {outstanding}
           </span>
           <span className="min-w-0 flex-1 truncate">
             {workLinkLabels(firstDecision?.title ?? "") || gt`Background task`}

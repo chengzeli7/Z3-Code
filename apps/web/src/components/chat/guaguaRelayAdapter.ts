@@ -1495,6 +1495,7 @@ function readThreadIdFromQuestionData(question: WorkflowQuestion): string | null
 }
 
 const POLLER_WORKFLOWS: ReadonlySet<string> = new Set([
+  "guagua-ledger",
   "guagua-feishu",
   "guagua-pr",
   "guagua-linear",
@@ -2080,6 +2081,11 @@ export function focusGuaguaRelayModelOnFeishu(
     },
     otherNeedsCount,
   };
+}
+
+/** An ordinary message waits in the radar section. Only an urgent one asks for attention. */
+export function isRadarOnly(item: GuaguaNeedsItem): boolean {
+  return item.kind === "feishu" && item.urgency !== "P0";
 }
 
 export type FeishuSource = GuaguaFeishuCard | GuaguaWorkingRunItem;

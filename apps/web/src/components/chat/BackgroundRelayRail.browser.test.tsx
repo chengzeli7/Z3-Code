@@ -2464,7 +2464,7 @@ it.each([false, true])(
     );
     const root = screen.container;
     await act(() =>
-      root.querySelector<HTMLButtonElement>('[data-manager-todos="waiting"] button')!.click(),
+      root.querySelector<HTMLButtonElement>("[data-manager-background] button")!.click(),
     );
     const row = root.querySelector<HTMLElement>('[data-work-phase="waiting"]')!;
     await userEvent.click(row.querySelector("button")!);
@@ -2525,6 +2525,11 @@ it.each(["light", "dark", "reduced"])(
     });
     try {
       await using screen = await render(ui(true), { locale: "en" });
+      await act(() =>
+        screen.container
+          .querySelector<HTMLButtonElement>("[data-manager-background] > button")!
+          .click(),
+      );
       const [a, b] = Array.from(
         screen.container.querySelectorAll<HTMLElement>('[data-work-phase="running"]'),
       );

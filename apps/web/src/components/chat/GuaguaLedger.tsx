@@ -1,0 +1,333 @@
+import type {
+  ManagerLedgerUpdate,
+  ManagerLinearItem,
+  ManagerTaskFact,
+  ManagerTodo,
+} from "@t3tools/contracts";
+import { useGT, useMessages } from "gt-react";
+import { ArrowUpRightIcon } from "lucide-react";
+import { useState } from "react";
+
+import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { cn } from "../../lib/utils";
+import { Button } from "../ui/button";
+import type { GuaguaBringToChatInput } from "./guaguaCardQuote";
+
+export type LedgerItem = NonNullable<ManagerTodo["ledger"]>;
+/** Resolves once the ledger has taken or refused the change. Null when this client may not write. */
+export type UpdateLedger = ((input: ManagerLedgerUpdate) => Promise<unknown>) | null;
+
+function useFactLabel() {
+  const gt = useGT();
+  return (fact: ManagerTaskFact) => {
+    if (fact.kind === "pr") {
+      const number = fact.ref.slice(fact.ref.lastIndexOf("#") + 1);
+      switch (fact.state) {
+        case "failing":
+          return gt`PR #${{ number }} checks failed`;
+        case "conflict":
+          return gt`PR #${{ number }} has conflicts`;
+        case "pending":
+          return gt`PR #${{ number }} checks running`;
+        case "review":
+          return gt`PR #${{ number }} awaiting review`;
+        case "ready":
+          return gt`PR #${{ number }} ready to merge`;
+        case "draft":
+          return gt`PR #${{ number }} draft`;
+        case "merged":
+          return gt`PR #${{ number }} merged`;
+        case "closed":
+          return gt`PR #${{ number }} closed`;
+        default:
+          return gt`PR #${{ number }}`;
+      }
+    }
+    if (fact.kind === "build") {
+      switch (fact.state) {
+        case "running":
+          return gt`Building`;
+        case "success":
+          return gt`Build succeeded`;
+        case "failed":
+          return gt`Build failed`;
+        default:
+          return null;
+      }
+    }
+    if (fact.kind === "linear") {
+      const key = fact.ref;
+      switch (fact.state) {
+        case "bounced":
+          return gt`${{ key }} returned by QA`;
+        case "test":
+          return gt`${{ key }} in test`;
+        case "review":
+          return gt`${{ key }} in review`;
+        case "doing":
+          return gt`${{ key }} in progress`;
+        case "done":
+          return gt`${{ key }} done`;
+        case "canceled":
+          return gt`${{ key }} canceled`;
+        default:
+          return key;
+      }
+    }
+    return null;
+  };
+}
+
+/** What the systems report comes first. The typed note stays in the details. */
+export function useLedgerStatus() {
+  const gt = useGT();
+  const m = useMessages();
+  const factLabel = useFactLabel();
+  return (item: LedgerItem) => {
+    const phase = {
+      question: gt`Needs your decision`,
+      approval: gt`Needs approval or an answer`,
+      running: gt`Executing`,
+      queued: gt`Queued`,
+      dispatch: gt`Ready to dispatch`,
+      collect: gt`Result ready, not wrapped up`,
+      failed: gt`Failed, needs handling`,
+      bounced: gt`Returned by QA`,
+      waiting: gt({ context: "work panel" })`Waiting`,
+      memo: gt({ context: "work panel" })`Memo`,
+    }[item.phase];
+    const facts = item.facts.flatMap((fact) => factLabel(fact) ?? []);
+    const oldest = item.facts
+      .filter((fact) => fact.stale && fact.observedAt)
+      .map((fact) => fact.observedAt!)
+      .sort()[0];
+    const seen = oldest && formatRelativeTimeLabel(oldest, Date.now(), m);
+    return [
+      phase,
+      item.phase === "waiting" ? item.waitFor : null,
+      ...facts.slice(0, 2),
+      seen ? gt`Last checked ${{ seen }}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+  };
+}
+
+/** Asks for a second press when `confirm` is set: closing a task, or speaking for the user. */
+export function ArmedButton({
+  label,
+  confirm,
+  run,
+  disabled,
+  title,
+  variant = "ghost-muted",
+  ...data
+}: {
+  label: string;
+  confirm?: string;
+  run: () => Promise<unknown>;
+  disabled?: boolean;
+  title?: string;
+  variant?: "ghost-muted" | "outline";
+  "data-ledger-action"?: string;
+}) {
+  const [armed, setArmed] = useState(false);
+  const [busy, setBusy] = useState(false);
+  return (
+    <Button
+      {...data}
+      type="button"
+      size="xs-multiline"
+      variant={armed ? "warning-outline" : variant}
+      disabled={disabled || busy}
+      title={title}
+      onBlur={() => setArmed(false)}
+      onKeyDown={(event) => {
+        if (event.key === "Escape") setArmed(false);
+      }}
+      onClick={() => {
+        if (confirm && !armed) return setArmed(true);
+        setArmed(false);
+        setBusy(true);
+        void run().finally(() => setBusy(false));
+      }}
+    >
+      {armed ? confirm : label}
+    </Button>
+  );
+}
+
+export function QuestionOptions({
+  todo,
+  update,
+}: {
+  todo: ManagerTodo;
+  update: NonNullable<UpdateLedger>;
+}) {
+  const gt = useGT();
+  const question = todo.ledger?.question;
+  const { id, revision } = todo;
+  if (!question || !id || revision === undefined) return null;
+  return (
+    <div data-ledger-question={question.id} className="space-y-1.5 px-2.5 pb-2.5">
+      <p className="text-xs leading-4.5 wrap-anywhere text-foreground">{question.text}</p>
+      <div className="flex flex-wrap gap-1.5">
+        {question.options.map((choice) => (
+          <ArmedButton
+            key={choice}
+            data-ledger-action="answer"
+            label={choice === question.recommended ? gt`${{ choice }} (recommended)` : choice}
+            confirm={gt`Confirm: ${{ choice }}`}
+            variant="outline"
+            run={() => update({ action: "answer", id, revision, questionId: question.id, choice })}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Closing, giving up and shelving are three different endings, so they are three actions. */
+export function LedgerActions({
+  todo,
+  update,
+}: {
+  todo: ManagerTodo;
+  update: NonNullable<UpdateLedger>;
+}) {
+  const gt = useGT();
+  const { id, revision, ledger } = todo;
+  if (!id || revision === undefined || !ledger) return null;
+  const run = (action: "done" | "drop" | "memo" | "start") => () =>
+    update({ action, id, revision });
+  const asked = ledger.question !== null;
+  return (
+    <>
+      {ledger.phase === "memo" ? (
+        <ArmedButton
+          data-ledger-action="start"
+          variant="outline"
+          label={gt`Start`}
+          run={run("start")}
+        />
+      ) : (
+        <>
+          <ArmedButton
+            data-ledger-action="done"
+            label={gt({ context: "closes a task" })`Done`}
+            confirm={gt`Confirm done`}
+            disabled={asked}
+            {...(asked ? { title: gt`Answer the open question first` } : {})}
+            run={run("done")}
+          />
+          <ArmedButton data-ledger-action="memo" label={gt`Move to memos`} run={run("memo")} />
+        </>
+      )}
+      <ArmedButton
+        data-ledger-action="drop"
+        label={gt`Give up`}
+        confirm={gt`Confirm giving up`}
+        run={run("drop")}
+      />
+    </>
+  );
+}
+
+function linearQuote(item: ManagerLinearItem): GuaguaBringToChatInput {
+  return {
+    runId: "linear",
+    questionName: item.key,
+    code: item.key,
+    cardKind: "linear",
+    title: item.title,
+    statusSummary: `${item.status} · ${item.detail}`,
+    body: item.url,
+  };
+}
+
+export function LinearRow({
+  item,
+  update,
+  onBringToChat,
+}: {
+  item: ManagerLinearItem;
+  update: UpdateLedger;
+  onBringToChat: (card: GuaguaBringToChatInput) => void;
+}) {
+  const gt = useGT();
+  const run = (decision: "start" | "memo" | "ignore") => () =>
+    update!({ action: "linear", key: item.key, decision });
+  const reason = {
+    assigned: gt`Newly assigned to you`,
+    priority: gt`Priority raised`,
+    bounced: gt`Returned by QA`,
+  }[item.kind];
+  const priority = [
+    null,
+    gt({ context: "issue priority" })`Urgent`,
+    gt({ context: "issue priority" })`High`,
+  ][item.priority];
+  return (
+    <li
+      data-linear-item={item.key}
+      data-linear-urgent={item.urgent ? "" : undefined}
+      className="border-b border-border/50 px-2.5 py-2 last:border-b-0"
+    >
+      <p className="flex min-w-0 items-center gap-1.5 text-2xs leading-4 text-muted-foreground">
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            item.urgent ? "bg-warning" : "bg-muted-foreground",
+          )}
+        />
+        <span className="shrink-0 font-medium tabular-nums">{item.key}</span>
+        <span className="min-w-0 truncate">
+          {[priority, item.status, reason].filter(Boolean).join(" · ")}
+        </span>
+      </p>
+      <p className="mt-0.5 text-xs leading-4.5 font-medium wrap-anywhere text-foreground">
+        {item.title}
+      </p>
+      <div className="mt-1.5 flex flex-wrap items-center gap-1">
+        {update && (
+          <>
+            <ArmedButton
+              data-ledger-action="linear-start"
+              variant="outline"
+              label={gt`Start`}
+              run={run("start")}
+            />
+            <ArmedButton
+              data-ledger-action="linear-memo"
+              label={gt`Move to memos`}
+              run={run("memo")}
+            />
+            <ArmedButton
+              data-ledger-action="linear-ignore"
+              label={gt`Ignore`}
+              run={run("ignore")}
+            />
+          </>
+        )}
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost-muted"
+          onClick={() => onBringToChat(linearQuote(item))}
+        >{gt`Quote`}</Button>
+        {item.url && (
+          <a
+            className="ms-auto inline-flex size-6 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-ring"
+            href={item.url}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={gt`Open ${{ key: item.key }} in Linear`}
+          >
+            <ArrowUpRightIcon className="size-3.5" aria-hidden />
+          </a>
+        )}
+      </div>
+    </li>
+  );
+}

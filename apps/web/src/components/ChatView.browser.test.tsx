@@ -1986,6 +1986,10 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     );
     const showActivity = () =>
       act(() => document.querySelector<HTMLButtonElement>("[data-work-log] > button")!.click());
+    // The log sits inside the completed section, which starts closed.
+    await act(() =>
+      document.querySelector<HTMLButtonElement>("[data-work-results] > button")!.click(),
+    );
     await showActivity();
     await vi.waitFor(() => expect(document.querySelectorAll("[data-work-log] li")).toHaveLength(2));
     const scroller = document.querySelector<HTMLElement>(".messages-timeline-scroll")!;
@@ -2167,7 +2171,10 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       );
     await act(() => toggle!.click());
     await showActivity();
-    const working = () => document.querySelector('[data-manager-todos="working"]');
+    // A thread no task is bound to stays out of the numbered list.
+    const working = () => document.querySelector("[data-manager-background]");
+    await vi.waitFor(() => expect(working()).toBeTruthy());
+    await act(() => working()!.querySelector("button")!.click());
     await vi.waitFor(() => expect(working()?.textContent).toContain("远端复查"));
     await act(() =>
       emitThreadEvent(thread.id, {
@@ -2177,7 +2184,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     );
     await vi.waitFor(() => {
       expect(document.querySelector('[data-manager-receipt="cancelled"]')).toBeTruthy();
-      expect(working()?.textContent).not.toContain("远端复查");
+      expect(working()?.textContent ?? "").not.toContain("远端复查");
     });
     const activityRows = () =>
       Array.from(document.querySelectorAll("[data-work-log] li summary")).filter((element) =>
@@ -2298,7 +2305,13 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(document.querySelector("[data-manager-activity] h2")).toBeNull();
     await expect.element(page.getByRole("button", { name: "Pixel 7" })).toBeVisible();
     expect(document.querySelector("[data-manager-pending]")).toBeNull();
-    expect(document.querySelector('[data-manager-todos="waiting"]')?.textContent).toContain("6");
+    expect(document.querySelector('[data-manager-todos="waiting"] > button')?.textContent).toBe(
+      "等待中1",
+    );
+    // Watchers nobody registered are counted together, away from the tasks.
+    expect(
+      document.querySelector("[data-manager-background] > button")?.lastElementChild?.textContent,
+    ).toBe("5");
     expect(document.querySelector('[data-manager-todos="working"]')!.textContent).not.toContain(
       "PR #",
     );
@@ -2492,7 +2505,8 @@ it("keeps chat focus and goal order across two background tasks and replayed out
     title: "总管",
     pinned: true as const,
   };
-  using _environment = installFakeEnvironment([thread], {
+  const children = [0, 1].map((index) => threadWithHistory("parallel-" + index, 1));
+  using _environment = installFakeEnvironment([thread, ...children], {
     extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
     guaguaManagerIdentity: { projectId, threadId: thread.id, silentReceipts: true },
   });
@@ -2544,6 +2558,7 @@ it("keeps chat focus and goal order across two background tasks and replayed out
         parentRunId: runId,
         key: task.id,
         childThreadId: task.threadId,
+        requestedRunId: children[index]!.runs.at(-1)!.id,
         status,
       },
     };
@@ -2701,7 +2716,7 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
     guaguaManagerIdentity: { projectId, threadId: thread.id, silentReceipts: true },
   });
   const longProject = "Android-".repeat(10);
-  const longTitle = "核对外部评审意见，保留完整说明。".repeat(5);
+  const longTitle = "核对外部评审意见并保留完整说明".repeat(3);
   const longStatus = "等待评审\n" + "x".repeat(120);
   const titles = [
     "【Z3 Code】统一右栏工作面板",
@@ -2823,4 +2838,343 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   for (const node of [rail(), ...rail().querySelectorAll<HTMLElement>("[data-work-phase]")]) {
     expect(node.scrollWidth).toBeLessThanOrEqual(node.clientWidth);
   }
+});
+
+it("sorts ledger tasks, Feishu and Linear into their own sections and writes each action back", async () => {
+  await page.viewport(1440, 1400);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const errors = vi.spyOn(console, "error");
+  const projectId = ProjectId.make("dot-ledger");
+  const thread = {
+    ...threadWithHistory("ledger-manager", 2),
+    projectId,
+    title: "总管",
+    pinned: true as const,
+  };
+  const child = { ...threadWithHistory("ledger-child", 1), title: "聚合模式重连" };
+  using _environment = installFakeEnvironment([thread, child], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+    guaguaManagerIdentity: { projectId, threadId: thread.id, silentReceipts: true },
+  });
+  const ledger = {
+    overdue: false,
+    note: null,
+    waitKind: null,
+    waitFor: null,
+    changedAt: null,
+    question: null,
+    facts: [],
+  };
+  const task = (id: string, group: "decision" | "working" | "waiting" | "memo", more: object) => ({
+    id,
+    group,
+    revision: 3,
+    title: `【emochi】任务 ${id}`,
+    status: null,
+    threadId: null,
+    ledger: { ...ledger, ...more },
+  });
+  const frame = (order: string[], orderRevision: number) => ({
+    orderRevision,
+    items: [
+      task("T339", "decision", {
+        phase: "question",
+        question: {
+          id: 7,
+          text: "埋点包已出，是否提测？",
+          options: ["提测", "先不提"],
+          recommended: "提测",
+        },
+      }),
+      ...order.map((id) =>
+        task(id, "working", {
+          phase: id === "T3" ? "collect" : id === "T1" ? "running" : "dispatch",
+        }),
+      ),
+      task("T342", "waiting", {
+        phase: "waiting",
+        note: "CI 运行中",
+        changedAt: "2026-12-25T11:18:22.808Z",
+        facts: [
+          {
+            kind: "pr",
+            ref: "flowgpt/emochi-android#2318",
+            state: "review",
+            title: "fix",
+            url: "https://github.com/FlowGPT/emochi-android/pull/2318",
+            observedAt: "2026-12-25T11:18:22.808Z",
+            stale: false,
+          },
+        ],
+      }),
+      task("T344", "memo", { phase: "memo" }),
+    ],
+    linear: [
+      ["APP-1", true, "bounced"],
+      ["APP-2", false, "assigned"],
+    ].map(([key, urgent, kind]) => ({
+      key,
+      urgent,
+      kind,
+      title: `工单 ${String(key)}`,
+      url: "https://linear.app/x/issue/" + String(key),
+      status: "In Progress",
+      priority: 3,
+      detail: "",
+      changedAt: "2026-12-25T11:00:00.000Z",
+      stale: false,
+    })),
+  });
+  let current = frame(["T1", "T2", "T3"], 0);
+  let upcoming = Promise.withResolvers<ReturnType<typeof frame>>();
+  const publish = (next: ReturnType<typeof frame>) => {
+    const { resolve } = upcoming;
+    current = next;
+    upcoming = Promise.withResolvers();
+    resolve(next);
+  };
+  async function* frames() {
+    yield current;
+    for (;;) yield await upcoming.promise;
+  }
+  using _todos = answerRpc(WS_METHODS.managerTodos, () =>
+    Stream.fromAsyncIterable(frames(), (cause) => new Error("frames ended", { cause })),
+  );
+  const calls: Array<Record<string, unknown>> = [];
+  let status = "ok";
+  using _update = answerRpc(WS_METHODS.managerUpdateLedger, (input: Record<string, unknown>) => {
+    calls.push(input);
+    return Effect.succeed(
+      input.action === "reorder" && status === "ok"
+        ? { status, orderRevision: Number(input.orderRevision) + 1 }
+        : { status },
+    );
+  });
+  const message = (index: number, urgency: string) => ({
+    runId: "feishu-" + index,
+    name: "decide-0",
+    kind: "danger",
+    askedAt: `2026-12-25T10:0${index}:00.000Z`,
+    thread: null,
+    request: {
+      title: "私聊 · 同事 " + index,
+      choices: ["暂不回复"],
+      data: {
+        guaguaCardKind: "feishu",
+        topicKey: "topic-" + index,
+        summary: "消息 " + index,
+        quote: "原文 " + index,
+        urgency,
+      },
+    },
+  });
+  using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+    Stream.make({
+      runs: [],
+      workflows: [],
+      questions: [message(1, "P1"), message(2, "P1"), message(3, "P1"), message(4, "P0")],
+    }).pipe(Stream.concat(Stream.never)),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  const rail = () => document.querySelector<HTMLElement>("[data-manager-activity]")!;
+  const find = (selector: string) => rail().querySelector<HTMLElement>(selector)!;
+  const row = (id: string) =>
+    [...rail().querySelectorAll<HTMLElement>("[data-work-phase]:not([inert])")].find(
+      (node) => node.querySelector("[data-work-title]")?.textContent === "任务 " + id,
+    )!;
+  const order = () =>
+    [...find('[data-manager-todos="working"]').querySelectorAll("[data-work-title]")].map((node) =>
+      node.textContent!.replace("任务 ", ""),
+    );
+  await vi.waitFor(() => expect(order()).toEqual(["T1", "T2", "T3"]));
+  await vi.waitFor(() => expect(rail().querySelectorAll("[data-topic-key]")).toHaveLength(3));
+
+  // The top holds the question and the urgent message, and nothing else.
+  const decision = find('[data-manager-todos="decision"]');
+  const radar = find("[data-manager-radar]");
+  const linear = find("[data-manager-linear]");
+  expect(decision.querySelector("h3")!.textContent).toBe("需要你处理2");
+  expect(decision.textContent).toContain("原文 4");
+  expect(decision.textContent).toContain("埋点包已出，是否提测？");
+  for (const absent of ["任务 T344", "原文 1", "APP-1"]) {
+    expect(decision.textContent).not.toContain(absent);
+  }
+  const sections = [
+    decision,
+    radar,
+    linear,
+    find('[data-manager-todos="working"]'),
+    find('[data-manager-todos="waiting"]'),
+    find('[data-manager-todos="memo"]'),
+    find("[data-work-results]"),
+  ].map((node) => node.getBoundingClientRect().top);
+  expect(sections).toEqual(sections.toSorted((a, b) => a - b));
+
+  // Two ordinary messages show, the rest wait behind a count.
+  expect(radar.querySelector("h3")!.textContent).toBe("飞书雷达3");
+  expect(radar.querySelectorAll("[data-topic-key]")).toHaveLength(2);
+  await act(() => radar.querySelector<HTMLButtonElement>("[data-radar-more]")!.click());
+  expect(radar.querySelectorAll("[data-topic-key]")).toHaveLength(3);
+
+  // Only the returned issue shows without opening the section.
+  expect(linear.querySelector("button")!.textContent).toBe("Linear 动态2 项 · 1 项紧急");
+  expect(linear.querySelectorAll("[data-linear-item]")).toHaveLength(1);
+  await act(() => linear.querySelector("button")!.click());
+  expect(linear.querySelectorAll("[data-linear-item]")).toHaveLength(2);
+  const press = (root: ParentNode, action: string) =>
+    act(() =>
+      root
+        .querySelector<HTMLButtonElement>(`[data-ledger-action="${action}"]:not(:disabled)`)!
+        .click(),
+    );
+  await press(find('[data-linear-item="APP-2"]'), "linear-start");
+  await press(find('[data-linear-item="APP-1"]'), "linear-ignore");
+
+  // Live state leads. The typed note is one level down.
+  const waiting = find('[data-manager-todos="waiting"]');
+  expect(waiting.querySelector("button")!.textContent).toBe("等待中1 项 · 1 项有变化");
+  await act(() => waiting.querySelector("button")!.click());
+  await vi.waitFor(() => expect(waiting.querySelector("button")!.textContent).toBe("等待中1"));
+  expect(row("T342").querySelector("[data-work-status]")!.textContent).toBe(
+    "等待中 · PR #2318 待审查",
+  );
+  await act(() => row("T342").querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+  expect(row("T342").textContent).toContain("CI 运行中");
+  expect(row("T3").querySelector("[data-work-status]")!.textContent).toBe("结果已回，待收口");
+  expect(row("T2").querySelector("[data-work-status]")!.textContent).toBe("待派工");
+
+  // An answer takes two presses, and an open question blocks closing the task.
+  const option = decision.querySelector<HTMLButtonElement>('[data-ledger-action="answer"]')!;
+  expect(option.textContent).toBe("提测（推荐）");
+  await act(() => option.click());
+  expect(option.textContent).toBe("确认：提测");
+  await act(() => option.click());
+  await act(() => row("T339").querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+  expect(
+    row("T339").querySelector<HTMLButtonElement>('[data-ledger-action="done"]')!.disabled,
+  ).toBe(true);
+
+  // Three endings stay three actions.
+  await act(() => row("T3").querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+  const actions = [...row("T3").querySelectorAll("[data-ledger-action]")];
+  expect(actions.map((node) => node.textContent)).toEqual(["完成", "收进备忘", "不做了"]);
+  await press(row("T3"), "done");
+  await press(row("T3"), "done");
+  await act(() => find('[data-manager-todos="memo"] > button').click());
+  await act(() => row("T344").querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+  await press(row("T344"), "start");
+  await vi.waitFor(() => expect(calls).toHaveLength(5));
+  expect(calls).toEqual([
+    { action: "linear", key: "APP-2", decision: "start" },
+    { action: "linear", key: "APP-1", decision: "ignore" },
+    { action: "answer", id: "T339", revision: 3, questionId: 7, choice: "提测" },
+    { action: "done", id: "T3", revision: 3 },
+    { action: "start", id: "T344", revision: 3 },
+  ]);
+  await act(() => row("T3").querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+
+  // Dragging the last row to the top, by its number.
+  calls.length = 0;
+  const grip = (id: string) => row(id).querySelector<HTMLElement>("[data-work-order]")!;
+  expect(["T1", "T2", "T3"].map((id) => grip(id).textContent)).toEqual(["1", "2", "3"]);
+  row("T2").scrollIntoView({ block: "center" });
+  const center = (node: HTMLElement) => {
+    const box = node.getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + 8 };
+  };
+  const from = center(grip("T3"));
+  const to = center(grip("T1"));
+  const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", y: number) =>
+    cdp().send("Input.dispatchMouseEvent", {
+      type,
+      x: from.x,
+      y,
+      button: "left",
+      buttons: type === "mouseReleased" ? 0 : 1,
+      clickCount: 1,
+    });
+  await mouse("mousePressed", from.y);
+  for (const part of [0.1, 0.4, 0.7, 1]) await mouse("mouseMoved", from.y + (to.y - from.y) * part);
+  await vi.waitFor(() => expect(row("T1").style.transform).not.toBe(""));
+  await mouse("mouseMoved", to.y - 2);
+  await mouse("mouseReleased", to.y - 2);
+  await vi.waitFor(() => expect(order()).toEqual(["T3", "T1", "T2"]));
+  expect(calls).toEqual([{ action: "reorder", ids: ["T3", "T1", "T2"], orderRevision: 0 }]);
+  await act(() => publish(frame(["T3", "T1", "T2"], 1)));
+  await vi.waitFor(() => expect(grip("T3").textContent).toBe("1"));
+
+  // The button and the keyboard move rows too, and a refused order goes back.
+  // Right after a drop the drag library still swallows clicks, faster than anyone can press.
+  await vi.waitFor(async () => {
+    await act(() => row("T2").querySelector<HTMLButtonElement>("[data-work-to-top]")?.click());
+    expect(calls[1]).toEqual({ action: "reorder", ids: ["T2", "T3", "T1"], orderRevision: 1 });
+  });
+  await act(() => publish(frame(["T2", "T3", "T1"], 2)));
+  await vi.waitFor(() => expect(order()).toEqual(["T2", "T3", "T1"]));
+  status = "stale";
+  // Pressing the handle focuses it, as it does for a person.
+  await userEvent.click(grip("T2"));
+  expect(document.activeElement).toBe(grip("T2"));
+  await userEvent.keyboard("{ArrowDown}");
+  await vi.waitFor(() => expect(calls).toHaveLength(3));
+  expect(calls[2]).toEqual({ action: "reorder", ids: ["T3", "T2", "T1"], orderRevision: 2 });
+  await expect.element(page.getByText("内容刚被改过，请看刷新后的列表")).toBeVisible();
+  await vi.waitFor(() => expect(order()).toEqual(["T2", "T3", "T1"]));
+
+  // A failed delegate names its project, can be ignored, and clears once its thread runs again.
+  const fail = (key: string, runId: string) => {
+    const run = thread.runs.at(-1)!.id;
+    return act(() =>
+      emitThreadEvent(thread.id, {
+        type: "turn-item.updated",
+        payload: {
+          ...assistantItem(thread.id, run, key, 8, ""),
+          status: "failed",
+          type: "system_notice" as const,
+          message: "[失败] API Error",
+          managerCompletionReceipt: {
+            source: "launch" as const,
+            parentThreadId: thread.id,
+            parentProjectId: projectId,
+            parentRunId: run,
+            key,
+            childThreadId: child.id,
+            requestedRunId: RunId.make(runId),
+            status: "failed" as const,
+          },
+        },
+      }),
+    );
+  };
+  await fail("lost", "an-older-run");
+  await fail("latest", child.runs.at(-1)!.id);
+  await vi.waitFor(() => expect(decision.textContent).toContain("API Error"));
+  expect(decision.querySelectorAll("[data-dismiss-failure]")).toHaveLength(1);
+  expect(decision.textContent).not.toContain("无项目");
+  await page.screenshot({ path: "__screenshots__/ledger-rail.png" });
+  await act(() => decision.querySelector<HTMLButtonElement>("[data-dismiss-failure]")!.click());
+  await vi.waitFor(() => expect(decision.querySelector("[data-dismiss-failure]")).toBeNull());
+
+  for (const node of rail().querySelectorAll<HTMLElement>("section, li")) {
+    expect(node.scrollWidth).toBeLessThanOrEqual(node.clientWidth + 1);
+  }
+  expect(errors.mock.calls.filter(([text]) => !/act\(/.test(String(text)))).toEqual([]);
+  errors.mockRestore();
 });

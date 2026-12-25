@@ -55,6 +55,7 @@ import {
   compactGuaguaQuoteText,
   countGuaguaActionableNeeds,
   isFeishuSending,
+  isRadarOnly,
   supersededFeishuSubmissionKeys,
   focusGuaguaRelayModelOnFeishu,
   groupFeishuSources,
@@ -80,6 +81,7 @@ import {
 } from "./guaguaRelayAdapter";
 
 const TWO_STEP_ARM_MS = 3500;
+const RADAR_PREVIEW = 2;
 const FEEDBACK_BANNER_MS = 5000;
 
 const EMPTY_PENDING_SUBMISSIONS: ReadonlyArray<GuaguaTrackedSubmission> = [];
@@ -1706,6 +1708,8 @@ export function BackgroundRelayRail(props: {
   readonly renderActivity?: (
     inbox: ReactNode,
     relay: GuaguaRelayViewModel & { stop?: (id: string) => void; stopping?: ReadonlySet<string> },
+    /** Feishu messages that can wait, which never sit among the things needing attention. */
+    radar: { readonly count: number; readonly list: ReactNode },
   ) => ReactNode;
   /** Give the host the rail and its height budget in the same render. */
   readonly renderLayout?: (rail: ReactNode, expanded: boolean) => ReactNode;
@@ -1726,6 +1730,7 @@ export function BackgroundRelayRail(props: {
   const [manualTab, setManualTab] = useState<GuaguaRelayTab | null>(null);
   const [alertsExpanded, setAlertsExpanded] = useState(false);
   const [recentExpanded, setRecentExpanded] = useState(false);
+  const [radarExpanded, setRadarExpanded] = useState(false);
   const [cancellingRunIds, setCancellingRunIds] = useState<ReadonlySet<string>>(() => new Set());
   const [cancelledRunIds, setCancelledRunIds] = useState<ReadonlySet<string>>(() => new Set());
   const [exitingNeeds, setExitingNeeds] = useState<
@@ -2349,17 +2354,21 @@ export function BackgroundRelayRail(props: {
     !bannerReceipt;
   if (expandedEmpty && !empty) setExpandedEmpty(false);
 
-  const renderRail = (rail: ReactNode) =>
+  const renderRail = (rail: ReactNode, radar = { count: 0, list: null as ReactNode }) =>
     props.renderActivity
-      ? props.renderActivity(empty ? null : rail, {
-          ...fullModel,
-          working: fullModel.working.filter(
-            (item) => item.kind !== "workflow-run" || !cancelledRunIds.has(item.runId),
-          ),
-          ...(props.canCancelWorkflow && props.onCancelWorkflowRun
-            ? { stop: handleCancelWorkingRun, stopping: cancellingRunIds }
-            : {}),
-        })
+      ? props.renderActivity(
+          empty ? null : rail,
+          {
+            ...fullModel,
+            working: fullModel.working.filter(
+              (item) => item.kind !== "workflow-run" || !cancelledRunIds.has(item.runId),
+            ),
+            ...(props.canCancelWorkflow && props.onCancelWorkflowRun
+              ? { stop: handleCancelWorkingRun, stopping: cancellingRunIds }
+              : {}),
+          },
+          radar,
+        )
       : props.renderLayout
         ? props.renderLayout(rail, !empty && !isCollapsed)
         : rail;
@@ -2477,6 +2486,57 @@ export function BackgroundRelayRail(props: {
       ))}
     </div>
   );
+
+  const sendingRows = focused?.sending.map((item) => (
+    <div
+      key={item.key}
+      data-guagua-feishu-sending={item.runId}
+      role="status"
+      className="flex items-center gap-2 rounded-lg bg-info/5 p-2.5 text-xs text-info"
+    >
+      <ClockIcon aria-hidden="true" className="size-3 shrink-0" />
+      <span>{formatWorkingStatusLabel(gt, item)}</span>
+      <span className="min-w-0 truncate">{item.feishuPreview?.senderName ?? item.title}</span>
+    </div>
+  ));
+
+  // The manager's panel keeps ordinary messages in their own section, two at a time.
+  const split = props.renderActivity !== undefined;
+  const waits = ([, members]: [string, FeishuSource[]]) =>
+    !members.some((item) => item.kind === "feishu" && !isRadarOnly(item));
+  const radarGroups = split ? Array.from(groups).filter(waits) : [];
+  const cardGroups = split
+    ? Array.from(groups).filter((group) => !waits(group))
+    : Array.from(groups);
+  const radarHidden = radarGroups.length - RADAR_PREVIEW;
+  const radar = {
+    count: radarGroups.length + (focused?.sending.length ?? 0),
+    list: (
+      <div className="flex min-w-0 flex-col gap-2 px-0.5 pb-1">
+        {sendingRows}
+        {(radarExpanded ? radarGroups : radarGroups.slice(0, RADAR_PREVIEW)).map(renderGroup)}
+        {radarHidden > 0 ? (
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost-muted"
+            data-radar-more="true"
+            aria-expanded={radarExpanded}
+            onClick={() => setRadarExpanded(!radarExpanded)}
+          >
+            {radarExpanded ? gt`Show fewer` : gt`Show ${{ count: radarHidden }} more`}
+          </Button>
+        ) : null}
+      </div>
+    ),
+  };
+  const cardHasItems =
+    cardGroups.length > 0 ||
+    visibleAlerts.length > 0 ||
+    visibleNeeds.some((entry) => entry.item.kind !== "feishu") ||
+    latestPending !== null ||
+    bannerReceipt !== null ||
+    model.counts.unlistedOpenQuestions > model.needs.filter(isRadarOnly).length;
 
   const card = (
     <section
@@ -2671,20 +2731,7 @@ export function BackgroundRelayRail(props: {
                     />
                   </ExitAnimatedCard>
                 ))}
-                {focused?.sending.map((item) => (
-                  <div
-                    key={item.key}
-                    data-guagua-feishu-sending={item.runId}
-                    role="status"
-                    className="flex items-center gap-2 rounded-lg bg-info/5 p-2.5 text-xs text-info"
-                  >
-                    <ClockIcon aria-hidden="true" className="size-3 shrink-0" />
-                    <span>{formatWorkingStatusLabel(gt, item)}</span>
-                    <span className="min-w-0 truncate">
-                      {item.feishuPreview?.senderName ?? item.title}
-                    </span>
-                  </div>
-                ))}
+                {split ? null : sendingRows}
                 {!inbox && focused?.clear ? (
                   <div
                     data-feishu-focus-empty="true"
@@ -2693,7 +2740,7 @@ export function BackgroundRelayRail(props: {
                     <T>No pending Feishu messages</T>
                   </div>
                 ) : null}
-                {Array.from(groups, renderGroup)}
+                {cardGroups.map(renderGroup)}
                 {visibleNeeds.filter((entry) => entry.item.kind !== "feishu").map(renderNeedsItem)}
                 {visibleWorking
                   .filter((item) => item.kind === "child-thread" || item.workflowKind !== "feishu")
@@ -2897,5 +2944,5 @@ export function BackgroundRelayRail(props: {
     );
   }
 
-  return renderRail(card);
+  return renderRail(split && !cardHasItems ? null : card, radar);
 }

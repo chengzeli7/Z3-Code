@@ -9,7 +9,7 @@ import {
 } from "./guaguaActivity.logic";
 import type { GuaguaWorkingItem } from "./guaguaRelayAdapter";
 
-type WorkPhase = "decision" | "running" | "queued" | "waiting" | "done";
+type WorkPhase = "decision" | "running" | "queued" | "waiting" | "memo" | "done";
 export type WorkStep = ManagerActivity | GuaguaWorkingItem;
 export interface WorkGoal {
   key: string;
@@ -20,6 +20,18 @@ export interface WorkGoal {
   rounds: ManagerTodo[];
   steps: WorkStep[];
   threads: EnvironmentThreadShell[];
+  /** Requests and failures nobody has dealt with, newest first. */
+  attention: ManagerActivity[];
+}
+
+/** The ledger row a goal was built from, when there is a ledger. */
+export function ledgerOf(goal: WorkGoal) {
+  return goal.phase === "done" ? undefined : goal.todos[0]?.ledger;
+}
+
+/** Dismissals are kept per result, so a later failure of the same task shows again. */
+export function receiptDismissKey(task: ManagerActivity) {
+  return "receipt:" + task.id;
 }
 
 export function readCompletedGoals(text: string): ManagerTodo[] {
@@ -64,6 +76,9 @@ export function stepTime(item: WorkStep) {
 }
 
 function todoPhase(todo: ManagerTodo): WorkPhase {
+  if (todo.ledger && todo.group === "working") {
+    return todo.ledger.phase === "running" ? "running" : "queued";
+  }
   if (todo.group !== "working") return todo.group;
   return /^(?:排队|待执行|等待调度|已入队|queued\b|in queue\b)/i.test(todo.status?.trim() ?? "")
     ? "queued"
@@ -71,7 +86,17 @@ function todoPhase(todo: ManagerTodo): WorkPhase {
 }
 
 function newGoal(key: string, title: string, phase: WorkPhase, status: string | null): WorkGoal {
-  return { key, title, phase, status, todos: [], rounds: [], steps: [], threads: [] };
+  return {
+    key,
+    title,
+    phase,
+    status,
+    todos: [],
+    rounds: [],
+    steps: [],
+    threads: [],
+    attention: [],
+  };
 }
 
 // The ledger owns goal identity. A subscription is a step, never proof of goal completion.
@@ -82,6 +107,7 @@ export function projectWork(input: {
   tasks: readonly ManagerActivity[];
   working: readonly GuaguaWorkingItem[];
   shells: readonly EnvironmentThreadShell[];
+  dismissed?: Readonly<Record<string, string>>;
 }) {
   const goals = new Map<string, WorkGoal>();
   const bindings = new Map<string, WorkGoal | null>();
@@ -156,14 +182,44 @@ export function projectWork(input: {
     }
     return undefined;
   }
+  // A failure belongs to one run. A newer run, a settled or archived thread, or a dismissal ends it.
+  function expired({ id, receipt, updatedAt }: ManagerActivity) {
+    if (receipt.status !== "failed") return false;
+    if (input.dismissed?.["receipt:" + id] === String(updatedAt)) return true;
+    const child = receipt.childThreadId;
+    if (!child || (receipt.environmentId && receipt.environmentId !== input.environmentId)) {
+      return false;
+    }
+    const shell = shells.get(child);
+    // The list leaves out archived and deleted threads. An empty list has not loaded yet.
+    if (!shell) return shells.size > 0;
+    if (
+      shell.archivedAt != null ||
+      shell.settledOverride === "settled" ||
+      (shell.settledAt != null && shell.settledOverride !== "active")
+    ) {
+      return true;
+    }
+    const failedRun = receipt.resultRunId ?? receipt.requestedRunId;
+    const run = shell.latestRun;
+    if (!run) return false;
+    return failedRun
+      ? run.runId !== failedRun
+      : (run.status === "running" || run.status === "completed") &&
+          Date.parse(shell.updatedAt) > updatedAt;
+  }
+  const outstanding = new Set(
+    input.tasks.filter((task) => needsAttention(task.receipt) && !expired(task)),
+  );
   const represented = new Set<string>();
   const liveSubscriptions = new Map<ThreadId, number>();
-  for (const { receipt } of input.tasks) {
+  for (const task of input.tasks) {
+    const { receipt } = task;
     const id = receipt.childThreadId;
     if (
       id &&
       (!receipt.environmentId || receipt.environmentId === input.environmentId) &&
-      (receipt.status === "running" || needsAttention(receipt))
+      (receipt.status === "running" || outstanding.has(task))
     ) {
       liveSubscriptions.set(id, (liveSubscriptions.get(id) ?? 0) + 1);
     }
@@ -182,7 +238,7 @@ export function projectWork(input: {
     );
   };
   for (const task of tasks) {
-    if (task.receipt.status !== "running" && !needsAttention(task.receipt)) continue;
+    if (task.receipt.status !== "running" && !outstanding.has(task)) continue;
     const id = markerOf(task);
     if (id && !goals.has(id)) goals.set(id, newGoal(id, task.title, "running", null));
   }
@@ -195,7 +251,7 @@ export function projectWork(input: {
     const run = local && shells.get(local)?.latestRun?.runId;
     const current =
       !run || (!requestedRunId && !resultRunId) || run === (resultRunId ?? requestedRunId);
-    const active = needsAttention(task.receipt) || status === "running";
+    const active = outstanding.has(task) || status === "running";
     const unambiguous =
       local &&
       current &&
@@ -208,21 +264,29 @@ export function projectWork(input: {
     if (!goal && active) {
       goal = newGoal(task.id, task.title, "running", null);
       goals.set(goal.key, goal);
+      // The thread names the project even when another subscription also follows it.
+      const child = local && shells.get(local);
+      if (child) goal.threads.push(child);
     }
     if (!goal) continue;
     if (local && current && active) {
       represented.add(local);
       if (unambiguous && !bindings.has(local)) bind(local, goal);
     }
-    if (needsAttention(task.receipt)) goal.phase = "decision";
+    if (outstanding.has(task)) {
+      goal.attention.push(task);
+      // The ledger already weighs its own threads, including how long a failure may wait.
+      if (!ledgerOf(goal)) goal.phase = "decision";
+    }
     goal.steps.push(task);
   }
 
   for (const shell of shells.values()) {
     const goal = owner(shell.id);
     if (!goal) continue;
-    goal.threads.push(shell);
+    if (!goal.threads.includes(shell)) goal.threads.push(shell);
     if (
+      !ledgerOf(goal) &&
       goal.phase === "running" &&
       (goal.todos.some((todo) => todo.threadId === shell.id) ||
         (!goal.todos.length && represented.has(shell.id)))
@@ -268,10 +332,25 @@ export function projectWork(input: {
   }
   const all = [...goals.values()];
   for (const goal of all) goal.steps.sort((a, b) => stepTime(b) - stepTime(a));
+  // A number the ledger has not delivered yet is still tracked work.
+  const tracked = (goal: WorkGoal) => goal.todos.length > 0 || /^T\d+$/.test(goal.key);
+  const open = all.filter((g) => g.phase !== "decision" && g.phase !== "done");
   return {
     decisions: all.filter((g) => g.phase === "decision"),
-    active: all.filter((g) => g.phase === "running" || g.phase === "queued"),
-    waiting: all.filter((g) => g.phase === "waiting"),
+    active: open.filter((g) => tracked(g) && (g.phase === "running" || g.phase === "queued")),
+    waiting: open.filter((g) => tracked(g) && g.phase === "waiting"),
+    memos: open.filter((g) => g.phase === "memo"),
+    background: open.filter((g) => !tracked(g)),
     done: all.filter((g) => g.phase === "done"),
   };
+}
+
+/** The new full order after one task moves, or null when nothing would change. */
+export function movedOrder(ids: readonly string[], id: string, to: number) {
+  const from = ids.indexOf(id);
+  const target = Math.max(0, Math.min(ids.length - 1, to));
+  if (from === -1 || from === target) return null;
+  const next = ids.filter((other) => other !== id);
+  next.splice(target, 0, id);
+  return next;
 }
