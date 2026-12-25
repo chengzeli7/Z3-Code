@@ -424,10 +424,16 @@ describe("timelineVisibleTurnItemsAtom", () => {
     const timelineAtom = details.timelineVisibleTurnItemsAtom(ref);
     const isolatedAtom = details.isolatedTimelineVisibleTurnItemsAtom(ref);
     const reasoningAtom = details.reasoningTextAtom(ref, reasoning.id);
+    const pending = new Set<() => void>();
+    const display = details.reasoningTextAtom(ref, reasoning.id, (flush) => {
+      pending.add(flush);
+      return () => pending.delete(flush);
+    });
     const registry = AtomRegistry.make();
     registry.mount(timelineAtom);
     registry.mount(isolatedAtom);
     registry.mount(reasoningAtom);
+    registry.mount(display);
 
     const blankIsolated = registry.get(isolatedAtom);
     const firstChunk = applyOrchestrationV2ThreadTextDelta(initial, {
@@ -466,6 +472,16 @@ describe("timelineVisibleTurnItemsAtom", () => {
     expect(registry.get(isolatedAtom)).toBe(firstIsolated);
     expect(registry.get(timelineAtom)).not.toBe(firstTimeline);
     expect(registry.get(reasoningAtom)).toBe("Checking files");
+    expect(pending.size).toBe(1);
+    expect(registry.get(display)).toBe("");
+    for (const flush of pending) flush();
+    pending.clear();
+    expect(registry.get(display)).toBe("Checking files");
+    registry.set(
+      stateAtom,
+      AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(firstChunk!) }),
+    );
+    expect(pending.size).toBe(1);
 
     const settled = applyOrchestrationV2ThreadTextDelta(secondChunk!, {
       kind: "text-delta",
@@ -482,6 +498,8 @@ describe("timelineVisibleTurnItemsAtom", () => {
       stateAtom,
       AsyncResult.success({ ...EMPTY_ENVIRONMENT_THREAD_STATE, data: Option.some(settled!) }),
     );
+    expect(pending.size).toBe(0);
+    expect(registry.get(display)).toBe("Checking files.");
     expect(registry.get(isolatedAtom)).not.toBe(firstIsolated);
     expect(registry.get(isolatedAtom)[0]?.item).toMatchObject({
       text: "Checking files.",

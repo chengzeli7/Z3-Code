@@ -1,3 +1,4 @@
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useGuaguaAvatarStore } from "~/guaguaAvatarStore";
 import { AudioPreview } from "../files/AudioPreview";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
@@ -3802,6 +3803,60 @@ describe("P0 thinking status row and subagent aggregation", () => {
       ui([thought, message("Done", { role: "assistant", runId, streaming: true }, "reply")]),
     );
     expect(indicator()).toBeNull();
+  });
+
+  it("updates expanded reasoning from its own atom without reinstalling visibility listeners", async () => {
+    setup();
+    const text = Atom.make<string | null>("First stage");
+    using _reasoning = vi
+      .spyOn(environmentThreadDetails, "reasoningTextAtom")
+      .mockReturnValue(text);
+    const registry = AtomRegistry.make();
+    using _registry = { [Symbol.dispose]: () => registry.dispose() };
+    const startedAt = "2026-12-16T06:50:00Z";
+    using _timers = fakeTimers({ now: new Date(startedAt) });
+    const item = v2Item("reasoning", {
+      runId,
+      threadId,
+      text: "First stage",
+      streaming: true,
+      status: "running",
+      startedAt: DateTime.makeUnsafe(startedAt),
+      updatedAt: DateTime.makeUnsafe(startedAt),
+    });
+    const entry = work("reasoning", {
+      runId,
+      label: "Thinking",
+      tone: "thinking",
+      itemType: "reasoning",
+      detail: "First stage",
+      toolLifecycleStatus: "inProgress",
+      projectedItem: item,
+    });
+    await using screen = await renderElement(
+      <RegistryContext value={registry}>
+        <MessagesTimeline
+          {...baseProps()}
+          isWorking
+          runningRunId={runId}
+          routeThreadKey={scopedThreadKey({ environmentId: ENVIRONMENT_ID, threadId })}
+          latestRun={{ runId, status: "running", startedAt, completedAt: null }}
+          activeTurnStartedAt={startedAt}
+          timelineEntries={[entry]}
+        />
+      </RegistryContext>,
+    );
+    const toggle = screen.container.querySelector<HTMLButtonElement>(
+      '[data-timeline-row-kind="work-live"] button',
+    )!;
+    await click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    using added = vi.spyOn(document, "addEventListener");
+    for (const next of ["First stage in progress", "First stage has finished"]) {
+      await act(() => registry.set(text, next));
+      expect(screen.container.textContent).toContain(next);
+    }
+    expect(added.mock.calls.filter(([type]) => type === "visibilitychange")).toHaveLength(0);
   });
 
   it("auto-collapses reasoning into elapsed summary on first reply text unless manually expanded", async () => {

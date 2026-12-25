@@ -31,7 +31,9 @@ const SETEXT_UNDERLINE_PATTERN =
 interface StreamBlockCheckpoint {
   readonly prefix: string;
   readonly finishedBlocks: ReadonlyArray<string>;
-  readonly headingKeys: ReadonlySet<string>;
+  readonly suffixes: ReadonlyMap<string, number>;
+  readonly headingIds: HeadingIds;
+  readonly nestedHeading: boolean;
   readonly hadFormattedHeading: boolean;
   readonly mayHaveHtml: boolean;
 }
@@ -39,7 +41,9 @@ interface StreamBlockCheckpoint {
 const MAX_CACHED_STREAMS = 8;
 const MAX_CACHED_PREFIX_CHARS = 512_000;
 const EMPTY_FINISHED_BLOCKS: ReadonlyArray<string> = [];
-const EMPTY_HEADING_KEYS: ReadonlySet<string> = new Set();
+type HeadingIds = ReadonlyMap<number, ReadonlyArray<string>>;
+const EMPTY_SUFFIXES: ReadonlyMap<string, number> = new Map();
+const EMPTY_IDS: HeadingIds = new Map();
 const streamCheckpoints: Array<StreamBlockCheckpoint> = [];
 let cachedPrefixChars = 0;
 
@@ -50,6 +54,8 @@ export interface MarkdownStreamBlocks {
   readonly finishedLength: number;
   /** The active tail block still receiving streamed text. */
   readonly tail: string;
+  /** Global slugs in heading order, only for blocks with a collision. */
+  readonly headingIds?: HeadingIds;
 }
 
 function saveStreamCheckpoint(replacedIndex: number, next: StreamBlockCheckpoint) {
@@ -116,38 +122,50 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
   let list: "item" | "fence" | null = null;
   let afterBlankLine = false;
   let insightIndent: string | null = null;
-  let headingKeys: Set<string> | null = null;
+  // Keep the open block separate: its last heading can still change on every tick.
+  const suffixes = base?.suffixes ?? EMPTY_SUFFIXES;
+  const ids = base?.headingIds ?? EMPTY_IDS;
+  let closedSuffixes: Map<string, number> | undefined;
+  let closedIds: Map<number, ReadonlyArray<string>> | undefined;
+  const pending = new Map<string, number>();
+  let blockIds: string[] = [];
+  let collision = false;
+  let nestedHeading = base?.nestedHeading ?? false;
+  let checkpointNestedHeading = nestedHeading;
   let hadFormattedHeading = base?.hadFormattedHeading ?? false;
   let checkpointStart = 0;
   let checkpointHadFormattedHeading = hadFormattedHeading;
   // Whether a "<" sits outside code fences, where it may be raw HTML.
   let mayHaveHtml = base?.mayHaveHtml ?? false;
   let checkpointMayHaveHtml = mayHaveHtml;
-  const keysSinceCheckpoint: Array<string> = [];
-
-  const getClonedHeadingKeys = (): Set<string> | null => headingKeys;
-
-  const needsWholeHeading = (headingText: string | undefined) => {
+  const needsWholeHeading = (line: string) => {
+    const headingText = ATX_HEADING_PATTERN.exec(line)?.[1];
     if (headingText === undefined) return false;
-    // Simple code and bold identifiers keep the same slug because it drops backticks and stars.
-    const remainingSyntax = headingText.replace(/`[\w.-]+`|\*\*[a-zA-Z0-9.-]+\*\*/g, "x");
+    // Preserve literal intraword underscores. Emphasis and complex spans need the full parser.
+    const remainingSyntax = headingText
+      .replace(/`[\w./-]+`|\*\*[\w./-]+\*\*/g, "x")
+      .replace(/(?<=[\p{L}\p{N}])_+(?=[\p{L}\p{N}])/gu, "x");
     if (remainingSyntax !== headingText) hadFormattedHeading = true;
     if (/[`*_~[\]<&\\!$]|:(?!\s|$)/.test(remainingSyntax)) return true;
     const key = githubHeadingSlug(headingText);
     if (!key) return false;
-    if (headingKeys !== null ? headingKeys.has(key) : base?.headingKeys.has(key) === true) {
-      return true;
+    nestedHeading ||= !/^ {0,3}#/.test(line) || insightIndent !== null;
+    const previous = closedSuffixes ?? suffixes;
+    let count = pending.get(key) ?? previous.get(key) ?? 0;
+    let slug = key;
+    while (pending.has(slug) || previous.has(slug)) {
+      slug = key + "-" + ++count;
     }
-    if (headingKeys === null) {
-      headingKeys = base ? new Set(base.headingKeys) : new Set();
+    pending.set(key, count);
+    if (slug !== key) {
+      collision = true;
+      pending.set(slug, 0);
     }
-    headingKeys.add(key);
-    keysSinceCheckpoint.push(key);
+    blockIds.push(slug);
     return false;
   };
   const headingNeedsWholeDocument = (line: string, mayUnderline = true) =>
-    (mayUnderline && SETEXT_UNDERLINE_PATTERN.test(line)) ||
-    needsWholeHeading(ATX_HEADING_PATTERN.exec(line)?.[1]);
+    (mayUnderline && SETEXT_UNDERLINE_PATTERN.test(line)) || needsWholeHeading(line);
   // Only a line right after paragraph text can underline it; elsewhere "---" is a thematic break.
   let afterContentLine = false;
   // A code span can wrap lines, so raw HTML a line's spans seem to hide is rechecked per paragraph.
@@ -203,7 +221,18 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
         finishedBlocks.push(source.slice(blockStart, lineStart));
         blockStart = lineStart;
         checkpointStart = lineStart;
-        keysSinceCheckpoint.length = 0;
+        if (pending.size > 0) {
+          closedSuffixes ??= new Map(suffixes);
+          for (const [key, count] of pending) closedSuffixes.set(key, count);
+          if (collision) {
+            closedIds ??= new Map(ids);
+            closedIds.set(finishedBlocks.length - 1, blockIds);
+          }
+          pending.clear();
+          blockIds = [];
+          collision = false;
+        }
+        checkpointNestedHeading = nestedHeading;
         checkpointHadFormattedHeading = hadFormattedHeading;
         checkpointMayHaveHtml = mayHaveHtml;
       }
@@ -253,35 +282,32 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
   }
   // Raw HTML can supply its own ids, which renumber the slugs the formatted headings were given.
   if (hadFormattedHeading && mayHaveHtml) return null;
-  const tail = blockStart === 0 ? source : source.slice(blockStart);
-
-  if (checkpointStart > 0 && finishedBlocks !== null) {
-    const clonedHeadingKeys = getClonedHeadingKeys();
-    if (clonedHeadingKeys !== null) {
-      for (const key of keysSinceCheckpoint) {
-        clonedHeadingKeys.delete(key);
-      }
-    }
-    const newBlockStart = startOffset + checkpointStart;
-    const checkpoint: StreamBlockCheckpoint = {
-      prefix: text.slice(0, newBlockStart),
-      finishedBlocks,
-      headingKeys: clonedHeadingKeys ?? base?.headingKeys ?? EMPTY_HEADING_KEYS,
-      hadFormattedHeading: checkpointHadFormattedHeading,
-      mayHaveHtml: checkpointMayHaveHtml,
-    };
-    return {
-      blocks: { finished: finishedBlocks, finishedLength: newBlockStart, tail },
-      checkpoint,
-    };
-  }
+  const finished = finishedBlocks ?? base?.finishedBlocks ?? EMPTY_FINISHED_BLOCKS;
+  const finishedLength = startOffset + checkpointStart;
+  const headingIds = collision
+    ? new Map(closedIds ?? ids).set(finished.length, blockIds)
+    : (closedIds ?? ids);
+  // Lists, quotes or authored HTML can change which headings actually render.
+  if (headingIds.size && (nestedHeading || mayHaveHtml)) return null;
   return {
     blocks: {
-      finished: base?.finishedBlocks ?? EMPTY_FINISHED_BLOCKS,
-      finishedLength: startOffset,
-      tail,
+      finished,
+      finishedLength,
+      tail: blockStart === 0 ? source : source.slice(blockStart),
+      ...(headingIds.size ? { headingIds } : {}),
     },
-    checkpoint: base,
+    checkpoint:
+      finishedBlocks === null
+        ? base
+        : {
+            prefix: text.slice(0, finishedLength),
+            finishedBlocks,
+            suffixes: closedSuffixes ?? suffixes,
+            headingIds: closedIds ?? ids,
+            nestedHeading: checkpointNestedHeading,
+            hadFormattedHeading: checkpointHadFormattedHeading,
+            mayHaveHtml: checkpointMayHaveHtml,
+          },
   };
 }
 
@@ -336,5 +362,5 @@ export function splitMarkdownStreamBlocks(text: string): MarkdownStreamBlocks | 
  */
 export function splitMarkdownBlocks(text: string): string[] | null {
   const split = splitMarkdownStreamBlocks(text);
-  return split === null ? null : [...split.finished, split.tail];
+  return split === null || split.headingIds ? null : [...split.finished, split.tail];
 }

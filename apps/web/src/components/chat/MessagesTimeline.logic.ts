@@ -319,6 +319,11 @@ export function liveWorkEntryLabel(
   );
 }
 
+export function streamingReasoningId(entry: WorkLogEntry | undefined): string | undefined {
+  const item = entry?.projectedItem?.item;
+  return item?.type === "reasoning" && item.streaming ? item.id : undefined;
+}
+
 export function workEntryIsVisibleInGroup(
   entry: WorkLogEntry,
   expandedToolGroupEntry = false,

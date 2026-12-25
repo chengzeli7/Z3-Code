@@ -226,7 +226,7 @@ import {
   renderHastWithIslands,
   withProperties,
 } from "./chat/markdownIslands";
-import type { Element as HastElement } from "hast";
+import type { Element as HastElement, Root as HastRoot } from "hast";
 import { matchInlineSkills } from "@t3tools/shared/inlineSkills";
 import { collectComposerModelMentions } from "@t3tools/client-runtime/composer-model-mentions";
 import { splitMarkdownStreamBlocks, type MarkdownStreamBlocks } from "./chat/markdownStreamBlocks";
@@ -246,7 +246,7 @@ import {
 import { MarkdownExternalLinkContent } from "./chat/MarkdownExternalLink";
 import { MarkdownFileLink } from "./chat/MarkdownFileLink";
 import { canUseMarkdownFileShellActions } from "./chat/MarkdownFileLink.logic";
-import { handleMarkdownFragmentClick } from "./chat/markdownFragments";
+import { handleMarkdownFragmentClick, SANITIZED_FRAGMENT_PREFIX } from "./chat/markdownFragments";
 import { hastHasText, hastPlainTextDeep, plainHastText } from "./chat/markdownHast.logic";
 import {
   extractCodeBlock,
@@ -2427,24 +2427,16 @@ function hastTextHasChip(node: HastElement, skills: ReadonlyArray<ProviderMentio
 
 const HEADING_LEVELS: Record<string, number> = { h1: 1, h2: 2, h3: 3, h4: 4, h5: 5, h6: 6 };
 
-const markdownIslandOptionsByState = new WeakMap<
-  ChatMarkdownComponentState,
-  MarkdownIslandOptions
->();
+// Only inputs that can turn static markup into React islands belong here.
+const MarkdownIslandsContext = React.createContext<MarkdownIslandOptions | null>(null);
 
-/** Which elements need CHAT_MARKDOWN_COMPONENTS, and what the others' components add. */
-function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslandOptions {
-  const cached = markdownIslandOptionsByState.get(state);
-  if (cached) return cached;
-  const {
-    cwd,
-    headingLevelOffset,
-    homeDirectory,
-    imageBaseDir,
-    inlineCodeFileLinkMetaByText,
-    onTaskListChange,
-    skills,
-  } = state;
+function markdownIslandOptions(
+  state: Pick<
+    ChatMarkdownComponentState,
+    "cwd" | "headingLevelOffset" | "homeDirectory" | "imageBaseDir" | "onTaskListChange" | "skills"
+  >,
+): MarkdownIslandOptions {
+  const { cwd, headingLevelOffset, homeDirectory, imageBaseDir, onTaskListChange, skills } = state;
   const options: MarkdownIslandOptions = {
     components: CHAT_MARKDOWN_COMPONENTS,
     variant: String(headingLevelOffset),
@@ -2466,9 +2458,7 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
           if (node.properties.dataInlineCode == null) return false;
           const codeText = hastPlainTextDeep(node);
           return (
-            (inlineCodeFileLinkMetaByText.get(codeText.trim()) ??
-              resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory)) !=
-            null
+            resolveInlineCodeFileLinkMeta(codeText, cwd, imageBaseDir ?? cwd, homeDirectory) != null
           );
         }
         case "p":
@@ -2506,18 +2496,33 @@ function markdownIslandOptions(state: ChatMarkdownComponentState): MarkdownIslan
       }
     },
   };
-  markdownIslandOptionsByState.set(state, options);
   return options;
+}
+
+// The parse cache is shared across messages. Copy only headings that need a global suffix.
+function withStreamHeadingIds(tree: HastRoot, ids: ReadonlyArray<string>): HastRoot {
+  let index = 0;
+  return {
+    ...tree,
+    children: tree.children.map((node) => {
+      if (node.type !== "element" || !HEADING_LEVELS[node.tagName] || !node.properties.id)
+        return node;
+      const slug = ids[index++];
+      return slug ? withProperties(node, { id: SANITIZED_FRAGMENT_PREFIX + slug }) : node;
+    }),
+  };
 }
 
 const MarkdownSource = memo(function MarkdownSource({
   text,
   offset,
   markdown,
+  headingIds,
   cache,
 }: {
   text: string;
   offset: number;
+  headingIds?: ReadonlyArray<string> | undefined;
   markdown: WordsHastOptions;
   /** The text will not change again; streamed text would only fill the cache with prefixes. */
   cache: boolean;
@@ -2528,12 +2533,11 @@ const MarkdownSource = memo(function MarkdownSource({
   useEffect(() => {
     if (cache) render.remember(entry);
   }, [render, entry, cache]);
-  const islandState = use(ChatMarkdownRendererContext);
+  const islands = use(MarkdownIslandsContext);
+  const tree = headingIds ? withStreamHeadingIds(entry.tree, headingIds) : entry.tree;
   return (
     <ChatMarkdownTextContext value={text}>
-      {islandState
-        ? renderHastWithIslands(entry.tree, markdownIslandOptions(islandState))
-        : render.element(entry)}
+      {islands ? renderHastWithIslands(tree, islands) : render.element(entry)}
     </ChatMarkdownTextContext>
   );
 });
@@ -2547,6 +2551,7 @@ const finishedMarkdownElementsCache = new WeakMap<
 function getFinishedMarkdownElements(
   finishedBlocks: ReadonlyArray<string>,
   markdown: WordsHastOptions,
+  headingIds: MarkdownStreamBlocks["headingIds"],
 ): ReadonlyArray<React.ReactElement> {
   if (finishedBlocks.length === 0) return EMPTY_MARKDOWN_ELEMENTS;
   let byOptions = finishedMarkdownElementsCache.get(finishedBlocks);
@@ -2560,6 +2565,7 @@ function getFinishedMarkdownElements(
       <MarkdownSource
         // Blocks only change at the end, so the index keeps every finished block mounted.
         key={index}
+        headingIds={headingIds?.get(index)}
         text={source}
         offset={offset}
         markdown={markdown}
@@ -2625,6 +2631,16 @@ function ChatMarkdown({
           streamingBlocks.tail.includes("★ Insight")
         : text.includes("★ Insight")),
   });
+  const { cwd, headingLevelOffset, homeDirectory, imageBaseDir, onTaskListChange, skills } =
+    componentState;
+  const islands = markdownIslandOptions({
+    cwd,
+    headingLevelOffset,
+    homeDirectory,
+    imageBaseDir,
+    onTaskListChange,
+    skills,
+  });
   const sources =
     streamingBlocks === null
       ? [
@@ -2637,9 +2653,14 @@ function ChatMarkdown({
           />,
         ]
       : [
-          ...getFinishedMarkdownElements(streamingBlocks.finished, markdown),
+          ...getFinishedMarkdownElements(
+            streamingBlocks.finished,
+            markdown,
+            streamingBlocks.headingIds,
+          ),
           <MarkdownSource
             key={streamingBlocks.finished.length}
+            headingIds={streamingBlocks.headingIds?.get(streamingBlocks.finished.length)}
             text={streamingBlocks.tail}
             offset={streamingBlocks.finishedLength}
             markdown={markdown}
@@ -2662,7 +2683,9 @@ function ChatMarkdown({
       }
       onCopy={handleCopy}
     >
-      <ChatMarkdownRendererContext value={componentState}>{sources}</ChatMarkdownRendererContext>
+      <ChatMarkdownRendererContext value={componentState}>
+        <MarkdownIslandsContext value={islands}>{sources}</MarkdownIslandsContext>
+      </ChatMarkdownRendererContext>
       {localMediaPreview ? (
         <ExpandedImageDialog preview={localMediaPreview} onClose={closeLocalMediaPreview} />
       ) : null}

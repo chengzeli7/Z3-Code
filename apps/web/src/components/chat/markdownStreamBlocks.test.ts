@@ -147,3 +147,18 @@ describe("splitMarkdownBlocks", () => {
     },
   );
 });
+
+it("keeps a completed prefix for repeated path headings and tracks suffix collisions", () => {
+  const prefix = "## `src/foo_bar.ts`\n\n## src/foo_bar.ts-1\n\n## **src/foo_bar.ts**\n\n";
+  const split = splitMarkdownStreamBlocks(prefix + "body");
+  expect(split?.finished).toHaveLength(3);
+  expect(split?.headingIds?.get(2)).toEqual(["srcfoo_barts-2"]);
+  for (let end = 1; end <= 128; end++) {
+    expect(splitMarkdownStreamBlocks(prefix + "body" + "x".repeat(end))?.finished).toBe(
+      split?.finished,
+    );
+  }
+  const more = splitMarkdownStreamBlocks(prefix + "body\n\n## src/foo_bar.ts");
+  expect(more?.headingIds?.get(4)).toEqual(["srcfoo_barts-3"]);
+  expect(splitMarkdownStreamBlocks("## _italic_\n\ntext")).toBeNull();
+});

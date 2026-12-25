@@ -313,14 +313,37 @@ export function useThreadVisibleTurnItems(
   );
 }
 
-/** Visible turn items held through streamed assistant text; see useAssistantMessageText. */
+/** Hold timeline structure while assistant and reasoning rows consume their own text. */
 export function useTimelineVisibleTurnItems(
   ref: ScopedThreadRef | null,
 ): ReadonlyArray<OrchestrationV2ProjectedTurnItem> {
   return useAtomValue(
     ref === null
       ? EMPTY_VISIBLE_TURN_ITEMS_ATOM
-      : environmentThreadDetails.timelineVisibleTurnItemsAtom(ref),
+      : environmentThreadDetails.isolatedTimelineVisibleTurnItemsAtom(ref),
+  );
+}
+
+// One update per paint, with a 16 ms deadline for throttled or hidden windows.
+function scheduleStreamFrame(flush: () => void) {
+  const cancel = () => {
+    window.cancelAnimationFrame(frame);
+    window.clearTimeout(deadline);
+  };
+  const publish = () => {
+    cancel();
+    flush();
+  };
+  const frame = window.requestAnimationFrame(publish);
+  const deadline = window.setTimeout(publish, 16);
+  return cancel;
+}
+
+export function useReasoningText(ref: ScopedThreadRef | null, itemId: string | undefined) {
+  return useAtomValue(
+    ref === null || itemId === undefined
+      ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
+      : environmentThreadDetails.reasoningTextAtom(ref, itemId, scheduleStreamFrame),
   );
 }
 
@@ -332,7 +355,7 @@ export function useAssistantMessageText(
   return useAtomValue(
     ref === null || itemId === undefined
       ? EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM
-      : environmentThreadDetails.assistantMessageTextAtom(ref, itemId),
+      : environmentThreadDetails.assistantMessageTextAtom(ref, itemId, scheduleStreamFrame),
   );
 }
 

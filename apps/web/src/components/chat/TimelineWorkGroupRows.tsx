@@ -1,3 +1,4 @@
+import { useReasoningText } from "../../state/entities";
 import { AssistantTurnAvatar } from "./ChatAvatar";
 import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
 import * as DateTime from "effect/DateTime";
@@ -53,6 +54,7 @@ import {
   resolveWorkGroupScrollIndex,
   shouldFollowWorkGroupAppend,
   workEntryIsVisibleInGroup,
+  streamingReasoningId,
   type MessagesTimelineRow,
 } from "./MessagesTimeline.logic";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
@@ -604,7 +606,8 @@ function useThinkingStallState(input: {
     displayStartedAtMs: number;
   } | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to wall-clock timers, secondTick, and document visibilitychange while thinking is active
+  const syncProgress = useRef<(() => void) | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publish committed progress to the running wall-clock timer without replacing its visibility listener
   useEffect(() => {
     if (!active) return;
     const nowAtMount = toServerClock(environmentId, Date.now());
@@ -630,6 +633,12 @@ function useThinkingStallState(input: {
       };
     }
 
+    if (existing !== trackerRef.current) syncProgress.current?.();
+  }, [active, progressKey, phaseStartedAt, displayStartedAt, environmentId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to wall-clock timers, secondTick, and document visibilitychange while thinking is active
+  useEffect(() => {
+    if (!active) return;
     let wakeTimer: number | undefined;
     let unsubscribeTick: (() => void) | undefined;
 
@@ -713,17 +722,19 @@ function useThinkingStallState(input: {
         });
     };
 
+    // An earlier wake will re-read the latest progress and schedule the remaining delay.
+    syncProgress.current = () => {
+      if (wakeTimer === undefined || unsubscribeTick !== undefined) sync(true);
+    };
     const handleVisibilityChange = () => sync(true);
     sync(false);
-    if (typeof document === "undefined") {
-      return clearSchedules;
-    }
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
+      syncProgress.current = null;
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       clearSchedules();
     };
-  }, [active, progressKey, phaseStartedAt, displayStartedAt, environmentId, showElapsed]);
+  }, [active, environmentId, showElapsed]);
 
   return active ? stall : NORMAL_THINKING_STALL_STATE;
 }
@@ -1121,8 +1132,20 @@ function ActiveLiveWorkEntryTimelineRow({
   const threadLabel = threadReadLabel(label, row.entry, threadTarget, m);
 
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
+  const entryId = streamingReasoningId(row.entry);
+  const liveText = useReasoningText(ctx.threadRef, entryId);
+  const otherThought = useReasoningText(
+    ctx.threadRef,
+    !row.expanded && row.thought !== row.entry ? streamingReasoningId(row.thought) : undefined,
+  );
+  const thoughtText = row.entry === row.thought ? liveText : otherThought;
+  const detail = liveText ?? row.entry.detail;
   const rawThoughtLine =
-    row.thought && !row.expanded ? resolveReasoningStageTitle(row.thought) : "";
+    row.thought && !row.expanded
+      ? resolveReasoningStageTitle(
+          thoughtText === null ? row.thought : { ...row.thought, detail: thoughtText },
+        )
+      : "";
   const thoughtLine = useThrottledStageLabel(rawThoughtLine);
   const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
   const isActiveReasoning = row.active && !failed && row.entry.itemType === "reasoning";
@@ -1138,7 +1161,7 @@ function ActiveLiveWorkEntryTimelineRow({
   const reasoningStall = useThinkingStallState({
     showElapsed: !ctx.managerChat,
     active: isActiveReasoning,
-    progressKey: `${row.entry.id}\0${rawThoughtLine}\0${(row.entry.detail ?? "").length}`,
+    progressKey: `${row.entry.id}\0${rawThoughtLine}\0${detail?.length ?? 0}`,
     phaseStartedAt: reasoningUpdatedAt,
     displayStartedAt: reasoningStartedAt,
     environmentId: ctx.activeThreadEnvironmentId,
@@ -1161,7 +1184,7 @@ function ActiveLiveWorkEntryTimelineRow({
     ) : (
       <ChatMarkdown
         inline
-        text={sliceThoughtPreviewSource(row.entry.detail ?? label)}
+        text={sliceThoughtPreviewSource(detail ?? label)}
         cwd={ctx.markdownCwd}
         parseRawHtml={false}
         extensions={

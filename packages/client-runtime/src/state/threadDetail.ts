@@ -844,24 +844,47 @@ export function createEnvironmentThreadDetailAtoms<E>(
     );
   });
 
+  type ScheduleFrame = (flush: () => void) => () => void;
   const makeStreamedItemTextAtomFamily = (
     type: "assistant_message" | "reasoning",
     labelPrefix: string,
   ) =>
-    Atom.family((key: string) => {
-      const separator = key.lastIndexOf("\u0000");
-      const thread = key.slice(0, separator);
-      const itemId = key.slice(separator + 1);
-      let index = -1;
-      return Atom.make((get) => {
-        const rows = get(visibleTurnItemsAtomFamily(thread));
-        if (index < 0 || rows[index]?.item.id !== itemId) {
-          index = rows.findIndex((visibleItem) => visibleItem.item.id === itemId);
-        }
-        const item = rows[index]?.item;
-        return item?.type === type ? item.text : null;
-      }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`${labelPrefix}:${key}`));
-    });
+    Atom.family((schedule: ScheduleFrame | undefined) =>
+      Atom.family((key: string) => {
+        const separator = key.lastIndexOf("\u0000");
+        const thread = key.slice(0, separator);
+        const itemId = key.slice(separator + 1);
+        let index = -1;
+        const source = Atom.make((get) => {
+          const rows = get(visibleTurnItemsAtomFamily(thread));
+          if (index < 0 || rows[index]?.item.id !== itemId) {
+            index = rows.findIndex((visibleItem) => visibleItem.item.id === itemId);
+          }
+          const item = rows[index]?.item;
+          return item?.type === type ? item : null;
+        }).pipe(Atom.setIdleTTL(0));
+        return Atom.make((get) => {
+          if (!schedule) return get(source)?.text ?? null;
+          // Only coalesce presentation. Imperative reads and the projection always see every delta.
+          let cancel: (() => void) | undefined;
+          const flush = () => {
+            cancel = undefined;
+            get.setSelf(get.once(source)?.text ?? null);
+          };
+          get.subscribe(source, (item) => {
+            if (item?.streaming) {
+              cancel ??= schedule(flush);
+            } else {
+              cancel?.();
+              cancel = undefined;
+              get.setSelf(item?.text ?? null);
+            }
+          });
+          get.addFinalizer(() => cancel?.());
+          return get.once(source)?.text ?? null;
+        }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`${labelPrefix}:${key}`));
+      }),
+    );
 
   const assistantMessageTextAtomFamily = makeStreamedItemTextAtomFamily(
     "assistant_message",
@@ -1001,10 +1024,10 @@ export function createEnvironmentThreadDetailAtoms<E>(
       timelineVisibleTurnItemsAtomFamily(threadKey(ref)),
     isolatedTimelineVisibleTurnItemsAtom: (ref: ScopedThreadRef) =>
       isolatedTimelineVisibleTurnItemsAtomFamily(threadKey(ref)),
-    assistantMessageTextAtom: (ref: ScopedThreadRef, itemId: string) =>
-      assistantMessageTextAtomFamily(`${threadKey(ref)}\u0000${itemId}`),
-    reasoningTextAtom: (ref: ScopedThreadRef, itemId: string) =>
-      reasoningTextAtomFamily(`${threadKey(ref)}\u0000${itemId}`),
+    assistantMessageTextAtom: (ref: ScopedThreadRef, itemId: string, schedule?: ScheduleFrame) =>
+      assistantMessageTextAtomFamily(schedule)(`${threadKey(ref)}\u0000${itemId}`),
+    reasoningTextAtom: (ref: ScopedThreadRef, itemId: string, schedule?: ScheduleFrame) =>
+      reasoningTextAtomFamily(schedule)(`${threadKey(ref)}\u0000${itemId}`),
     statusAtom: (ref: ScopedThreadRef) => statusAtomFamily(threadKey(ref)),
     sequenceAtom: (ref: ScopedThreadRef) => sequenceAtomFamily(threadKey(ref)),
     errorOptionAtom: (ref: ScopedThreadRef) => errorOptionAtomFamily(threadKey(ref)),

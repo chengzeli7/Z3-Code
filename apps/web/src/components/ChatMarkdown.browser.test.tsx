@@ -2043,3 +2043,24 @@ it("follows a link to a heading in a separate reply in the same pop-out", async 
   expect(popoutScroll).toHaveBeenCalledOnce();
   expect(mainScroll).not.toHaveBeenCalled();
 });
+
+it("keeps streamed heading targets unique across blocks and leaves cached trees untouched", async () => {
+  setup();
+  const prefix = "## `src/foo_bar.ts`\n\n## src/foo_bar.ts-1\n\n## **src/foo_bar.ts**\n\n";
+  const reply = (text: string, isStreaming = true) => (
+    <ChatMarkdown text={text} isStreaming={isStreaming} streamingId="paths" cwd={undefined} />
+  );
+  await using screen = await render(reply(prefix + "body"));
+  const headings = () => [...screen.container.querySelectorAll("h2")];
+  const first = headings()[0];
+  const ids = () => headings().map((heading) => heading.id);
+  const base = "user-content-srcfoo_barts";
+  expect(ids()).toEqual([base, base + "-1", base + "-2"]);
+  await screen.rerender(reply(prefix + "body\n\n## src/foo_bar.ts"));
+  expect(headings()[0]).toBe(first);
+  expect(ids()).toEqual([base, base + "-1", base + "-2", base + "-3"]);
+  await screen.rerender(reply(prefix + "body\n\n## src/foo_bar.ts", false));
+  expect(ids()).toEqual([base, base + "-1", base + "-2", base + "-3"]);
+  await screen.rerender(reply(prefix.replace("src/foo_bar.ts", "src/baz_bar.ts") + "body"));
+  expect(ids().at(-1)).toBe(base);
+});
