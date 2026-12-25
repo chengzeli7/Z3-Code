@@ -78,6 +78,44 @@ CREATE TABLE IF NOT EXISTS notices (
   state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'sent', 'failed', 'moot'))
 ) WITHOUT ROWID;
 
+-- What was promised to someone in Feishu ("我查一下") and has not been answered yet.
+CREATE TABLE IF NOT EXISTS promises (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT REFERENCES tasks (id),
+  -- The task exists only for this promise, so answering it closes the task.
+  owns_task INTEGER NOT NULL DEFAULT 0,
+  conv TEXT NOT NULL,
+  person TEXT NOT NULL,
+  todo TEXT NOT NULL CHECK (trim(todo) <> ''),
+  quote TEXT NOT NULL DEFAULT '',
+  link TEXT,
+  source_id TEXT,
+  ai_ready INTEGER NOT NULL DEFAULT 0,
+  promised_at TEXT NOT NULL,
+  due_at TEXT NOT NULL,
+  chased_at TEXT,
+  asked_at TEXT,
+  finding TEXT,
+  draft TEXT,
+  ready_at TEXT,
+  closed_at TEXT,
+  outcome TEXT
+);
+CREATE INDEX IF NOT EXISTS promises_open ON promises (task_id) WHERE closed_at IS NULL;
+
+-- Feishu messages worth knowing about that nobody expects an answer to.
+CREATE TABLE IF NOT EXISTS feishu_notes (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK (kind IN ('know', 'answer', 'alert')),
+  place TEXT NOT NULL,
+  person TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  link TEXT,
+  task_id TEXT,
+  at TEXT NOT NULL,
+  read_at TEXT
+) WITHOUT ROWID;
+
 DROP VIEW IF EXISTS rail;
 DROP VIEW IF EXISTS task_signals;
 DROP VIEW IF EXISTS linear_inbox;
@@ -122,6 +160,9 @@ WITH placed AS (
     q.id AS question_id,
     s.owed_since,
     s.changed_at AS fact_changed_at,
+    p.id AS promise_id,
+    p.chased_at > t.collected_at AS chased,
+    p.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS promise_due,
     CASE
       WHEN q.id IS NOT NULL THEN 'question'
       WHEN s.approval THEN 'approval'
@@ -130,20 +171,27 @@ WITH placed AS (
       WHEN s.queued THEN 'queued'
       WHEN s.bounced THEN 'bounced'
       WHEN s.failed THEN 'failed'
+      WHEN p.id IS NOT NULL AND (s.result OR p.ready_at > t.collected_at) THEN 'reply'
       WHEN s.result THEN 'collect'
+      WHEN p.owns_task AND p.chased_at > t.collected_at THEN 'promise'
       WHEN t.wait_kind IS NOT NULL OR s.external THEN 'waiting'
+      WHEN p.owns_task AND p.asked_at > t.collected_at THEN 'asked'
+      WHEN p.owns_task THEN 'promise'
       ELSE 'dispatch'
     END AS phase
   FROM tasks t
   JOIN task_signals s ON s.id = t.id
   LEFT JOIN questions q ON q.task_id = t.id AND q.status = 'open'
+  LEFT JOIN promises p ON p.id = (
+    SELECT max(id) FROM promises WHERE task_id = t.id AND closed_at IS NULL)
 )
 SELECT
   p.*,
   p.phase IN ('bounced', 'failed', 'collect')
     AND p.owed_since <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 minutes') AS overdue,
   CASE
-    WHEN p.phase IN ('question', 'approval') THEN 'decision'
+    WHEN p.phase IN ('question', 'approval', 'reply') THEN 'decision'
+    WHEN p.phase = 'promise' AND (p.chased OR p.promise_due) THEN 'decision'
     WHEN p.phase = 'memo' THEN 'memo'
     WHEN p.phase = 'waiting' THEN 'waiting'
     WHEN p.phase IN ('bounced', 'failed', 'collect')

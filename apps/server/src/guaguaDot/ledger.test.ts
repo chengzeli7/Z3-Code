@@ -68,7 +68,7 @@ const setup = Effect.gen(function* () {
       Effect.provideService(HostProcess.HomeDirectory, home),
       Effect.provideService(HostProcess.Environment, { Z3_GUAGUA_DOT: enabled }),
     );
-  return { file, create: () => sql(`${schema}; PRAGMA user_version = 1;`), sql, task, run };
+  return { file, create: () => sql(`${schema}; PRAGMA user_version = 2;`), sql, task, run };
 });
 
 it.live("places tasks from the ledger's own view and carries questions and live facts", () =>
@@ -115,6 +115,45 @@ it.live("places tasks from the ledger's own view and carries questions and live 
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
+it.live("carries what is owed in Feishu, and still reads a ledger from before that", () =>
+  Effect.gen(function* () {
+    const { file, create, sql, task } = yield* setup;
+    create();
+    task("T1", 1);
+    task("T2", 2);
+    sql(`INSERT INTO promises (task_id, owns_task, conv, person, todo, quote, promised_at, due_at,
+           ready_at, finding, draft) VALUES
+           ('T1', 1, 'c', 'Rian', 'Check the size', 'It looks odd', '${AT}', '2999-01-01', NULL, NULL, NULL),
+           ('T2', 1, 'c', 'Sam', 'Check the build', '', '${AT}', '2999-01-01', '2999-01-01', 'Fixed', 'It is fixed');
+         INSERT INTO feishu_notes VALUES
+           ('om_1', 'know', 'Group', 'Rian', 'Staging is up', NULL, NULL, '${AT}', NULL),
+           ('om_2', 'know', 'Group', 'Rian', 'Old news', NULL, NULL, '${AT}', '${AT}');`);
+    const { items, feishuNotes } = readLedger(file);
+    assert.deepEqual(
+      items.map(({ group, ledger }) => [group, ledger?.phase, ledger?.promise?.draft]),
+      [
+        ["working", "promise", null],
+        ["decision", "reply", "It is fixed"],
+      ],
+    );
+    assert.deepEqual(
+      feishuNotes.map((note) => note.id),
+      ["om_1"],
+    );
+    // The previous schema had neither table, and its view did not know about promises.
+    sql(`DROP VIEW rail; DROP TABLE promises; DROP TABLE feishu_notes;
+         CREATE VIEW rail AS SELECT t.*, 'dispatch' AS phase, 'working' AS grp, 0 AS overdue,
+           NULL AS question_id, NULL AS fact_changed_at FROM tasks t;
+         PRAGMA user_version = 1;`);
+    const before = readLedger(file);
+    assert.deepEqual(
+      before.items.map((item) => item.ledger?.promise),
+      [null, null],
+    );
+    assert.deepEqual(before.feishuNotes, []);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.live("follows the summary until a ledger exists, then only the ledger", () =>
   Effect.gen(function* () {
     const { create, task, sql, run } = yield* setup;
@@ -130,7 +169,7 @@ it.live("follows the summary until a ledger exists, then only the ledger", () =>
             create();
             task("T1", 1);
           } else if (seen.length === 2) sql("UPDATE tasks SET rank = 9; PRAGMA user_version = 7;");
-          else if (seen.length === 3) sql("UPDATE tasks SET title = 'x'; PRAGMA user_version = 1;");
+          else if (seen.length === 3) sql("UPDATE tasks SET title = 'x'; PRAGMA user_version = 2;");
         }),
       ),
       Effect.timeout("8 seconds"),

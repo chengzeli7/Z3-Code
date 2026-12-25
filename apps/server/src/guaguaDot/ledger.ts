@@ -1,6 +1,7 @@
 import * as NodeSqlite from "node:sqlite";
 
 import {
+  ManagerFeishuNote,
   ManagerLedgerUpdate,
   ManagerLedgerUpdateResult,
   ManagerLinearItem,
@@ -17,7 +18,9 @@ import * as Stream from "effect/Stream";
 import * as ProcessRunner from "../processRunner.ts";
 import { guaguaDotEnabled } from "./enabled.ts";
 
-const SUPPORTED_SCHEMA = 1;
+// The panel ships before the ledger is upgraded, so it reads both.
+const PROMISES_SCHEMA = 2;
+const SUPPORTED_SCHEMAS: ReadonlySet<unknown> = new Set([1, PROMISES_SCHEMA]);
 const RELEASE_REST = "11 seconds";
 
 export class LedgerUnreadableError extends Schema.TaggedError<LedgerUnreadableError>()(
@@ -27,11 +30,12 @@ export class LedgerUnreadableError extends Schema.TaggedError<LedgerUnreadableEr
 
 const decodeItems = Schema.decodeUnknownSync(Schema.Array(ManagerTodo));
 const decodeLinear = Schema.decodeUnknownSync(Schema.Array(ManagerLinearItem));
+const decodeNotes = Schema.decodeUnknownSync(Schema.Array(ManagerFeishuNote));
 const encodeUpdate = Schema.encodeEffect(Schema.fromJsonString(ManagerLedgerUpdate));
 const decodeResult = Schema.decodeUnknownEffect(Schema.fromJsonString(ManagerLedgerUpdateResult));
 
 // One row per open task, already placed and ordered by the ledger's own `rail` view.
-const RAIL = `
+const rail = (promise: string) => `
   SELECT json_object(
     'revision', r.version,
     'group', r.grp,
@@ -51,6 +55,7 @@ const RAIL = `
       'question', json((
         SELECT json_object('id', id, 'text', question, 'options', json(options_json), 'recommended', recommended)
         FROM questions WHERE id = r.question_id)),
+      'promise', ${promise},
       'facts', json((
         SELECT json_group_array(json_object(
           'kind', b.kind, 'ref', b.ref, 'state', f.state, 'title', f.title, 'url', f.url,
@@ -58,6 +63,16 @@ const RAIL = `
         FROM bindings b LEFT JOIN facts f ON f.kind = b.kind AND f.ref = b.ref
         WHERE b.task_id = r.id AND b.released_at IS NULL))))
   AS item FROM rail r ORDER BY r.rank, r.id`;
+
+const PROMISE = `json((
+        SELECT json_object('person', person, 'todo', todo, 'quote', quote, 'link', link,
+          'chased', json(iif(r.chased, 'true', 'false')), 'finding', finding, 'draft', draft)
+        FROM promises WHERE id = r.promise_id))`;
+
+const NOTES = `
+  SELECT json_object('id', id, 'kind', kind, 'place', place, 'person', person, 'summary', summary,
+    'link', link, 'taskId', task_id, 'at', at) AS item
+  FROM feishu_notes WHERE read_at IS NULL ORDER BY at DESC LIMIT 50`;
 
 const LINEAR = `
   SELECT json_object('key', key, 'title', title, 'url', url, 'status', status, 'priority', priority,
@@ -70,7 +85,7 @@ export function readLedger(file: string) {
   try {
     db.exec("BEGIN");
     const version = db.prepare("PRAGMA user_version").get()?.user_version;
-    if (version !== SUPPORTED_SCHEMA) throw new Error(`unsupported ledger schema ${version}`);
+    if (!SUPPORTED_SCHEMAS.has(version)) throw new Error(`unsupported ledger schema ${version}`);
     const items = (sql: string) =>
       db
         .prepare(sql)
@@ -78,8 +93,9 @@ export function readLedger(file: string) {
         .map((row) => JSON.parse(String(row.item)) as unknown);
     const revision = db.prepare("SELECT value FROM meta WHERE key = 'order_revision'").get();
     return {
-      items: decodeItems(items(RAIL)),
+      items: decodeItems(items(rail(version === PROMISES_SCHEMA ? PROMISE : "NULL"))),
       linear: decodeLinear(items(LINEAR)),
+      feishuNotes: version === PROMISES_SCHEMA ? decodeNotes(items(NOTES)) : [],
       orderRevision: Number(revision?.value ?? 0),
     };
   } finally {

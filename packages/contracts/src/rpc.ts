@@ -2638,7 +2638,21 @@ const ManagerTaskPhase = Schema.Literals([
   "bounced",
   "waiting",
   "memo",
+  "promise",
+  "asked",
+  "reply",
 ]);
+
+/** An answer still owed to someone in Feishu, after a reply like "let me check". */
+const ManagerTaskPromise = Schema.Struct({
+  person: Schema.String,
+  todo: Schema.String,
+  quote: Schema.String,
+  link: Schema.NullOr(Schema.String),
+  chased: Schema.Boolean,
+  finding: Schema.NullOr(Schema.String),
+  draft: Schema.NullOr(Schema.String),
+});
 
 /** What an outside system last said about something a task is bound to. */
 const ManagerTaskFact = Schema.Struct({
@@ -2669,6 +2683,7 @@ const ManagerTaskLedger = Schema.Struct({
     }),
   ),
   facts: Schema.Array(ManagerTaskFact),
+  promise: Schema.optional(Schema.NullOr(ManagerTaskPromise)),
 });
 
 export const ManagerTodo = Schema.Struct({
@@ -2697,12 +2712,25 @@ export const ManagerLinearItem = Schema.Struct({
 });
 export type ManagerLinearItem = typeof ManagerLinearItem.Type;
 
+/** A Feishu message worth knowing about that nobody expects an answer to. Gone once read. */
+export const ManagerFeishuNote = Schema.Struct({
+  id: Schema.String,
+  kind: Schema.Literals(["know", "answer", "alert"]),
+  place: Schema.String,
+  person: Schema.String,
+  summary: Schema.String,
+  link: Schema.NullOr(Schema.String),
+  taskId: Schema.NullOr(Schema.String),
+  at: Schema.String,
+});
+export type ManagerFeishuNote = typeof ManagerFeishuNote.Type;
+
 const ManagerTaskId = Schema.String.check(Schema.isPattern(/^T[0-9]+$/));
 const ManagerTaskVersion = { id: ManagerTaskId, revision: Schema.Int };
 
 export const ManagerLedgerUpdate = Schema.Union([
   Schema.Struct({
-    action: Schema.Literals(["done", "drop", "memo", "start"]),
+    action: Schema.Literals(["done", "drop", "memo", "start", "investigate"]),
     ...ManagerTaskVersion,
   }),
   Schema.Struct({
@@ -2720,6 +2748,12 @@ export const ManagerLedgerUpdate = Schema.Union([
     action: Schema.Literal("linear"),
     key: Schema.String.check(Schema.isPattern(/^[A-Z][A-Z0-9]{1,9}-[0-9]+$/)),
     decision: Schema.Literals(["start", "memo", "ignore"]),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("notes-read"),
+    noteIds: Schema.Array(Schema.String.check(Schema.isMaxLength(120))).check(
+      Schema.isMaxLength(100),
+    ),
   }),
 ]);
 export type ManagerLedgerUpdate = typeof ManagerLedgerUpdate.Type;
@@ -2754,6 +2788,7 @@ const WsManagerTodosRpc = Rpc.make(WS_METHODS.managerTodos, {
     /** Set when the items come from the ledger, whose order can be changed. */
     orderRevision: Schema.optional(Schema.Int),
     linear: Schema.optional(Schema.Array(ManagerLinearItem)),
+    feishuNotes: Schema.optional(Schema.Array(ManagerFeishuNote)),
   }),
   error: EnvironmentAuthorizationError,
   stream: true,
