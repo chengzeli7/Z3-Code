@@ -99,7 +99,9 @@ export function useLedgerStatus() {
       memo: gt({ context: "work panel" })`Memo`,
       promise: item.promise?.chased
         ? gt`They are asking again`
-        : gt`You promised an answer and have not given it`,
+        : item.overdue
+          ? gt`You promised an answer over an hour ago`
+          : gt`You promised an answer and have not given it`,
       asked: gt`Handed over to look into`,
       reply: gt`Looked into, ready to answer`,
     }[item.phase];

@@ -564,7 +564,10 @@ function GoalRow({
     ) : null;
   const todo = goal.todos[0];
   const direct = goal.phase === "decision";
-  const troubled = ledger?.phase === "failed" || ledger?.phase === "bounced";
+  const troubled =
+    ledger?.phase === "failed" ||
+    ledger?.phase === "bounced" ||
+    (ledger?.phase === "promise" && ledger.overdue);
   const framed = direct || expanded;
   const innerDividerClass = direct ? "border-warning/20" : "border-border/70";
   return (

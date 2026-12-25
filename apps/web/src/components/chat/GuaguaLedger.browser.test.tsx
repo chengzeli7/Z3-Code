@@ -14,7 +14,11 @@ const promise = {
   finding: null as string | null,
   draft: null as string | null,
 };
-const todo = (phase: "promise" | "asked" | "reply", more: Partial<typeof promise> = {}) =>
+const todo = (
+  phase: "promise" | "asked" | "reply",
+  more: Partial<typeof promise> = {},
+  overdue = false,
+) =>
   ({
     id: "T350",
     revision: 4,
@@ -24,7 +28,7 @@ const todo = (phase: "promise" | "asked" | "reply", more: Partial<typeof promise
     threadId: null,
     ledger: {
       phase,
-      overdue: false,
+      overdue,
       note: null,
       waitKind: null,
       waitFor: null,
@@ -95,6 +99,7 @@ it("hides writes without permission and refuses links that do not lead to Feishu
 it("says where a promise stands", async () => {
   for (const [item, text] of [
     [todo("promise"), "答应了，还没给结果"],
+    [todo("promise", {}, true), "一小时前答应的，还没给结果"],
     [todo("promise", { chased: true }), "对方在催"],
     [todo("asked"), "已交给小米粥去查"],
     [todo("reply"), "查完了，可以回复"],

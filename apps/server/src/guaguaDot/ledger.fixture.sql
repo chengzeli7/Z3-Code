@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS promises (
   ai_ready INTEGER NOT NULL DEFAULT 0,
   promised_at TEXT NOT NULL,
   due_at TEXT NOT NULL,
+  reminded_at TEXT,
   chased_at TEXT,
   asked_at TEXT,
   finding TEXT,
@@ -187,11 +188,13 @@ WITH placed AS (
 )
 SELECT
   p.*,
-  p.phase IN ('bounced', 'failed', 'collect')
-    AND p.owed_since <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 minutes') AS overdue,
+  (p.phase IN ('bounced', 'failed', 'collect')
+    AND p.owed_since <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 minutes'))
+    OR (p.phase = 'promise' AND p.promise_due) AS overdue,
   CASE
     WHEN p.phase IN ('question', 'approval', 'reply') THEN 'decision'
-    WHEN p.phase = 'promise' AND (p.chased OR p.promise_due) THEN 'decision'
+    -- One that is merely late gets a single nudge. Only being asked again puts it on top.
+    WHEN p.phase = 'promise' AND p.chased THEN 'decision'
     WHEN p.phase = 'memo' THEN 'memo'
     WHEN p.phase = 'waiting' THEN 'waiting'
     WHEN p.phase IN ('bounced', 'failed', 'collect')
