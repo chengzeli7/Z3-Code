@@ -26,6 +26,8 @@ export type Execution = {
   commit?: string;
 };
 export type WorkChannel = {
+  sequence?: (threadId: string) => Promise<number>;
+  now?: () => number;
   observe?: (binding: WorkBinding) => Promise<Execution | undefined>;
   resolveTarget: () => Promise<Target | null>;
   deliver: (delivery: Delivery) => Promise<"delivered" | "blocked">;
@@ -281,6 +283,7 @@ export function makeDelegation(
   }
   let stopped = false;
   let observing = false;
+  const checks = new Map<string, { sequence: number; due: number; failures: number }>();
   async function reconcile() {
     if (stopped || observing || !channel?.observe) return;
     observing = true;
@@ -289,12 +292,37 @@ export function makeDelegation(
         .prepare(`SELECT requestId,workRequestId,threadId,projectId,runId FROM voice_work
         WHERE status IN ('delivered','running','waiting')`)
         .all() as WorkBinding[];
+      const sequences = new Map<string, number>();
+      const live = new Set(rows.map((row) => row.workRequestId));
+      for (const id of checks.keys()) if (!live.has(id)) checks.delete(id);
       for (const binding of rows) {
         if (stopped) return;
+        const id = binding.workRequestId;
+        const last = checks.get(id);
+        let sequence = sequences.get(binding.threadId);
+        const now = channel.now?.() ?? performance.now();
+        const retryMissing = () => {
+          if (sequence === undefined) return;
+          const failures = last?.sequence === sequence ? last.failures + 1 : 1;
+          checks.set(id, {
+            sequence,
+            failures,
+            due: now + Math.min(60_000, 3000 * 2 ** Math.min(5, failures)),
+          });
+        };
         try {
+          if (channel.sequence) {
+            sequence ??= await channel.sequence(binding.threadId);
+            sequences.set(binding.threadId, sequence);
+            if (stopped) return;
+            if (last?.sequence === sequence && now < last.due) continue;
+          }
           const current = await channel.observe(binding);
           if (stopped) return;
-          if (!current || (binding.runId !== null && binding.runId !== current.runId)) continue;
+          if (!current || (binding.runId !== null && binding.runId !== current.runId)) {
+            retryMissing();
+            continue;
+          }
           db.prepare(`UPDATE voice_work SET runId=?,status=?,started=max(started,?),summary=?
             WHERE workRequestId=? AND requestId=? AND status IN ('delivered','running','waiting')
             AND (runId IS NULL OR runId=?) AND (runId IS NULL OR status<>? OR started<?)`).run(
@@ -308,7 +336,9 @@ export function makeDelegation(
             current.status,
             Number(current.started),
           );
+          if (sequence !== undefined) checks.set(id, { sequence, due: now + 60_000, failures: 0 });
         } catch {
+          retryMissing();
           // A missing projection or transient read error must not settle other requests.
           continue;
         }
@@ -318,7 +348,7 @@ export function makeDelegation(
     }
   }
   function refresh() {
-    void reconcile().catch(retry);
+    return reconcile().catch(retry);
   }
   let busy = false;
   let rerun = false;

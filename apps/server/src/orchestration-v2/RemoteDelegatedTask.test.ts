@@ -30,6 +30,7 @@ import {
   makeCapturingCodexAdapter,
   type CapturedTurn,
 } from "../../testkit/CapturingCodexAdapter.ts";
+import * as TestClock from "effect/testing/TestClock";
 import * as Deferred from "effect/Deferred";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -1321,6 +1322,35 @@ it.effect.each(["peer", "disposed", "active"] as const)(
       yield* check;
       assert.equal((yield* snapshot).messages.length, owner === "active" ? 0 : 1);
     }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("skips idle manager receipts until the fallback or a child-only event", () =>
+  Effect.gen(function* () {
+    const { snapshot } = yield* managerFixture;
+    const child = yield* seedLiveThread("dirty-check");
+    yield* register(child);
+    const threads = yield* ThreadManagementService;
+    let reads = 0;
+    const sweep = reconcileManagerReceipts(here, new Map()).pipe(
+      Effect.provideService(ThreadManagementService, {
+        ...threads,
+        inspectDelegatedWorkSettlement: (input) => {
+          reads++;
+          return threads.inspectDelegatedWorkSettlement(input);
+        },
+      }),
+    );
+    yield* sweep;
+    yield* sweep;
+    assert.equal(reads, 1);
+    yield* TestClock.adjust("60 seconds");
+    yield* sweep;
+    assert.equal(reads, 2);
+    yield* endChild(child.threadId, "completed");
+    yield* sweep;
+    assert.equal(reads, 3);
+    assert.equal((yield* snapshot).messages.length, 1);
+  }).pipe(Effect.provide(managerLayer)),
 );
 
 it.effect("replays a launch dispatch without duplicating it if the receipt write was lost", () =>

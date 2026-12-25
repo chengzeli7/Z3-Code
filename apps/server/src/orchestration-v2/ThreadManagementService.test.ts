@@ -426,6 +426,12 @@ it.effect(
         ],
       });
 
+      const inspect = threads.inspectDelegatedWorkSettlement({
+        projectId,
+        threadId: parentId,
+        runId: firstRun.id,
+      });
+      expect((yield* inspect).timedOut).toBe(true);
       // Waiting with untilDelegatedWorkSettled stays open while the child is still running.
       const waiter = yield* threads
         .waitForThread({
@@ -475,6 +481,7 @@ it.effect(
       });
 
       const waited = yield* Fiber.join(waiter);
+      expect(yield* inspect).toEqual(waited);
       expect(waited.run?.id).toBe(firstRun.id);
       expect(waited.run?.status).toBe("completed");
     }).pipe(Effect.provide(layer));

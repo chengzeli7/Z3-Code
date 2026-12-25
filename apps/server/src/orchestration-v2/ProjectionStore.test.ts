@@ -1012,6 +1012,30 @@ it.effect("idle compaction filters keep the latest run, live work and the newest
         /^SEARCH orchestration_v2_projection_runs USING INDEX \w+ \(run_id=\?\)/,
       );
     }
+    const settlement = traceSqlStatements();
+    const window = yield* store
+      .getThreadRecords(threadId, ["runs", "messages", "subagents", "providerThreads"], {
+        minimumRunOrdinal: 4,
+        delegatedTaskMessagesOnly: true,
+        omitSettledSubagents: true,
+        providerThreadsWithPendingBackgroundTasksOnly: true,
+      })
+      .pipe(Effect.withTracer(settlement.tracer));
+    assert.deepEqual(
+      window.runs.map((run) => run.ordinal),
+      [4, 5],
+    );
+    const messages = settlement.statements.find(
+      (statement) =>
+        statement.includes("FROM orchestration_v2_projection_messages") &&
+        statement.includes("$.delegatedCompletion"),
+    );
+    assert.isDefined(messages);
+    const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${messages}`);
+    assert.include(
+      plan.map(({ detail }) => detail).join("\n"),
+      "orchestration_v2_projection_messages_delegated_task_idx",
+    );
     // An id filter reads by primary key, not every row of the thread.
     const byId = traceSqlStatements();
     const found = yield* store

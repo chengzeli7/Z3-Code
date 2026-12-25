@@ -204,12 +204,10 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
     if (source.status === "completed" || source.status === "interrupted") {
       // A finished parent may still owe a delegated answer. Keep the original
       // binding even when a linked completion wake writes the final response.
-      const settled = yield* threads.waitForThread({
+      const settled = yield* threads.inspectDelegatedWorkSettlement({
         threadId,
         projectId: ProjectId.make(binding.projectId),
         runId,
-        timeoutMs: 1,
-        untilDelegatedWorkSettled: true,
       });
       if (settled.timedOut || !settled.resultRun)
         return { runId, status: "waiting", started: true } satisfies Execution;
@@ -278,6 +276,7 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
           work: {
             resolveTarget: () => run(resolveHandoffTarget),
             deliver: (delivery) => run(deliver(delivery)),
+            sequence: (id) => run(threads.getThreadEventSequence(ThreadId.make(id))),
             observe: (binding) => run(observe(binding)),
           },
           ready: () => run(manager.pipe(Effect.map((thread) => thread !== null))),

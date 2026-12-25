@@ -1,10 +1,12 @@
 import {
   type EnvironmentId,
+  type ThreadId,
   isOrchestrationV2WorkActive,
   type OrchestratorMcpFailure,
   type ManagerCompletionReceipt as Receipt,
   type OrchestrationV2TurnItem,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -20,17 +22,32 @@ import type { McpInvocationScope } from "./McpInvocationContext.ts";
 const missingRemoteTarget = (error: OrchestratorMcpFailure) =>
   error.code === "thread_not_found" || error.code === "run_not_found";
 
-// The pending timeline item is the durable subscription. Rebuild waits from the projection
-// on every pass, so a link failure, dropped event or a restart needs no in-memory owner.
+// Only store sequence numbers. Rebuild from durable pending items on boot or after a missed event.
+type ReceiptChecks = Map<
+  ThreadId,
+  {
+    sequences: Map<ThreadId, number>;
+    due: number;
+    failures: number;
+  }
+>;
 export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(function* (
   here: EnvironmentId,
+  checks?: ReceiptChecks,
 ) {
   const threads = yield* ThreadManagementService;
   const receipts = threads.managerReceipts;
   if (!receipts) return;
   const projections = yield* ProjectionStoreV2;
   const peer = yield* Effect.serviceOption(PeerForwarding);
-  const reconcile = Effect.fn("ManagerReceipts.check")(function* (item: OrchestrationV2TurnItem) {
+  const reconcile = Effect.fn("ManagerReceipts.check")(function* (
+    item: OrchestrationV2TurnItem,
+    track: (
+      id: ThreadId,
+    ) => Effect.Effect<void, Effect.Error<ReturnType<typeof threads.getThreadEventSequence>>>,
+    pollRemote: () => void,
+    retry: () => void,
+  ) {
     const receipt =
       item.type === "system_notice" || item.type === "subagent"
         ? item.managerCompletionReceipt
@@ -98,6 +115,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
       );
     });
     if (environmentId !== undefined) {
+      pollRemote();
       if (Option.isNone(peer)) return;
       const parent = yield* threads.getThreadShell(item.threadId);
       if (!parent) return;
@@ -153,8 +171,9 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
             : 0,
       );
     }
+    yield* track(threadId);
     const child = yield* threads.getThreadShell(threadId);
-    if (!child) return;
+    if (!child) return retry();
     if (child.deletedAt !== null) return yield* finish("cancelled", runId, "任务已删除");
     if (child.pendingRuntimeRequest)
       return yield* progress(child.pendingRuntimeRequest.id, child.title);
@@ -171,6 +190,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
           !isOrchestrationV2WorkActive(task.status)
         )
           continue;
+        yield* track(task.childThreadId);
         const nested = yield* threads.getThreadShell(task.childThreadId);
         if (nested?.pendingRuntimeRequest)
           return yield* progress(
@@ -192,12 +212,10 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
     // Delegated terminal results are written atomically by the orchestrator.
     if (receipt.source === "delegate" || !runId || child.projectId !== receipt.childProjectId)
       return yield* progress(undefined, child.title);
-    const waited = yield* threads.waitForThread({
+    const waited = yield* threads.inspectDelegatedWorkSettlement({
       projectId: child.projectId,
       threadId,
       runId,
-      timeoutMs: 10,
-      untilDelegatedWorkSettled: true,
     });
     const result = waited.resultRun ?? waited.run;
     if (waited.timedOut || !result) return yield* progress(undefined, child.title);
@@ -229,7 +247,37 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
     );
   });
   const parents = yield* projections.getRecoveryThreadIds("manager-receipts");
+  const live = new Set(parents);
+  if (checks) for (const id of checks.keys()) if (!live.has(id)) checks.delete(id);
+  const now = yield* Clock.currentTimeMillis;
   for (const threadId of parents) {
+    // A local child or nested reviewer can change while its parent stays idle.
+    const last = checks?.get(threadId);
+    if (last && now < last.due) {
+      let dirty = false;
+      for (const [id, sequence] of last.sequences) {
+        if ((yield* threads.getThreadEventSequence(id)) !== sequence) {
+          dirty = true;
+          break;
+        }
+      }
+      if (!dirty) {
+        if (!receipts.enabled) yield* receipts.wakePending.open;
+        continue;
+      }
+    }
+    const sequences = new Map<ThreadId, number>();
+    const track = Effect.fnUntraced(function* (id: ThreadId) {
+      if (!checks || sequences.has(id)) return;
+      const version = yield* threads.getThreadEventSequence(id);
+      if (!sequences.has(id)) sequences.set(id, version);
+    });
+    yield* track(threadId);
+    let remote = false;
+    let failed = false;
+    const retry = () => {
+      failed = true;
+    };
     const records = yield* projections.getThreadRecords(threadId, ["turnItems"], {
       turnItemTypes: ["system_notice", "subagent"],
       turnItemStatuses: ["pending", "running", "waiting"],
@@ -237,9 +285,24 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
     yield* Effect.forEach(
       records.turnItems,
       (item) =>
-        reconcile(item).pipe(Effect.timeout("8 seconds"), Effect.ignoreCause({ log: true })),
+        reconcile(
+          item,
+          track,
+          () => {
+            remote = true;
+          },
+          retry,
+        ).pipe(
+          Effect.timeout("8 seconds"),
+          Effect.tapCause(() => Effect.sync(retry)),
+          Effect.ignoreCause({ log: true }),
+        ),
       { concurrency: 4, discard: true },
     );
+    // Remote peers have no local sequence. Keep their independent polling cadence.
+    const failures = failed ? Math.min(5, (last?.failures ?? 0) + 1) : 0;
+    const delay = failed ? Math.min(60_000, 3000 * 2 ** failures) : remote ? 0 : 60_000;
+    checks?.set(threadId, { sequences, due: now + delay, failures });
   }
 });
 
@@ -248,13 +311,16 @@ export const startManagerReceipts = Effect.gen(function* () {
   const receipts = threads.managerReceipts;
   if (!receipts) return;
   const here = yield* (yield* ServerEnvironment).getEnvironmentId;
+  const checks: ReceiptChecks = new Map();
   // Without Dot, scan once on boot, then sleep until an explicit watch is registered.
   yield* Effect.gen(function* () {
     if (!receipts.enabled) {
       yield* receipts.wakePending.await;
       yield* receipts.wakePending.close;
     }
-    yield* reconcileManagerReceipts(here).pipe(Effect.tapCause(() => receipts.wakePending.open));
+    yield* reconcileManagerReceipts(here, checks).pipe(
+      Effect.tapCause(() => receipts.wakePending.open),
+    );
   }).pipe(
     Effect.ignoreCause({ log: true }),
     Effect.andThen(Effect.sleep("3 seconds")),

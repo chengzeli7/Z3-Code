@@ -553,6 +553,7 @@ export interface ProjectionRuntimeResponseContext {
 const PROMPT_NARROWING_BLOCKING_FILTERS = [
   "runIds",
   "runForMessageId",
+  "minimumRunOrdinal",
   "scheduledRunMessageId",
   "runStatuses",
   "latestRunLimit",
@@ -592,6 +593,7 @@ export interface ProjectionRecordFilter {
   readonly includeRestartContinuations?: true;
   /** Keeps only the run referenced by this message's current `run_id`. */
   readonly runForMessageId?: MessageId;
+  readonly minimumRunOrdinal?: number;
   /** Keeps only the earliest `user_message` turn item for this message, in ordinal then ID order. */
   readonly firstUserMessageItemForMessageId?: MessageId;
   /** Keeps only the earliest run started by this scheduled task message. */
@@ -5568,6 +5570,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     OR run_id IN (SELECT value FROM json_each(${recentRunIds}))
                   )`
               }
+              ${filter?.minimumRunOrdinal === undefined ? sql`` : sql`AND ordinal >= ${filter.minimumRunOrdinal}`}
               ${selectedRunIds === undefined ? sql`` : runIdsMatch(threadId, selectedRunIds, filter?.includeRestartContinuations)}
               ${
                 filter?.runForMessageId === undefined

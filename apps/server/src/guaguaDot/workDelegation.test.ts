@@ -524,3 +524,46 @@ it("does not upgrade a legacy watch claim into proof of delivery", async () => {
     alreadyReported: true,
   });
 });
+
+it("checks unchanged bindings once per minute and retries missing rows without losing ownership", async () => {
+  using db = new NodeSqlite.DatabaseSync(":memory:");
+  let sequence = 1;
+  let now = 0;
+  let missing = false;
+  const observe = vi.fn(async () =>
+    missing ? undefined : { runId: "run", status: "waiting" as const, started: true },
+  );
+  const delegation = makeDelegation(
+    db,
+    {
+      resolveTarget: async () => ({ threadId: "manager", projectId: "dot" }),
+      deliver: async () => "delivered",
+      observe,
+      sequence: async () => sequence,
+      now: () => now,
+    },
+    vi.fn(),
+  );
+  await delegation.accept(work, () => false);
+  await expect
+    .poll(() => delegation.lookup(work.requestId, true))
+    .toMatchObject({ status: "waiting" });
+  for (now = 3000; now < 60_000; now += 3000) await delegation.refresh();
+  expect(observe).toHaveBeenCalledTimes(1);
+  await delegation.refresh();
+  expect(observe).toHaveBeenCalledTimes(2);
+  sequence++;
+  missing = true;
+  await delegation.refresh();
+  now += 3000;
+  await delegation.refresh();
+  expect(observe).toHaveBeenCalledTimes(3);
+  now += 3000;
+  await delegation.refresh();
+  expect(observe).toHaveBeenCalledTimes(4);
+  missing = false;
+  sequence++;
+  await delegation.refresh();
+  expect(observe).toHaveBeenCalledTimes(5);
+  expect(delegation.lookup(work.requestId, true)).toMatchObject({ status: "waiting" });
+});

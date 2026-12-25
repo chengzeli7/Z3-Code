@@ -567,6 +567,10 @@ export interface ThreadManagementServiceShape {
   }) => Effect.Effect<boolean>;
   /** Receipt replays start no work; skip enablement checks with the same command id so settings cannot reject accepted retries. */
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
+  /** A single projection evaluation. An unsettled run returns immediately with timedOut set. */
+  readonly inspectDelegatedWorkSettlement: (
+    input: Pick<ThreadManagementWaitInput, "threadId" | "projectId"> & { readonly runId: RunId },
+  ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
   ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
@@ -1245,9 +1249,10 @@ const make = Effect.gen(function* () {
     return { runId: run.id };
   });
 
-  const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(
-    "ThreadManagementService.waitForThread",
-  )(function* (input) {
+  const evaluateThread = Effect.fnUntraced(function* (
+    input: Omit<ThreadManagementWaitInput, "timeoutMs">,
+    timeoutMs?: number,
+  ) {
     const loadError = (cause: unknown) =>
       new ThreadManagementProjectionLoadError({
         projectId: input.projectId,
@@ -1256,9 +1261,12 @@ const make = Effect.gen(function* () {
       });
     // Taken before the first read, so a run update between that read and
     // the subscription below still replays.
-    const afterSequence = yield* orchestrator
-      .getThreadEventSequence(input.threadId)
-      .pipe(Effect.mapError(loadError));
+    const afterSequence =
+      timeoutMs === undefined
+        ? undefined
+        : yield* orchestrator
+            .getThreadEventSequence(input.threadId)
+            .pipe(Effect.mapError(loadError));
     const readRunsWith = (runIds: ReadonlyArray<RunId> | undefined) =>
       getProjectThreadRecords(
         input,
@@ -1340,10 +1348,20 @@ const make = Effect.gen(function* () {
     const delegatedWorkResult = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
       // A named run removed before it started has no work; another run's reply is not its answer.
       if (input.runId !== undefined && neverStarted(run)) return { resultRun: run, runs: [] };
+      // A restart can still own work from any ancestor. Only bound independent anchors.
+      const bounded =
+        input.runId !== undefined &&
+        anchorRun.ordinal > 1 &&
+        anchorRun.restartContinuationOfRunId === undefined;
       const all = yield* getProjectThreadRecords(
         input,
         ["runs", "messages", "subagents", "providerThreads"],
-        { messageRoles: ["user"], monitorNotificationsOnly: true },
+        {
+          delegatedTaskMessagesOnly: true,
+          omitSettledSubagents: true,
+          providerThreadsWithPendingBackgroundTasksOnly: true,
+          ...(bounded ? { minimumRunOrdinal: anchorRun.ordinal } : {}),
+        },
       );
       // A run's work is its own tasks and the wakes they lead to, not what a message sent to the
       // thread after it started: that would hold it until the whole queue drains. A later run
@@ -1361,10 +1379,13 @@ const make = Effect.gen(function* () {
             })).messages;
       const messagesByRun = Map.groupBy(laterMessages, (message) => message.runId);
       const dropped = new Set<RunId>();
+      const windowIds = bounded ? new Set(all.runs.map((candidate) => candidate.id)) : undefined;
+      const kept = (id: RunId | null | undefined) =>
+        id == null || ((!windowIds || windowIds.has(id)) && !dropped.has(id));
       // A later run can reuse a watch. Only older records need the timestamp fallback.
       const ownsWatch = (startedAt: string, completionRunId: RunId | undefined) => {
         if (input.runId === undefined) return true;
-        if (completionRunId !== undefined) return !dropped.has(completionRunId);
+        if (completionRunId !== undefined) return kept(completionRunId);
         const at = DateTime.makeUnsafe(startedAt);
         return all.runs.some(
           (candidate) =>
@@ -1375,7 +1396,7 @@ const make = Effect.gen(function* () {
         );
       };
       // Work an earlier run left open is that run's, unless the answering run continues it.
-      if (input.runId !== undefined) {
+      if (!bounded && input.runId !== undefined) {
         const runsById = new Map(all.runs.map((run) => [run.id, run]));
         const continued = new Set<RunId>();
         for (
@@ -1391,7 +1412,7 @@ const make = Effect.gen(function* () {
       }
       for (const run of laterRuns) {
         if (run.restartContinuationOfRunId !== undefined) {
-          if (dropped.has(run.restartContinuationOfRunId)) dropped.add(run.id);
+          if (!kept(run.restartContinuationOfRunId)) dropped.add(run.id);
           continue;
         }
         const own = messagesByRun.get(run.id) ?? [];
@@ -1402,7 +1423,7 @@ const make = Effect.gen(function* () {
           const sourceRunId = message.notification?.sourceRunId;
           return sourceRunId === undefined ? [] : [sourceRunId];
         });
-        if (wakes.some((parentRunId) => !dropped.has(parentRunId))) continue;
+        if (wakes.some(kept)) continue;
         const watches = own.flatMap(({ notification }) => {
           const source = notification?.source;
           return source?.kind === "monitor" && source.pullRequest
@@ -1417,7 +1438,6 @@ const make = Effect.gen(function* () {
         if (wakes.length > 0 || own.some((message) => message.notification === undefined))
           dropped.add(run.id);
       }
-      const kept = (runId: RunId | null | undefined) => runId == null || !dropped.has(runId);
       const records = {
         ...all,
         runs: all.runs.filter((run) => kept(run.id)),
@@ -1426,7 +1446,8 @@ const make = Effect.gen(function* () {
         messages: all.messages.filter(
           ({ runId, notification }) =>
             kept(runId) &&
-            !(notification?.source.kind === "monitor" && notification.source.pullRequest),
+            notification?.source.kind === "monitor" &&
+            !notification.source.pullRequest,
         ),
         subagents: all.subagents.filter((task) => kept(task.runId)),
         providerThreads: all.providerThreads.map((thread) => ({
@@ -1462,7 +1483,7 @@ const make = Effect.gen(function* () {
         return { resultRun: undefined, runs: records.runs };
       }
       const pending =
-        dropped.size === 0
+        !bounded && dropped.size === 0
           ? yield* orchestrator
               .delegatedTaskResultPending(input.threadId)
               .pipe(Effect.mapError(loadError))
@@ -1535,7 +1556,8 @@ const make = Effect.gen(function* () {
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
     });
     const initial = yield* evaluate(runs);
-    if (initial.settled) return settledResult(initial);
+    if (initial.settled || timeoutMs === undefined || afterSequence === undefined)
+      return settledResult(initial);
 
     // A declined continuation records no event, so its effect settling wakes
     // the wait too.
@@ -1584,7 +1606,7 @@ const make = Effect.gen(function* () {
       Stream.mapEffect(() => readRuns.pipe(Effect.flatMap(evaluate))),
       Stream.filter((current) => current.settled),
       Stream.runHead,
-      Effect.timeoutOption(Duration.millis(Math.max(1, input.timeoutMs))),
+      Effect.timeoutOption(Duration.millis(Math.max(1, timeoutMs))),
     );
     const waited = Option.flatten(yield* wait);
     if (Option.isSome(waited)) return settledResult(waited.value);
@@ -1593,6 +1615,12 @@ const make = Effect.gen(function* () {
     // happened, so only a still-active run counts as timed out.
     return settledResult(yield* readRuns.pipe(Effect.flatMap(evaluate)));
   });
+
+  const waitForThread: ThreadManagementServiceShape["waitForThread"] = Effect.fn(
+    "ThreadManagementService.waitForThread",
+  )((input) => evaluateThread(input, input.timeoutMs));
+  const inspectDelegatedWorkSettlement: ThreadManagementServiceShape["inspectDelegatedWorkSettlement"] =
+    (input) => evaluateThread({ ...input, untilDelegatedWorkSettled: true });
 
   const settleAfterRun: ThreadManagementServiceShape["settleAfterRun"] = Effect.fn(
     "orchestrationV2.threadManagement.settleAfterRun",
@@ -2454,6 +2482,7 @@ const make = Effect.gen(function* () {
     isProviderInstanceEnabledForProject,
     hasReceipt,
     waitForThread,
+    inspectDelegatedWorkSettlement,
     settleAfterRun,
     settleThread,
     interruptThread,
