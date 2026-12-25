@@ -13,7 +13,7 @@ import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import type { GuaguaBringToChatInput } from "./guaguaCardQuote";
 
-export type LedgerItem = NonNullable<ManagerTodo["ledger"]>;
+type LedgerItem = NonNullable<ManagerTodo["ledger"]>;
 /** Resolves once the ledger has taken or refused the change. Null when this client may not write. */
 export type UpdateLedger = ((input: ManagerLedgerUpdate) => Promise<unknown>) | null;
 
@@ -114,7 +114,7 @@ export function useLedgerStatus() {
 }
 
 /** Asks for a second press when `confirm` is set: closing a task, or speaking for the user. */
-export function ArmedButton({
+function ArmedButton({
   label,
   confirm,
   run,
