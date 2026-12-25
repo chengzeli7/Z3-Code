@@ -717,6 +717,7 @@ const layerTelemetry = Layer.unwrap(
                 ),
               );
         const tracer = yield* makeLocalFileTracer({
+          sampleRoutineSpans: true,
           filePath: tracePath,
           maxBytes: DESKTOP_LOG_FILE_MAX_BYTES,
           maxFiles: DESKTOP_LOG_FILE_MAX_FILES,

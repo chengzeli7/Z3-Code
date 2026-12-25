@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/observability";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { isGuaguaControlProject } from "@t3tools/shared/guaguaManagerThread";
@@ -1602,75 +1603,74 @@ export const layerWithOptions = (
           Deferred.doneUnsafe(previous, Exit.void);
         });
 
-      const publishToSubscribers = Effect.fn("ProviderSessionManager.publishToSubscribers")(
-        function* (entry: LiveSessionEntry, event: ProviderAdapter.ProviderAdapterEvent) {
-          const deliveredIds = new Set<number>();
+      const publishToSubscribers = Effect.fn("ProviderSessionManager.publishToSubscribers", {
+        attributes: routineSpan,
+      })(function* (entry: LiveSessionEntry, event: ProviderAdapter.ProviderAdapterEvent) {
+        const deliveredIds = new Set<number>();
 
-          while (true) {
-            const current = yield* Ref.get(entry.eventSubscribers);
-            const pending: Array<
-              [number, ProviderEventQueue<ProviderAdapter.ProviderAdapterError>]
-            > = [];
-            for (const [id, { queue, accept }] of current.entries()) {
-              if (accept !== undefined && !accept(event)) continue;
-              if (!deliveredIds.has(id)) {
-                pending.push([id, queue]);
-              }
+        while (true) {
+          const current = yield* Ref.get(entry.eventSubscribers);
+          const pending: Array<[number, ProviderEventQueue<ProviderAdapter.ProviderAdapterError>]> =
+            [];
+          for (const [id, { queue, accept }] of current.entries()) {
+            if (accept !== undefined && !accept(event)) continue;
+            if (!deliveredIds.has(id)) {
+              pending.push([id, queue]);
             }
-            if (pending.length === 0) {
-              return;
-            }
-
-            const fullPending: Array<
-              [number, ProviderEventQueue<ProviderAdapter.ProviderAdapterError>]
-            > = [];
-            for (const [id, queue] of pending) {
-              const outcome = yield* queue.tryOffer(event);
-              if (outcome === "accepted") {
-                deliveredIds.add(id);
-              } else if (outcome === "full") {
-                fullPending.push([id, queue]);
-              }
-            }
-
-            if (fullPending.length === 0) {
-              return;
-            }
-
-            if (deliveredIds.size > 0) {
-              // At least one sibling subscriber is actively draining; isolate stalled subscribers
-              // so they cannot block healthy consumers or hold up approvals/terminal events.
-              const stalledIds = new Set(fullPending.map(([id]) => id));
-              yield* Ref.update(entry.eventSubscribers, (map) => {
-                const updated = new Map(map);
-                for (const id of stalledIds) {
-                  updated.delete(id);
-                }
-                return updated;
-              });
-              const overflowError = new ProviderAdapter.ProviderAdapterEventStreamError({
-                driver: entry.runtime.driver,
-                providerSessionId: entry.runtime.providerSessionId,
-                raisedByT3: true,
-                cause:
-                  "Provider session event subscriber fell behind while sibling subscribers remained active.",
-              });
-              yield* Effect.forEach(fullPending, ([, queue]) => queue.fail(overflowError), {
-                discard: true,
-              });
-              return;
-            }
-
-            // All currently active subscribers are full (including the single-subscriber case).
-            // Wait until ANY active subscriber frees space OR a new sibling subscriber joins.
-            const addedSignal = getSubscriberSignal(entry.eventSubscribers).signal;
-            yield* Effect.raceAll([
-              ...fullPending.map(([, queue]) => queue.awaitSpace(event)),
-              Deferred.await(addedSignal),
-            ]);
           }
-        },
-      );
+          if (pending.length === 0) {
+            return;
+          }
+
+          const fullPending: Array<
+            [number, ProviderEventQueue<ProviderAdapter.ProviderAdapterError>]
+          > = [];
+          for (const [id, queue] of pending) {
+            const outcome = yield* queue.tryOffer(event);
+            if (outcome === "accepted") {
+              deliveredIds.add(id);
+            } else if (outcome === "full") {
+              fullPending.push([id, queue]);
+            }
+          }
+
+          if (fullPending.length === 0) {
+            return;
+          }
+
+          if (deliveredIds.size > 0) {
+            // At least one sibling subscriber is actively draining; isolate stalled subscribers
+            // so they cannot block healthy consumers or hold up approvals/terminal events.
+            const stalledIds = new Set(fullPending.map(([id]) => id));
+            yield* Ref.update(entry.eventSubscribers, (map) => {
+              const updated = new Map(map);
+              for (const id of stalledIds) {
+                updated.delete(id);
+              }
+              return updated;
+            });
+            const overflowError = new ProviderAdapter.ProviderAdapterEventStreamError({
+              driver: entry.runtime.driver,
+              providerSessionId: entry.runtime.providerSessionId,
+              raisedByT3: true,
+              cause:
+                "Provider session event subscriber fell behind while sibling subscribers remained active.",
+            });
+            yield* Effect.forEach(fullPending, ([, queue]) => queue.fail(overflowError), {
+              discard: true,
+            });
+            return;
+          }
+
+          // All currently active subscribers are full (including the single-subscriber case).
+          // Wait until ANY active subscriber frees space OR a new sibling subscriber joins.
+          const addedSignal = getSubscriberSignal(entry.eventSubscribers).signal;
+          yield* Effect.raceAll([
+            ...fullPending.map(([, queue]) => queue.awaitSpace(event)),
+            Deferred.await(addedSignal),
+          ]);
+        }
+      });
 
       const failSubscribers = Effect.fn("ProviderSessionManager.failSubscribers")(function* (
         entry: LiveSessionEntry,
@@ -1733,6 +1733,7 @@ export const layerWithOptions = (
 
       const writeProviderSessionEvents = Effect.fn(
         "ProviderSessionManager.writeProviderSessionEvents",
+        { attributes: routineSpan },
       )(function* (input: {
         readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
         readonly threadIds: Iterable<ThreadId>;
@@ -4571,7 +4572,7 @@ export const layerWithOptions = (
           Ref.get(sessions).pipe(
             Effect.map((current) => current.has(sessionKey(providerSessionId))),
           ),
-        get: Effect.fn("ProviderSessionManager.get")(
+        get: Effect.fn("ProviderSessionManager.get", { attributes: routineSpan })(
           function* (providerSessionId) {
             const entry = (yield* Ref.get(sessions)).get(sessionKey(providerSessionId));
             if (entry === undefined) {

@@ -118,7 +118,12 @@ describe("observability", () => {
         delegate: Tracer.make({
           span: (options) => {
             const span = new Tracer.NativeSpan(options);
-            span._spanId = "1".repeat(14) + (options.name === "sample" ? "00" : "01");
+            const suffix = options.name.startsWith("tick-")
+              ? options.name.slice(5)
+              : options.name === "sample"
+                ? "00"
+                : "01";
+            span._spanId = "1".repeat(14) + suffix;
             delegates.push(span);
             return span;
           },
@@ -132,14 +137,21 @@ describe("observability", () => {
         else if (name !== "other") span.attribute("db.system.name", "sqlite");
         if (name === "logged") span.event("diagnostic", span.status.startTime);
         span.end(
-          span.status.startTime + (name === "slow" ? 10_000_000n : 9_999_999n),
+          span.status.startTime + (name === "slow" ? 50_000_000n : 49_999_999n),
           name === "failed" ? Exit.fail("busy") : Exit.void,
         );
       }
-      assert.deepEqual(names, ["sample", "slow", "failed", "logged", "other"]);
+      for (let id = 0; id < 256; id++) {
+        const span = yield* Effect.makeSpan("tick-" + id.toString(16).padStart(2, "0")).pipe(
+          Effect.provideService(Tracer.Tracer, tracer),
+        );
+        span.attribute("t3.trace.routine", true);
+        span.end(span.status.startTime + 25_000_000n, Exit.void);
+      }
+      assert.deepEqual(names, ["sample", "slow", "failed", "logged", "other", "tick-00"]);
       assert.deepEqual(
         delegates.map((span) => span.status._tag),
-        Array(7).fill("Ended"),
+        Array(263).fill("Ended"),
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );

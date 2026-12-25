@@ -1,3 +1,4 @@
+import { routineSpan } from "@t3tools/shared/observability";
 import {
   type ApplicationProjectEvent,
   type ApplicationStoredEvent,
@@ -113,7 +114,7 @@ const layerBase: Layer.Layer<EventStoreV2, never, OrchestrationEventStore.Orches
         ...(applicationEvents.prepareProgressInsert && {
           prepareProgressInsert: applicationEvents.prepareProgressInsert,
         }),
-        append: Effect.fn("EventStoreV2.append")(function (input) {
+        append: Effect.fn("EventStoreV2.append", { attributes: routineSpan })(function (input) {
           return applicationEvents.appendAgentEvents(input).pipe(
             Effect.mapError(
               (cause) =>
@@ -136,17 +137,19 @@ const layerBase: Layer.Layer<EventStoreV2, never, OrchestrationEventStore.Orches
           applicationEvents
             .readAgentEvents({ commandId })
             .pipe(Stream.mapError((cause) => new EventStoreReadEventsError({ cause }))),
-        latestSequence: Effect.fn("EventStoreV2.latestSequence")(function (input) {
-          return applicationEvents.latestAgentSequence(input?.threadId).pipe(
-            Effect.mapError(
-              (cause) =>
-                new EventStoreReadEventsError({
-                  ...(input?.threadId === undefined ? {} : { threadId: input.threadId }),
-                  cause,
-                }),
-            ),
-          );
-        }),
+        latestSequence: Effect.fn("EventStoreV2.latestSequence", { attributes: routineSpan })(
+          function (input) {
+            return applicationEvents.latestAgentSequence(input?.threadId).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new EventStoreReadEventsError({
+                    ...(input?.threadId === undefined ? {} : { threadId: input.threadId }),
+                    cause,
+                  }),
+              ),
+            );
+          },
+        ),
         latestApplicationSequence: applicationEvents.latestApplicationSequence.pipe(
           Effect.mapError((cause) => new EventStoreReadEventsError({ cause })),
         ),

@@ -623,6 +623,9 @@ export function isDroppableRoutineOtlpRecord(record: OtlpTraceRecord): boolean {
   );
 }
 
+// Browser transport keeps its own lower threshold so remote diagnostics stay unchanged.
+const LOCAL_SLOW_ROUTINE_NANOS = 50_000_000n;
+
 class LocalFileSpan implements Tracer.Span {
   readonly _tag = "Span";
   readonly name: string;
@@ -689,7 +692,7 @@ class LocalFileSpan implements Tracer.Span {
         this.attributes.get(ROUTINE_ATTRIBUTE) === true) &&
       ExitRuntime.isSuccess(exit) &&
       this.events.length === 0 &&
-      endTime - this.status.startTime < SLOW_ROUTINE_SPAN_NANOS &&
+      endTime - this.status.startTime < LOCAL_SLOW_ROUTINE_NANOS &&
       !keepRoutineSample(this.spanId)
     );
   }

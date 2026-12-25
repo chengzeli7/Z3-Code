@@ -75,15 +75,24 @@ const onSpeedLimitChange: ElectronPowerMonitor["Service"]["onSpeedLimitChange"] 
   ).pipe(Effect.asVoid);
 };
 
+// Telemetry polls the same threshold. Reuse the effect, never its reading.
+let idleCheck: { threshold: number; read: Effect.Effect<ElectronIdleState> } | undefined;
+
+function getSystemIdleState(threshold: number) {
+  if (idleCheck?.threshold !== threshold) {
+    idleCheck = {
+      threshold,
+      read: Effect.sync(() => Electron.powerMonitor.getSystemIdleState(threshold)),
+    };
+  }
+  return idleCheck.read;
+}
+
 /** @public */
 export const make = ElectronPowerMonitor.of({
   isOnBatteryPower: Effect.sync(() => Electron.powerMonitor.isOnBatteryPower()),
   getSystemIdleTime: Effect.sync(() => Electron.powerMonitor.getSystemIdleTime()),
-  getSystemIdleState: Effect.fn("ElectronPowerMonitor.getSystemIdleState")(
-    function (idleThresholdSeconds) {
-      return Effect.sync(() => Electron.powerMonitor.getSystemIdleState(idleThresholdSeconds));
-    },
-  ),
+  getSystemIdleState,
   getCurrentThermalState: Effect.sync(() => Electron.powerMonitor.getCurrentThermalState()),
   onSimpleEvent,
   onThermalStateChange,
