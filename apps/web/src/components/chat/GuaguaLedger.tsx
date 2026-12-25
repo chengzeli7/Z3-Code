@@ -138,6 +138,7 @@ function ArmedButton({
       {...data}
       type="button"
       size="xs-multiline"
+      className="min-w-0 max-w-full justify-start text-start wrap-anywhere"
       variant={armed ? "warning-outline" : variant}
       disabled={disabled || busy}
       title={title}
@@ -169,9 +170,9 @@ export function QuestionOptions({
   const { id, revision } = todo;
   if (!question || !id || revision === undefined) return null;
   return (
-    <div data-ledger-question={question.id} className="space-y-1.5 px-2.5 pb-2.5">
+    <div data-ledger-question={question.id} className="min-w-0 space-y-1.5 px-2.5 pb-2.5">
       <p className="text-xs leading-4.5 wrap-anywhere text-foreground">{question.text}</p>
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex min-w-0 flex-wrap gap-1.5">
         {question.options.map((choice) => (
           <ArmedButton
             key={choice}

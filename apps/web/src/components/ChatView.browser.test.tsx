@@ -2850,6 +2850,7 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   document.head.append(style);
   using _style = { [Symbol.dispose]: () => style.remove() };
   const errors = vi.spyOn(console, "error");
+  const choice = "维持旧设计（重开停顶部），回复 QA 确认关闭";
   const projectId = ProjectId.make("dot-ledger");
   const thread = {
     ...threadWithHistory("ledger-manager", 2),
@@ -2888,8 +2889,8 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
         question: {
           id: 7,
           text: "埋点包已出，是否提测？",
-          options: ["提测", "先不提"],
-          recommended: "提测",
+          options: [choice, "先不提"],
+          recommended: choice,
         },
       }),
       ...order.map((id) =>
@@ -3065,9 +3066,19 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
 
   // An answer takes two presses, and an open question blocks closing the task.
   const option = decision.querySelector<HTMLButtonElement>('[data-ledger-action="answer"]')!;
-  expect(option.textContent).toBe("提测（推荐）");
+  const checkOption = () => {
+    const card = row("T339");
+    const box = option.getBoundingClientRect();
+    expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+    expect(box.right).toBeLessThanOrEqual(card.getBoundingClientRect().right);
+    expect(option.scrollWidth).toBeLessThanOrEqual(option.clientWidth);
+    expect(box.height).toBeGreaterThan(2 * parseFloat(getComputedStyle(option).lineHeight));
+  };
+  expect(option.textContent).toBe(`${choice}（推荐）`);
+  checkOption();
   await act(() => option.click());
-  expect(option.textContent).toBe("确认：提测");
+  expect(option.textContent).toBe(`确认：${choice}`);
+  checkOption();
   await act(() => option.click());
   await act(() => row("T339").querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
   expect(
@@ -3087,7 +3098,7 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   expect(calls).toEqual([
     { action: "linear", key: "APP-2", decision: "start" },
     { action: "linear", key: "APP-1", decision: "ignore" },
-    { action: "answer", id: "T339", revision: 3, questionId: 7, choice: "提测" },
+    { action: "answer", id: "T339", revision: 3, questionId: 7, choice },
     { action: "done", id: "T3", revision: 3 },
     { action: "start", id: "T344", revision: 3 },
   ]);
