@@ -16,8 +16,10 @@ import {
 import { useProjectFileQuery } from "../files/projectFilesQueryState";
 import { useGuaguaRailStore } from "../../backgroundRelayStore";
 import {
+  FeishuNotes,
   LedgerActions,
   LinearRow,
+  PromiseDetails,
   QuestionOptions,
   useLedgerStatus,
   type UpdateLedger,
@@ -658,6 +660,9 @@ function GoalRow({
         )}
       </div>
       {direct && todo && updateLedger && <QuestionOptions todo={todo} update={updateLedger} />}
+      {todo?.ledger?.promise && (direct || expanded || ledger?.phase === "promise") && (
+        <PromiseDetails todo={todo} update={updateLedger} />
+      )}
       {direct &&
         goal.attention.map((task) => (
           <div
@@ -910,6 +915,7 @@ function WorkPanel({
   const [memos, setMemos] = useState(false);
   const [background, setBackground] = useState(false);
   const [linearOpen, setLinearOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [history, setHistory] = useState(false);
   const [log, setLog] = useState(false);
   const [limit, setLimit] = useState(20);
@@ -972,6 +978,7 @@ function WorkPanel({
       )
     : groups.active;
   const linear = query.data?.linear ?? [];
+  const notes = query.data?.feishuNotes ?? [];
   const urgentLinear = linear.filter((item) => item.urgent);
   const shownLinear = linearOpen ? linear : urgentLinear;
   const changed = groups.waiting.filter(
@@ -1119,6 +1126,19 @@ function WorkPanel({
               <span>{radar.count}</span>
             </h3>
             {radar.list}
+          </section>
+        )}
+        {notes.length > 0 && (
+          <section data-manager-feishu-notes="">
+            <Disclosure
+              secondary
+              label={gt`Good to know`}
+              summary={notes[0]!.summary}
+              count={notes.length}
+              expanded={notesOpen}
+              toggle={() => setNotesOpen(!notesOpen)}
+            />
+            {notesOpen && <FeishuNotes notes={notes} update={updateLedger} />}
           </section>
         )}
         {linear.length > 0 && (

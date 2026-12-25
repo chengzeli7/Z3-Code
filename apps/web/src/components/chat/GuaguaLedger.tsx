@@ -1,14 +1,16 @@
 import type {
+  ManagerFeishuNote,
   ManagerLedgerUpdate,
   ManagerLinearItem,
   ManagerTaskFact,
   ManagerTodo,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react";
-import { ArrowUpRightIcon } from "lucide-react";
+import { ArrowUpRightIcon, CheckIcon, CopyIcon } from "lucide-react";
 import { useState } from "react";
 
 import { formatRelativeTimeLabel } from "../../timestampFormat";
+import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import type { GuaguaBringToChatInput } from "./guaguaCardQuote";
@@ -95,6 +97,11 @@ export function useLedgerStatus() {
       bounced: gt`Returned by QA`,
       waiting: gt({ context: "work panel" })`Waiting`,
       memo: gt({ context: "work panel" })`Memo`,
+      promise: item.promise?.chased
+        ? gt`They are asking again`
+        : gt`You promised an answer and have not given it`,
+      asked: gt`Handed over to look into`,
+      reply: gt`Looked into, ready to answer`,
     }[item.phase];
     const facts = item.facts.flatMap((fact) => factLabel(fact) ?? []);
     const oldest = item.facts
@@ -230,6 +237,128 @@ export function LedgerActions({
         confirm={gt`Confirm giving up`}
         run={run("drop")}
       />
+    </>
+  );
+}
+
+const FEISHU_LINK = /^https:\/\/(?:[a-z0-9-]+\.)*(?:feishu\.cn|larksuite\.com)\//i;
+
+function FeishuLink({ href, label }: { href: string | null; label: string }) {
+  if (!href || !FEISHU_LINK.test(href)) return null;
+  return (
+    <a
+      className="ms-auto inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground focus-visible:outline-ring"
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      aria-label={label}
+    >
+      <ArrowUpRightIcon className="size-3.5" aria-hidden />
+    </a>
+  );
+}
+
+/** What was asked, what was found, and the answer still to be sent. Sending stays with the user. */
+export function PromiseDetails({ todo, update }: { todo: ManagerTodo; update: UpdateLedger }) {
+  const gt = useGT();
+  const { copyToClipboard, isCopied } = useCopyToClipboard();
+  const promise = todo.ledger?.promise;
+  const { id, revision } = todo;
+  const phase = todo.ledger?.phase;
+  if (!promise || !id || revision === undefined) return null;
+  const { draft } = promise;
+  return (
+    <div data-ledger-promise={id} className="space-y-1.5 px-2.5 pb-2.5 text-xs leading-4.5">
+      {promise.quote && (
+        <blockquote className="line-clamp-3 border-s-2 border-border ps-2 text-2xs text-muted-foreground wrap-anywhere">
+          {promise.quote}
+        </blockquote>
+      )}
+      {promise.finding && <p className="wrap-anywhere text-foreground">{promise.finding}</p>}
+      {draft && (
+        <p
+          data-promise-draft=""
+          className="rounded-lg bg-foreground/5 p-2 whitespace-pre-wrap wrap-anywhere text-foreground select-text"
+        >
+          {draft}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {phase === "promise" && update && (
+          <ArmedButton
+            data-ledger-action="investigate"
+            variant="outline"
+            label={gt`Have AI look into it`}
+            run={() => update({ action: "investigate", id, revision })}
+          />
+        )}
+        {draft && (
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            data-promise-copy=""
+            onClick={() => copyToClipboard(draft)}
+          >
+            {isCopied ? <CheckIcon aria-hidden /> : <CopyIcon aria-hidden />}
+            {isCopied ? gt`Copied` : gt`Copy reply`}
+          </Button>
+        )}
+        <FeishuLink
+          href={promise.link}
+          label={gt`Open the message from ${{ name: promise.person }} in Feishu`}
+        />
+      </div>
+    </div>
+  );
+}
+
+export function FeishuNotes({
+  notes,
+  update,
+}: {
+  notes: readonly ManagerFeishuNote[];
+  update: UpdateLedger;
+}) {
+  const gt = useGT();
+  const kinds = {
+    know: null,
+    answer: gt`Bot replied`,
+    alert: gt`Bot alert`,
+  };
+  return (
+    <>
+      <ul>
+        {notes.map((note) => (
+          <li
+            key={note.id}
+            data-feishu-note={note.kind}
+            className="flex items-start gap-1.5 border-b border-border/50 px-2.5 py-2 last:border-b-0"
+          >
+            <span className="min-w-0 flex-1 wrap-anywhere">
+              <span className="block text-2xs leading-4 text-muted-foreground">
+                {[kinds[note.kind], note.person, note.place, note.taskId]
+                  .filter((part, index, parts) => part && parts.indexOf(part) === index)
+                  .join(" · ")}
+              </span>
+              <span className="block text-xs leading-4.5 text-foreground">{note.summary}</span>
+            </span>
+            <FeishuLink
+              href={note.link}
+              label={gt`Open the message from ${{ name: note.person }} in Feishu`}
+            />
+          </li>
+        ))}
+      </ul>
+      {update && (
+        <div className="px-1.5 pt-1">
+          <ArmedButton
+            data-ledger-action="notes-read"
+            label={gt`Mark all as read`}
+            run={() => update({ action: "notes-read", noteIds: notes.map((note) => note.id) })}
+          />
+        </div>
+      )}
     </>
   );
 }

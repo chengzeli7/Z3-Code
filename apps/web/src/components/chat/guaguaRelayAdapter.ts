@@ -596,7 +596,13 @@ function stripGuaguaTitleDecorators(raw: string): string {
 
 function classifyWorkflowKind(workflow: string): GuaguaWorkflowKind {
   if (workflow === "guagua-pr-watch" || workflow === "guagua-pr") return "pr_watch";
-  if (workflow === "guagua-feishu-topic" || workflow === "guagua-feishu") return "feishu";
+  if (
+    workflow === "guagua-feishu-topic" ||
+    workflow === "guagua-feishu" ||
+    workflow === "guagua-radar-card" ||
+    workflow === "guagua-radar"
+  )
+    return "feishu";
   if (workflow === "guagua-brief-card" || workflow === "guagua-brief") return "brief";
   if (workflow === "guagua-handoff") return "handoff";
   if (workflow === "guagua-linear-triage" || workflow === "guagua-linear") return "linear";
@@ -1497,6 +1503,7 @@ function readThreadIdFromQuestionData(question: WorkflowQuestion): string | null
 const POLLER_WORKFLOWS: ReadonlySet<string> = new Set([
   "guagua-ledger",
   "guagua-feishu",
+  "guagua-radar",
   "guagua-pr",
   "guagua-linear",
   "guagua-brief",
