@@ -2151,6 +2151,14 @@ export function createServerEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.id, input.revision]),
       },
     }),
+    updateManagerLedger: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:manager-ledger:update",
+      tag: WS_METHODS.managerUpdateLedger,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input]),
+      },
+    }),
     answerWorkflowQuestion: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:answer",
       tag: WS_METHODS.workflowsAnswer,

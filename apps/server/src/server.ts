@@ -46,6 +46,7 @@ import * as LaunchCompletionNoticeTracker from "./mcp/LaunchCompletionNoticeTrac
 import { startManagerReceipts } from "./mcp/managerReceiptWorker.ts";
 import * as GuaguaDotConfig from "./guaguaDot/enabled.ts";
 import * as GuaguaDot from "./guaguaDot/service.ts";
+import { watchBoundThreads } from "./guaguaDot/ledger.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -762,6 +763,17 @@ const layerBackgroundCompactionWorker = Layer.effectDiscard(
     yield* service.start(orchestrator.streamDomainEvents);
   }),
 ).pipe(Layer.provide(ProjectionStoreV2.layer));
+const layerManagerLedgerWorker = Layer.effectDiscard(
+  OrchestratorV2.pipe(
+    Effect.flatMap((orchestrator) =>
+      ServerActivation.forkParked(
+        watchBoundThreads(orchestrator.streamDomainEvents).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("manager ledger watch ended", { cause })),
+        ),
+      ),
+    ),
+  ),
+).pipe(Layer.provide(ProcessRunner.layer));
 const layerThreadPullRequestWorker = Layer.effectDiscard(
   ThreadPullRequestService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService));
@@ -1496,6 +1508,7 @@ const layerMakeServer = Layer.unwrap(
     const layerServerApplication = Layer.mergeAll(
       // Discard unused forks before runtime shutdown closes the provider connections.
       layerBackgroundCompactionWorker,
+      layerManagerLedgerWorker,
       Layer.effectDiscard(Effect.forkScoped(GuaguaDot.serve)).pipe(
         Layer.provide(
           Layer.mergeAll(

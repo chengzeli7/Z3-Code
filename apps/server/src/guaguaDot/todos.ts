@@ -2,6 +2,7 @@ import { parseTodoFields } from "@t3tools/shared/guaguaTodo";
 import { ThreadId, type ManagerTodo } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { guaguaDotEnabled } from "./enabled.ts";
+import { LedgerUnreadableError, ledgerPaths, readLedger } from "./ledger.ts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -55,10 +56,19 @@ export const makeManagerTodos = Effect.gen(function* () {
   const path = yield* Path.Path;
   const directory = path.join(yield* HostProcess.HomeDirectory, ".z3-code-dot", "memory");
   const file = path.join(directory, "TODOS.md");
+  const ledger = yield* ledgerPaths;
   const unavailable = { items: null };
   if (!enabled) return Stream.make(unavailable);
 
   const read = Effect.gen(function* () {
+    // Once there is a ledger, TODOS.md is only a summary of it. A ledger that cannot be read is
+    // reported as such: falling back to the summary would show it as if it were complete.
+    if (yield* fs.exists(ledger.file)) {
+      return yield* Effect.try({
+        try: () => readLedger(ledger.file),
+        catch: (cause) => new LedgerUnreadableError({ cause }),
+      });
+    }
     const info = yield* fs.lstat(file);
     if (info.type !== "File" || info.size > 64n * 1024n) return unavailable;
     return { items: parseManagerTodos(yield* fs.readFileString(file), true) };
@@ -68,15 +78,29 @@ export const makeManagerTodos = Effect.gen(function* () {
   return Stream.unwrap(
     Effect.gen(function* () {
       const ready = yield* Deferred.make<void>();
-      const events = fs
+      const summary = fs
         .watch(directory, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
-        .pipe(
-          Stream.filter((event) => path.resolve(directory, event.path) === file),
-          Stream.debounce("100 millis"),
-        );
-      return Stream.merge(events, Stream.fromEffect(Deferred.await(ready)), {
-        haltStrategy: "left",
-      }).pipe(
+        .pipe(Stream.filter((event) => path.resolve(directory, event.path) === file));
+      const changes = (yield* fs.exists(ledger.directory).pipe(Effect.orElseSucceed(() => false)))
+        ? Stream.merge(
+            summary,
+            fs
+              .watch(ledger.directory)
+              .pipe(
+                Stream.filter((event) =>
+                  path.resolve(ledger.directory, event.path).startsWith(ledger.file),
+                ),
+              ),
+          )
+        : summary;
+      const events = changes.pipe(Stream.debounce("100 millis"));
+      // A result that nobody collects moves up with time alone.
+      const clock = Stream.tick("1 minute").pipe(Stream.drop(1));
+      return Stream.merge(
+        Stream.merge(events, clock, { haltStrategy: "left" }),
+        Stream.fromEffect(Deferred.await(ready)),
+        { haltStrategy: "left" },
+      ).pipe(
         Stream.mapEffect(() => read),
         Stream.changesWith((previous, next) => Equal.equals(previous, next)),
         Stream.catch(() => Stream.make(unavailable)),

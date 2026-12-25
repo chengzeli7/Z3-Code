@@ -718,6 +718,7 @@ export const WS_METHODS = {
 
   managerTodos: "manager.todos",
   managerArchiveTodo: "manager.archiveTodo",
+  managerUpdateLedger: "manager.updateLedger",
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
@@ -2626,15 +2627,114 @@ const WsSubscribeServerLifecycleRpc = Rpc.make(WS_METHODS.subscribeServerLifecyc
   stream: true,
 });
 
+const ManagerTaskPhase = Schema.Literals([
+  "question",
+  "approval",
+  "running",
+  "queued",
+  "dispatch",
+  "collect",
+  "failed",
+  "bounced",
+  "waiting",
+  "memo",
+]);
+
+/** What an outside system last said about something a task is bound to. */
+const ManagerTaskFact = Schema.Struct({
+  kind: Schema.Literals(["thread", "pr", "build", "linear"]),
+  ref: Schema.String,
+  state: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  url: Schema.NullOr(Schema.String),
+  observedAt: Schema.NullOr(Schema.String),
+  stale: Schema.Boolean,
+});
+export type ManagerTaskFact = typeof ManagerTaskFact.Type;
+
+/** Present only on tasks from the ledger. Placement is computed there, never by the client. */
+const ManagerTaskLedger = Schema.Struct({
+  phase: ManagerTaskPhase,
+  overdue: Schema.Boolean,
+  note: Schema.NullOr(Schema.String),
+  waitKind: Schema.NullOr(Schema.String),
+  waitFor: Schema.NullOr(Schema.String),
+  changedAt: Schema.NullOr(Schema.String),
+  question: Schema.NullOr(
+    Schema.Struct({
+      id: Schema.Int,
+      text: Schema.String,
+      options: Schema.Array(Schema.String),
+      recommended: Schema.String,
+    }),
+  ),
+  facts: Schema.Array(ManagerTaskFact),
+});
+
 export const ManagerTodo = Schema.Struct({
   revision: Schema.optional(Schema.Int),
-  group: Schema.Literals(["decision", "working", "waiting"]),
+  group: Schema.Literals(["decision", "working", "waiting", "memo"]),
   id: Schema.NullOr(Schema.String),
   title: Schema.String,
   status: Schema.NullOr(Schema.String),
   threadId: Schema.NullOr(ThreadId),
+  ledger: Schema.optional(ManagerTaskLedger),
 });
 export type ManagerTodo = typeof ManagerTodo.Type;
+
+/** A change on a Linear issue that no open task tracks yet. */
+export const ManagerLinearItem = Schema.Struct({
+  key: Schema.String,
+  title: Schema.String,
+  url: Schema.NullOr(Schema.String),
+  status: Schema.String,
+  priority: Schema.Int,
+  kind: Schema.Literals(["assigned", "priority", "bounced"]),
+  detail: Schema.String,
+  changedAt: Schema.String,
+  urgent: Schema.Boolean,
+  stale: Schema.Boolean,
+});
+export type ManagerLinearItem = typeof ManagerLinearItem.Type;
+
+const ManagerTaskId = Schema.String.check(Schema.isPattern(/^T[0-9]+$/));
+const ManagerTaskVersion = { id: ManagerTaskId, revision: Schema.Int };
+
+export const ManagerLedgerUpdate = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literals(["done", "drop", "memo", "start"]),
+    ...ManagerTaskVersion,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("answer"),
+    ...ManagerTaskVersion,
+    questionId: Schema.Int,
+    choice: Schema.String.check(Schema.isMaxLength(500)),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("reorder"),
+    ids: Schema.Array(ManagerTaskId).check(Schema.isMaxLength(500)),
+    orderRevision: Schema.Int,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("linear"),
+    key: Schema.String.check(Schema.isPattern(/^[A-Z][A-Z0-9]{1,9}-[0-9]+$/)),
+    decision: Schema.Literals(["start", "memo", "ignore"]),
+  }),
+]);
+export type ManagerLedgerUpdate = typeof ManagerLedgerUpdate.Type;
+
+export const ManagerLedgerUpdateResult = Schema.Struct({
+  status: Schema.Literals(["ok", "stale", "blocked", "unavailable"]),
+  message: Schema.optional(Schema.String),
+});
+export type ManagerLedgerUpdateResult = typeof ManagerLedgerUpdateResult.Type;
+
+const WsManagerUpdateLedgerRpc = Rpc.make(WS_METHODS.managerUpdateLedger, {
+  payload: ManagerLedgerUpdate,
+  success: ManagerLedgerUpdateResult,
+  error: EnvironmentAuthorizationError,
+});
 
 const WsManagerArchiveTodoRpc = Rpc.make(WS_METHODS.managerArchiveTodo, {
   payload: Schema.Struct({
@@ -2647,7 +2747,12 @@ const WsManagerArchiveTodoRpc = Rpc.make(WS_METHODS.managerArchiveTodo, {
 
 const WsManagerTodosRpc = Rpc.make(WS_METHODS.managerTodos, {
   payload: Schema.Struct({}),
-  success: Schema.Struct({ items: Schema.NullOr(Schema.Array(ManagerTodo)) }),
+  success: Schema.Struct({
+    items: Schema.NullOr(Schema.Array(ManagerTodo)),
+    /** Set when the items come from the ledger, whose order can be changed. */
+    orderRevision: Schema.optional(Schema.Int),
+    linear: Schema.optional(Schema.Array(ManagerLinearItem)),
+  }),
   error: EnvironmentAuthorizationError,
   stream: true,
 });
@@ -2922,6 +3027,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsManagerTodosRpc,
+  WsManagerUpdateLedgerRpc,
   WsManagerArchiveTodoRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
