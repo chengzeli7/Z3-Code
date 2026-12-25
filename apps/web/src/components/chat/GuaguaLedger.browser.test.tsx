@@ -52,6 +52,8 @@ it("offers an investigation for a promise and only a copy for the finished answe
     });
     expect(query("blockquote")!.textContent).toBe("段落生图尺寸很奇怪");
     expect(query("a")!.getAttribute("href")).toBe(promise.link);
+    // Putting it off only makes sense once it has asked for attention.
+    expect(query('[data-ledger-action="snooze"]')).toBeNull();
     const button = query('[data-ledger-action="investigate"]')!;
     expect(button.textContent).toBe("让 AI 查");
     await act(() => button.click());
@@ -60,6 +62,15 @@ it("offers an investigation for a promise and only a copy for the finished answe
       id: "T350",
       revision: 4,
     });
+  }
+  {
+    const late = { ...todo("promise", { chased: true }), group: "decision" as const };
+    await using _app = await render(<PromiseDetails todo={late} update={update} />, {
+      locale: "zh",
+    });
+    expect(query('[data-ledger-action="snooze"]')!.textContent).toBe("3 小时后再提醒");
+    await act(() => query('[data-ledger-action="snooze"]')!.click());
+    expect(update).toHaveBeenLastCalledWith({ action: "snooze", id: "T350", revision: 4 });
   }
   const ready = todo("reply", { finding: "比例写死", draft: "是比例写死了，已修" });
   await using _app = await render(<PromiseDetails todo={ready} update={update} />, {
@@ -70,7 +81,7 @@ it("offers an investigation for a promise and only a copy for the finished answe
   await act(() => query("[data-promise-copy]")!.click());
   await vi.waitFor(() => expect(copied).toHaveBeenCalledWith("是比例写死了，已修"));
   await vi.waitFor(() => expect(query("[data-promise-copy]")!.textContent).toBe("已复制"));
-  expect(update).toHaveBeenCalledOnce();
+  expect(update).toHaveBeenCalledTimes(2);
 });
 
 it("hides writes without permission and refuses links that do not lead to Feishu", async () => {

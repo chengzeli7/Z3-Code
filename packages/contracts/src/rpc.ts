@@ -2730,7 +2730,7 @@ const ManagerTaskVersion = { id: ManagerTaskId, revision: Schema.Int };
 
 export const ManagerLedgerUpdate = Schema.Union([
   Schema.Struct({
-    action: Schema.Literals(["done", "drop", "memo", "start", "investigate"]),
+    action: Schema.Literals(["done", "drop", "memo", "start", "investigate", "snooze"]),
     ...ManagerTaskVersion,
   }),
   Schema.Struct({

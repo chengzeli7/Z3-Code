@@ -292,6 +292,13 @@ export function PromiseDetails({ todo, update }: { todo: ManagerTodo; update: Up
             run={() => update({ action: "investigate", id, revision })}
           />
         )}
+        {phase === "promise" && todo.group === "decision" && update && (
+          <ArmedButton
+            data-ledger-action="snooze"
+            label={gt`Remind me in 3 hours`}
+            run={() => update({ action: "snooze", id, revision })}
+          />
+        )}
         {draft && (
           <Button
             type="button"
