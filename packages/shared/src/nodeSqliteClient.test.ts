@@ -120,6 +120,41 @@ const makeTempDatabase = Effect.gen(function* () {
   return { filename, other };
 });
 
+it.effect(
+  "sets connection-local temporary storage, page caches and bounded mappings for WAL workers",
+  () =>
+    Effect.gen(function* () {
+      const { filename } = yield* makeTempDatabase;
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const settings = sql.withTransaction(
+          Effect.gen(function* () {
+            return {
+              temp: (yield* sql`PRAGMA temp_store`)[0]?.temp_store,
+              cache: (yield* sql`PRAGMA cache_size`)[0]?.cache_size,
+              mmap: (yield* sql`PRAGMA mmap_size`)[0]?.mmap_size,
+            };
+          }),
+        );
+        const writer = yield* settings;
+        const readers = yield* Effect.forEach(
+          [0, 1, 2, 3],
+          () => settings.pipe(SqliteClient.readOnly),
+          { concurrency: 4 },
+        );
+        assert.deepEqual(
+          { writer, readers },
+          {
+            writer: { temp: 2, cache: -32768, mmap: 268435456 },
+            readers: Array.from({ length: 4 }, () => ({ temp: 2, cache: -16384, mmap: 268435456 })),
+          },
+        );
+      }).pipe(
+        Effect.provide(SqliteClient.layer({ filename, writerWorker: true, readerWorker: true })),
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect.each([false, true])("batches worker results without losing rows (reader=%s)", (reader) =>
   Effect.gen(function* () {
     const { filename } = yield* makeTempDatabase;

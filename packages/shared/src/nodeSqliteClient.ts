@@ -218,6 +218,9 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
+  // Each worker owns a connection, including replacements after a failed read.
+  next.exec("PRAGMA temp_store = MEMORY; PRAGMA mmap_size = 268435456;");
+  next.exec("PRAGMA cache_size = -" + workerData.cacheKiB);
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -467,6 +470,8 @@ const makeWorkerConnection = Effect.fnUntraced(function* (options: {
         filename: options.filename,
         readOnly,
         requireWal: options.role === "reader",
+        // Budget 64 MiB across the four WAL readers and 32 MiB for the writer.
+        cacheKiB: options.role === "reader" ? 16 * 1024 : 32 * 1024,
         allowExtension: false,
         prepareCacheSize: 200,
       },

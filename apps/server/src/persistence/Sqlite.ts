@@ -95,6 +95,8 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
         yield* sql`PRAGMA temp_store = FILE;`;
         yield* migrate;
       }
+      // Restore the writer after index builds and cover non-worker test connections.
+      // WAL readers set their own connection-local pragmas on open.
       yield* sql`PRAGMA temp_store = MEMORY;`;
       // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
       // Connections cache stats; reload after deleting them.
