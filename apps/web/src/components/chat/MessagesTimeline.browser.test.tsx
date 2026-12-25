@@ -1933,11 +1933,17 @@ it.each(["ordinary", "manager", "without-receipts"] as const)(
     } else {
       expect(header?.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
     }
-    for (const id of ["latest", "answer"]) {
-      const row = screen.container.querySelector(`[data-message-id="${id}"]`);
-      const bar = row?.querySelector('[aria-label="Copy message"]')?.closest(".tabular-nums");
-      expect(bar).toBeTruthy();
-      expect(getComputedStyle(bar!).opacity).toBe("1");
+    const bar = (id: string) =>
+      screen.container
+        .querySelector(`[data-message-id="${id}"] [aria-label="Copy message"]`)!
+        .closest(".tabular-nums")!;
+    expect(getComputedStyle(bar("latest")).opacity).toBe("1");
+    // Every manager message has actions under its last reply. Only the newest stay in view.
+    for (const id of manager ? ["answer", "progress"] : ["answer"]) {
+      expect(getComputedStyle(bar(id)).opacity).toBe(manager ? "0" : "1");
+      if (!manager) continue;
+      await userEvent.hover(bar(id));
+      await vi.waitFor(() => expect(getComputedStyle(bar(id)).opacity).toBe("1"));
     }
   },
 );
@@ -2480,7 +2486,7 @@ describe("MessagesTimeline thread find", () => {
     }
     expect(onLoadGap.mock.calls).toEqual([["hidden-row"], ["after-gap"]]);
   });
-  it("retries manager history on upward intent without exposing error or sync rows", async () => {
+  it("retries manager history from its button or an upward gesture without raw errors or sync rows", async () => {
     setup();
     const props = baseProps();
     const onLoadEarlier = vi.fn();
@@ -2514,6 +2520,8 @@ describe("MessagesTimeline thread find", () => {
     expect(onLoadEarlier).not.toHaveBeenCalled();
     await act(() => scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -1 })));
     await vi.waitFor(() => expect(onLoadEarlier).toHaveBeenCalledTimes(1));
+    await screen.getByRole("button", { name: "Retry" }).click();
+    expect(onLoadEarlier).toHaveBeenCalledTimes(2);
   });
   it("prefetches earlier turns when scrolling up toward the top without clicking Load earlier turns", async () => {
     setup();
@@ -3603,7 +3611,7 @@ describe("P0 thinking status row and subagent aggregation", () => {
   );
 
   it.each(["steer", "wake"])(
-    "keeps a single quiet manager wait below the last message on %s",
+    "keeps a single quiet manager wait where the next reply lands on %s",
     async (scenario) => {
       setup();
       __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
@@ -3670,23 +3678,30 @@ describe("P0 thinking status row and subagent aggregation", () => {
       expect(root.querySelectorAll("[data-manager-thinking]")).toHaveLength(1);
       const bubble = root.querySelector("[data-manager-thinking]")!;
       const wait = bubble.closest("[data-timeline-row-kind]")!;
-      const avatar = wait.querySelector("[data-guagua-avatar]")!;
-      expect(avatar.checkVisibility()).toBe(true);
-      expect(avatar.getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
-      expect(avatar.getBoundingClientRect().right).toBeLessThan(
-        bubble.getBoundingClientRect().left,
-      );
-      expect(avatar.getBoundingClientRect().width).toBe(40);
       const center = (element: Element) => {
         const rect = element.getBoundingClientRect();
         return rect.top + rect.height / 2;
       };
-      expect(center(avatar)).toBeCloseTo(center(bubble));
       expect(bubble.querySelectorAll(":scope > span > span")).toHaveLength(3);
       expect(center(bubble.firstElementChild!)).toBeCloseTo(center(bubble));
-      expect(bubble.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-        [...root.querySelectorAll("[data-message-role]")].at(-1)!.getBoundingClientRect().bottom,
-      );
+      expect(wait.getBoundingClientRect().height).toBeGreaterThanOrEqual(44);
+      const last = [...root.querySelectorAll("[data-message-role]")].at(-1)!;
+      if (scenario === "steer") {
+        // The follow-up has not been read. The next reply still answers the message above it.
+        expect(wait.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+          last.getBoundingClientRect().top,
+        );
+        // Too narrow for gutter avatars, so like a reply it keeps to the lane without one.
+        expect(wait.querySelector("[data-guagua-avatar]")!.checkVisibility()).toBe(false);
+      } else {
+        expect(bubble.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+          last.getBoundingClientRect().bottom,
+        );
+        // The turn's avatar already sits on its first reply.
+        expect(wait.querySelector("[data-guagua-avatar]")).toBeNull();
+        const reply = last.querySelector("[data-thread-find-text]")!;
+        expect(bubble.getBoundingClientRect().left).toBeCloseTo(reply.getBoundingClientRect().left);
+      }
       await screen.rerender(ui(false));
       expect(root.querySelector("[data-manager-thinking]")).toBeNull();
       expect(root.querySelector('[data-timeline-row-kind="working"]')).toBeTruthy();

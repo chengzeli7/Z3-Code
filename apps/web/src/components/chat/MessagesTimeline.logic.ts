@@ -660,6 +660,8 @@ type MessagesTimelineRowContent =
       subagentWait?: SubagentWaitSummary;
       groupId?: string;
       expanded?: boolean;
+      /** The manager's wait stands in for the reply that lands here, avatar included. */
+      showAssistantAvatar?: boolean;
     }
   | {
       kind: "work-toggle";
@@ -739,8 +741,20 @@ type MessagesTimelineRowContent =
       /** Set when the message above is a steer too, so the label shows once. */
       continuesSteer?: boolean;
       guaguaAvatarSrc?: string;
+      /** The running turn has not picked up this manager steer yet. */
+      awaitingRead?: boolean;
+      /** An earlier manager reply keeps its actions out of sight until hovered. */
+      actionsOnHover?: boolean;
       /** Anchors the model brand avatar once per assistant turn at the start of its visible body. */
       showAssistantAvatar?: boolean;
+    }
+  | {
+      /** A manager turn that failed or stopped, noted under the message it left unfinished. */
+      kind: "manager-unfinished";
+      id: string;
+      createdAt: string;
+      outcome: "failed" | "usage_limit" | "interrupted";
+      reason: string | null;
     }
   | {
       kind: "assistant-meta";
@@ -954,6 +968,22 @@ function retainedAssistantReplyEntryIds(
   return replyEntryIds;
 }
 
+/** The last reply above each steer. The manager has no fold to reopen, so it stays in view. */
+function repliesBeforeSteers(entries: ReadonlyArray<TimelineEntry>): ReadonlyArray<string> {
+  const ids: string[] = [];
+  let reply: string | null = null;
+  for (const entry of entries) {
+    if (entry.kind !== "message") continue;
+    if (entry.message.role === "assistant") {
+      if (entry.message.text.trim()) reply = entry.id;
+    } else if (entry.message.role === "user") {
+      if (reply !== null && timelineEntryIsSteer(entry)) ids.push(reply);
+      reply = null;
+    }
+  }
+  return ids;
+}
+
 function deriveSupersededAttemptFolds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
   unfoldedRunIds: ReadonlySet<RunId>,
@@ -1011,7 +1041,7 @@ function deriveSupersededAttemptFolds(
 }
 
 // After send, the previous turn stays active until the server creates its replacement.
-function deriveUnsettledRunId(
+export function deriveUnsettledRunId(
   latestRun: TimelineLatestRun | null,
   runningRunId: RunId | null = null,
 ): RunId | null {
@@ -1153,7 +1183,7 @@ function deriveActiveVisualResponseRunIds(input: {
   return runIds;
 }
 
-function timelineEntryFailedItem(entry: TimelineEntry) {
+export function timelineEntryFailedItem(entry: TimelineEntry) {
   const item =
     entry.kind === "event"
       ? entry.projectedItem.item
@@ -2001,9 +2031,9 @@ function activeSubagentWaitForRun(
   return summarizeSubagentWait(collectedReverse);
 }
 
-function timelineEntryIsPendingSteer(
-  entry: TimelineEntry,
-): entry is Extract<TimelineEntry, { readonly kind: "message" }> {
+type MessageEntry = Extract<TimelineEntry, { readonly kind: "message" }>;
+
+function timelineEntryIsPendingSteer(entry: TimelineEntry): boolean {
   return (
     entry.kind === "message" &&
     timelineEntryIsSteer(entry) &&
@@ -2013,18 +2043,86 @@ function timelineEntryIsPendingSteer(
 }
 
 /**
+ * The server commits a steer as completed and only then marks it pending or read, so an
+ * item untouched since its creation says nothing about whether the agent has seen it.
+ */
+function timelineEntryIsUnconfirmedSteer(entry: MessageEntry): boolean {
+  if (!timelineEntryIsSteer(entry)) return false;
+  const item = entry.projectedItem?.item;
+  if (item === undefined) return true;
+  return (
+    item.status === "completed" &&
+    item.startedAt !== null &&
+    DateTime.toEpochMillis(item.updatedAt) === DateTime.toEpochMillis(item.startedAt)
+  );
+}
+
+/**
+ * Steers the active run has not read: marked pending, or not yet confirmed either way with
+ * no newer output from the run. Agents read steers in order, so one sent after a pending
+ * steer is unread too.
+ */
+export function deriveUnreadSteerIds(
+  entries: ReadonlyArray<TimelineEntry>,
+  activeRunId: RunId | null,
+): ReadonlySet<string> {
+  const unread = new Set<string>();
+  const unconfirmed: Array<{ readonly id: string; readonly followedByOutput: boolean }> = [];
+  let hasOutput = false;
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.kind === "message" && entry.message.role === "user") {
+      // An optimistic steer has no run until the server commits it.
+      const runId = entry.message.runId;
+      if (!timelineEntryIsSteer(entry)) {
+        if (activeRunId === null || runId === activeRunId) break;
+        continue;
+      }
+      if (runId !== activeRunId && entry.projectedItem !== undefined) continue;
+      if (timelineEntryIsPendingSteer(entry)) {
+        unread.add(entry.id);
+        for (const later of unconfirmed) unread.add(later.id);
+      } else if (timelineEntryIsUnconfirmedSteer(entry)) {
+        unconfirmed.push({ id: entry.id, followedByOutput: hasOutput });
+      }
+      continue;
+    }
+    hasOutput ||= entryRunIdForBackgroundFilter(entry) === activeRunId;
+  }
+  for (const steer of unconfirmed) if (!steer.followedByOutput) unread.add(steer.id);
+  return unread;
+}
+
+/**
  * Keep unread (`status === "pending"`) steers after in-flight items of the same
  * run/attempt until the server moves them on read; completed steers keep server order.
+ * A later steer the server has not confirmed yet waits with the pending one ahead of it.
  */
 function deferPendingSteerEntries(
   entries: ReadonlyArray<TimelineEntry>,
 ): ReadonlyArray<TimelineEntry> {
   let result: TimelineEntry[] | null = null;
   const readEntries = (): ReadonlyArray<TimelineEntry> => result ?? entries;
+  const pendingRunIds = new Set<RunId>();
+  const waitingIds = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind !== "message") continue;
+    if (timelineEntryIsPendingSteer(entry)) {
+      waitingIds.add(entry.id);
+      if (entry.message.runId !== null) pendingRunIds.add(entry.message.runId);
+    } else if (
+      timelineEntryIsUnconfirmedSteer(entry) &&
+      entry.message.runId !== null &&
+      pendingRunIds.has(entry.message.runId)
+    ) {
+      waitingIds.add(entry.id);
+    }
+  }
+  if (waitingIds.size === 0) return entries;
 
   for (let index = entries.length - 1; index >= 0; index -= 1) {
     const current = readEntries()[index];
-    if (!current || !timelineEntryIsPendingSteer(current)) continue;
+    if (current?.kind !== "message" || !waitingIds.has(current.id)) continue;
     const runId = current.message.runId;
     if (runId === null) continue;
     const steerAttemptId = current.attempt?.id ?? null;
@@ -2388,6 +2486,7 @@ export function deriveMessagesTimelineRows(
           liveSubagentEntryIds,
           retainedAssistantReplyEntryIds: new Set([
             ...retainedAssistantReplyIds,
+            ...(input.hideReplyFoldHeaders ? repliesBeforeSteers(timelineEntries) : []),
             ...deriveFoldRetainedAssistantEntryIds(input.timelineEntries, separateWakeRunIds),
           ]),
           resolve,
@@ -3258,7 +3357,8 @@ export function deriveMessagesTimelineRows(
     }
   }
 
-  const latestTimelineEntry = timelineEntries.at(-1);
+  // Steers wait below the reply they arrived during, so they do not end it.
+  const latestTimelineEntry = timelineEntries.findLast((entry) => !timelineEntryIsSteer(entry));
   const replyIsStreaming =
     latestTimelineEntry?.kind === "message" &&
     latestTimelineEntry.message.role === "assistant" &&
@@ -3488,7 +3588,7 @@ function timelineRowIsOwnUserMessage(
   );
 }
 
-function messageIsSteer(message: ChatMessage): boolean {
+export function messageIsSteer(message: ChatMessage): boolean {
   return message.inputIntent === "steer" || message.inputIntent === "promoted_queued_to_steer";
 }
 
@@ -3841,11 +3941,16 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return (
         a.createdAt === bt.createdAt &&
         a.phaseStartedAt === bt.phaseStartedAt &&
+        a.showAssistantAvatar === bt.showAssistantAvatar &&
         a.groupId === bt.groupId &&
         a.expanded === bt.expanded &&
         a.label === bt.label &&
         subagentWaitSummaryEqual(a.subagentWait, bt.subagentWait)
       );
+    }
+    case "manager-unfinished": {
+      const bu = b as typeof a;
+      return a.createdAt === bu.createdAt && a.outcome === bu.outcome && a.reason === bu.reason;
     }
     case "worktree-setup": {
       const bw = b as typeof a;
@@ -3990,6 +4095,8 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.groupedWithPrevious === bm.groupedWithPrevious &&
         a.continuesSteer === bm.continuesSteer &&
         a.guaguaAvatarSrc === bm.guaguaAvatarSrc &&
+        a.awaitingRead === bm.awaitingRead &&
+        a.actionsOnHover === bm.actionsOnHover &&
         a.showAssistantAvatar === bm.showAssistantAvatar
       );
     }

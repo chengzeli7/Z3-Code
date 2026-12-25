@@ -3643,8 +3643,12 @@ code {
 
 /* The silent-receipt host opts in for its pinned manager only. */
 [data-manager-chat] {
-  --chat-content-max-width: 40rem;
   container-type: inline-size;
+}
+
+/* The manager's comfortable column is narrower. Wide and full keep the user's setting. */
+:root:not([data-chat-width="wide"], [data-chat-width="full"]) [data-manager-chat] {
+  --chat-content-max-width: 40rem;
 }
 
 [data-manager-chat] .messages-timeline-scroll::-webkit-scrollbar-thumb {
@@ -3667,7 +3671,8 @@ code {
   border-inline-start: 1px solid var(--border);
 }
 
-@container (width < 54rem) {
+/* 40rem of chat, a 20rem rail and room for the avatars. Below that the rail floats. */
+@container (width < 70rem) {
   [data-manager-chat] > [data-manager-backdrop] {
     display: block;
     position: absolute;
@@ -3709,6 +3714,19 @@ code {
   width: 100%;
 }
 
+/* Chinese wraps between any two characters, so a table's minimum column is one glyph wide and
+   short cells stack vertically. Give columns a floor and tables the whole lane. Narrower than
+   that, the table scrolls. */
+[data-manager-chat] [data-message-role] .chat-markdown :is(th, td) {
+  min-width: 5.5rem;
+}
+
+[data-manager-chat] [data-message-role="assistant"] [data-thread-find-text]:has(table),
+[data-manager-chat] [data-timeline-row-kind="sent-message"] > div:has(table) {
+  width: 100%;
+  max-width: 100%;
+}
+
 [data-manager-chat] [data-message-role="user"] [data-user-message-bubble].bg-message {
   border-radius: 20px;
   max-width: 86%;
@@ -3741,8 +3759,32 @@ code {
 [data-manager-chat] [data-message-role] .chat-markdown a {
   color: inherit;
   text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-decoration-color: color-mix(in srgb, currentColor 65%, transparent);
   text-underline-offset: 0.2em;
+}
+
+/* A steer the agent reads right away never flashes the label. */
+[data-manager-unread] {
+  animation: manager-fade-in 200ms ease-out 800ms both;
+}
+
+@keyframes manager-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.manager-history-bar {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: manager-history-bar 1.2s ease-in-out infinite alternate;
+    animation-play-state: var(--visible-animation-state, paused);
+  }
+}
+
+@keyframes manager-history-bar {
+  to {
+    transform: translateX(200%);
+  }
 }
 
 [data-manager-chat] [data-timeline-row-kind="working"] > div,

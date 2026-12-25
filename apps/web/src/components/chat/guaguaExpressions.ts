@@ -93,6 +93,8 @@ export function useGuaguaExpressions(
     const row = rows[index]!;
     if (row.kind !== "message") continue;
     if (row.message.role === "user") {
+      // The reply above an unread steer is still the live one.
+      if (row.awaitingRead) continue;
       current = false;
       last = undefined;
       continue;

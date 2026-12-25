@@ -64,6 +64,7 @@ const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
 
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
+import { Button } from "../ui/button";
 import {
   memo,
   use,
@@ -156,6 +157,7 @@ import {
   WorkGroupSection,
   WorkingTimelineRow,
   ManagerThinking,
+  ManagerUnfinishedNote,
   WorkDisclosure,
   ThinkingTimelineRow,
   LiveWorkEntryTimelineRow,
@@ -191,7 +193,11 @@ import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useGuaguaExpressions } from "./guaguaExpressions";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
-import { resolveTimelineAvatarGutterVisible, selectChatAvatarSettings } from "./chatAvatar.logic";
+import {
+  MANAGER_AVATAR_MIN_LEFT_GUTTER_PX,
+  resolveTimelineAvatarGutterVisible,
+  selectChatAvatarSettings,
+} from "./chatAvatar.logic";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
 
@@ -839,7 +845,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     ...(coveredBackgroundSenderCutoffs !== undefined ? { coveredBackgroundSenderCutoffs } : {}),
   });
   const visibleRows = manager
-    ? quietManagerRows(withManagerTasks(rawRows, managerTasks ?? [], manager.deliveries))
+    ? quietManagerRows(withManagerTasks(rawRows, managerTasks ?? [], manager.deliveries), {
+        entries: timelineEntries,
+        latestRun,
+        runningRunId,
+        isWorking,
+      })
     : rawRows;
   const expressions = useGuaguaExpressions(
     listIdentityKey,
@@ -1308,8 +1319,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
       leadingItemId,
       gaps,
     };
-    // The manager has no inline retry banner. A fresh upward gesture at the
-    // top can retry a failed page without arming a background retry loop.
+    // Besides its retry button, a fresh upward gesture at the top of the manager
+    // can retry a failed page without arming a background retry loop.
     const retry =
       managerChat && type === "intent-up" && boundary.error !== null && !boundary.loading;
     const next = transitionThreadHistoryAutoLoad(
@@ -1437,6 +1448,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       laneRect,
       viewportRect,
       rightObstacleLeftRef.current,
+      managerChat,
     );
     const nextHitStrip = resolveTimelineMinimapHitStrip(sideGutter);
     setMinimapHitStrip((current) =>
@@ -1455,8 +1467,9 @@ const ConversationTimeline = memo(function ConversationTimeline({
       lane?.getBoundingClientRect(),
       timelineViewportElement.getBoundingClientRect(),
       rightObstacleLeft,
+      managerChat,
     );
-  }, [rightObstacleLeft, timelineViewportElement]);
+  }, [managerChat, rightObstacleLeft, timelineViewportElement]);
   // Rows added, removed or rewrapped (chat width) change the content size,
   // which moves the scroll position, the overflow, and the content lane width.
   const handleContentSizeChanged = useStableCallback((laidOutData: unknown) => {
@@ -1763,11 +1776,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
       </div>
     );
   const listHeader = managerChat ? (
-    topFadeEnabled ? (
-      TIMELINE_LIST_FADE_HEADER
-    ) : (
-      TIMELINE_LIST_HEADER
-    )
+    <>
+      {topFadeEnabled ? TIMELINE_LIST_FADE_HEADER : TIMELINE_LIST_HEADER}
+      {historyControls ? <ManagerHistoryStatus {...historyControls} /> : null}
+    </>
   ) : (
     <>
       {parentThreadLink === null ? listHeaderLeadingContent : null}
@@ -1941,7 +1953,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     });
   });
   const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
-  const onLoadGap = managerChat ? undefined : historyControls?.onLoadGap;
+  const onLoadGap = historyControls?.onLoadGap;
   const gapControls = (rowId: string | null) =>
     onLoadGap
       ? gapSeamsByRow
@@ -1950,6 +1962,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
             <TimelineHistoryGap
               key={seam}
               loading={historyLoading}
+              managerChat={managerChat}
               onLoad={() => onLoadGap(seam)}
             />
           ))
@@ -2193,11 +2206,47 @@ function TimelineHistoryControl(props: MessagesTimelineHistoryControls) {
   );
 }
 
+/** Keeps its height while history pages, so loading, failing and finishing never move the messages. */
+function ManagerHistoryStatus(props: MessagesTimelineHistoryControls) {
+  const gt = useGT();
+  if (!props.hasMoreHistory && props.error === null) return null;
+  return (
+    <div className="messages-timeline-row-frame">
+      <div className="chat-content-lane flex h-8 items-center justify-center text-xs text-muted-foreground">
+        {props.loading ? (
+          <div
+            role="progressbar"
+            aria-label={gt`Loading earlier messages`}
+            data-manager-history-loading=""
+            className="h-0.5 w-24 overflow-hidden rounded-full bg-foreground/10"
+          >
+            <div
+              ref={observeVisibleAnimation}
+              className="manager-history-bar h-full w-1/3 rounded-full bg-foreground/45"
+            />
+          </div>
+        ) : props.error !== null ? (
+          <p role="status" className="flex items-center gap-1.5">
+            <span>
+              <T>Couldn't load earlier messages</T>
+            </span>
+            <Button type="button" size="xs" variant="ghost" onClick={() => props.onLoadEarlier()}>
+              <T>Retry</T>
+            </Button>
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function TimelineHistoryGap({
   loading = false,
+  managerChat = false,
   onLoad,
 }: {
   loading?: boolean;
+  managerChat?: boolean;
   onLoad: () => Promise<unknown>;
 }) {
   const gt = useGT();
@@ -2211,7 +2260,13 @@ function TimelineHistoryGap({
             void onLoad();
           }}
         >
-          {loading ? gt`Loading skipped items…` : gt`Load skipped items`}
+          {managerChat
+            ? loading
+              ? gt`Loading messages…`
+              : gt`Messages in between aren't loaded`
+            : loading
+              ? gt`Loading skipped items…`
+              : gt`Load skipped items`}
         </TimelineHistoryDivider>
       </div>
     </div>
@@ -2257,6 +2312,7 @@ function syncTimelineAvatarGutterAttribute(
   laneRect: DOMRect | undefined,
   viewportRect: DOMRect,
   obstacleLeft: number | null,
+  managerChat: boolean,
 ) {
   const leftGutter = laneRect ? laneRect.left - viewportRect.left : 0;
   const rightLimit =
@@ -2264,7 +2320,13 @@ function syncTimelineAvatarGutterAttribute(
       ? Math.min(viewportRect.right, viewportRect.left + obstacleLeft)
       : viewportRect.right;
   const rightGutter = laneRect ? rightLimit - laneRect.right : 0;
-  const nextFit = resolveTimelineAvatarGutterVisible(leftGutter, rightGutter) ? "true" : "false";
+  const nextFit = resolveTimelineAvatarGutterVisible(
+    leftGutter,
+    rightGutter,
+    managerChat ? MANAGER_AVATAR_MIN_LEFT_GUTTER_PX : undefined,
+  )
+    ? "true"
+    : "false";
   if (viewportElement.dataset.chatAvatarsFit !== nextFit) {
     viewportElement.dataset.chatAvatarsFit = nextFit;
   }
@@ -2358,8 +2420,15 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
   if (ctx.managerChat) {
     if (row.kind === "thinking") {
       return (
-        <div data-timeline-row-id={row.id} data-timeline-row-kind="thinking">
-          <ManagerThinking />
+        <div data-timeline-row-id={row.id} data-timeline-row-kind="thinking" className="pb-4">
+          <ManagerThinking showAvatar={row.showAssistantAvatar === true} />
+        </div>
+      );
+    }
+    if (row.kind === "manager-unfinished") {
+      return (
+        <div data-timeline-row-id={row.id} data-timeline-row-kind={row.kind} className="pb-4">
+          <ManagerUnfinishedNote row={row} />
         </div>
       );
     }

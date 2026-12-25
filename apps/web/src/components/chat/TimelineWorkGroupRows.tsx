@@ -25,6 +25,7 @@ import {
   toolGroupSummaryIconName,
   workEntryIconName,
 } from "@t3tools/client-runtime/work-log/entry-icon";
+import { MANAGER_AVATAR_CLASS_NAME } from "./chatAvatar.logic";
 import { WorkLogButton, WorkLogList, WorkLogRow } from "./WorkLog";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
 import { type ToolActivityIcon } from "@t3tools/contracts";
@@ -45,7 +46,14 @@ import { workEntryDisplayIndicatesToolFailure } from "../../session-logic";
 import ChatMarkdown from "../ChatMarkdown";
 import { escapeAsterisksOutsideMath } from "~/markdown/wordsHast";
 import { assetMediaActionsSource } from "./ChatMarkdownMedia";
-import { ChevronDownIcon, ChevronRightIcon, SquareIcon, Minimize2Icon, XIcon } from "lucide-react";
+import {
+  ChevronDownIcon,
+  ChevronRightIcon,
+  CircleAlertIcon,
+  Minimize2Icon,
+  SquareIcon,
+  XIcon,
+} from "lucide-react";
 import { Button } from "../ui/button";
 import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import {
@@ -828,7 +836,7 @@ function SubagentWaitTimelineRow({
   );
 }
 
-export function ManagerThinking() {
+export function ManagerThinking({ showAvatar }: { readonly showAvatar: boolean }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
   const { latestRunId, managerWaitAvatarSrc } = use(TimelineRowActivityCtx);
@@ -847,14 +855,11 @@ export function ManagerThinking() {
       </span>
     </span>
   );
+  // Laid out like the assistant reply that replaces it: same inset, same gutter avatar, and
+  // enough height that the list never clips the 40px avatar.
   return (
-    <div
-      className={cn(
-        "relative flex items-center gap-2 ps-1",
-        ctx.chatAvatars && "ps-12 in-data-[chat-avatars-fit=true]:ps-1",
-      )}
-    >
-      {ctx.chatAvatars && (
+    <div className="relative min-h-12 px-1 pt-1.5 pb-0.5">
+      {ctx.chatAvatars && showAvatar ? (
         <AssistantTurnAvatar
           guaguaAvatarSrc={managerWaitAvatarSrc}
           environmentId={ctx.activeThreadEnvironmentId}
@@ -862,11 +867,41 @@ export function ManagerThinking() {
           runs={ctx.runs}
           isGuaguaManager
           avatarShape={ctx.chatAvatars.shape}
-          className="start-2.5 top-1/2 block -translate-y-1/2 in-data-[chat-avatars-fit=true]:-start-9 [&>span]:flex [&_[data-guagua-avatar]]:mt-0"
+          className={MANAGER_AVATAR_CLASS_NAME}
         />
-      )}
+      ) : null}
       {bubble}
     </div>
+  );
+}
+
+/** Says a turn stopped short, right where its answer should have been. */
+export function ManagerUnfinishedNote({
+  row,
+}: {
+  readonly row: Extract<TimelineRow, { kind: "manager-unfinished" }>;
+}) {
+  const gt = useGT();
+  const reason =
+    row.outcome === "interrupted"
+      ? gt({ context: "why a reply is unfinished" })`Stopped`
+      : row.outcome === "usage_limit"
+        ? gt`Usage limit reached`
+        : row.reason;
+  return (
+    <p
+      className="flex min-w-0 items-center gap-1.5 px-1 text-xs text-muted-foreground"
+      {...(row.reason ? { title: row.reason } : {})}
+    >
+      <CircleAlertIcon
+        aria-hidden
+        className={cn("size-3.5 shrink-0", row.outcome !== "interrupted" && "text-destructive")}
+      />
+      <span className="shrink-0">
+        <T>This one wasn't finished</T>
+      </span>
+      {reason ? <span className="min-w-0 truncate opacity-80">· {reason}</span> : null}
+    </p>
   );
 }
 

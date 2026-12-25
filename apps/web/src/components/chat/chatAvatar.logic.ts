@@ -46,6 +46,10 @@ export const USER_AVATAR_PRESETS: ReadonlyArray<UserAvatarPresetMeta> = [
 // and right keeps at least 12px breathing room from the viewport edge or floating details card.
 export const TIMELINE_AVATAR_MIN_LEFT_GUTTER_PX = 80;
 export const TIMELINE_AVATAR_MIN_RIGHT_GUTTER_PX = 52;
+// The manager has no minimap rail, so its avatar only needs its own 46px overhang.
+export const MANAGER_AVATAR_MIN_LEFT_GUTTER_PX = 52;
+/** Shared by a manager reply and the wait before it, so the avatar holds still as one replaces the other. */
+export const MANAGER_AVATAR_CLASS_NAME = "top-2 [&>span]:flex";
 
 const AVATAR_IMAGE_SIZE_PX = 128;
 const AVATAR_IMAGE_TARGET_BYTES = 15 * 1024;
@@ -69,11 +73,12 @@ export function selectChatAvatarSettings(settings: ClientSettings): ChatAvatarSe
 export function resolveTimelineAvatarGutterVisible(
   leftGutter: number,
   rightGutter: number,
+  minLeftGutter = TIMELINE_AVATAR_MIN_LEFT_GUTTER_PX,
 ): boolean {
   return (
     Number.isFinite(leftGutter) &&
     Number.isFinite(rightGutter) &&
-    leftGutter >= TIMELINE_AVATAR_MIN_LEFT_GUTTER_PX &&
+    leftGutter >= minLeftGutter &&
     rightGutter >= TIMELINE_AVATAR_MIN_RIGHT_GUTTER_PX
   );
 }

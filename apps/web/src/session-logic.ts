@@ -631,6 +631,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
   input: TimelineEntriesInput,
 ): TimelineEntry[] {
   const committedMessageIds = new Set<string>();
+  const queuedMessageIds = new Set<string>();
   const entries: TimelineEntry[] = [];
   const attemptByRootNodeId = new Map(
     (input.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
@@ -672,8 +673,10 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       item.type === "user_message" &&
       item.inputIntent === "queued_turn" &&
       item.status === "pending"
-    )
+    ) {
+      queuedMessageIds.add(item.messageId);
       continue;
+    }
     if (
       item.type === "user_message" &&
       foldedAnswerRunIdByMessageId.get(item.messageId) === item.runId
@@ -880,6 +883,8 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
   }
 
   for (const message of input.optimisticMessages) {
+    // A steer that became queued shows in the queue, not here as well.
+    if (queuedMessageIds.has(message.id)) continue;
     if (message.inputIntent !== "queued_turn" && !retainedMessageIds.has(message.id)) {
       retainedMessageIds.add(message.id);
       entries.push({

@@ -127,10 +127,12 @@ function LoneMessageImage({
   name,
   mimeType,
   src,
+  tallPortraits,
 }: {
   readonly name: string;
   readonly mimeType: string;
   readonly src: string;
+  readonly tallPortraits: boolean;
 }) {
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null);
   const measure = (image: HTMLImageElement | null) => {
@@ -138,8 +140,8 @@ function LoneMessageImage({
     if (image.naturalWidth <= 0 || image.naturalHeight <= 0) return;
     setNatural({ width: image.naturalWidth, height: image.naturalHeight });
   };
-  const frame = natural ? loneImageFrameSize(natural) : null;
-  return (
+  const frame = natural ? loneImageFrameSize(natural, tallPortraits) : null;
+  const image = (
     <AttachmentImage
       ref={measure}
       name={name}
@@ -150,7 +152,8 @@ function LoneMessageImage({
       loading="lazy"
       onLoad={(event) => measure(event.currentTarget)}
       className={cn(
-        "block max-w-full transform-gpu object-contain",
+        "block max-w-full transform-gpu",
+        frame?.cropped ? "object-cover object-top" : "object-contain",
         frame ? "h-auto" : "h-48 w-auto min-w-24",
       )}
       style={
@@ -164,6 +167,15 @@ function LoneMessageImage({
           : undefined
       }
     />
+  );
+  if (!frame?.cropped) return image;
+  return (
+    <span className="relative block">
+      {image}
+      <span className="absolute end-1.5 bottom-1.5 rounded-full bg-black/60 px-1.5 py-0.5 text-2xs text-white">
+        <T>Long image</T>
+      </span>
+    </span>
   );
 }
 
@@ -1017,6 +1029,7 @@ function UserTimelineRow({
                     name={image.name}
                     mimeType={image.mimeType}
                     src={image.previewUrl}
+                    tallPortraits={ctx.managerChat === true}
                   />
                 ) : (
                   <AttachmentImage
@@ -1067,6 +1080,9 @@ function UserTimelineRow({
       </div>
     ) : null;
 
+  const unreadClassName = ctx.managerChat
+    ? cn("transition-opacity duration-300", row.awaitingRead && "opacity-70")
+    : undefined;
   // Touch shows actions all the time, and narrow lanes have no room beside the
   // bubble, so both keep the actions on their own line.
   const floatActions = (ctx.managerChat || row.groupedWithNext === true) && !coarsePointer;
@@ -1170,7 +1186,7 @@ function UserTimelineRow({
         />
       ) : null}
       {mediaAboveText ? (
-        <div className="flex max-w-[80%] justify-end">
+        <div className={cn("flex max-w-[80%] justify-end", unreadClassName)}>
           {/* The heading leads the media so screen readers reach it before the images. */}
           <MessageAuthorHeading>{author}</MessageAuthorHeading>
           {mediaBlock}
@@ -1178,7 +1194,7 @@ function UserTimelineRow({
       ) : null}
       {filesAboveText ? (
         <div
-          className="flex max-w-[80%] flex-col items-end gap-1"
+          className={cn("flex max-w-[80%] flex-col items-end gap-1", unreadClassName)}
           onCopyCapture={onBodyCopyCapture}
         >
           {mediaAboveText ? null : <MessageAuthorHeading>{author}</MessageAuthorHeading>}
@@ -1192,6 +1208,7 @@ function UserTimelineRow({
       <div
         className={cn(
           "relative min-w-0 max-w-[80%] rounded-2xl text-message-foreground",
+          unreadClassName,
           (mediaAboveText || filesAboveText || row.groupedWithPrevious) && "rounded-tr-md",
           row.groupedWithNext && "rounded-br-md",
           BUBBLE_CHIP_CLASS_NAME,
@@ -1390,6 +1407,20 @@ function UserTimelineRow({
         ) : null}
       </div>
       {!ctx.managerChat && <UserMessageProjectedStatus row={row} />}
+      {row.awaitingRead && !row.groupedWithNext ? (
+        // Sits in the gap below the row, or over a narrow lane's hidden actions, so appearing
+        // and leaving never move the messages.
+        <span
+          data-manager-unread=""
+          className={cn(
+            "pointer-events-none absolute end-1 top-full mt-0.5 text-2xs leading-none text-muted-foreground",
+            floatActions &&
+              "@max-[37rem]:top-auto @max-[37rem]:bottom-2 @max-[37rem]:group-hover:invisible",
+          )}
+        >
+          {gt({ context: "status under a sent message the agent has not read yet" })`Unread`}
+        </span>
+      ) : null}
       {note ? (
         <div className="flex w-full max-w-[80%] min-w-0 flex-wrap-reverse items-center justify-end gap-x-2 pe-1">
           {footerActions}

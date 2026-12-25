@@ -27,6 +27,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
+import { MANAGER_AVATAR_CLASS_NAME } from "./chatAvatar.logic";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
@@ -65,7 +66,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             runs={ctx.runs}
             isGuaguaManager={ctx.isGuaguaManager === true}
             avatarShape={ctx.chatAvatars.shape}
-            className={ctx.managerChat ? "top-2" : undefined}
+            className={ctx.managerChat ? MANAGER_AVATAR_CLASS_NAME : undefined}
           />
         ) : null}
         <div className="min-w-0 overflow-x-clip">
@@ -141,6 +142,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               message={row.message}
               showCopyButton={row.showAssistantCopyButton}
               copyStreaming={row.assistantCopyStreaming}
+              revealOnHover={row.actionsOnHover === true}
             />
           ) : null}
         </div>
@@ -281,6 +283,7 @@ function AssistantMessageMeta({
   showCopyButton,
   copyStreaming,
   alwaysVisible = false,
+  revealOnHover = false,
 }: {
   className?: string;
   projectedItem?: Extract<TimelineRow, { kind: "message" }>["projectedItem"];
@@ -288,6 +291,7 @@ function AssistantMessageMeta({
   showCopyButton: boolean;
   copyStreaming: boolean;
   alwaysVisible?: boolean;
+  revealOnHover?: boolean;
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
@@ -296,7 +300,7 @@ function AssistantMessageMeta({
     <div
       className={cn(
         "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
-        alwaysVisible || !message.streaming
+        alwaysVisible || (!message.streaming && !revealOnHover)
           ? "opacity-100"
           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
         className,

@@ -9861,11 +9861,15 @@
   "06eaa31e4413f4f0": "Open parent thread",
   "54667f9a590bed16": "Load earlier turns",
   "95e434270986b514": "Loading earlier turns…",
+  "d10206526f1662c3": "Loading earlier messages",
+  "df4264a13829e7f0": "Loading messages…",
+  "8ef8e310b107a5fa": "Messages in between aren't loaded",
   "c8b554791f39f200": [["title"], " ", ["before"], " → ", ["after"], " tokens"],
   "be8f34b3eb795bd9": "Couldn't load work. Click to retry.",
   "af6bc7ae73374c91": "Loading work history",
   "015a485547489ae6": "No messages yet",
   "70267e0b78c1df51": "Send a message to start the conversation.",
+  "90f6a77271ef295f": "Couldn't load earlier messages",
   "8c2d81e40e6a8454": [
     {
       "i": 1,
@@ -10703,12 +10707,14 @@
   "a15d535be88d2ed9": "The snapshot is too large to copy.",
   "dfcaa7a8efd41b6e": "You",
   "62ded9fcbceb5b7b": [["name"], " (guest)"],
+  "369acb953175ae36": "Unread",
   "2f61fd8d7d7dc60d": "Waiting for the agent to read this. It reads steers between steps, after a running command finishes.",
   "90005ecaf617a07c": "Originally queued, then promoted to steer the active turn",
   "ad7ed8b0d622f0f2": "Steered the active turn",
   "5661986afecc9e5e": "Steer · waiting to be read",
   "7aed2deab99c1f43": "Steer",
   "6e597eeb80483dda": "Edit from here",
+  "6019b413d930cc33": "Long image",
   "5b30ae788fdc4fd0": "Sending…",
   "835b802a3c6cb7ef": [
     "Download ",
@@ -10843,6 +10849,7 @@
     ". Show setup progress."
   ],
   "4cd183885608cc4c": "Interrupt thinking",
+  "4dc99d1f9ed49697": "Stopped",
   "ff6edf13509031be": "Setting up worktree…",
   "eb06160a98c4dd18": [
     "Working for ",
@@ -10863,6 +10870,7 @@
   "e9b38212eb281365": "Compacting…",
   "6146b5c9f21d6a69": "Taking a while",
   "4fcc7241ab90d2cd": "Interrupt",
+  "af729c9eed35f686": "This one wasn't finished",
   "a78b9776c0784943": "Agent",
   "58d130323d1dea57": "Reasoning",
   "0492d000917ad57f": "Your prompt contains \"ultrathink\" in the text. Remove it to change this option.",

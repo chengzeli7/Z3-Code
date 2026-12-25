@@ -7,12 +7,20 @@ import {
   type ManagerCompletionReceipt,
   type OrchestrationV2ProjectedTurnItem,
   type ProjectId,
+  type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import type { TimelineEntry } from "../../session-logic";
-import type { MessagesTimelineRow } from "./MessagesTimeline.logic";
+import {
+  deriveUnreadSteerIds,
+  deriveUnsettledRunId,
+  messageIsSteer,
+  timelineEntryFailedItem,
+  type MessagesTimelineRow,
+  type TimelineLatestRun,
+} from "./MessagesTimeline.logic";
 
 export interface ManagerActivity {
   id: string;
@@ -229,24 +237,186 @@ export function isManagerConversationRow(row: MessagesTimelineRow) {
     if (message.role === "assistant") return message.streaming || message.text.trim().length > 0;
     return isManagerUserMessage(message) && !isCompactionCommandMessage(message);
   }
+  if (row.kind === "manager-unfinished") return true;
   return (
     row.kind === "event" &&
     (row.managerActivity !== undefined || dotDeliveryText(row.projectedItem) !== null)
   );
 }
 
-export function quietManagerRows(rows: MessagesTimelineRow[]) {
-  const visible = rows.filter(isManagerConversationRow);
-  // Rebuild a single inert wait at the tail. No group, label, disclosure or tool payload.
+type UnfinishedRow = Extract<MessagesTimelineRow, { kind: "manager-unfinished" }>;
+
+/** What the rows cannot tell on their own: the thread's full timeline and its live run. */
+interface ManagerTurnState {
+  readonly entries: readonly TimelineEntry[];
+  readonly latestRun: TimelineLatestRun | null;
+  readonly runningRunId?: RunId | null | undefined;
+  readonly isWorking: boolean;
+}
+
+const UNFINISHED_REASON_MAX_LENGTH = 160;
+
+/** Settled turns that ended without finishing their answer. A later answer in the turn clears it. */
+function unfinishedTurns(
+  { entries, latestRun, isWorking }: ManagerTurnState,
+  active: RunId | null,
+) {
+  const turns = new Map<RunId, Pick<UnfinishedRow, "outcome" | "reason">>();
+  if (latestRun?.status === "failed") {
+    turns.set(latestRun.runId, { outcome: "failed", reason: null });
+  } else if (latestRun?.status === "interrupted" || latestRun?.status === "cancelled") {
+    turns.set(latestRun.runId, { outcome: "interrupted", reason: null });
+  }
+  for (const entry of entries) {
+    if (entry.kind === "message") {
+      const { role, runId, text } = entry.message;
+      const settledBadly = runId === latestRun?.runId && latestRun?.status !== "completed";
+      if (role === "assistant" && runId && turns.has(runId) && !settledBadly && text.trim()) {
+        turns.delete(runId);
+      }
+      continue;
+    }
+    const failed = timelineEntryFailedItem(entry);
+    if (failed?.runId) {
+      const { failure } = failed;
+      turns.set(failed.runId, {
+        outcome: failure.class === "usage_limit" ? "usage_limit" : "failed",
+        reason:
+          failure.message.trim().split("\n", 1)[0]!.slice(0, UNFINISHED_REASON_MAX_LENGTH) || null,
+      });
+    } else if (entry.kind === "event") {
+      const { item } = entry.projectedItem;
+      if (item.type === "run_interrupt_result" && item.status === "interrupted" && item.runId) {
+        // Stopping a turn can also surface the provider's own error. The stop explains it.
+        turns.set(item.runId, { outcome: "interrupted", reason: null });
+      }
+    }
+  }
+  if (isWorking && active) turns.delete(active);
+  return turns;
+}
+
+/** Notes each unfinished turn below the last message of that turn, if you started it here. */
+function withUnfinishedTurns(
+  rows: MessagesTimelineRow[],
+  turns: ReturnType<typeof unfinishedTurns>,
+) {
+  if (turns.size === 0) return rows;
+  const lastIndexByRun = new Map<RunId, number>();
+  const asked = new Set<RunId>();
+  for (const [index, row] of rows.entries()) {
+    if (row.kind !== "message" || !row.message.runId) continue;
+    lastIndexByRun.set(row.message.runId, index);
+    if (row.message.role === "user") asked.add(row.message.runId);
+  }
+  const notes = new Map<number, UnfinishedRow>();
+  for (const [runId, turn] of turns) {
+    const index = lastIndexByRun.get(runId);
+    if (index === undefined || !asked.has(runId)) continue;
+    notes.set(index, {
+      kind: "manager-unfinished",
+      id: `manager-unfinished:${runId}`,
+      createdAt: rows[index]!.createdAt!,
+      ...turn,
+    });
+  }
+  return rows.flatMap((row, index) => {
+    const note = notes.get(index);
+    return note ? [row, note] : [row];
+  });
+}
+
+/**
+ * Decides what depends on neighbours, once hidden steps are out of the way: joined bubbles,
+ * one avatar per answer, and an action bar under the last reply to each message.
+ */
+function annotateManagerRows(
+  rows: MessagesTimelineRow[],
+  unread: ReadonlySet<string>,
+  active: RunId | null,
+): MessagesTimelineRow[] {
+  const userMessage = (row: MessagesTimelineRow | undefined) =>
+    row?.kind === "message" && row.message.role === "user" ? row.message : null;
+  const avatarRuns = new Set<RunId | null>();
+  const annotated = rows.map((row, index): MessagesTimelineRow => {
+    if (row.kind === "thinking") {
+      return avatarRuns.has(active) ? row : { ...row, showAssistantAvatar: true };
+    }
+    if (row.kind !== "message") return row;
+    if (row.message.role === "user") {
+      avatarRuns.clear();
+      const previous = userMessage(rows[index - 1]);
+      return {
+        ...row,
+        groupedWithPrevious: previous !== null,
+        groupedWithNext: userMessage(rows[index + 1]) !== null,
+        continuesSteer:
+          previous !== null && messageIsSteer(row.message) && messageIsSteer(previous),
+        awaitingRead: unread.has(row.id),
+      };
+    }
+    const { runId } = row.message;
+    const showAssistantAvatar = !avatarRuns.has(runId);
+    avatarRuns.add(runId);
+    return { ...row, showAssistantAvatar };
+  });
+
+  let latest = true;
+  // Whether a later message closed the turn segment above it, and whether that segment's
+  // last reply is already found. An unread steer closes nothing: the reply may continue.
+  let closed = false;
+  let found = false;
+  for (let index = annotated.length - 1; index >= 0; index -= 1) {
+    const row = annotated[index]!;
+    if (row.kind !== "message") continue;
+    if (row.message.role === "user") {
+      if (!row.awaitingRead) {
+        closed = true;
+        found = false;
+      }
+      continue;
+    }
+    const settled = closed || active === null || row.message.runId !== active;
+    const last = !found;
+    found = true;
+    const showAssistantMeta = row.showAssistantMeta || (last && settled && !row.message.streaming);
+    if (!showAssistantMeta) continue;
+    annotated[index] = {
+      ...row,
+      showAssistantMeta,
+      showAssistantCopyButton: true,
+      assistantCopyStreaming: row.message.streaming,
+      actionsOnHover: !latest,
+    };
+    latest = false;
+  }
+  return annotated;
+}
+
+export function quietManagerRows(rows: MessagesTimelineRow[], turn?: ManagerTurnState) {
+  const active = turn?.isWorking
+    ? deriveUnsettledRunId(turn.latestRun, turn.runningRunId ?? null)
+    : null;
+  const unread = turn?.isWorking ? deriveUnreadSteerIds(turn.entries, active) : new Set<string>();
+  let visible = rows.filter(isManagerConversationRow);
+  if (turn) visible = withUnfinishedTurns(visible, unfinishedTurns(turn, active));
+  // Rebuild a single inert wait. No group, label, disclosure or tool payload.
+  // It holds the place of the next reply, which answers what the agent already read.
   const wait = rows.findLast((row) => row.kind === "thinking");
   if (wait) {
-    visible.push({
+    let index = visible.length;
+    for (let above = index - 1; above >= 0; above -= 1) {
+      const row = visible[above]!;
+      if (unread.has(row.id)) index = above;
+      else if (row.kind === "message") break;
+    }
+    visible.splice(index, 0, {
       kind: "thinking",
       id: wait.id,
       createdAt: wait.createdAt,
     });
   }
-  return visible;
+  return annotateManagerRows(visible, unread, active);
 }
 
 export function workLinkLabels(text: string) {
