@@ -3829,6 +3829,100 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
 });
 
 describe("ClaudeAdapter skills, steering & model/selection updates", () => {
+  it.effect.each([
+    "open failure",
+    "offer failure",
+    "session close",
+    "turn terminal",
+    "replacement",
+  ] as const)("releases the active skill list on %s", (outcome) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const homePath = yield* fs.makeTempDirectoryScoped();
+      const dir = path.join(homePath, "skills", "review");
+      yield* fs.makeDirectory(dir, { recursive: true });
+      yield* fs.writeFileString(path.join(dir, "SKILL.md"), "---\nname: review\n---\nReview.\n");
+      const scope = yield* Scope.make();
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
+      const h = yield* makeClaudeHarness({
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, homePath },
+        runtimePolicy: { cwd: homePath },
+        query:
+          outcome === "open failure"
+            ? { onOpen: () => Effect.fail(claudeRunnerError("open", "rejected open")) }
+            : outcome === "offer failure"
+              ? { onOffer: () => Effect.fail(claudeRunnerError("offer", "rejected offer")) }
+              : {},
+      }).pipe(Effect.provideService(Scope.Scope, scope));
+      const needsOwnTurn = () =>
+        h.adapter.needsOwnTurn!({ text: "$review", providerThreadId: h.providerThread.id });
+      if (outcome === "open failure" || outcome === "offer failure") {
+        yield* h.startTurn("$review").pipe(Effect.flip);
+      } else {
+        const input = yield* h.startTurn("$review");
+        assert.isTrue(yield* needsOwnTurn());
+        if (outcome === "replacement") {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const replacement = yield* AdapterHarness.open(h.adapter, {
+                threadId: h.threadId,
+                providerSessionId: ProviderSessionId.make("replacement-session"),
+                modelSelection: input.modelSelection,
+                runtimePolicy: input.runtimePolicy,
+              });
+              yield* replacement.session.startTurn(input);
+              yield* Scope.close(scope, Exit.void);
+              assert.isTrue(yield* needsOwnTurn());
+            }),
+          );
+        } else if (outcome === "session close") {
+          yield* Scope.close(scope, Exit.void);
+        } else {
+          yield* h.claude.emit(F.result({ result: "Done." }));
+          yield* h.awaitTerminal(1);
+        }
+      }
+      assert.isFalse(yield* needsOwnTurn());
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["rejected", "interrupted"] as const)(
+    "does not leave a %s prompt holding the turn open before it is queued",
+    (outcome) =>
+      Effect.gen(function* () {
+        const offering = yield* Deferred.make<void>();
+        const h = yield* makeClaudeHarness({
+          query: {
+            onOffer: () =>
+              Effect.gen(function* () {
+                if (!(yield* Deferred.succeed(offering, undefined))) return;
+                if (outcome === "interrupted") return yield* Effect.never;
+                return yield* claudeRunnerError("offer", "rejected offer");
+              }),
+          },
+        });
+        const start = yield* h.startTurn("First").pipe(Effect.forkChild);
+        yield* Deferred.await(offering);
+        if (outcome === "interrupted") yield* Fiber.interrupt(start);
+        else yield* Fiber.join(start).pipe(Effect.flip);
+        yield* h.startTurn("Second");
+        assert.equal((yield* h.finishTurn()).status, "completed");
+      }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("accepts a new prompt as soon as the preceding terminal is observable", () =>
+    Effect.gen(function* () {
+      const h = yield* makeClaudeHarness();
+      yield* h.startTurn("First");
+      yield* h.claude.emit(F.result({ result: "Done." }));
+      yield* h.awaitTerminal(1);
+      yield* h.startTurn("Second");
+      assert.lengthOf(h.claude.offers(), 2);
+      assert.equal((yield* h.finishTurn()).status, "completed");
+    }).pipe(Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("carries earlier user-only skill instructions on sends with attachments", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

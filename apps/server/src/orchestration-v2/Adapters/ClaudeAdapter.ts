@@ -5882,6 +5882,7 @@ function formatClaudeUsageLimitWait(waitMs: number): string {
 }
 
 interface ActiveClaudeTurnContext {
+  runningSkills?: ReadonlyMap<string, ClaudeSkillTarget> | undefined;
   retryBudgetFailure?: OrchestrationV2ProviderFailure;
   // Set when the prompt starts or a request goes out; cleared by the turn's next frame.
   unansweredRequestSince?: DateTime.Utc | undefined;
@@ -6875,10 +6876,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       Effect.provideService(Path.Path, path),
     );
   // The skills each running turn loaded at its start, so promotion can check a message without disk I/O.
-  const runningTurnSkills = new Map<
-    string,
-    { readonly providerTurnId: string; readonly skills: ReadonlyMap<string, ClaudeSkillTarget> }
-  >();
+  const runningTurnSkills = new Map<string, ReadonlyMap<string, ClaudeSkillTarget>>();
+  const releaseTurnSkills = (turn: ActiveClaudeTurnContext) => {
+    const id = turn.input.providerThread.id;
+    // A replacement session can already own the same thread and attempt.
+    if (turn.runningSkills !== undefined && runningTurnSkills.get(id) === turn.runningSkills) {
+      runningTurnSkills.delete(id);
+    }
+    turn.runningSkills = undefined;
+  };
 
   return ProviderAdapter.ProviderAdapter.of({
     instanceId: adapterOptions.instanceId,
@@ -6898,7 +6904,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       readonly text: string;
       readonly providerThreadId: string;
     }) {
-      const skills = runningTurnSkills.get(providerThreadId)?.skills;
+      const skills = runningTurnSkills.get(providerThreadId);
       return Effect.succeed(
         skills !== undefined && planClaudeSkillDispatch(text, skills) !== undefined,
       );
@@ -11623,20 +11629,17 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   pendingBackgroundWork: owedWakeTasks.length > 0,
                 });
               }),
-              emitProviderEvent(terminalEvent),
             ],
             { concurrency: 1 },
           );
-          yield* Ref.update(activeTurn, (current) =>
-            current?.providerTurnId === input.context.providerTurnId ? null : current,
-          );
-          yield* Deferred.succeed(input.context.canPrepareCompaction, input.status === "completed");
-          const providerThreadId = input.context.input.providerThread.id;
-          if (
-            runningTurnSkills.get(providerThreadId)?.providerTurnId === input.context.providerTurnId
-          ) {
-            runningTurnSkills.delete(providerThreadId);
+          // A terminal consumer may immediately start another turn or roll this one back.
+          if (input.status === "completed") {
+            settledTurnByNativeThread.set(input.context.nativeThreadId, input.context);
+          } else {
+            settledTurnByNativeThread.delete(input.context.nativeThreadId);
           }
+          releaseTurnSkills(input.context);
+          yield* Ref.update(activeTurn, (current) => (current === input.context ? null : current));
           const live = yield* Ref.get(queryContext);
           const pendingSelection = live?.pendingSelection;
           if (
@@ -11646,17 +11649,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             live.nativeThreadId === input.context.nativeThreadId
           ) {
             live.pendingSelection = undefined;
+            // Claim the selection lock before the next prompt can observe an idle query.
             yield* applySelectionBeforeWake(live, pendingSelection).pipe(
-              Effect.forkIn(sessionScope),
+              Effect.forkIn(sessionScope, { startImmediately: true }),
             );
           }
+          yield* emitProviderEvent(terminalEvent);
+          yield* Deferred.succeed(input.context.canPrepareCompaction, input.status === "completed");
           yield* reportCliGone;
           yield* clearUnansweredRequestWatch(input.context);
-          if (input.status === "completed") {
-            settledTurnByNativeThread.set(input.context.nativeThreadId, input.context);
-          } else {
-            settledTurnByNativeThread.delete(input.context.nativeThreadId);
-          }
           yield* Ref.update(interruptedTurns, (current) => {
             const next = new Set(current);
             next.delete(input.context.providerTurnId);
@@ -16039,16 +16040,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             }
             // Plain prompts can launch Claude while skill discovery runs; promotion still needs the
             // installed names cached before the turn begins accepting steers.
-            const loadTurnSkills = userInvocableSkills(turnInput.runtimePolicy.cwd).pipe(
-              Effect.tap((loaded) =>
-                Effect.sync(() => {
-                  runningTurnSkills.set(turnInput.providerThread.id, {
-                    providerTurnId,
-                    skills: loaded,
-                  });
-                }),
-              ),
-            );
+            const loadTurnSkills = userInvocableSkills(turnInput.runtimePolicy.cwd);
             const needsSkillsBeforeMessage =
               promptUuid !== null &&
               !turnInput.resume &&
@@ -16115,10 +16107,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
                       Effect.provideService(Path.Path, path),
                     );
-            const [querySession] = yield* Effect.all(
+            const [querySession, parallelSkills] = yield* Effect.all(
               [
                 openQuery(turnInput, nativeThreadId, queryPolicy),
-                promptUuid !== null && !needsSkillsBeforeMessage ? loadTurnSkills : Effect.void,
+                promptUuid !== null && !needsSkillsBeforeMessage
+                  ? loadTurnSkills
+                  : Effect.undefined,
               ],
               { concurrency: "unbounded" },
             );
@@ -16231,6 +16225,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ) {
               yield* Deferred.succeed(context.canPrepareCompaction, false);
             }
+            const previousTurn = querySession.lastTurn;
             const attachTurn = Effect.gen(function* () {
               // Set before claiming: a query that exits after the claim finalizes this turn; one that exits before it fails the start.
               yield* Ref.set(activeTurn, context);
@@ -16247,6 +16242,12 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       querySession.nativeThreadId,
                     ),
                   };
+                }
+                // Only an attached turn may publish skills for promotion. Discovery can outlive a failed open.
+                const loaded = skills ?? parallelSkills;
+                if (loaded !== undefined && sessionScope.state._tag !== "Closed") {
+                  context.runningSkills = loaded;
+                  runningTurnSkills.set(turnInput.providerThread.id, loaded);
                 }
                 querySession.lastTurn = context;
                 return [true, current];
@@ -16318,8 +16319,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 }),
               });
             });
-            // `offer` may call this twice; a second call must not restore notes compaction cleared.
             let offerCommitted = false;
+            // A failed start has no terminal event. Never detach a prompt already queued by the SDK.
+            if (effectiveUserMessage !== null) {
+              yield* Effect.addFinalizer((exit) => {
+                if (Exit.isSuccess(exit) || offerCommitted) return Effect.void;
+                releaseTurnSkills(context);
+                return Ref.update(activeTurn, (current) => {
+                  if (current !== context) return current;
+                  if (querySession.lastTurn === context) querySession.lastTurn = previousTurn;
+                  return null;
+                }).pipe(Effect.andThen(Deferred.succeed(context.canPrepareCompaction, false)));
+              });
+            }
+            // `offer` may call this twice; a second call must not restore notes compaction cleared.
             const commitOffer = () => {
               if (offerCommitted) return;
               offerCommitted = true;
@@ -16816,6 +16829,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         );
 
         const closeSession = Effect.fnUntraced(function* () {
+          const turn = yield* Ref.get(activeTurn);
+          if (turn !== null) releaseTurnSkills(turn);
           const existing = yield* Ref.get(queryContext);
           if (existing !== null) {
             // Marked first so a concurrent Stop skips or tolerates writes to the closing CLI;
