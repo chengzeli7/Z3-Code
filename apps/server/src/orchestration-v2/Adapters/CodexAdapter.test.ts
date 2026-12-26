@@ -55,6 +55,7 @@ import * as AdapterHarness from "@t3tools/provider-testing/adapterHarness";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import { DEFAULT_PROVIDER_EVENT_QUEUE_LIMITS } from "@t3tools/provider-core/server/ProviderEventQueue";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { PROMPT_SUGGESTION_INSTRUCTION } from "@t3tools/provider-core/server/promptSuggestion";
@@ -4848,6 +4849,40 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
 
 describe("CodexAdapter background commands, Stop containment & MCP apps", () => {
   const BG_COMMAND = "sleep 20 && echo CODEX_BG_WAKE_DONE";
+
+  it.effect("releases a delivered command even when the queue compacted its output", () =>
+    Effect.gen(function* () {
+      const bytes = DEFAULT_PROVIDER_EVENT_QUEUE_LIMITS.maxRegularBytes + 1024;
+      const { harness, thread, hasPendingBackgroundWork } = yield* openCodexHarness({
+        scenario: "codex-compacted-command",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              const command = { threadId, turnId, id: "large-output", command: "cat log" };
+              yield* controller.emitCommand({ ...command, status: "inProgress" });
+              yield* controller.emitCommand({
+                ...command,
+                status: "completed",
+                aggregatedOutput: "x".repeat(bytes),
+              });
+              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+            }),
+        },
+      });
+      const { terminal } = yield* thread.turn("Read the log.");
+      assert.equal(terminal.status, "completed");
+      const delivered = harness
+        .eventsOf("turn_item.updated")
+        .flatMap(({ turnItem }) =>
+          turnItem.type === "command_execution" && turnItem.status === "completed"
+            ? [turnItem.output]
+            : [],
+        );
+      assert.lengthOf(delivered, 1);
+      assert.include(delivered[0], "truncated to fit event queue budget");
+      assert.isFalse(yield* hasPendingBackgroundWork);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
 
   it.effect("marks a background command with completionWake and wakes when it finishes", () =>
     Effect.gen(function* () {

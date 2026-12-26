@@ -3383,16 +3383,25 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           readonly turnItem: OrchestrationV2TurnItem;
           readonly sessionScoped?: boolean;
         }
-        // A run checks pending work as soon as its final event arrives, but the process
-        // must stay alive through delivery. Late results can reuse a settled item's id.
-        const undeliveredResults = new Set<OrchestrationV2TurnItem>();
-        const queueToolCompletion = Effect.fnUntraced(function* ({
-          node,
-          turnItem,
-          sessionScoped,
-        }: ToolCompletion) {
-          undeliveredResults.add(turnItem);
+        // The queue may copy an oversized item while compacting its payload. It preserves
+        // the id and the exact updatedAt object, minted afresh even for same-tick updates.
+        // Acknowledging an earlier update must not release a later result with the same id.
+        const undeliveredResults = new Map<OrchestrationV2TurnItem["id"], DateTime.Utc>();
+        const acknowledgeResult = (item: OrchestrationV2TurnItem) => {
+          if (undeliveredResults.get(item.id) === item.updatedAt)
+            undeliveredResults.delete(item.id);
+        };
+        const queueToolCompletion = Effect.fnUntraced(function* <A>(
+          completion: ToolCompletion | undefined,
+          untrack: Effect.Effect<A>,
+        ) {
+          if (completion === undefined) return yield* untrack;
+          const { node, turnItem, sessionScoped } = completion;
+          // Keep the thread's running entry through node delivery. The pump may
+          // acknowledge the item as soon as it enters the queue.
+          undeliveredResults.set(turnItem.id, turnItem.updatedAt);
           yield* events.offer({ type: "node.updated", driver: CODEX_PROVIDER, node });
+          const result = yield* untrack;
           if (
             !(yield* events.offer({
               type: "turn_item.updated",
@@ -3401,27 +3410,30 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               ...(sessionScoped ? { sessionScoped: true } : {}),
             }))
           )
-            undeliveredResults.delete(turnItem);
+            acknowledgeResult(turnItem);
+          return result;
         });
 
         const clearRunningCommandItem = Effect.fn("CodexAdapter.clearRunningCommandItem")(
           function* (nativeTurnId: string, nativeItemId: string, completion?: ToolCompletion) {
-            if (completion) yield* queueToolCompletion(completion);
-            return yield* Ref.modify(runningCommandItemsByTurn, (current) => {
-              const items = current.get(nativeTurnId);
-              if (items === undefined || !items.has(nativeItemId)) {
-                return [items === undefined || items.size === 0, current] as const;
-              }
-              const remaining = new Map(items);
-              remaining.delete(nativeItemId);
-              const updated = new Map(current);
-              if (remaining.size === 0) {
-                updated.delete(nativeTurnId);
-              } else {
-                updated.set(nativeTurnId, remaining);
-              }
-              return [remaining.size === 0, updated] as const;
-            });
+            return yield* queueToolCompletion(
+              completion,
+              Ref.modify(runningCommandItemsByTurn, (current) => {
+                const items = current.get(nativeTurnId);
+                if (items === undefined || !items.has(nativeItemId)) {
+                  return [items === undefined || items.size === 0, current] as const;
+                }
+                const remaining = new Map(items);
+                remaining.delete(nativeItemId);
+                const updated = new Map(current);
+                if (remaining.size === 0) {
+                  updated.delete(nativeTurnId);
+                } else {
+                  updated.set(nativeTurnId, remaining);
+                }
+                return [remaining.size === 0, updated] as const;
+              }),
+            );
           },
         );
 
@@ -3447,7 +3459,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               else updated.set(nativeTurnId, remaining);
               return [true, updated] as const;
             });
-            if (taken && completion) yield* queueToolCompletion(completion);
+            if (taken && completion) yield* queueToolCompletion(completion, Effect.void);
             return taken;
           },
         );
@@ -3463,22 +3475,24 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 
         const clearRunningDynamicTool = Effect.fn("CodexAdapter.clearRunningDynamicTool")(
           function* (nativeTurnId: string, nativeItemId: string, completion?: ToolCompletion) {
-            if (completion) yield* queueToolCompletion(completion);
-            return yield* Ref.update(runningDynamicToolsByTurn, (current) => {
-              const items = current.get(nativeTurnId);
-              if (items === undefined || !items.has(nativeItemId)) {
-                return current;
-              }
-              const remaining = new Map(items);
-              remaining.delete(nativeItemId);
-              const updated = new Map(current);
-              if (remaining.size === 0) {
-                updated.delete(nativeTurnId);
-              } else {
-                updated.set(nativeTurnId, remaining);
-              }
-              return updated;
-            });
+            return yield* queueToolCompletion(
+              completion,
+              Ref.update(runningDynamicToolsByTurn, (current) => {
+                const items = current.get(nativeTurnId);
+                if (items === undefined || !items.has(nativeItemId)) {
+                  return current;
+                }
+                const remaining = new Map(items);
+                remaining.delete(nativeItemId);
+                const updated = new Map(current);
+                if (remaining.size === 0) {
+                  updated.delete(nativeTurnId);
+                } else {
+                  updated.set(nativeTurnId, remaining);
+                }
+                return updated;
+              }),
+            );
           },
         );
 
@@ -6003,9 +6017,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 updatedAt: yield* DateTime.now,
                 failure: { ...item.failure, resetAt },
               };
-              yield* Ref.update(limitedTurnItems, (current) =>
-                new Map(current).set(item.providerThreadId!, updated),
-              );
+              const claimed = yield* Ref.modify(limitedTurnItems, (current) => {
+                const key = item.providerThreadId!;
+                if (current.get(key) !== item) return [false, current] as const;
+                const next = new Map(current);
+                next.delete(key);
+                return [true, next] as const;
+              });
+              if (!claimed) continue;
               yield* emitProviderEvent({
                 type: "turn_item.updated",
                 driver: CODEX_PROVIDER,
@@ -7797,8 +7816,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               },
             };
           }
-          yield* emitProviderEvent(current);
-          if (current.status === "failed" && current.failure.class === "usage_limit") {
+          // A terminal consumer can immediately deliver a reset or start the next turn.
+          if (
+            current.status === "failed" &&
+            current.failure.class === "usage_limit" &&
+            current.failure.resetAt == null
+          ) {
             const item = makeProviderFailureTurnItem({
               ...(current.failureItemId === undefined ? {} : { id: current.failureItemId }),
               driver: CODEX_PROVIDER,
@@ -7815,6 +7838,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               new Map(items).set(context.providerThread.id, item),
             );
           }
+          yield* emitProviderEvent(current);
         });
 
         const emitRootTerminal = Effect.fnUntraced(function* (
@@ -8406,6 +8430,30 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 input.completedAt,
                 input.status === "interrupted" || input.status === "failed",
               );
+              const interruptInProgress = (yield* Ref.get(interruptingNativeTurns)).has(
+                input.nativeTurnId,
+              );
+              const retainSettledContext =
+                input.status === "completed" &&
+                (yield* turnHasRetainedBackgroundWork(input.nativeTurnId));
+              if (!retainSettledContext && !interruptInProgress) {
+                yield* Ref.update(runningCommandItemsByTurn, (current) => {
+                  if (!current.has(input.nativeTurnId)) {
+                    return current;
+                  }
+                  const updated = new Map(current);
+                  updated.delete(input.nativeTurnId);
+                  return updated;
+                });
+                yield* Ref.update(runningDynamicToolsByTurn, (current) => {
+                  if (!current.has(input.nativeTurnId)) {
+                    return current;
+                  }
+                  const updated = new Map(current);
+                  updated.delete(input.nativeTurnId);
+                  return updated;
+                });
+              }
               if (input.context.subagent === null && !input.continueRun) {
                 yield* emitOrDeferRootTerminal({
                   ...input,
@@ -8417,12 +8465,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               if (waiter !== undefined) {
                 yield* Deferred.succeed(waiter, undefined);
               }
-              const interruptInProgress = (yield* Ref.get(interruptingNativeTurns)).has(
-                input.nativeTurnId,
-              );
-              const retainSettledContext =
-                input.status === "completed" &&
-                (yield* turnHasRetainedBackgroundWork(input.nativeTurnId));
               // A held goal predicts when settleGoalHold completes it.
               if (
                 input.status === "completed" &&
@@ -8467,24 +8509,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 yield* Deferred.succeed(input.context.turnRetryPending, undefined);
               }
               yield* flushReadyRootTerminals();
-              if (!retainSettledContext && !interruptInProgress) {
-                yield* Ref.update(runningCommandItemsByTurn, (current) => {
-                  if (!current.has(input.nativeTurnId)) {
-                    return current;
-                  }
-                  const updated = new Map(current);
-                  updated.delete(input.nativeTurnId);
-                  return updated;
-                });
-                yield* Ref.update(runningDynamicToolsByTurn, (current) => {
-                  if (!current.has(input.nativeTurnId)) {
-                    return current;
-                  }
-                  const updated = new Map(current);
-                  updated.delete(input.nativeTurnId);
-                  return updated;
-                });
-              }
               if (!retainSettledContext) {
                 yield* Ref.update(completedFinalAnswerTextsByTurn, (current) => {
                   if (!current.has(input.nativeTurnId)) {
@@ -9791,9 +9815,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           },
           events: events.stream,
           isUsageLoginCurrent,
-          onTurnItemDelivered: (item) => {
-            undeliveredResults.delete(item);
-          },
+          onTurnItemDelivered: acknowledgeResult,
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.
