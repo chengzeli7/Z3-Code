@@ -94,6 +94,7 @@ import type {
 } from "@anthropic-ai/claude-agent-sdk/sdk-tools";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- the SDK takes a Node ChildProcess for the CLI.
 import * as NodeChildProcess from "node:child_process";
+import * as NodeModule from "node:module";
 import * as NodeUtil from "node:util";
 import { parseCliArgs } from "@t3tools/shared/cliArgs";
 import { fromLenientJson } from "@t3tools/shared/schemaJson";
@@ -633,6 +634,23 @@ function killClaudeDescendant(row: ClaudeProcessRow) {
 
 const MACOS_APP_BUNDLE_EXECUTABLE = /^\/(?:.+\/)?[^/]+\.app\/Contents\/MacOS\/.+/i;
 
+// A detached spawn leads its own POSIX session. macOS can hide the environment of
+// system executables from ps -E, but changing process groups preserves that session.
+let getSid: ((pid: number) => number) | null | undefined;
+function macOsSessionId(pid: number): number | undefined {
+  try {
+    if (getSid === undefined) {
+      const koffi = NodeModule.createRequire(import.meta.url)("koffi") as typeof import("koffi");
+      const probe = koffi.load("/usr/lib/libSystem.B.dylib").func("int getsid(int pid)");
+      getSid = (id) => probe(id) as number;
+    }
+    return getSid?.(pid);
+  } catch {
+    getSid = null;
+    return undefined;
+  }
+}
+
 function parseMarkedMacOsPsPids(psEnvOutput: string, marker: string): ReadonlySet<number> {
   return new Set(
     psEnvOutput.split("\n").flatMap((line) => {
@@ -667,7 +685,7 @@ function findProcessRootInTable(
 }
 
 /**
- * Selects macOS processes carrying `marker` in `ps -E` output, except LaunchServices-launched
+ * Selects marked macOS jobs and orphaned session members, except LaunchServices-launched
  * `.app` bundles (`ppid === 1` with an executable under `.app/Contents/MacOS/`) and their
  * descendants in `rows`. A launchd root whose executable is unknown is spared too.
  */
@@ -676,11 +694,23 @@ export function selectMarkedMacOsDescendants(
   psEnvOutput: string,
   marker: string,
   readExecutables: (pids: ReadonlyArray<number>) => Effect.Effect<string>,
+  session?: {
+    readonly cliPid: number;
+    readonly getSessionId: (pid: number) => number | undefined;
+  },
 ): Effect.Effect<ReadonlyArray<ClaudeProcessRow>> {
   const marked = parseMarkedMacOsPsPids(psEnvOutput, marker);
   const byPid = new Map(rows.map((row) => [row.pid, row] as const));
+  // Only individual jobs reparented to launchd. Never infer ownership of a whole
+  // process group or a replacement CLI from a session id.
+  const isOrphan = (row: ClaudeProcessRow) =>
+    session !== undefined &&
+    row.ppid === 1 &&
+    row.pid !== row.pgid &&
+    session.getSessionId(row.pid) === session.cliPid &&
+    session.getSessionId(session.cliPid) === -1;
   const candidates = rows.flatMap((row) =>
-    marked.has(row.pid) ? [{ row, root: findProcessRootInTable(row, byPid) }] : [],
+    marked.has(row.pid) || isOrphan(row) ? [{ row, root: findProcessRootInTable(row, byPid) }] : [],
   );
   const launchdRoots = new Set(
     candidates.flatMap(({ root }) => (root.ppid === 1 ? [root.pid] : [])),
@@ -691,6 +721,8 @@ export function selectMarkedMacOsDescendants(
     Effect.map((psCommOutput) => {
       const executables = parsePsExecutablePaths(psCommOutput);
       return candidates.flatMap(({ row, root }) => {
+        // Reading executable paths yielded; recheck the session before signaling.
+        if (!marked.has(row.pid) && !isOrphan(row)) return [];
         if (root.ppid !== 1) return [row];
         const executable = executables.get(root.pid);
         return executable === undefined || MACOS_APP_BUNDLE_EXECUTABLE.test(executable)
@@ -1709,8 +1741,12 @@ export const makeClaudeQueryRunner = (
         ),
       );
     };
-    /** Which rows still carry `marker` (`NAME=value`) in their launch environment. */
-    const withMarker = (rows: ReadonlyArray<ClaudeProcessRow>, marker: string) => {
+    /** Jobs missed by polling need proof of ownership before cleanup. */
+    const ownedLeftovers = (
+      rows: ReadonlyArray<ClaudeProcessRow>,
+      marker: string,
+      cliPid: number,
+    ) => {
       if (rows.length === 0) return Effect.succeed([]);
       if (platform === "linux") {
         return Effect.forEach(
@@ -1733,18 +1769,23 @@ export const makeClaudeQueryRunner = (
         })
         .pipe(
           Effect.flatMap((result) =>
-            selectMarkedMacOsDescendants(rows, result.stdout, marker, (pids) =>
-              processRunner
-                .run({
-                  command: "ps",
-                  args: ["-ww", "-o", "pid=,comm=", "-p", pids.join(",")],
-                  timeout: "5 seconds",
-                })
-                // `ps -p` exits 1 when any pid has exited but still lists the rest.
-                .pipe(
-                  Effect.map((comm) => comm.stdout),
-                  Effect.orElseSucceed(() => ""),
-                ),
+            selectMarkedMacOsDescendants(
+              rows,
+              result.stdout,
+              marker,
+              (pids) =>
+                processRunner
+                  .run({
+                    command: "ps",
+                    args: ["-ww", "-o", "pid=,comm=", "-p", pids.join(",")],
+                    timeout: "5 seconds",
+                  })
+                  // `ps -p` exits 1 when any pid has exited but still lists the rest.
+                  .pipe(
+                    Effect.map((comm) => comm.stdout),
+                    Effect.orElseSucceed(() => ""),
+                  ),
+              platform === "darwin" ? { cliPid, getSessionId: macOsSessionId } : undefined,
             ),
           ),
           Effect.orElseSucceed(() => []),
@@ -1762,7 +1803,7 @@ export const makeClaudeQueryRunner = (
       const stop = tracker.leftovers.pipe(
         Effect.flatMap(({ tracked, startedSince }) => {
           for (const row of tracked) killClaudeDescendant(row);
-          return withMarker(startedSince, marker);
+          return ownedLeftovers(startedSince, marker, cliPid);
         }),
         Effect.map((rows) => {
           for (const row of rows) killClaudeDescendant(row);

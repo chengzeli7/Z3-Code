@@ -677,6 +677,55 @@ describe.skipIf(HostProcess.Platform.defaultValue() === "win32")("Claude CLI pro
     });
   });
 
+  it.effect("only reaps unmarked orphans still in the exited CLI's private session", () =>
+    Effect.gen(function* () {
+      const orphan = (pid: number) => ({ ...processRow(pid, 1, 10), pgid: 4500 });
+      const rows = [
+        orphan(4501),
+        orphan(4502),
+        orphan(4503),
+        orphan(4504),
+        processRow(4505, 1, 10),
+        processRow(4506, 4501, 10),
+      ];
+      const select = (leaderSession: number | undefined, replaced = false) => {
+        let read = false;
+        return selectMarkedMacOsDescendants(
+          rows,
+          "",
+          "T3CODE_CLAUDE_CLI=cli-test-id",
+          () => {
+            read = true;
+            return Effect.succeed(
+              [
+                "4501 sleep",
+                "4502 sleep",
+                "4503 /Applications/A.app/Contents/MacOS/A",
+                "4505 sleep",
+                "4506 sleep",
+              ].join("\n"),
+            );
+          },
+          {
+            cliPid: 4000,
+            getSessionId: (pid) => {
+              if (pid === 4000) return leaderSession;
+              if (pid === 4502 || (read && replaced)) return 3000;
+              return 4000;
+            },
+          },
+        );
+      };
+      // Only the first has a known non-app executable and belongs to the closed session.
+      assert.deepStrictEqual(yield* select(-1), [orphan(4501)]);
+      // A new process already took the CLI's pid.
+      assert.deepStrictEqual(yield* select(4000), []);
+      assert.deepStrictEqual(yield* select(undefined), []);
+      // The candidate changed sessions while ps was reading the executable.
+      assert.deepStrictEqual(yield* select(-1, true), []);
+    }),
+  );
+
   it.effect("spares LaunchServices .app bundles but still stops other marked macOS jobs", () =>
     Effect.gen(function* () {
       const marker = "T3CODE_CLAUDE_CLI=cli-test-id";
