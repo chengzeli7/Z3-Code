@@ -41,6 +41,30 @@ const MAX_LIVE_COMMANDS = 64;
 /** Retain finished tails for settlements that omit output. */
 const MAX_FINISHED_COMMANDS = 16;
 const MAX_FINAL_SOURCE_CHARS = TERMINAL_OUTPUT_TAIL_CHARS * 4;
+const MAX_TAIL_SOURCE_CHARS = TERMINAL_OUTPUT_TAIL_CHARS * 4;
+
+interface LiveTail {
+  readonly state: TerminalOutputScreenState;
+  readonly sourceChars: number;
+}
+
+function detachScreen(state: TerminalOutputScreenState): TerminalOutputScreenState {
+  // Preserve unpaired surrogates across chunk boundaries.
+  const copy = (text: string) => Buffer.from(text, "utf16le").toString("utf16le");
+  const { screen } = state;
+  return {
+    ...state,
+    pending: copy(state.pending),
+    screen: {
+      ...screen,
+      settled: [copy(screen.settled[0]), copy(screen.settled[1])],
+      // V8 already copies slices shorter than 13 code units. Reuse tiny styled runs.
+      lines: screen.lines.map((line) =>
+        line.map((run) => (run.text.length < 13 ? run : { ...run, text: copy(run.text) })),
+      ),
+    },
+  };
+}
 
 interface Subscriber {
   pendingAppend: string;
@@ -117,7 +141,7 @@ export const make = Effect.gen(function* () {
   const observeRead = yield* HistoryReads.HistoryReads;
   const eventSink = yield* EventSink.EventSinkV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
-  const tails = new Map<string, TerminalOutputScreenState>();
+  const tails = new Map<string, LiveTail>();
   const finished = new Map<string, TerminalOutputScreenState>();
   const subscribers = new Map<string, Set<Subscriber>>();
 
@@ -146,12 +170,18 @@ export const make = Effect.gen(function* () {
     Effect.suspend(() => {
       if (chunk.length === 0) return Effect.void;
       const key = commandKey(target);
-      const tail = appendTerminalOutputScreen(
-        replace === true
-          ? EMPTY_TERMINAL_OUTPUT_SCREEN
-          : (tails.get(key) ?? EMPTY_TERMINAL_OUTPUT_SCREEN),
+      const previous = replace === true ? undefined : tails.get(key);
+      const state = appendTerminalOutputScreen(
+        previous?.state ?? EMPTY_TERMINAL_OUTPUT_SCREEN,
         chunk,
       );
+      // Short lines left after redraws can pin entire chunks through V8 string slices.
+      // Periodically detach the retained screen, including scrollback and partial escapes.
+      const sourceChars = (previous?.sourceChars ?? 0) + chunk.length;
+      const tail =
+        sourceChars >= MAX_TAIL_SOURCE_CHARS
+          ? { state: detachScreen(state), sourceChars: 0 }
+          : { state, sourceChars };
       setBounded(tails, key, tail, MAX_LIVE_COMMANDS, (oldest) => {
         // Eviction invalidates viewers' state; resync on their next frame.
         for (const subscriber of subscribers.get(oldest) ?? []) {
@@ -168,7 +198,7 @@ export const make = Effect.gen(function* () {
       const tail = tails.get(key);
       if (tail === undefined) return;
       tails.delete(key);
-      setBounded(finished, key, tail, MAX_FINISHED_COMMANDS);
+      setBounded(finished, key, tail.state, MAX_FINISHED_COMMANDS);
     });
 
   const subscribe: CommandOutputHubShape["subscribe"] = (target) =>
@@ -268,7 +298,7 @@ export const make = Effect.gen(function* () {
           }
           lastFrameAt = yield* Clock.currentTimeMillis;
           throttle = COMMAND_OUTPUT_FRAME_INTERVAL_MS;
-          const tail = tails.get(key) ?? finished.get(key);
+          const tail = tails.get(key)?.state ?? finished.get(key);
           if (settled !== undefined) {
             const output =
               settled.output === undefined && tail !== undefined
@@ -322,7 +352,7 @@ export const make = Effect.gen(function* () {
         return item;
       }
       const key = commandKey({ threadId: item.threadId, itemId: item.id });
-      const tail = tails.get(key) ?? finished.get(key);
+      const tail = tails.get(key)?.state ?? finished.get(key);
       return tail === undefined ? item : { ...item, output: formatTerminalOutput(tail).text };
     });
 

@@ -1,3 +1,5 @@
+import * as NodeV8 from "node:v8";
+import * as NodeVM from "node:vm";
 import { assert, it } from "@effect/vitest";
 import {
   type ModelSelection,
@@ -178,6 +180,41 @@ const takeFrame = (frames: Queue.Queue<OrchestrationV2CommandOutputFrame | "ende
 const layer = it.layer(layerTest);
 
 layer("CommandOutputHub", (it) => {
+  it.effect("does not pin discarded progress frames in live or finished tails", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      const running = yield* writeCommandItem(threadId, { status: "running" });
+      const target = { threadId, itemId: ITEM_ID };
+      NodeV8.setFlagsFromString("--expose-gc");
+      const collect = NodeVM.runInNewContext("gc") as () => void;
+      const retained = () => {
+        collect();
+        return NodeV8.getHeapStatistics().used_heap_size;
+      };
+      const before = retained();
+      const lines: string[] = [];
+      for (let i = 0; i < 512; i++) {
+        const line = ("progress " + i).padEnd(63, ".");
+        lines.push(line + "\n");
+        const frames = ("\r" + line.padEnd(4095, ".")).repeat(8);
+        yield* hub.append({ ...target, chunk: frames + "\r\u001b[2K" + line + "\n" });
+      }
+      // Only 32 KiB survive the redraws. Slices into the original chunks pin 16 MiB.
+      assert.isBelow(retained() - before, 4 * 1024 * 1024);
+      assert.deepInclude(yield* hub.withLiveOutput(running), { output: lines.join("") });
+      yield* hub.append({ ...target, chunk: "x".repeat(5 * 1024 * 1024) + "\u001b[3" });
+      yield* hub.append({ ...target, chunk: "2m\rready" });
+      yield* hub.finish(target);
+      assert.isBelow(retained() - before, 4 * 1024 * 1024);
+      assert.deepInclude(yield* hub.withLiveOutput(running), {
+        output: normalizeTerminalOutput(
+          "x".repeat(TERMINAL_OUTPUT_TAIL_CHARS) + "\u001b[32m\rready",
+        ).text,
+      });
+    }),
+  );
+
   it.effect(
     "a late subscriber gets the running tail, then live appends, then the final output",
     () =>
