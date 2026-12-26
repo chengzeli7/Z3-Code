@@ -350,8 +350,11 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
                 Effect.all([Fiber.join(stdoutPump), Fiber.join(stderrPump)], {
                   discard: true,
                 }).pipe(
-                  // A background child can inherit the pipes and hold them open indefinitely.
-                  Effect.timeoutOption(OUTPUT_DRAIN_GRACE),
+                  // Timing out the joins alone leaves both detached readers retaining the terminal.
+                  Effect.timeoutOrElse({
+                    duration: OUTPUT_DRAIN_GRACE,
+                    orElse: () => Fiber.interruptAll([stdoutPump, stderrPump]),
+                  }),
                   Effect.andThen(
                     Effect.sync(() => {
                       record.exitStatus = status;

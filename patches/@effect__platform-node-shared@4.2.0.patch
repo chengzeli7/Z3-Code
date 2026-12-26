@@ -78,7 +78,33 @@ index 3f8f1f1d151de7f87f23afebe74ca017d13e2fe9..4ecce2093977538686d806b58412aa53
    const fs = yield* FileSystem.FileSystem;
    const path = yield* Path.Path;
    const resolveWorkingDirectory = Effect.fnUntraced(function* (options) {
-@@ -418,7 +434,7 @@ const makeWith = /*#__PURE__*/Effect.fnUntraced(function* (prepareSpawn, support
+@@ -353,8 +369,17 @@ const makeWith = /*#__PURE__*/Effect.fnUntraced(function* (prepareSpawn, support
+   const setupChildOutputStreams = (command, childProcess, stdoutConfig, stderrConfig) => {
++    // An interrupted reader destroys the PassThrough and unpipes (pauses) its source.
++    // After exit, drain inherited writes without keeping the parent event loop alive.
++    const drainAfterExit = (source, output) => output.once("close", () => {
++      if (hasExited(childProcess) && !source.readableEnded && !source.destroyed) {
++        source.unref?.();
++        source.resume();
++      }
++    });
+     let stdout = childProcess.stdout ? (() => {
+       const passThrough = new PassThrough();
+       childProcess.stdout.on("error", error => passThrough.destroy(error));
+       childProcess.stdout.pipe(passThrough);
++      drainAfterExit(childProcess.stdout, passThrough);
+       return NodeStream.fromReadable({
+         evaluate: () => passThrough,
+         onError: error => toPlatformError("fromReadable(stdout)", toError(error), command)
+@@ -364,6 +389,7 @@ const makeWith = /*#__PURE__*/Effect.fnUntraced(function* (prepareSpawn, support
+       const passThrough = new PassThrough();
+       childProcess.stderr.on("error", error => passThrough.destroy(error));
+       childProcess.stderr.pipe(passThrough);
++      drainAfterExit(childProcess.stderr, passThrough);
+       return NodeStream.fromReadable({
+         evaluate: () => passThrough,
+         onError: error => toPlatformError("fromReadable(stderr)", toError(error), command)
+@@ -418,7 +444,7 @@ const makeWith = /*#__PURE__*/Effect.fnUntraced(function* (prepareSpawn, support
    const killProcessGroup = (command, childProcess, signal) => {
      if (globalThis.process.platform === "win32") {
        return Effect.callback(resume => {
@@ -87,7 +113,7 @@ index 3f8f1f1d151de7f87f23afebe74ca017d13e2fe9..4ecce2093977538686d806b58412aa53
            if (error) {
              resume(Effect.fail(toPlatformError("kill", toError(error), command)));
            } else {
-@@ -854,6 +870,7 @@ export class ProxyProcess extends /*#__PURE__*/Context.Service()("@effect/platfo
+@@ -854,6 +880,7 @@ export class ProxyProcess extends /*#__PURE__*/Context.Service()("@effect/platfo
   * @category layers
   * @since 4.1.6
   */

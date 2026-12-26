@@ -2,7 +2,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as TestClock from "effect/testing/TestClock";
 import * as Result from "effect/Result";
@@ -186,11 +189,18 @@ describe("AcpClientTerminals", () => {
     ),
   );
 
-  it.effect("answers wait_for_exit when a background child keeps the output pipes open", () =>
+  it.effect("ends both readers after the inherited pipe grace period", () =>
     Effect.gen(function* () {
       // Models `sh -c "setsid server & echo done"`: sh exits, the orphan inherits stdout/stderr.
       const orphanExited = yield* Deferred.make<void>();
-      const heldOpen = Stream.fromEffectDrain(Deferred.await(orphanExited));
+      let closedReaders = 0;
+      const heldOpen = Stream.fromEffectDrain(Deferred.await(orphanExited)).pipe(
+        Stream.ensuring(
+          Effect.sync(() => {
+            closedReaders += 1;
+          }),
+        ),
+      );
       const child = ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
@@ -224,7 +234,71 @@ describe("AcpClientTerminals", () => {
       const output = yield* terminals.output(request);
       expect(output.output).toBe("done\n");
       expect(output.exitStatus).toEqual({ exitCode: 0, signal: null });
+      yield* terminals.release(request);
+      expect(closedReaders).toBe(2);
+      expect(terminals.readOutputSnapshot(request.sessionId, terminal.terminalId)).toEqual(output);
     }),
+  );
+
+  it.live("drains inherited pipes without changing a released terminal's snapshot", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fs.makeTempDirectoryScoped();
+      const terminals = yield* makeAcpClientTerminals({ defaultCwd: cwd });
+      yield* Effect.addFinalizer(() => terminals.disposeAll);
+      // Write more than the pipe capacity only after the terminal readers have stopped.
+      const writer = `
+        const fs = require("node:fs");
+        setTimeout(() => process.exit(1), 5000);
+        const start = () => {
+          if (!fs.existsSync("start")) return;
+          watcher.close();
+          const bytes = Buffer.alloc(1024 * 1024);
+          let pending = 2;
+          for (const pipe of [process.stdout, process.stderr]) {
+            pipe.write(bytes, (error) => {
+              if (error) process.exit(1);
+              if (--pending === 0) {
+                fs.writeFileSync("done", "");
+                process.exit(0);
+              }
+            });
+          }
+        };
+        const watcher = fs.watch(".", start);
+        start();
+      `;
+      const terminal = yield* terminals.create({
+        sessionId: "session",
+        command: process.execPath,
+        args: [
+          "-e",
+          `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(writer)}],
+            { detached: true, stdio: ["ignore", 1, 2], windowsHide: true }).unref();
+          process.stdout.write("done");`,
+        ],
+      });
+      const request = { sessionId: "session", ...terminal };
+      expect((yield* terminals.waitForExit(request)).exitCode).toBe(0);
+      yield* terminals.release(request);
+      const ready = yield* Deferred.make<void>();
+      const finished = yield* fs
+        .watch(cwd, {
+          onReady: () => Deferred.doneUnsafe(ready, Exit.void),
+        })
+        .pipe(
+          Stream.filterEffect(() => fs.exists(path.join(cwd, "done"))),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+      yield* Deferred.await(ready);
+      yield* fs.writeFileString(path.join(cwd, "start"), "");
+      yield* Fiber.join(finished).pipe(Effect.timeout("3 seconds"));
+      expect(terminals.readOutputSnapshot(request.sessionId, terminal.terminalId)?.output).toBe(
+        "done",
+      );
+    }).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each([{ deadline: "default", forceKillAfter: undefined, deadlineMillis: 5000 }])(
