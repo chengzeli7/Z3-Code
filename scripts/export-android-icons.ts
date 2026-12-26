@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Android masks a 72dp safe area inside 108dp; full-bleed backgrounds and a separate wordmark avoid double silhouettes/cropping.
+// Android masks the central 72dp of the 108dp adaptive canvas.
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -72,18 +72,35 @@ const readLayerSource = Effect.fn("androidIcons.readLayerSource")(function* (
   );
 });
 
-const renderForeground = Effect.fn("androidIcons.renderForeground")(function* (
-  repositoryRoot: string,
-  size: number,
-) {
-  const text = yield* readLayerSource(repositoryRoot, "prod", "text.svg");
-  const paths = text.match(/<path[^>]*\/>/g) ?? [];
-  return yield* rasterize(
-    "foreground",
-    canvasSvg(size, `<g transform="${wordmarkTransform(size)}">${paths.join("")}</g>`),
-    size,
-  );
-});
+const renderForeground = (source: string) =>
+  Effect.tryPromise({
+    try: async () => {
+      // Bleed the outer pixels into the parallax margin without zooming in on the face.
+      const margin = 64;
+      const size = ADAPTIVE_CANVAS - margin * 2;
+      const portrait = await sharp(source)
+        .resize(size, size, { kernel: sharp.kernel.lanczos3, fastShrinkOnLoad: false })
+        .extend({ top: margin, bottom: margin, left: margin, right: margin, extendWith: "copy" })
+        .png()
+        .toBuffer();
+      const alpha = await sharp(portrait).greyscale().linear(1.2, -36).raw().toBuffer();
+      const mark = await sharp({
+        create: {
+          width: ADAPTIVE_CANVAS,
+          height: ADAPTIVE_CANVAS,
+          channels: 3,
+          background: "white",
+        },
+      })
+        .joinChannel(alpha, {
+          raw: { width: ADAPTIVE_CANVAS, height: ADAPTIVE_CANVAS, channels: 1 },
+        })
+        .png()
+        .toBuffer();
+      return { portrait, mark };
+    },
+    catch: (cause) => new AndroidIconRenderError({ layer: "foreground", cause }),
+  });
 
 const renderDevelopmentBackground = Effect.fn("androidIcons.renderDevelopmentBackground")(
   function* (repositoryRoot: string, size: number) {
@@ -152,10 +169,19 @@ const exportAndroidIcons = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const repositoryRoot = path.resolve(import.meta.dirname, "..");
-  const wordmark = yield* renderForeground(repositoryRoot, ADAPTIVE_CANVAS);
+  const { portrait, mark } = yield* renderForeground(
+    path.join(repositoryRoot, "assets/prod/app-icon.icon/Assets/z3-code.jpg"),
+  );
+  yield* fs.writeFile(
+    path.join(
+      repositoryRoot,
+      "apps/mobile-nitro/android/app/src/main/res/drawable-nodpi/ic_launcher_foreground.png",
+    ),
+    portrait,
+  );
   const outputs = [
-    ["android-icon-foreground.png", wordmark],
-    ["android-icon-mark.png", wordmark],
+    ["android-icon-foreground.png", portrait],
+    ["android-icon-mark.png", mark],
     [
       "android-icon-background-dev.png",
       yield* renderDevelopmentBackground(repositoryRoot, ADAPTIVE_CANVAS),

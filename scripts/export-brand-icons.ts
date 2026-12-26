@@ -13,8 +13,9 @@ import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { renderBrandArtwork } from "./lib/brand-artwork.ts";
 import { BRAND_ASSET_PATHS, DEVELOPMENT_PUBLIC_ICON_OVERRIDES } from "./lib/brand-assets.ts";
-import { encodePngIco, readPngDimensions, WINDOWS_ICON_SIZES } from "./lib/icon-export.ts";
+import { readPngDimensions } from "./lib/icon-export.ts";
 
 const DESIGN_GENERATION = 26;
 const ICON_COMPOSER_EXECUTABLE_PARTS = [
@@ -189,7 +190,7 @@ export class IconExportEncodingError extends Schema.TaggedError<IconExportEncodi
   },
 ) {
   override get message(): string {
-    return `Failed to encode ICO renditions for the ${this.variant} icon.`;
+    return `Failed to encode icon renditions for the ${this.variant} icon.`;
   }
 }
 
@@ -570,43 +571,42 @@ const renderVariant = Effect.fn("iconExport.renderVariant")(function* (
     return yield* new IconExportSourceMissingError({ sourcePath: variant.source });
   }
 
-  const renditionCache = new Map<string, Buffer>();
-  const render = Effect.fn("iconExport.renderVariant.rendition")(function* (
-    platform: IconPlatform,
-    size: number,
-  ) {
-    const cacheKey = `${platform}-${size}`;
-    const cached = renditionCache.get(cacheKey);
-    if (cached) return cached;
-
-    const outputPath = path.join(temporaryDirectory, `${variant.label}-${platform}-${size}.png`);
-    const contents = yield* renderIcon(toolPath, sourcePath, outputPath, platform, size);
-    renditionCache.set(cacheKey, contents);
-    return contents;
-  });
-
-  const ios = yield* render("iOS", 1024);
-  const icoRenditions = yield* Effect.forEach(
-    WINDOWS_ICON_SIZES,
-    (size) => render("iOS", size).pipe(Effect.map((contents) => ({ size, contents }))),
-    { concurrency: 1 },
+  const ios = yield* renderIcon(
+    toolPath,
+    sourcePath,
+    path.join(temporaryDirectory, `${variant.label}.png`),
+    "iOS",
+    1024,
   );
-  const ico = yield* Effect.try({
-    try: () => encodePngIco(icoRenditions),
+  const artwork = yield* Effect.tryPromise({
+    try: () => renderBrandArtwork(path.join(sourcePath, "Assets", "z3-code.jpg"), ios),
     catch: (cause) => new IconExportEncodingError({ variant: variant.label, cause }),
   });
 
-  return new Map<string, Buffer>([
-    [variant.outputs.ios, ios],
-    [variant.outputs.universal, ios],
-    [variant.outputs.appleTouch, yield* render("iOS", 180)],
-    [variant.outputs.webIcon192, yield* render("iOS", 192)],
-    [variant.outputs.webIcon512, yield* render("iOS", 512)],
-    [variant.outputs.favicon16, yield* render("iOS", 16)],
-    [variant.outputs.favicon32, yield* render("iOS", 32)],
-    [variant.outputs.faviconIco, ico],
-    [variant.outputs.windowsIco, ico],
+  const outputs = new Map<string, Buffer>([
+    [variant.outputs.ios, artwork.ios],
+    [variant.outputs.macos, artwork.macos],
+    [variant.outputs.universal, artwork.universal],
+    [variant.outputs.appleTouch, artwork.appleTouch],
+    [variant.outputs.webIcon192, artwork.webIcon192],
+    [variant.outputs.webIcon512, artwork.webIcon512],
+    [variant.outputs.favicon16, artwork.favicon16],
+    [variant.outputs.favicon32, artwork.favicon32],
+    [variant.outputs.faviconIco, artwork.faviconIco],
+    [variant.outputs.windowsIco, artwork.windowsIco],
   ]);
+  if (variant.label === "production") {
+    for (const site of ["docs", "marketing"]) {
+      outputs.set(`apps/${site}/public/apple-touch-icon.png`, artwork.appleTouch);
+      outputs.set(`apps/${site}/public/favicon.ico`, artwork.faviconIco);
+    }
+    outputs.set("apps/marketing/public/favicon-16x16.png", artwork.favicon16);
+    outputs.set("apps/marketing/public/favicon-32x32.png", artwork.favicon32);
+    outputs.set("apps/marketing/src/assets/icon.webp", artwork.marketing);
+  } else if (variant.label === "preview") {
+    outputs.set("apps/marketing/src/assets/icon-nightly.webp", artwork.marketing);
+  }
+  return outputs;
 });
 
 const writeAtomically = Effect.fn("iconExport.writeAtomically")(function* (
