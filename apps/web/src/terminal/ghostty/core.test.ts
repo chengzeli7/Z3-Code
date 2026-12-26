@@ -14,7 +14,6 @@ import {
   writeTerminalOutputUpdate,
 } from "../../components/ThreadTerminalDrawer";
 import { GHOSTTY_CELL_WIDE, GhosttyTerminalCore } from "@t3tools/terminal-ghostty/core";
-import { loadGhosttyRuntime } from "@t3tools/terminal-ghostty/runtime";
 import { terminalNavigationShortcutData } from "../../keybindings";
 import { trackKeyboardLayout } from "@t3tools/shared/keyboardLayout";
 
@@ -77,6 +76,16 @@ describe("GhosttyTerminalCore snapshots", () => {
     for (const core of cores) core.dispose();
     cores.clear();
     vi.restoreAllMocks();
+  });
+
+  it("isolates WebAssembly memory so a closed terminal can release it", async () => {
+    const first = await createCore();
+    const second = await createCore();
+    expect(first["runtime"].memory).not.toBe(second["runtime"].memory);
+    first.dispose();
+    cores.delete(first);
+    second.write("still open");
+    expect(second.snapshot().rowData[0]!.text).toBe("still open");
   });
 
   it.each([{ key: "ArrowLeft", expected: "\x1b[1;5D" }])(
@@ -192,7 +201,7 @@ describe("GhosttyTerminalCore snapshots", () => {
     const core = await createCore();
     core.write("abcdefghijkl日本\r\nlast");
     core.selectAll();
-    const runtime = await loadGhosttyRuntime();
+    const runtime = core["runtime"];
     using call = vi.spyOn(runtime, "call");
     expect(core.selectionText()).toBe("abcdefghijkl日本\nlast");
     expect(core.selectionText({ unwrap: false })).toBe("abcdefghijkl\n日本\nlast");
@@ -207,7 +216,7 @@ describe("GhosttyTerminalCore snapshots", () => {
     const core = await createCore();
     const log = "日本 👋\r\n".repeat(1_200) + "end";
     core.write(log);
-    const runtime = await loadGhosttyRuntime();
+    const runtime = core["runtime"];
     core.selectAll();
     expect(core.selectionText()).toBe(log.replaceAll("\r\n", "\n"));
     runtime.memory.grow(1);
@@ -312,9 +321,9 @@ describe("GhosttyTerminalCore snapshots", () => {
     expect(core.encodeKey(keyA, "release")).toBe("\x1b[97;1:3u");
   });
 
-  it("preserves styles, wide cells, and selection after shared memory grows", async () => {
+  it("preserves styles, wide cells, and selection after WebAssembly memory grows", async () => {
     const core = await createCore();
-    const runtime = await loadGhosttyRuntime();
+    const runtime = core["runtime"];
     const grapheme = `e${"\u0301".repeat(64)}`;
     core.write(`\x1b[1;3;4;8;9;53;38;2;123;45;67;48;2;9;8;7m${grapheme}\x1b[0m界🙂`);
     const cells = core.snapshot().rowData[0]!.cells;
