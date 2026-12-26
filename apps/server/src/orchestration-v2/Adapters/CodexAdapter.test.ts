@@ -3335,6 +3335,56 @@ describe("CodexAdapter compaction, hooks, audio, effort & thread resume", () => 
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  // regression: #60618 one thread's slow resume held every other thread's rename and turn/start
+  it.effect("sends renames made during another thread's resume once it ends", () =>
+    Effect.gen(function* () {
+      const resumeSent = yield* Deferred.make<void>();
+      const releaseResume = yield* Deferred.make<void>();
+      const renameSent = yield* Deferred.make<void>();
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "rename-during-slow-resume",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) => {
+            if (method === "thread/resume") {
+              return Deferred.succeed(resumeSent, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseResume)),
+                Effect.andThen(fallback()),
+              );
+            }
+            if (method === "thread/name/set") {
+              return Deferred.succeed(renameSent, undefined).pipe(Effect.andThen(fallback()));
+            }
+            return fallback();
+          },
+        },
+      });
+      const other = yield* harness.ensureThread({ threadId: ThreadId.make("thread-other") });
+      const renames = () =>
+        controller
+          .requests()
+          .filter((request) => request.method === "thread/name/set")
+          .map((request) => request.params);
+      yield* harness.session.unloadThread!({ providerThread: thread.currentProviderThread() });
+      const resuming = yield* thread.resume().pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(resumeSent);
+
+      const { terminal } = yield* other.turn("work");
+      assert.equal(terminal.status, "completed");
+      yield* other.applyTitle("New title");
+      assert.deepEqual(renames(), []);
+
+      yield* Deferred.succeed(releaseResume, undefined);
+      yield* Fiber.join(resuming);
+      yield* Deferred.await(renameSent);
+      assert.deepEqual(renames(), [
+        {
+          threadId: other.currentProviderThread().nativeThreadRef?.nativeId,
+          name: "New title",
+        },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("reports a thread another Codex client is writing to as in use", () =>
     Effect.gen(function* () {
       const { thread, nativeThreadId } = yield* openCodexHarness({
@@ -6154,6 +6204,10 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
           },
         });
         yield* thread.turn("Spawn.");
+        const parentStillWorks = harness.session.hasPendingBackgroundWorkForThread!(
+          thread.currentProviderThread(),
+        );
+        assert.isTrue(yield* parentStillWorks);
         const rootTurn = makeSourceTurn({
           id: "provider-turn-root",
           ordinal: 1,
@@ -6181,7 +6235,139 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
             e.providerTurn.status === "interrupted",
         );
         assert.equal(interruptedChild.providerTurn.status, "interrupted");
+        assert.isFalse(yield* parentStillWorks);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each(["idle", "working on a later turn"] as const)(
+    "Stop ends native subagents that outlived their parent turn while the root is %s",
+    (root) =>
+      Effect.gen(function* () {
+        let rootTurns = 0;
+        const { harness, thread, controller, continuationRequests, hasPendingBackgroundWork } =
+          yield* openCodexHarness({
+            scenario: `codex-stop-settled-parent-${root.replaceAll(" ", "-")}`,
+            client: {
+              onTurnStart: ({ threadId, turnId, controller }) =>
+                Effect.gen(function* () {
+                  rootTurns += 1;
+                  if (rootTurns > 1) return;
+                  yield* controller.emitSubagentStarted({
+                    parentThreadId: threadId,
+                    parentTurnId: turnId,
+                    childThreadId,
+                    childTurnId: "worker-turn",
+                  });
+                  yield* controller.emitCommand({
+                    threadId: childThreadId,
+                    turnId: "worker-turn",
+                    id: "worker-command",
+                    command: "sleep 300",
+                    processId: "4242",
+                    status: "inProgress",
+                  });
+                  yield* controller.emitSubagentStarted({
+                    parentThreadId: threadId,
+                    parentTurnId: turnId,
+                    childThreadId: "native-lead-thread",
+                    childTurnId: "lead-turn",
+                    agentPath: "/root/lead",
+                  });
+                  yield* controller.emitSubagentStarted({
+                    parentThreadId: "native-lead-thread",
+                    parentTurnId: "lead-turn",
+                    childThreadId: "native-nested-thread",
+                    childTurnId: "nested-turn",
+                    agentPath: "/root/lead/nested",
+                  });
+                  yield* controller.completeTurn({
+                    threadId: "native-lead-thread",
+                    turnId: "lead-turn",
+                  });
+                  yield* controller.completeTurn({ threadId, turnId });
+                }),
+              onTurnInterrupt: ({ threadId, turnId, controller }) =>
+                controller.completeTurn({
+                  threadId,
+                  turnId,
+                  // A child that fails while being stopped must not wake the parent either.
+                  status: turnId === "worker-turn" ? "failed" : "interrupted",
+                }),
+            },
+          });
+        const { terminal } = yield* thread.turn("Spawn.");
+        assert.isTrue(yield* hasPendingBackgroundWork);
+        let providerTurnId = terminal.providerTurnId;
+        if (root !== "idle") {
+          const later = yield* thread.startTurn("Keep going.");
+          yield* later.awaitStarted();
+          providerTurnId = yield* deriveCodexTurnId("fake-codex-turn-2");
+        }
+
+        yield* harness.session.interruptTurn({
+          providerThread: thread.currentProviderThread(),
+          providerTurnId,
+          requestRuntimeRestart: true,
+        });
+
+        const requested = (method: string, key: string) =>
+          controller
+            .requests()
+            .filter((request) => request.method === method)
+            .map((request) => (request.params as Record<string, unknown>)[key]);
+        assert.sameMembers(requested("turn/interrupt", "turnId"), [
+          "worker-turn",
+          "nested-turn",
+          ...(root === "idle" ? [] : ["fake-codex-turn-2"]),
+        ]);
+        assert.deepEqual(requested("thread/backgroundTerminals/terminate", "processId"), ["4242"]);
+        assert.isFalse(yield* hasPendingBackgroundWork);
+        assert.isEmpty(continuationRequests);
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("keeps an outliving subagent open until Codex confirms Stop", () =>
+    Effect.gen(function* () {
+      const { harness, thread, controller, continuationRequests, hasPendingBackgroundWork } =
+        yield* openCodexHarness({
+          scenario: "codex-stop-settled-parent-unconfirmed",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                yield* controller.emitSubagentStarted({
+                  parentThreadId: threadId,
+                  parentTurnId: turnId,
+                  childThreadId,
+                  childTurnId: "worker-turn",
+                });
+                yield* controller.completeTurn({ threadId, turnId });
+              }),
+          },
+        });
+      const { terminal } = yield* thread.turn("Spawn.");
+      const stopping = yield* harness.session
+        .interruptTurn({
+          providerThread: thread.currentProviderThread(),
+          providerTurnId: terminal.providerTurnId,
+          requestRuntimeRestart: true,
+        })
+        .pipe(Effect.result, Effect.forkScoped);
+      yield* TestClock.adjust("10 seconds");
+      const stopped = yield* Fiber.join(stopping);
+      assert.equal(
+        stopped._tag === "Failure" ? stopped.failure._tag : "confirmed",
+        "ProviderAdapterInterruptTimeoutError",
+      );
+      assert.equal(harness.subagents().at(-1)?.status, "running");
+
+      yield* controller.completeTurn({ threadId: childThreadId, turnId: "worker-turn" });
+      yield* harness.awaitEventOf(
+        "subagent.updated",
+        (event) => event.subagent.status === "interrupted",
+      );
+      assert.isFalse(yield* hasPendingBackgroundWork);
+      assert.isEmpty(continuationRequests);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect("unarchives an unloaded Codex thread before rolling it back or forking it", () =>
