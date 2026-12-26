@@ -14,9 +14,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
+import { vi } from "vite-plus/test";
 
 import type * as ProviderAdapter from "./ProviderAdapter.ts";
-import { makeProviderEventQueue } from "./ProviderEventQueue.ts";
+import { estimateProviderEventBytes, makeProviderEventQueue } from "./ProviderEventQueue.ts";
 
 const driver = ProviderDriverKind.make("codex");
 const threadId = ThreadId.make("thread:queue-budget");
@@ -114,6 +115,67 @@ function reduceProjectedState(events: ReadonlyArray<ProviderAdapter.ProviderAdap
 }
 
 describe("ProviderEventQueue", () => {
+  it.effect(
+    "budgets oversized snapshots and deltas without serializing individual characters",
+    () =>
+      Effect.gen(function* () {
+        const queue = yield* makeProviderEventQueue({ maxRegularBytes: 2_048 });
+        const text = "x".repeat(4_096);
+        const stringify = yield* Effect.acquireRelease(
+          Effect.sync(() => vi.spyOn(JSON, "stringify")),
+          (spy) => Effect.sync(() => spy.mockRestore()),
+        );
+        assert.isTrue(yield* queue.offer(messageEvent("large", text)));
+        const snapshot = yield* queue.take;
+        assert.equal(snapshot.type, "message.updated");
+        assert.isAtMost(estimateProviderEventBytes(snapshot), 2_048);
+        const producer = yield* queue.offer(deltaEvent("large", text)).pipe(
+          Effect.tap(() => queue.end),
+          Effect.forkChild,
+        );
+        const parts = yield* Stream.runCollect(queue.stream);
+        assert.isTrue(yield* Fiber.join(producer));
+        assert.equal(
+          parts.map((part) => (part.type === "command_output.delta" ? part.chunk : "")).join(""),
+          text,
+        );
+        assert.equal(stringify.mock.calls.filter(([value]) => value === "x").length, 0);
+      }),
+  );
+
+  it.effect("cuts at exact JSON byte boundaries including escapes and unpaired surrogates", () =>
+    Effect.gen(function* () {
+      const unit = 'a"\\\b\f\n\r\t\u0000\u001f\u007f\u0080\u07ff\u0800中🚀\ud800!\udfff';
+      const prefix = unit.repeat(4);
+      const marker = "\n… [truncated to fit event queue budget]";
+      const maxRegularBytes =
+        estimateProviderEventBytes(messageEvent("mixed", prefix + marker)) + 64;
+      const queue = yield* makeProviderEventQueue({ maxRegularBytes });
+      for (const extra of [0, 1, 2, 3, 4]) {
+        const input = messageEvent("mixed", prefix + "🚀" + unit.repeat(8));
+        const target = yield* makeProviderEventQueue({ maxRegularBytes: maxRegularBytes + extra });
+        assert.isTrue(yield* target.offer(input));
+        const output = yield* target.take;
+        assert.deepEqual(
+          output,
+          messageEvent("mixed", prefix + (extra === 4 ? "🚀" : "") + marker),
+        );
+      }
+      const delta = deltaEvent("mixed", prefix.repeat(4));
+      const producer = yield* queue.offer(delta).pipe(
+        Effect.tap(() => queue.end),
+        Effect.forkChild,
+      );
+      const parts = yield* Stream.runCollect(queue.stream);
+      assert.isTrue(yield* Fiber.join(producer));
+      for (const part of parts) assert.isAtMost(estimateProviderEventBytes(part), maxRegularBytes);
+      assert.equal(
+        parts.map((part) => (part.type === "command_output.delta" ? part.chunk : "")).join(""),
+        prefix.repeat(4),
+      );
+    }),
+  );
+
   it.effect(
     "coalesces snapshots by entity and appends deltas in order while preserving causal boundaries",
     () =>

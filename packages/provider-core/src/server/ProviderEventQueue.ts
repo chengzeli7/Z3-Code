@@ -94,27 +94,45 @@ function jsonStringPayloadBytes(value: string): number {
   return Math.max(0, Buffer.byteLength(encoded) - 2);
 }
 
+// Count UTF-8 bytes after JSON escaping without allocating a string per code point.
+function jsonCodePointBytes(code: number): number {
+  if (code < 0x20) {
+    // Backspace, tab, newline, form feed and carriage return have short escapes.
+    return code === 8 || code === 9 || code === 10 || code === 12 || code === 13 ? 2 : 6;
+  }
+  if (code < 0x80) return code === 0x22 || code === 0x5c ? 2 : 1;
+  if (code < 0x800) return 2;
+  // codePointAt combines pairs. A remaining surrogate is escaped as \uXXXX.
+  if (code >= 0xd800 && code <= 0xdfff) return 6;
+  return code <= 0xffff ? 3 : 4;
+}
+
+function jsonPrefixEnd(input: string, start: number, budget: number): number {
+  let end = start;
+  while (end < input.length) {
+    const code = input.codePointAt(end)!;
+    budget -= jsonCodePointBytes(code);
+    if (budget < 0) break;
+    end += code > 0xffff ? 2 : 1;
+  }
+  return end;
+}
+
+function copyRange(input: string, start: number, end: number): string {
+  // A V8 slice can pin the entire output. UTF-16 preserves even lone surrogates.
+  return Buffer.from(input.slice(start, end), "utf16le").toString("utf16le");
+}
+
 function splitStringByJsonBytes(input: string, maxJsonBytes: number): ReadonlyArray<string> {
-  if (input.length === 0) {
-    return [""];
-  }
-  const budget = Math.max(1, maxJsonBytes);
+  if (input.length === 0) return [""];
   const chunks: Array<string> = [];
-  let current = "";
-  let currentBytes = 0;
-  for (const char of input) {
-    const charBytes = jsonStringPayloadBytes(char);
-    if (current.length > 0 && currentBytes + charBytes > budget) {
-      chunks.push(current);
-      current = char;
-      currentBytes = charBytes;
-    } else {
-      current += char;
-      currentBytes += charBytes;
-    }
-  }
-  if (current.length > 0) {
-    chunks.push(current);
+  let start = 0;
+  while (start < input.length) {
+    let end = jsonPrefixEnd(input, start, maxJsonBytes);
+    // A tiny budget still admits one whole code point so a delta always makes progress.
+    if (end === start) end += input.codePointAt(start)! > 0xffff ? 2 : 1;
+    chunks.push(copyRange(input, start, end));
+    start = end;
   }
   return chunks;
 }
@@ -154,14 +172,7 @@ function truncateStringToJsonBytes(value: string, maxJsonBytes: number): string 
   if (jsonStringPayloadBytes(value) <= maxJsonBytes) return value;
   const markerBytes = jsonStringPayloadBytes(TRUNCATION_MARKER);
   const keepBudget = Math.max(0, maxJsonBytes - markerBytes);
-  let out = "";
-  let used = 0;
-  for (const ch of value) {
-    const cb = jsonStringPayloadBytes(ch);
-    if (used + cb > keepBudget) break;
-    out += ch;
-    used += cb;
-  }
+  const out = copyRange(value, 0, jsonPrefixEnd(value, 0, keepBudget));
   return maxJsonBytes >= markerBytes ? `${out}${TRUNCATION_MARKER}` : out;
 }
 
