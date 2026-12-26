@@ -189,6 +189,49 @@ describe("AcpClientTerminals", () => {
     ),
   );
 
+  it.live("retires a runtime during spawn and preserves its final snapshot", () =>
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const spawned = yield* Deferred.make<void>();
+      const publish = yield* Deferred.make<void>();
+      const pool = yield* makeAcpClientTerminals({ defaultCwd: process.cwd() }).pipe(
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) =>
+            spawner.spawn(command).pipe(
+              Effect.tap(() => Deferred.succeed(spawned, undefined)),
+              Effect.tap(() => Deferred.await(publish)),
+            ),
+          ),
+        ),
+      );
+      yield* Effect.addFinalizer(() =>
+        Deferred.succeed(publish, undefined).pipe(Effect.andThen(pool.disposeAll)),
+      );
+      const first = pool.forRuntime();
+      const second = pool.forRuntime();
+      const command = {
+        sessionId: "same-session",
+        command: process.execPath,
+        args: ["-e", "setTimeout(() => {}, 30000)"],
+      };
+      const opening = yield* first.create(command).pipe(Effect.forkChild);
+      yield* Deferred.await(spawned);
+      const closing = yield* first.disposeAll.pipe(Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.succeed(publish, undefined);
+      const retired = yield* Fiber.join(opening);
+      yield* Fiber.join(closing);
+      expect(
+        pool.readOutputSnapshot(command.sessionId, retired.terminalId)?.exitStatus,
+      ).toBeDefined();
+      const fresh = yield* second.create(command);
+      const request = { sessionId: command.sessionId, ...fresh };
+      expect(yield* Effect.isFailure(first.release(request))).toBe(true);
+      yield* first.disposeAll;
+      expect((yield* second.output(request)).exitStatus).toBeUndefined();
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("ends both readers after the inherited pipe grace period", () =>
     Effect.gen(function* () {
       // Models `sh -c "setsid server & echo done"`: sh exits, the orphan inherits stdout/stderr.

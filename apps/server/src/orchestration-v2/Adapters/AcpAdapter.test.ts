@@ -4027,6 +4027,52 @@ describe("AcpAdapter", () => {
       }).pipe(Effect.provide(layerTest)),
   );
 
+  it.live.each(["disconnect", "replacement"] as const)(
+    "reaps client terminals on runtime %s without closing the provider session",
+    (outcome) =>
+      Effect.gen(function* () {
+        const acp = yield* openAcpHarness({ clientTerminals: {} });
+        const original = acp.controller();
+        const command = {
+          sessionId: SESSION_ID,
+          command: process.execPath,
+          args: ["-e", "setTimeout(() => {}, 30000)"],
+        };
+        const request = { sessionId: SESSION_ID, ...(yield* original.createTerminal(command)) };
+        const exit = yield* original
+          .terminalWaitForExit(request)
+          .pipe(Effect.forkChild({ startImmediately: true }));
+        if (outcome === "disconnect") {
+          yield* original.terminate(acpTransportError("agent exited"));
+        } else {
+          yield* acp.harness.session.rollbackThread({
+            providerThread: {
+              ...acp.thread.currentProviderThread(),
+              appThreadId: ThreadId.make("replacement-thread"),
+            },
+            providerThreadTurns: [],
+            target: {
+              type: "thread_start",
+              appRunOrdinal: 0,
+              checkpointId: CheckpointId.make("replacement-checkpoint"),
+            },
+          });
+          assert.notEqual(acp.controller(), original);
+        }
+        const status = yield* Fiber.join(exit).pipe(Effect.timeoutOption("1 second"));
+        assert.isTrue(Option.isSome(status), "the retired runtime left a command running");
+        assert.isTrue(yield* Effect.isFailure(original.terminalOutput(request)));
+        assert.isTrue(yield* Effect.isFailure(original.createTerminal(command)));
+        if (outcome === "replacement") {
+          const next = acp.controller();
+          const fresh = yield* next.createTerminal(command);
+          yield* original.terminate(acpTransportError("late exit"));
+          const output = yield* next.terminalOutput({ sessionId: SESSION_ID, ...fresh });
+          assert.isUndefined(output.exitStatus);
+        }
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("replaces the ACP session and clears conversation state on rollback", () =>
     Effect.gen(function* () {
       const instanceId = ProviderInstanceId.make("acp-test-rollback-session");

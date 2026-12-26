@@ -2986,7 +2986,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             terminalEnvironmentBySessionId.set(sessionId, environment);
           }
         };
-        const clientTerminals: AcpClientTerminals | undefined =
+        const clientTerminals =
           options.clientTerminals === undefined
             ? undefined
             : yield* makeAcpClientTerminals({
@@ -3024,6 +3024,12 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         if (clientTerminals !== undefined) {
           yield* Scope.addFinalizer(sessionScope, clientTerminals.disposeAll);
         }
+        const bindRuntimeTerminals = Effect.fnUntraced(function* (scope: Scope.Scope) {
+          if (clientTerminals === undefined) return undefined;
+          const terminals = clientTerminals.forRuntime();
+          yield* Scope.addFinalizer(scope, terminals.disposeAll);
+          return terminals;
+        });
         const sessionScopedId = (sessionId: string, nativeId: string): string =>
           JSON.stringify([sessionId, nativeId]);
         const embeddedTerminalsByToolCallId = new Map<
@@ -4661,6 +4667,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const makeRuntimeInput = (
           runtimeGeneration: number,
           agentRequests: Set<string>,
+          terminals: AcpClientTerminals | undefined,
           mcpContext: AcpMcpContext,
           resumeSessionId?: string,
           onTermination: AcpAdapterRuntimeInput["onTermination"] = () =>
@@ -4692,7 +4699,11 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             },
             clientInfo: { name: "t3-code", version: "0.0.0" },
             onTermination: (error) =>
-              Effect.sync(() => agentRequests.clear()).pipe(Effect.andThen(onTermination(error))),
+              Effect.sync(() => agentRequests.clear()).pipe(
+                Effect.andThen(onTermination(error)),
+                // Transport loss can leave the outer session open for a retry.
+                Effect.ensuring(terminals?.disposeAll ?? Effect.void),
+              ),
             ...(promptInactivityTimeoutMillis === undefined
               ? {}
               : {
@@ -4773,6 +4784,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         let runtimeScope: Scope.Closeable | undefined;
         let runtimeStartedAt = 0;
         let runtime!: AcpSessionRuntime.AcpSessionRuntime["Service"];
+        let runtimeTerminals: AcpClientTerminals | undefined;
         let runtimeMcpBridge: AcpMcpOverAcpBridge | undefined;
         // The process environment carries this thread's identity and MCP access.
         let runtimeThreadId: ThreadId | null = null;
@@ -10512,14 +10524,15 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
         const wireAcpRuntimeTerminalHandlers = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
         ) {
-          if (clientTerminals === undefined) return;
+          const terminals = runtimeTerminals;
+          if (terminals === undefined) return;
           yield* targetRuntime.handleCreateTerminal((request) =>
-            guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
+            guardClientTerminalCreate.pipe(Effect.andThen(terminals.create(request))),
           );
-          yield* targetRuntime.handleTerminalOutput(clientTerminals.output);
-          yield* targetRuntime.handleTerminalWaitForExit(clientTerminals.waitForExit);
-          yield* targetRuntime.handleTerminalKill(clientTerminals.kill);
-          yield* targetRuntime.handleTerminalRelease(clientTerminals.release);
+          yield* targetRuntime.handleTerminalOutput(terminals.output);
+          yield* targetRuntime.handleTerminalWaitForExit(terminals.waitForExit);
+          yield* targetRuntime.handleTerminalKill(terminals.kill);
+          yield* targetRuntime.handleTerminalRelease(terminals.release);
         });
 
         const wireAcpRuntimeMcpHandlers = Effect.fnUntraced(function* (
@@ -11128,6 +11141,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             yield* Scope.close(runtimeScope, Exit.void);
           }
           runtimeScope = yield* Scope.make();
+          runtimeTerminals = yield* bindRuntimeTerminals(runtimeScope);
           runtimeStartedAt = yield* Clock.currentTimeMillis;
           runtimeThreadId = threadId;
           const mcpContext = yield* readSessionMcpContext(threadId);
@@ -11136,7 +11150,13 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           openAgentRequests = new Set();
           runtime = yield* flavor
             .makeRuntime(
-              makeRuntimeInput(runtimeGeneration, openAgentRequests, mcpContext, resumeSessionId),
+              makeRuntimeInput(
+                runtimeGeneration,
+                openAgentRequests,
+                runtimeTerminals,
+                mcpContext,
+                resumeSessionId,
+              ),
             )
             .pipe(
               Effect.provideService(Scope.Scope, runtimeScope),
@@ -11180,6 +11200,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           // Keep live callbacks active until replacement startup succeeds.
           const replacementGeneration = yield* allocateRuntimeCallbackGeneration;
           const replacementScope = yield* Scope.make();
+          const replacementTerminals = yield* bindRuntimeTerminals(replacementScope);
           const replacementStartedAt = yield* Clock.currentTimeMillis;
           const replacementAgentRequests = new Set<string>();
           type CandidateLifecycle =
@@ -11218,6 +11239,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                 makeRuntimeInput(
                   replacementGeneration,
                   replacementAgentRequests,
+                  replacementTerminals,
                   mcpContext,
                   undefined,
                   handleCandidateTermination,
@@ -11280,6 +11302,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   yield* quarantineNativeTransportAtGeneration(previousGeneration);
                   runtime = replacementExit.value.replacementRuntime;
                   runtimeScope = replacementScope;
+                  runtimeTerminals = replacementTerminals;
                   runtimeStartedAt = replacementStartedAt;
                   runtimeThreadId = threadId;
                   runtimeMcpBridge = replacementMcpBridge;
@@ -15960,8 +15983,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                           if (runtimeScope !== undefined) {
                             yield* Scope.close(runtimeScope, Exit.void).pipe(Effect.ignore);
                           }
-                          // Client terminals belong to the session, so the runtime scope leaves them running.
-                          if (clientTerminals !== undefined) yield* clientTerminals.disposeAll;
                           yield* endReleasedTools("interrupted");
                           const orphanCarryover = yield* Ref.getAndSet(carryoverSubagents, null);
                           yield* quarantineStoppedRun();

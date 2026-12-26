@@ -95,7 +95,12 @@ export interface AcpTerminalOutputSnapshot {
   readonly exitStatus: EffectAcpSchema.TerminalExitStatus | undefined;
 }
 
+interface TerminalOwner {
+  closed: boolean;
+}
+
 interface ManagedAcpTerminal {
+  readonly owner: TerminalOwner | undefined;
   readonly terminalId: string;
   readonly sessionId: string;
   readonly commandLine: string;
@@ -105,6 +110,11 @@ interface ManagedAcpTerminal {
   readonly dispose: Effect.Effect<void>;
   exitStatus: EffectAcpSchema.TerminalExitStatus | undefined;
   released: boolean;
+}
+
+export interface AcpClientTerminalPool extends AcpClientTerminals {
+  /** Isolate live handles while sharing the session's bounded snapshot store and IDs. */
+  readonly forRuntime: () => AcpClientTerminals;
 }
 
 export interface AcpClientTerminals {
@@ -187,7 +197,7 @@ function mergeEnvironments(
 
 export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(function* (
   options: AcpClientTerminalsOptions,
-): Effect.fn.Return<AcpClientTerminals, never, ChildProcessSpawner.ChildProcessSpawner> {
+): Effect.fn.Return<AcpClientTerminalPool, never, ChildProcessSpawner.ChildProcessSpawner> {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const forceKillAfter = options.forceKillAfter ?? "5 seconds";
   const isWindows = yield* HostProcess.isWindows;
@@ -221,12 +231,18 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
   };
 
   const requireTerminal = (
+    owner: TerminalOwner | undefined,
     sessionId: string,
     terminalId: string,
     operation: string,
   ): Effect.Effect<ManagedAcpTerminal, EffectAcpErrors.AcpRequestError> => {
     const terminal = terminals.get(terminalId);
-    if (terminal === undefined || terminal.sessionId !== sessionId || terminal.released) {
+    if (
+      terminal === undefined ||
+      terminal.owner !== owner ||
+      terminal.sessionId !== sessionId ||
+      terminal.released
+    ) {
       return Effect.fail(
         terminalRequestError(`ACP ${operation} received an unknown terminal ID '${terminalId}'.`),
       );
@@ -234,10 +250,14 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
     return Effect.succeed(terminal);
   };
 
-  const create: AcpClientTerminals["create"] = (request) =>
+  const create = (
+    owner: TerminalOwner | undefined,
+    request: EffectAcpSchema.CreateTerminalRequest,
+  ) =>
     creationPermit.withPermit(
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          if (owner?.closed) return yield* terminalRequestError("ACP terminal runtime has closed.");
           const liveCount = Array.from(terminals.values()).filter(
             (terminal) => !terminal.released && terminal.exitStatus === undefined,
           ).length;
@@ -302,6 +322,7 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
           const terminalId = `t3-term-${nextTerminalNumber}`;
           nextTerminalNumber += 1;
           const record: ManagedAcpTerminal = {
+            owner,
             terminalId,
             sessionId: request.sessionId,
             commandLine: [request.command, ...(request.args ?? [])].join(" "),
@@ -370,42 +391,6 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
       ),
     );
 
-  const output: AcpClientTerminals["output"] = (request) =>
-    requireTerminal(request.sessionId, request.terminalId, "terminal/output").pipe(
-      Effect.map((terminal) => ({
-        output: readOutput(terminal.buffer),
-        truncated: terminal.buffer.truncated,
-        ...(terminal.exitStatus === undefined ? {} : { exitStatus: terminal.exitStatus }),
-      })),
-    );
-
-  const waitForExit: AcpClientTerminals["waitForExit"] = (request) =>
-    requireTerminal(request.sessionId, request.terminalId, "terminal/wait_for_exit").pipe(
-      Effect.flatMap((terminal) => Deferred.await(terminal.exit)),
-    );
-
-  const kill: AcpClientTerminals["kill"] = (request) =>
-    requireTerminal(request.sessionId, request.terminalId, "terminal/kill").pipe(
-      Effect.flatMap((terminal) => terminal.kill),
-      Effect.as({}),
-    );
-
-  const release: AcpClientTerminals["release"] = (request) =>
-    Effect.uninterruptible(
-      requireTerminal(request.sessionId, request.terminalId, "terminal/release").pipe(
-        Effect.flatMap((terminal) =>
-          Effect.sync(() => {
-            terminal.released = true;
-          }).pipe(
-            Effect.andThen(terminal.dispose),
-            Effect.andThen(Deferred.await(terminal.exit)),
-            Effect.andThen(Effect.sync(pruneReleasedSnapshots)),
-          ),
-        ),
-        Effect.as({}),
-      ),
-    );
-
   const readOutputSnapshot: AcpClientTerminals["readOutputSnapshot"] = (sessionId, terminalId) => {
     const terminal = terminals.get(terminalId);
     if (terminal === undefined || terminal.sessionId !== sessionId) return undefined;
@@ -418,19 +403,6 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
 
   const readCommandLine: AcpClientTerminals["readCommandLine"] = (terminalId) =>
     terminals.get(terminalId)?.commandLine;
-
-  const disposeAll: AcpClientTerminals["disposeAll"] = Effect.uninterruptible(
-    Effect.suspend(() =>
-      Effect.forEach(
-        Array.from(terminals.values()),
-        (terminal) =>
-          Effect.sync(() => {
-            terminal.released = true;
-          }).pipe(Effect.andThen(terminal.dispose), Effect.andThen(Deferred.await(terminal.exit))),
-        { concurrency: "unbounded", discard: true },
-      ).pipe(Effect.andThen(Effect.sync(pruneReleasedSnapshots))),
-    ),
-  );
 
   const logged =
     <Request, Response>(
@@ -447,16 +419,70 @@ export const makeAcpClientTerminals = Effect.fn("makeAcpClientTerminals")(functi
         ),
       );
 
-  return {
-    create: logged("terminal/create", create),
-    output: logged("terminal/output", output),
-    waitForExit: logged("terminal/wait_for_exit", waitForExit),
-    kill: logged("terminal/kill", kill),
-    release: logged("terminal/release", release),
-    readOutputSnapshot,
-    readCommandLine,
-    disposeAll,
+  const disposeTerminal = (terminal: ManagedAcpTerminal) =>
+    Effect.sync(() => {
+      terminal.released = true;
+    }).pipe(Effect.andThen(terminal.dispose), Effect.andThen(Deferred.await(terminal.exit)));
+
+  const bind = (owner?: TerminalOwner): AcpClientTerminals => {
+    const output: AcpClientTerminals["output"] = (request) =>
+      requireTerminal(owner, request.sessionId, request.terminalId, "terminal/output").pipe(
+        Effect.map((terminal) => ({
+          output: readOutput(terminal.buffer),
+          truncated: terminal.buffer.truncated,
+          ...(terminal.exitStatus === undefined ? {} : { exitStatus: terminal.exitStatus }),
+        })),
+      );
+
+    const waitForExit: AcpClientTerminals["waitForExit"] = (request) =>
+      requireTerminal(owner, request.sessionId, request.terminalId, "terminal/wait_for_exit").pipe(
+        Effect.flatMap((terminal) => Deferred.await(terminal.exit)),
+      );
+
+    const kill: AcpClientTerminals["kill"] = (request) =>
+      requireTerminal(owner, request.sessionId, request.terminalId, "terminal/kill").pipe(
+        Effect.flatMap((terminal) => terminal.kill),
+        Effect.as({}),
+      );
+
+    const release: AcpClientTerminals["release"] = (request) =>
+      Effect.uninterruptible(
+        requireTerminal(owner, request.sessionId, request.terminalId, "terminal/release").pipe(
+          Effect.flatMap(disposeTerminal),
+          Effect.andThen(Effect.sync(pruneReleasedSnapshots)),
+          Effect.as({}),
+        ),
+      );
+
+    const disposeAll = Effect.uninterruptible(
+      Effect.gen(function* () {
+        if (owner !== undefined) owner.closed = true;
+        // Wait for an admitted spawn to publish its handle, without holding up a
+        // replacement's requests while the previous process group drains.
+        const owned = yield* creationPermit.withPermit(
+          Effect.sync(() =>
+            Array.from(terminals.values()).filter(
+              (terminal) => owner === undefined || terminal.owner === owner,
+            ),
+          ),
+        );
+        yield* Effect.forEach(owned, disposeTerminal, { concurrency: "unbounded", discard: true });
+        pruneReleasedSnapshots();
+      }),
+    );
+
+    return {
+      create: logged("terminal/create", (request) => create(owner, request)),
+      output: logged("terminal/output", output),
+      waitForExit: logged("terminal/wait_for_exit", waitForExit),
+      kill: logged("terminal/kill", kill),
+      release: logged("terminal/release", release),
+      readOutputSnapshot,
+      readCommandLine,
+      disposeAll,
+    };
   };
+  return { ...bind(), forRuntime: () => bind({ closed: false }) };
 });
 
 export function resolveEmbeddedTerminalContent(
