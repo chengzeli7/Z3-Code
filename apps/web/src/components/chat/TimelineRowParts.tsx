@@ -19,11 +19,13 @@ export function TimelineRowTimestamp({
   timestampFormat,
   className,
   alwaysVisible = false,
+  bubble = false,
 }: {
   createdAt: string;
   timestampFormat: TimestampFormat;
   className?: string;
   alwaysVisible?: boolean;
+  bubble?: boolean;
 }) {
   const m = useMessages();
   return (
@@ -40,7 +42,13 @@ export function TimelineRowTimestamp({
       }
       label={formatChatTimestampTooltip(createdAt, timestampFormat, m)}
     >
-      {formatDayAwareTimestamp(createdAt, timestampFormat, undefined, undefined, m)}
+      {formatDayAwareTimestamp(
+        createdAt,
+        bubble ? "bubble" : timestampFormat,
+        undefined,
+        undefined,
+        m,
+      )}
     </SharedTooltipTrigger>
   );
 }

@@ -95,9 +95,9 @@ import { cn } from "~/lib/utils";
 import { markdownProseDirection, textDirection } from "~/textDirection";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import {
+  formatBubbleTime,
   formatChatTimestampTooltip,
   formatDayAwareTimestamp,
-  formatShortTimestamp,
 } from "../../timestampFormat";
 import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
@@ -569,6 +569,7 @@ function AutomationMessageRow({
               createdAt={row.message.createdAt}
               timestampFormat={ctx.timestampFormat}
               alwaysVisible
+              bubble
             />
             <div className="flex items-center gap-0.5">
               {typeof revertTurnCount === "number" && (
@@ -1106,13 +1107,7 @@ function UserTimelineRow({
         render={<p className="text-muted-foreground text-xs tabular-nums" />}
         label={formatChatTimestampTooltip(row.message.createdAt, ctx.timestampFormat, m)}
       >
-        {formatDayAwareTimestamp(
-          row.message.createdAt,
-          ctx.timestampFormat,
-          undefined,
-          undefined,
-          m,
-        )}
+        {formatDayAwareTimestamp(row.message.createdAt, "bubble", undefined, undefined, m)}
       </SharedTooltipTrigger>
       <div className={cn("flex items-center gap-0.5", floatActions && "flex-wrap justify-end")}>
         {typeof revertTurnCount === "number" && (
@@ -1422,7 +1417,7 @@ function UserTimelineRow({
           {row.delivery.state === "read"
             ? gt({
                 context: "receipt under a sent message, with the time the agent read it",
-              })`Read ${{ time: formatShortTimestamp(row.delivery.readAt ?? row.createdAt, ctx.timestampFormat) }}`
+              })`Read ${{ time: formatBubbleTime(row.delivery.readAt ?? row.createdAt) }}`
             : row.delivery.state === "delivered"
               ? gt({
                   context: "receipt under a sent message the agent has not read yet",

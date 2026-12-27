@@ -330,7 +330,7 @@ function AssistantMessageMeta({
           render={<p className="text-muted-foreground text-xs tabular-nums" />}
           label={formatChatTimestampTooltip(message.updatedAt, ctx.timestampFormat, m)}
         >
-          {formatDayAwareTimestamp(message.updatedAt, ctx.timestampFormat, undefined, undefined, m)}
+          {formatDayAwareTimestamp(message.updatedAt, "bubble", undefined, undefined, m)}
         </SharedTooltipTrigger>
       )}
     </div>
