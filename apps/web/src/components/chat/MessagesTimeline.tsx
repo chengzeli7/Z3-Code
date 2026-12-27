@@ -2450,7 +2450,12 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
   if (row.kind === "event" && row.managerActivity) {
     return (
       <div data-timeline-row-id={row.id} data-timeline-row-kind="manager-receipt" className="pb-2">
-        <ManagerReceipt key={row.id} task={row.managerActivity} open={ctx.onOpenThread} />
+        <ManagerReceipt
+          key={row.id}
+          task={row.managerActivity}
+          panelRef={ctx.threadRef}
+          open={ctx.onOpenThread}
+        />
       </div>
     );
   }

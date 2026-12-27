@@ -17,7 +17,7 @@ import {
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -68,8 +68,10 @@ import { findForMessageMatch, openThreadFindOnQuery } from "./chat/threadFindSto
 import { openThreadTimelineAtEnd } from "./chat/timelineScrollAnchoring";
 import {
   threadRuntimeCanArchive,
+  threadRuntimeIsActive,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import {
   parseScopedThreadKey,
   scopeProjectRef,
@@ -177,7 +179,7 @@ import {
 import { environmentPresentations } from "../state/presentation";
 import { boundScheduledTaskIdsByThreadIdAtom, primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects } from "../state/projects";
-import { threadEnvironment } from "../state/threads";
+import { environmentThreadStateAtom, threadEnvironment } from "../state/threads";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -1057,6 +1059,13 @@ function readRouteThreadKey(router: AnyRouter): string | null {
   return ref === null ? null : scopedThreadKey(ref);
 }
 
+// Remote hosts only stream detail while it has a reader. Keep the pinned manager's
+// existing stream through the shell's completion so a click cannot reopen a stale run.
+function PinnedManagerDetail({ thread }: { thread: EnvironmentThreadShell }) {
+  useAtomMount(environmentThreadStateAtom(thread.environmentId, thread.id));
+  return null;
+}
+
 export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReveal }) {
   const gt = useGT();
   const messages = useMessages();
@@ -1309,6 +1318,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     includeOpsThreads: false,
     managerIdentityByEnvironmentId,
   });
+  const keepManagerDetail =
+    primaryGuaguaThread !== null &&
+    managerIdentityByEnvironmentId.get(primaryGuaguaThread.environmentId)?.threadId ===
+      primaryGuaguaThread.id &&
+    (threadRuntimeIsActive(primaryGuaguaThread.runtime) ||
+      hasUnseenCompletion(primaryGuaguaThread));
   const primaryGuaguaThreadKey =
     primaryGuaguaThread === null ? null : guaguaSidebarThreadKey(primaryGuaguaThread);
   const guaguaJumpShortcutLabel = guaguaShortcutLabel(
@@ -4026,6 +4041,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               activeSearchResultIndex={activeSearchResultIndex}
               onClearSearch={clearThreadSearch}
             />
+            {keepManagerDetail ? <PinnedManagerDetail thread={primaryGuaguaThread} /> : null}
             {primaryGuaguaThread !== null ? (
               <SidebarGuaguaEntry
                 isActive={routeRowThreadKey === primaryGuaguaThreadKey}

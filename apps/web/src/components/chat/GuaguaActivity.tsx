@@ -1,4 +1,8 @@
-import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import * as Schema from "effect/Schema";
 import { useAtomValue } from "@effect/atom-react";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -8,11 +12,16 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { GUAGUA_EXIT_COLLAPSE_MS } from "./guaguaCardExit.logic";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import {
+  readThreadShell,
+  readEnvironmentThreadsWithFamily,
   useProject,
   useProjects,
   useQuietThreadShells,
   useThreadWorkspace,
 } from "../../state/entities";
+import { readEnvironment } from "../../state/environments";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { isThreadPoppedOut } from "../../threadPopoutStore";
 import { useProjectFileQuery } from "../files/projectFilesQueryState";
 import { useGuaguaRailStore } from "../../backgroundRelayStore";
 import {
@@ -133,7 +142,63 @@ function Evidence({ task }: { task: ManagerActivity }) {
   );
 }
 
-export function ManagerReceipt({ task, open }: { task: ManagerActivity; open: OpenThread }) {
+// One outstanding family lookup per manager, shared by its independently rendered rows.
+const pendingReceiptLookups = new Map<string, symbol>();
+
+// A receipt must never replace the manager route, even when ordinary side clicks open in main.
+async function openReceiptPanel(
+  panelRef: ScopedThreadRef | null,
+  task: ManagerActivity,
+): Promise<boolean> {
+  const { childThreadId, environmentId } = task.receipt;
+  if (!panelRef || isThreadPoppedOut(panelRef)) return false;
+  const key = scopedThreadKey(panelRef);
+  pendingReceiptLookups.delete(key);
+  if (!childThreadId) return false;
+  const panels = useRightPanelStore.getState();
+  if (environmentId && environmentId !== panelRef.environmentId) {
+    const remote = task.row.item.type === "subagent" ? task.row.item.remoteChild : undefined;
+    panels.openLinkedThread(panelRef, {
+      viaEnvironmentId: panelRef.environmentId,
+      environmentId,
+      threadId: childThreadId,
+      label: remote?.label ?? readEnvironment(environmentId)?.label ?? environmentId,
+      title: task.title,
+    });
+    return true;
+  }
+  if (childThreadId === panelRef.threadId) return false;
+  const child = readThreadShell(scopeThreadRef(panelRef.environmentId, childThreadId));
+  if (child?.deletedAt != null) return false;
+  if (!child) {
+    // Finished children can be absent from the initial shell. Verify the target before opening.
+    if (!readEnvironment(panelRef.environmentId)?.serverConfig?.shellThreadFamilies) return false;
+    const lookup = Symbol();
+    pendingReceiptLookups.set(key, lookup);
+    const threads = await readEnvironmentThreadsWithFamily(
+      panelRef.environmentId,
+      childThreadId,
+    ).catch(() => []);
+    if (pendingReceiptLookups.get(key) !== lookup) return true;
+    pendingReceiptLookups.delete(key);
+    if (useRightPanelStore.getState().byThreadKey[key] !== panels.byThreadKey[key]) return true;
+    if (!threads.some((thread) => thread.id === childThreadId && thread.deletedAt == null)) {
+      return false;
+    }
+  }
+  panels.openThread(panelRef, childThreadId);
+  return true;
+}
+
+export function ManagerReceipt({
+  task,
+  open,
+  panelRef,
+}: {
+  task: ManagerActivity;
+  open: OpenThread;
+  panelRef: ScopedThreadRef | null;
+}) {
   const { status } = task.receipt;
   const label = useStatusLabel(status);
   const [expanded, setExpanded] = useState(false);
@@ -147,7 +212,10 @@ export function ManagerReceipt({ task, open }: { task: ManagerActivity; open: Op
       }
       summary={!decision && title ? label + " · " + title : label}
       expanded={expanded}
-      onToggle={() => setExpanded(!expanded)}
+      onToggle={async () => {
+        if (expanded) setExpanded(false);
+        else if (!(await openReceiptPanel(panelRef, task))) setExpanded(true);
+      }}
     >
       {decision && <p className="leading-relaxed wrap-anywhere">{title || task.evidence}</p>}
       {expanded && <Evidence task={task} />}

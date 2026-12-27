@@ -2313,8 +2313,11 @@ export default function ChatView(props: ChatViewProps) {
   // Provider-native subagents cannot take messages; approvals and questions go to the top-level parent.
   const showProviderSubagentBar = isProviderSubagent;
   const composerMounted = !showProviderSubagentBar;
+  // Both manager layouts hide the pill. A legacy title match alone is insufficient.
+  const isIdentifiedManager =
+    hideBackgroundRelayTurns && serverConfig?.guaguaManagerIdentity != null;
   const composerTaskProgress =
-    composerMounted && !isDraftHeroState
+    composerMounted && !isDraftHeroState && !isIdentifiedManager
       ? deriveComposerTaskProgress(serverProjection, usageLimitRunId)
       : null;
   const providerSubagentModels = selectedProviderEntry?.models ?? EMPTY_PROVIDER_MODELS;
@@ -2550,13 +2553,14 @@ export default function ChatView(props: ChatViewProps) {
       }).detailsCardMode,
   );
   // Other manager installations keep their existing conversation and relay layout.
-  const managerTasks =
-    managerMode && activeThread
+  const receiptTasks =
+    isIdentifiedManager && activeThread
       ? collectManagerActivity(serverVisibleTurnItems, {
           threadId: activeThread.id,
           projectId: activeThread.projectId,
         })
       : undefined;
+  const managerTasks = managerMode ? receiptTasks : undefined;
   const threadPanelPresentation = managerTasks ? "popover" : measuredThreadPanelPresentation;
   const threadPanelOpen = useRightPanelStore((state) =>
     selectThreadPanelOpen(
@@ -2753,9 +2757,24 @@ export default function ChatView(props: ChatViewProps) {
     return result;
   };
 
+  // An open work drawer would cover the remaining receipt buttons as the chat narrows.
+  // Keep the usual drawer preference intact when returning from a child.
+  const viewingReceipt =
+    (activeRightPanelSurface?.kind === "thread" ||
+      activeRightPanelSurface?.kind === "linked-thread") &&
+    managerTasks?.some(
+      ({ receipt }) =>
+        receipt.childThreadId === activeRightPanelSurface.threadId &&
+        (receipt.environmentId ?? environmentId) ===
+          (activeRightPanelSurface.kind === "thread"
+            ? environmentId
+            : activeRightPanelSurface.environmentId),
+    );
   const [activityOpen, setActivityOpen] = useLocalStorage(
-    `t3code:manager-activity-open:${routeThreadKey}`,
-    true,
+    viewingReceipt
+      ? `t3code:manager-activity-beside-receipt:${routeThreadKey}`
+      : `t3code:manager-activity-open:${routeThreadKey}`,
+    !viewingReceipt,
     Schema.Boolean,
   );
   const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
@@ -4958,7 +4977,7 @@ export default function ChatView(props: ChatViewProps) {
                   topFadeEnabled={!hasTimelineTopBanner}
                   hideBackgroundRelayTurns={hideBackgroundRelayTurns}
                   coveredBackgroundSenderCutoffs={coveredBackgroundSenderCutoffs}
-                  managerTasks={managerTasks}
+                  managerTasks={receiptTasks?.length ? receiptTasks : managerTasks}
                   hideMinimap={hideBackgroundRelayTurns}
                   {...(threadHistoryControls === undefined
                     ? {}

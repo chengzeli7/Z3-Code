@@ -61,6 +61,8 @@ import {
   dispatchedCommands,
   dropConnection,
   emitThreadEvent,
+  emitThreadShell,
+  hasThreadSubscriber,
   installFakeEnvironment,
   rejectPendingCommand,
   runningRun,
@@ -667,6 +669,193 @@ it("Enter on an empty prompt resumes an interrupted thread", async () => {
       expect.objectContaining({ manualContinuationOfRunId: interruptedRun.id }),
     ),
   );
+});
+
+it.each([
+  { title: "小米粥", silent: true },
+  { title: "瘦肉粥", silent: false },
+])("keeps the pinned manager reply current across switches ($title)", async ({ title, silent }) => {
+  await page.viewport(1400, 900);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const projectId = ProjectId.make("dot-badge");
+  const history = threadWithHistory(silent ? "company-badge" : "home-badge", 2);
+  const current = history.runs.at(-1)!;
+  const running = { ...current, status: "running" as const, completedAt: null };
+  const manager = {
+    ...history,
+    projectId,
+    pinned: true as const,
+    title,
+    items: history.items.slice(0, -1),
+    runs: [history.runs[0]!, running],
+    shellRun: { status: "running" as const, activeRunId: current.id, latestRunCompletedAt: null },
+  };
+  const other = threadWithHistory(history.id + "-other", 1);
+  using _environment = installFakeEnvironment([manager, other], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: {
+      projectId,
+      threadId: manager.id,
+      ...(silent ? { silentReceipts: true as const } : {}),
+    },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const route = (id: ThreadId) => `/${ENVIRONMENT_ID}/${id}`;
+  const router = getRouter(createMemoryHistory({ initialEntries: [route(manager.id)] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const entry = () => document.querySelector<HTMLButtonElement>("[data-guagua-sidebar-entry]")!;
+  const waiting = () =>
+    document.querySelector('[data-manager-chat] [data-timeline-row-kind="thinking"]');
+  const badge = () => entry().querySelector("[data-guagua-unread-badge]");
+  const leave = async () => {
+    await router.navigate({ to: route(other.id) });
+    await expect.element(page.getByText(`Answer 0 for ${other.id}.`)).toBeVisible();
+  };
+  await vi.waitFor(() => expect(waiting()).toBeTruthy());
+  expect(badge()).toBeNull();
+  await leave();
+  expect(hasThreadSubscriber(manager.id)).toBe(true);
+  await page.elementLocator(entry()).click();
+  await vi.waitFor(() => expect(waiting()).toBeTruthy());
+  await vi.waitFor(() => expect(hasThreadSubscriber(other.id)).toBe(false));
+  await leave();
+
+  const completedAt = DateTime.makeUnsafe("2026-03-17T19:12:38.000Z");
+  const answer = assistantItem(
+    manager.id,
+    current.id,
+    history.id + "-final",
+    3,
+    "Latest final reply.",
+  );
+  const completed = {
+    ...manager,
+    shellRun: {
+      status: "completed" as const,
+      activeRunId: null,
+      latestRunCompletedAt: completedAt,
+    },
+  };
+  await act(() => emitThreadShell(completed));
+  await vi.waitFor(() => expect(badge()?.textContent).toBe("1"));
+  await act(() => emitThreadEvent(manager.id, { type: "turn-item.updated", payload: answer }));
+  await act(() =>
+    emitThreadEvent(manager.id, { type: "run.updated", payload: { ...current, completedAt } }),
+  );
+  expect(badge()?.textContent).toBe("1");
+
+  // With no fresh subscription response, only the stream held while away can supply the reply.
+  // Detect a transient stale thinking row even if it disappears before the next assertion.
+  {
+    using _pause = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () => Stream.never);
+    let stale = false;
+    const observer = new MutationObserver(() => {
+      if (waiting()) stale = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    using _stop = { [Symbol.dispose]: () => observer.disconnect() };
+    await page.elementLocator(entry()).click();
+    const reply = page.getByText(answer.text);
+    await expect.element(reply).toBeVisible();
+    await vi.waitFor(() => {
+      const el = reply.element();
+      const r = el.getBoundingClientRect();
+      expect(el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))).toBe(
+        true,
+      );
+    });
+    expect(stale).toBe(false);
+    expect(waiting()).toBeNull();
+  }
+  await act(() => emitThreadShell(completed, completedAt));
+  await vi.waitFor(() => expect(badge()).toBeNull());
+  await leave();
+  await vi.waitFor(() => expect(hasThreadSubscriber(manager.id)).toBe(false));
+});
+
+it.each([
+  { title: "小米粥", silent: true },
+  { title: "瘦肉粥", silent: false },
+])("hides task progress only for the identified manager ($title)", async ({ title, silent }) => {
+  await page.viewport(1280, 800);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const projectId = ProjectId.make("dot-progress");
+  const chat = (id: string, name: string) => {
+    const history = threadWithHistory(id, 1);
+    const run = runningRun(history.id, id + "-live", 2, id + "-prompt");
+    const plan = {
+      id: PlanId.make(history.id + "-plan"),
+      threadId: history.id,
+      runId: run.id,
+      nodeId: NodeId.make(history.id + "-node"),
+      kind: "todo_list",
+      status: "active",
+      steps: [
+        { id: "one", text: "Filter conversations", status: "running" },
+        { id: "two", text: "Check results", status: "pending" },
+        { id: "three", text: "Report", status: "pending" },
+      ],
+    } satisfies OrchestrationV2PlanArtifact;
+    return {
+      ...history,
+      title: name,
+      projectId,
+      pinned: true as const,
+      runs: [...history.runs, run],
+      plans: [plan],
+    };
+  };
+  const manager = chat(silent ? "company-manager" : "home-manager", title);
+  const ordinary = chat("ordinary-progress", title);
+  const dot = chat("dot-progress", "大米粥");
+  using _environment = installFakeEnvironment([manager, ordinary, dot], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: {
+      projectId,
+      threadId: manager.id,
+      ...(silent ? { silentReceipts: true as const } : {}),
+    },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const route = (thread: typeof manager) => `/${ENVIRONMENT_ID}/${thread.id}`;
+  const router = getRouter(createMemoryHistory({ initialEntries: [route(ordinary)] }));
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const editor = page.getByTestId("composer-editor");
+  const progress = page.getByRole("button", { name: /Step 1\/3.*Filter conversations/ });
+  const open = async (thread: typeof manager) => {
+    await router.navigate({ to: route(thread) });
+    await expect.element(page.getByText(`Answer 0 for ${thread.id}.`)).toBeVisible();
+  };
+  await expect.element(progress).toBeVisible();
+  await open(manager);
+  const detail = environmentThreadDetails.quietThreadAtom(
+    scopeThreadRef(ENVIRONMENT_ID, manager.id),
+  );
+  expect(appAtomRegistry.get(detail)?.projection.plans).toEqual(manager.plans);
+  expect(progress.query()).toBeNull();
+  await editor.click();
+  await insertText("Keep this draft");
+  await open(dot);
+  await expect.element(progress).toBeVisible();
+  await open(manager);
+  await expect.element(editor).toHaveTextContent("Keep this draft");
+  expect(progress.query()).toBeNull();
+  await open(ordinary);
+  await expect.element(progress).toBeVisible();
 });
 
 it("shows live task progress above the composer and removes it when every step completes", async () => {
@@ -1607,6 +1796,131 @@ it("F2 right after clicking the open thread's sidebar row still starts its renam
   // The focused surface (a terminal, when one has focus) must not also receive the F2.
   expect(focusedKeys).toEqual([]);
 });
+
+it.each([
+  { title: "小米粥", silent: true },
+  { title: "瘦肉粥", silent: false },
+])(
+  "opens manager receipt details in the existing side pane ($title)",
+  async ({ title, silent }) => {
+    await page.viewport(1640, 960);
+    const style = document.createElement("style");
+    style.textContent = stylesheet;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    const projectId = ProjectId.make("dot-receipts");
+    const history = threadWithHistory(silent ? "company-cards" : "home-cards", 14);
+    const first = threadWithHistory("review-live", 1);
+    const second = { ...threadWithHistory("review-done", 1), olderSettled: true as const };
+    const run = history.runs.at(-1)!;
+    const notice = (key: string, ordinal: number, childThreadId?: ThreadId) => {
+      const status = ordinal === 28 ? "running" : "completed";
+      return {
+        ...assistantItem(history.id, run.id, key, ordinal, ""),
+        type: "system_notice",
+        status,
+        message: key + "\nFull evidence for " + key,
+        managerCompletionReceipt: {
+          source: "launch",
+          parentThreadId: history.id,
+          parentProjectId: projectId,
+          parentRunId: run.id,
+          key,
+          status,
+          ...(childThreadId ? { childThreadId } : {}),
+        },
+      } satisfies OrchestrationV2TurnItem;
+    };
+    const manager = {
+      ...history,
+      title,
+      projectId,
+      pinned: true as const,
+      items: [
+        ...history.items,
+        notice("Running review", 28, first.id),
+        notice("Finished review", 29, second.id),
+        notice("No target", 30),
+        notice("Missing child", 31, ThreadId.make("missing-child")),
+      ],
+    };
+    const ordinary = {
+      ...threadWithHistory("ordinary-cards", 1),
+      projectId,
+      title,
+      pinned: true as const,
+    };
+    using _environment = installFakeEnvironment([manager, first, second, ordinary], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+      guaguaManagerIdentity: {
+        projectId,
+        threadId: manager.id,
+        ...(silent ? { silentReceipts: true as const } : {}),
+      },
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      sideThreadOpenTarget: "main",
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const route = `/${ENVIRONMENT_ID}/${manager.id}`;
+    const router = getRouter(createMemoryHistory({ initialEntries: [route] }));
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+    const editor = page.getByTestId("composer-editor");
+    await expect.element(editor).toBeVisible();
+    await editor.click();
+    await insertText("Preserved draft");
+    const main = document.querySelector<HTMLElement>(
+      "[data-manager-chat] .messages-timeline-scroll",
+    )!;
+    const card = (key: string) =>
+      [...main.querySelectorAll<HTMLElement>("[data-manager-receipt]")].find((row) =>
+        row.textContent?.includes(key),
+      )!;
+    const click = async (key: string) => {
+      await vi.waitFor(() => expect(card(key)?.querySelector("button")).toBeTruthy());
+      await page.elementLocator(card(key).querySelector("button")!).click();
+    };
+    await vi.waitFor(() => expect(card("Running review")).toBeTruthy());
+    const draft = editor.element();
+    main.scrollTop -= 64;
+    const offset = main.scrollTop;
+    expect(offset).toBeGreaterThan(0);
+    for (const [key, child] of [
+      ["Running review", first],
+      ["Finished review", second],
+      ["Finished review", second],
+      ["Running review", first],
+    ] as const) {
+      await click(key);
+      await expect.element(page.getByText(`Answer 0 for ${child.id}.`)).toBeVisible();
+      expect(document.querySelector(`[data-side-chat-pane="${child.id}"]`)).toBeTruthy();
+      expect(router.state.location.pathname).toBe(route);
+      expect(main.textContent).not.toContain("Full evidence");
+      expect(draft.isConnected).toBe(true);
+      expect(draft.textContent).toBe("Preserved draft");
+      expect(main.isConnected).toBe(true);
+      await vi.waitFor(() => expect(main.scrollTop).toBeCloseTo(offset, 0));
+    }
+    const ref = scopeThreadRef(ENVIRONMENT_ID, manager.id);
+    const surfaces = useRightPanelStore.getState().byThreadKey[scopedThreadKey(ref)]?.surfaces;
+    expect(surfaces?.filter((surface) => surface.kind === "thread")).toHaveLength(2);
+    await click("No target");
+    await vi.waitFor(() =>
+      expect(card("No target").textContent).toContain("Full evidence for No target"),
+    );
+    await click("No target");
+    await click("Missing child");
+    await vi.waitFor(() =>
+      expect(card("Missing child").textContent).toContain("Full evidence for Missing child"),
+    );
+    await expect.element(page.getByText("Answer 0 for review-live.")).toBeVisible();
+    await router.navigate({ to: `/${ENVIRONMENT_ID}/${ordinary.id}` });
+    await expect.element(page.getByText("Answer 0 for ordinary-cards.")).toBeVisible();
+    expect(document.querySelector("[data-manager-receipt], [data-side-chat-pane]")).toBeNull();
+  },
+);
 
 it("keeps the manager timeline allowlisted during tool bursts, steering and replay", async () => {
   await page.viewport(1280, 900);
