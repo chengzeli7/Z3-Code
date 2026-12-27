@@ -4095,13 +4095,12 @@ describe("timeline avatar ownership", () => {
     expect(assistants[0]?.getAttribute("data-chat-avatar-brand")).toBe(brand);
   });
 
-  it("changes only the active manager avatar across work, warnings, errors and fixed presets", async () => {
+  it("keeps the selected portrait across run states and preserves earlier replies", async () => {
     setup();
-    // Keep the earlier reply outside the viewport so only the active avatar plays.
     await page.viewport(1200, 800);
     const previous = useGuaguaAvatarStore.getState();
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
-    useGuaguaAvatarStore.setState({ preset: "xiaomi-dynamic", customImage: null });
+    useGuaguaAvatarStore.setState({ preset: "claude56_03", customImage: null });
     onTestFinished(() => {
       useGuaguaAvatarStore.setState(previous, true);
       __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -4153,47 +4152,32 @@ describe("timeline avatar ownership", () => {
     const verify = async (name: string) => {
       await vi.waitFor(() =>
         expect(avatars().map((img) => img.src)).toEqual([
-          expect.stringContaining("xiaomi-wink-still"),
-          expect.stringContaining("xiaomi-" + name + ".webp"),
+          expect.stringContaining("claude56_03.webp"),
+          expect.stringContaining(name + ".webp"),
         ]),
       );
       await Promise.all(avatars().map((img) => img.decode()));
-      expect(avatars().every((img) => img.naturalWidth === 256)).toBe(true);
-      expect(avatars()[1]!.src).not.toContain("-still");
       for (const image of avatars()) {
-        const frame = image.closest("[data-guagua-avatar]")!;
-        const style = getComputedStyle(frame);
-        expect(style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
-        expect(style.borderWidth).toBe("0px");
-        expect(style.borderRadius).toBe("0px");
-        expect(style.width).toBe("40px");
+        expect(image.naturalWidth).toBe(512);
+        expect(getComputedStyle(image.closest("[data-guagua-avatar]")!).width).toBe("40px");
       }
     };
-    await verify("coffee");
-    await screen.rerender(ui("running", "Checking"));
-    await verify("coffee");
-    await screen.rerender(ui("completed", "Here is the answer."));
-    await verify("headphones");
-    await screen.rerender(ui("completed", "承泽，刚对过了。\n这波稳了！"));
-    await verify("wink");
-    await screen.rerender(ui("completed", "先别合并，注意风险。"));
-    await verify("arms");
-    await screen.rerender(ui("failed", "No response"));
-    await verify("blush");
-    await screen.rerender(ui("interrupted", "Stopped"));
-    await verify("arms");
-    await act(() => useGuaguaAvatarStore.getState().setPreset("xiaomi-headphones"));
-    await screen.rerender(ui("running"));
-    await verify("headphones");
-    await act(() => useGuaguaAvatarStore.getState().setPreset("xiaomi-dynamic"));
-    await verify("coffee");
+    await verify("claude56_03");
+    await act(() => useGuaguaAvatarStore.getState().setPreset("claude56_02"));
+    await verify("claude56_02");
+    for (const status of ["running", "completed", "failed", "interrupted"] as const) {
+      await screen.rerender(ui(status, "Checking"));
+      await verify("claude56_02");
+    }
+    await act(() => useGuaguaAvatarStore.getState().setPreset("claude56_05"));
+    await verify("claude56_05");
   });
 
-  it("uses the manager GIF and custom author name only in the manager timeline", async () => {
+  it("uses the manager portrait and custom author name only in the manager timeline", async () => {
     setup();
     const previous = useGuaguaAvatarStore.getState();
     __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, chatAvatarsEnabled: true });
-    useGuaguaAvatarStore.setState({ preset: "dachshund", customName: "Marsk" });
+    useGuaguaAvatarStore.setState({ preset: "claude56_01", customName: "Marsk" });
     onTestFinished(() => {
       useGuaguaAvatarStore.setState(previous, true);
       __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -4214,7 +4198,7 @@ describe("timeline avatar ownership", () => {
         screen.container
           .querySelector('[data-chat-avatar="assistant"] [data-guagua-avatar] img')
           ?.getAttribute("src"),
-      ).toMatch(/gif/),
+      ).toContain("claude56_01.webp"),
     );
     expect(screen.container.textContent).toContain("Marsk");
     await screen.rerender(timeline(false));

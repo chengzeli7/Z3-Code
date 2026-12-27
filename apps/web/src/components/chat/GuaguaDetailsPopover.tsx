@@ -11,7 +11,6 @@ import {
   useGuaguaAvatarStore,
   useGuaguaDefaultDisplayName,
   useGuaguaDisplayName,
-  xiaomiStillSrc,
   type GuaguaAvatarPreset,
 } from "~/guaguaAvatarStore";
 import { saveGuaguaCustomName } from "~/guaguaNameSync";
@@ -421,12 +420,11 @@ export function GuaguaDetailsPopover(props: {
             onChange={handleFileChange}
           />
 
-          <div className="mt-3 grid grid-cols-4 gap-2">
+          <div className="mt-3 grid grid-cols-3 gap-2">
             {GUAGUA_AVATAR_PRESETS.map((entry) => {
               const selected = customImage === null && preset === entry.id;
               const label = m(entry.label);
               const src = resolveStaticAvatarImageSrc(entry.src);
-              const still = xiaomiStillSrc(src);
               return (
                 <SharedTooltipTrigger
                   key={entry.id}
@@ -440,39 +438,23 @@ export function GuaguaDetailsPopover(props: {
                       data-guagua-avatar-preset={entry.id}
                       onClick={() => handleSelectPreset(entry.id)}
                       className={cn(
-                        "relative aspect-square cursor-pointer overflow-hidden rounded-xl border-2 transition-colors outline-hidden focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-ring",
-                        still ? "bg-transparent hover:bg-accent/50" : "bg-card",
+                        "aspect-square cursor-pointer overflow-hidden rounded-xl border-2 bg-card transition-colors outline-hidden focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-ring",
                         selected
                           ? "border-primary"
                           : "border-transparent hover:border-foreground/30",
-                        (still || selected) && "p-0.5",
+                        selected && "p-0.5",
                       )}
                     />
                   }
                 >
-                  <picture className="contents">
-                    {still && <source media="(prefers-reduced-motion: reduce)" srcSet={still} />}
-                    <img
-                      src={src}
-                      alt={label}
-                      width={64}
-                      height={64}
-                      decoding="async"
-                      className={cn(
-                        "block size-full",
-                        still ? "object-contain" : "rounded-lg object-cover",
-                        entry.id === "xiaomi-dynamic" && "pb-4",
-                      )}
-                    />
-                  </picture>
-                  {entry.id === "xiaomi-dynamic" && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute inset-x-1 bottom-1 rounded-md bg-primary text-3xs leading-4 font-medium text-primary-foreground"
-                    >
-                      {gt({ context: "avatar changes with chat status" })`Dynamic`}
-                    </span>
-                  )}
+                  <img
+                    src={src}
+                    alt=""
+                    width={96}
+                    height={96}
+                    decoding="async"
+                    className="block size-full rounded-lg object-cover"
+                  />
                 </SharedTooltipTrigger>
               );
             })}

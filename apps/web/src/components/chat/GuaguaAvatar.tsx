@@ -1,9 +1,8 @@
 import type { ProviderDriverKind } from "@t3tools/contracts";
 import type { ChatAvatarShape } from "@t3tools/contracts/settings";
 import { BotIcon } from "lucide-react";
-import { useRef, useState } from "react";
 
-import { useGuaguaAvatarSrc, xiaomiStillSrc } from "~/guaguaAvatarStore";
+import { GUAGUA_AVATAR_PRESETS, useGuaguaAvatarSrc } from "~/guaguaAvatarStore";
 import { cn } from "~/lib/utils";
 import { ANTIGRAVITY_ICON_DATA_URL, ClaudeAI, OpenAI } from "../Icons";
 import { resolveStaticAvatarImageSrc, type ChatAvatarBrand } from "./chatAvatar.logic";
@@ -16,77 +15,25 @@ const GUAGUA_AVATAR_DIMENSIONS = {
   lg: { className: "size-11", px: 44 },
 } as const;
 
-function createPlaybackGroup(doc: Document, view: Window & typeof globalThis) {
-  const motion = view.matchMedia("(prefers-reduced-motion: reduce)");
-  const targets = new Map<Element, (playing: boolean) => void>();
-  const visible = new Set<Element>();
-  const allowed = () => doc.visibilityState === "visible" && !motion.matches;
-  const refresh = () => {
-    for (const target of visible) targets.get(target)?.(allowed());
-  };
-  const observer = new view.IntersectionObserver(
-    (entries) => {
-      for (const entry of entries) {
-        const update = targets.get(entry.target);
-        if (!update) continue;
-        const inside = entry.isIntersecting && entry.intersectionRatio > 0;
-        if (inside) visible.add(entry.target);
-        else visible.delete(entry.target);
-        update(inside && allowed());
-      }
-    },
-    { threshold: 0.001 },
-  );
-  doc.addEventListener("visibilitychange", refresh);
-  motion.addEventListener("change", refresh);
-  return (target: Element, update: (playing: boolean) => void) => {
-    targets.set(target, update);
-    observer.observe(target);
-    return () => {
-      observer.unobserve(target);
-      targets.delete(target);
-      visible.delete(target);
-      if (targets.size) return;
-      observer.disconnect();
-      doc.removeEventListener("visibilitychange", refresh);
-      motion.removeEventListener("change", refresh);
-      playbackGroups.delete(doc);
-    };
-  };
-}
-
-const playbackGroups = new WeakMap<Document, ReturnType<typeof createPlaybackGroup>>();
+const presetSources = new Set(
+  GUAGUA_AVATAR_PRESETS.map(({ src }) => resolveStaticAvatarImageSrc(src)),
+);
 
 export function GuaguaAvatar({
   size = "sm",
   shape = "circle",
   src,
-  animate = false,
   className,
 }: {
   readonly size?: "xs" | "sm" | "md" | "lg";
   readonly shape?: ChatAvatarShape;
   /** Optional override for previews; defaults to the persisted Guagua avatar. */
   readonly src?: string | undefined;
-  readonly animate?: boolean;
   readonly className?: string | undefined;
 }) {
   const storeSrc = useGuaguaAvatarSrc();
   const asset = src ?? storeSrc;
-  const still = xiaomiStillSrc(asset);
-  const [playing, setPlaying] = useState(false);
-  const eligible = animate && !!still && still !== asset;
-  const wrapper = (target: HTMLSpanElement | null) => {
-    const doc = target?.ownerDocument;
-    const view = doc?.defaultView;
-    if (!eligible || !target || !doc || !view?.IntersectionObserver) return;
-    const subscribe = playbackGroups.get(doc) ?? createPlaybackGroup(doc, view);
-    playbackGroups.set(doc, subscribe);
-    return subscribe(target, setPlaying);
-  };
-  const resolvedSrc = eligible && playing ? asset : (still ?? asset);
-  const previous = useRef(asset);
-  const chat = still && size === "md";
+  const chat = size === "md" && presetSources.has(asset);
   const dims = chat ? { className: "size-10", px: 40 } : GUAGUA_AVATAR_DIMENSIONS[size];
   const radiusClass =
     shape === "circle"
@@ -97,51 +44,25 @@ export function GuaguaAvatar({
 
   return (
     <span
-      ref={wrapper}
       data-guagua-avatar="true"
       className={cn(
         "inline-flex shrink-0 select-none items-center justify-center",
         dims.className,
-        !still && ["overflow-hidden border border-border/80 bg-card", radiusClass],
+        "overflow-hidden border border-border/80 bg-card",
+        radiusClass,
         className,
-        still && "ring-0",
         chat && "-ms-2.5 -mt-1",
       )}
     >
-      <picture className="contents">
-        {still && resolvedSrc !== still && (
-          <source media="(prefers-reduced-motion: reduce)" srcSet={still} />
-        )}
-        <img
-          src={resolvedSrc}
-          alt=""
-          width={dims.px}
-          height={dims.px}
-          decoding="async"
-          loading="lazy"
-          className={cn("block size-full", still ? "object-contain" : "object-cover")}
-          onLoad={(event) => {
-            const changed = previous.current !== asset;
-            previous.current = asset;
-            const image = event.currentTarget;
-            if (
-              !changed ||
-              !chat ||
-              resolvedSrc === still ||
-              image.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)")
-                .matches
-            )
-              return;
-            image.animate(
-              [
-                { opacity: 0.65, transform: "scale(0.96)" },
-                { opacity: 1, transform: "scale(1)" },
-              ],
-              { duration: 160, easing: "ease-out" },
-            );
-          }}
-        />
-      </picture>
+      <img
+        src={asset}
+        alt=""
+        width={dims.px}
+        height={dims.px}
+        decoding="async"
+        loading="lazy"
+        className="block size-full object-cover"
+      />
     </span>
   );
 }
@@ -228,7 +149,7 @@ export function GuaguaAvatarWithModelBadge({
   const large = size === "lg";
   return (
     <span className={cn("relative inline-flex shrink-0", className)}>
-      <GuaguaAvatar size={size} shape={shape} src={src} animate />
+      <GuaguaAvatar size={size} shape={shape} src={src} />
       <span
         data-guagua-model-badge="true"
         data-guagua-model-brand={brand ?? driverKind ?? "unknown"}

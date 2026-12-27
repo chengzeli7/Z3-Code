@@ -74,7 +74,7 @@ describe("Guagua standalone console UI", () => {
     expect(entry).not.toBeNull();
     expect(entry?.getAttribute("aria-current")).toBe("page");
     expect(entry?.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
-    expect(entry?.querySelector("img")?.src).toContain("xiaomi-headphones-still");
+    expect(entry?.querySelector("img")?.src).toContain("claude56_03.webp");
     expect(entry?.textContent).toContain("Guagua");
     expect(entry?.getAttribute("aria-label")).toBe("Guagua (⌘0)");
     expect(entry?.querySelector('[data-guagua-shortcut-hint="true"]')).toBeNull();
@@ -145,7 +145,7 @@ describe("Guagua standalone console UI", () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
-  it("renders the two-tab Guagua details popover with 15 presets and custom name editor", async () => {
+  it("renders the two-tab Guagua details popover with 5 presets and custom name editor", async () => {
     using _reset = resetAvatarStore();
     const onOpenThread = vi.fn();
     const onClose = vi.fn();
@@ -189,67 +189,42 @@ describe("Guagua standalone console UI", () => {
     expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("ops-air"), EnvironmentId.make("air"));
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // Switch to Profile tab and inspect all 15 presets in order + custom name input.
+    // Switch to Profile tab and inspect all 5 presets in order + custom name input.
     const avatarTab = screen.container.querySelector<HTMLButtonElement>(
       '[data-guagua-details-tab="avatar"]',
     );
     avatarTab?.click();
-    await expect.element(screen.getByRole("button", { name: "White Samoyed" })).toBeInTheDocument();
+    await expect
+      .element(screen.getByRole("button", { name: "Claude56 · Windswept flames (default)" }))
+      .toBeInTheDocument();
 
     expect(
       screen.container.querySelector(
         '[data-guagua-details-panel="avatar"] [data-guagua-model-badge="true"]',
       ),
     ).not.toBeNull();
-    expect(screen.container.querySelectorAll("[data-guagua-avatar-preset]").length).toBe(15);
-    expect(
-      Array.from(screen.container.querySelectorAll<HTMLElement>("[data-guagua-avatar-preset]")).map(
-        (el) => el.dataset.guaguaAvatarPreset,
-      ),
-    ).toEqual([
-      "xiaomi-dynamic",
-      "xiaomi-headphones",
-      "xiaomi-coffee",
-      "xiaomi-wink",
-      "xiaomi-blush",
-      "xiaomi-arms",
-      "dachshund",
-      "arctic-fox",
-      "samoyed",
-      "ragdoll",
-      "musk",
-      "altman",
-      "jensen",
-      "trump",
-      "tibo",
+    const buttons = Array.from(
+      screen.container.querySelectorAll<HTMLButtonElement>("[data-guagua-avatar-preset]"),
+    );
+    expect(buttons.map((button) => button.dataset.guaguaAvatarPreset)).toEqual([
+      "claude56_03",
+      "claude56_01",
+      "claude56_02",
+      "claude56_04",
+      "claude56_05",
     ]);
     const selected = () =>
-      screen.container.querySelectorAll('[data-guagua-avatar-preset][aria-pressed="true"]');
-    expect(selected()).toHaveLength(1);
-    expect(selected()[0]?.getAttribute("data-guagua-avatar-preset")).toBe("xiaomi-dynamic");
-    for (const id of ["headphones", "coffee", "wink", "blush", "arms", "dynamic"]) {
-      const button = screen.container.querySelector<HTMLButtonElement>(
-        `[data-guagua-avatar-preset="xiaomi-${id}"]`,
-      )!;
+      buttons.filter((button) => button.getAttribute("aria-pressed") === "true");
+    expect(selected()).toEqual([buttons[0]]);
+    for (const button of buttons) {
       const image = button.querySelector("img")!;
       await image.decode();
-      expect(image.naturalWidth).toBe(256);
-      expect(getComputedStyle(image).objectFit).toBe("contain");
-      expect(image.closest("picture")?.querySelector("source")?.srcset).toContain("-still");
-      const canvas = document.createElement("canvas");
-      canvas.width = canvas.height = 256;
-      const context = canvas.getContext("2d")!;
-      context.drawImage(image, 0, 0);
-      const alpha = (x: number, y: number) => context.getImageData(x, y, 1, 1).data[3];
-      expect([alpha(0, 0), alpha(255, 0), alpha(0, 255), alpha(255, 255)]).toEqual([0, 0, 0, 0]);
-      expect(alpha(128, 118)).toBe(255);
-      if (id === "coffee") {
-        expect(alpha(173, 206)).toBe(255);
-        expect(alpha(122, 228)).toBe(255);
-      }
+      expect([image.naturalWidth, image.naturalHeight]).toEqual([512, 512]);
+      expect(image.src).toContain(button.dataset.guaguaAvatarPreset + ".webp");
+      expect(getComputedStyle(image).objectFit).toBe("cover");
       await screen.getByRole("button", { name: button.getAttribute("aria-label")! }).click();
-      expect(selected()).toHaveLength(1);
-      expect(button.getAttribute("aria-pressed")).toBe("true");
+      expect(selected()).toEqual([button]);
+      expect(useGuaguaAvatarStore.getState().preset).toBe(button.dataset.guaguaAvatarPreset);
       expect(screen.container.querySelector("[data-guagua-avatar] img")?.getAttribute("src")).toBe(
         image.getAttribute("src"),
       );
@@ -264,23 +239,8 @@ describe("Guagua standalone console UI", () => {
     expect(screen.container.querySelector('[data-guagua-avatar-upload-button="true"]')).toBeNull();
     const avatarPanelText =
       screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "";
-    expect(avatarPanelText).not.toContain("Black & Tan Dachshund");
+    expect(avatarPanelText).not.toContain("Claude56");
     expect(avatarPanelText).not.toContain("Upload image");
-
-    await screen.getByRole("button", { name: "White Samoyed" }).click();
-    expect(useGuaguaAvatarStore.getState().preset).toBe("samoyed");
-    expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
-
-    await screen.getByRole("button", { name: "Jensen Huang" }).click();
-    expect(useGuaguaAvatarStore.getState().preset).toBe("jensen");
-    expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
-
-    await screen.getByRole("button", { name: "OpenAI tibo" }).click();
-    expect(useGuaguaAvatarStore.getState().preset).toBe("tibo");
-    expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
-    expect(
-      screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "",
-    ).not.toContain("OpenAI tibo");
 
     // Upload tile triggers the hidden file input and highlights when a custom image is active.
     const fileInput = screen.container.querySelector<HTMLInputElement>(
@@ -299,7 +259,9 @@ describe("Guagua standalone console UI", () => {
     await expect
       .element(screen.getByRole("button", { name: "Upload custom image" }))
       .toHaveAttribute("aria-pressed", "true");
-    useGuaguaAvatarStore.getState().setPreset("tibo");
+    await screen.getByRole("button", { name: "Claude56 · Halo" }).click();
+    expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
+    expect(useGuaguaAvatarStore.getState().preset).toBe("claude56_01");
 
     // Name input: IME composing Enter must not commit, normal Enter commits, clearing restores default.
     const nameInput = screen.container.querySelector<HTMLInputElement>(
@@ -363,8 +325,13 @@ describe("Guagua standalone console UI", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it("falls back to localized Chinese default name (呱呱) and Chinese celebrity labels in zh locale", async () => {
+  it("falls back to localized Chinese default name (呱呱) and Chinese portrait labels in zh locale", async () => {
     using _reset = resetAvatarStore();
+    window.localStorage.setItem(
+      GUAGUA_AVATAR_STORAGE_KEY,
+      JSON.stringify({ state: { preset: "xiaomi-coffee" }, version: 1 }),
+    );
+    await useGuaguaAvatarStore.persist.rehydrate();
     await using screen = await render(
       <>
         <SidebarGuaguaEntry isActive shortcutLabel="⌘0" onSelect={() => {}} />
@@ -388,17 +355,28 @@ describe("Guagua standalone console UI", () => {
       screen.container.querySelector<HTMLInputElement>('[data-guagua-name-input="true"]')
         ?.placeholder,
     ).toBe("呱呱");
-    await expect.element(screen.getByRole("button", { name: "马斯克" })).toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "Sam 奥特曼" })).toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "黄仁勋" })).toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "川普" })).toBeInTheDocument();
-    await expect.element(screen.getByRole("button", { name: "OpenAI tibo" })).toBeInTheDocument();
+    const logo = screen.getByRole("button", { name: "Claude56 · 逆风燃发（默认）" });
+    await expect.element(logo).toHaveAttribute("aria-pressed", "true");
+    const portraits = screen.container.querySelectorAll<HTMLImageElement>(
+      "[data-guagua-avatar] img",
+    );
+    expect(portraits).toHaveLength(2);
+    for (const image of portraits) {
+      await image.decode();
+      expect(image.src).toContain("claude56_03.webp");
+      expect(image.naturalWidth).toBe(512);
+    }
+    for (const label of ["逆风燃发（默认）", "光环", "聆听", "泡泡糖", "嘘"]) {
+      await expect
+        .element(screen.getByRole("button", { name: "Claude56 · " + label }))
+        .toBeInTheDocument();
+    }
     expect(
       screen.container.querySelector('[data-guagua-avatar-upload-tile="true"]')?.textContent,
     ).toContain("上传");
     expect(
       screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "",
-    ).not.toContain("铁包金腊肠");
+    ).not.toContain("逆风燃发");
   });
 
   it("hides the Z3 Dot project prefix and renders Guagua avatar and custom name in ChatHeader", async () => {
@@ -434,7 +412,7 @@ describe("Guagua standalone console UI", () => {
     expect(screen.container.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
     expect(
       screen.container.querySelector<HTMLImageElement>("[data-guagua-avatar] img")?.src,
-    ).toContain("xiaomi-headphones-still");
+    ).toContain("claude56_03.webp");
 
     useGuaguaAvatarStore.getState().setCustomName("大老板");
     await expect

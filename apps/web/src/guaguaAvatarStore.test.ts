@@ -29,47 +29,56 @@ describe("guaguaAvatarStore", () => {
     });
   });
 
-  it("defaults to dynamic headphones and preserves the original presets", () => {
+  it("offers only the five logo portraits and defaults to the third portrait", () => {
     expect(GUAGUA_AVATAR_PRESETS.map((entry) => entry.id)).toEqual([
-      "xiaomi-dynamic",
-      "xiaomi-headphones",
-      "xiaomi-coffee",
-      "xiaomi-wink",
-      "xiaomi-blush",
-      "xiaomi-arms",
-      "dachshund",
-      "arctic-fox",
-      "samoyed",
-      "ragdoll",
-      "musk",
-      "altman",
-      "jensen",
-      "trump",
-      "tibo",
+      "claude56_03",
+      "claude56_01",
+      "claude56_02",
+      "claude56_04",
+      "claude56_05",
     ]);
-    const state = useGuaguaAvatarStore.getState();
-    expect(state.preset).toBe("xiaomi-dynamic");
+    const state = useGuaguaAvatarStore.getInitialState();
+    expect(state.preset).toBe("claude56_03");
     expect(state.customImage).toBeNull();
     expect(state.customName).toBeNull();
-    expect(resolveGuaguaAvatarSrc(state)).toContain("xiaomi-headphones");
+    expect(resolveGuaguaAvatarSrc(state)).toContain("claude56_03.webp");
   });
 
-  it("falls back safely when legacy storage contains removed presets", async () => {
-    for (const removed of ["corgi", "shiba", "silver-cat", "border-collie"] as const) {
-      expect(isGuaguaAvatarPreset(removed)).toBe(false);
-      expect(guaguaAvatarPresetMeta(removed as never).id).toBe(DEFAULT_GUAGUA_AVATAR_PRESET);
-
-      const storage = useGuaguaAvatarStore.persist.getOptions().storage!;
-      await storage.setItem("t3code:guagua-avatar:v1", {
-        state: { preset: removed as never, customImage: null, customName: null },
-        version: 1,
-      });
-      await useGuaguaAvatarStore.persist.rehydrate();
-      const state = useGuaguaAvatarStore.getState();
-      expect(state.preset).toBe(DEFAULT_GUAGUA_AVATAR_PRESET);
-      expect(state.customImage).toBeNull();
-      expect(resolveGuaguaAvatarSrc(state)).toContain("xiaomi-headphones");
-    }
+  it.each([
+    "xiaomi-dynamic",
+    "xiaomi-headphones",
+    "xiaomi-coffee",
+    "xiaomi-wink",
+    "xiaomi-blush",
+    "xiaomi-arms",
+    "dachshund",
+    "arctic-fox",
+    "samoyed",
+    "ragdoll",
+    "musk",
+    "altman",
+    "jensen",
+    "trump",
+    "tibo",
+    "corgi",
+    "shiba",
+    "silver-cat",
+    "border-collie",
+    "unknown",
+  ])("falls back to the logo when restoring %s", async (removed) => {
+    expect(isGuaguaAvatarPreset(removed)).toBe(false);
+    expect(guaguaAvatarPresetMeta(removed).id).toBe("claude56_03");
+    const storage = useGuaguaAvatarStore.persist.getOptions().storage!;
+    await storage.setItem("t3code:guagua-avatar:v1", {
+      state: { preset: removed as never, customImage: null, customName: "Marsk" },
+      version: 1,
+    });
+    await useGuaguaAvatarStore.persist.rehydrate();
+    const state = useGuaguaAvatarStore.getState();
+    expect(state.preset).toBe("claude56_03");
+    expect(state.customName).toBe("Marsk");
+    expect(state.customImage).toBeNull();
+    expect(resolveGuaguaAvatarSrc(state)).toContain("claude56_03.webp");
   });
 
   it("persists custom uploaded image and restores across rehydration", async () => {
@@ -84,7 +93,7 @@ describe("guaguaAvatarStore", () => {
     const storage = useGuaguaAvatarStore.persist.getOptions().storage!;
     const persistedSnapshot = await storage.getItem("t3code:guagua-avatar:v1");
     expect(persistedSnapshot).not.toBeNull();
-    useGuaguaAvatarStore.setState({ preset: "samoyed", customImage: null, customName: null });
+    useGuaguaAvatarStore.setState({ preset: "claude56_01", customImage: null, customName: null });
     await storage.setItem("t3code:guagua-avatar:v1", persistedSnapshot!);
     await useGuaguaAvatarStore.persist.rehydrate();
     expect(useGuaguaAvatarStore.getState().customImage).toBe(VALID_PNG_DATA_URL);
@@ -95,11 +104,11 @@ describe("guaguaAvatarStore", () => {
     useGuaguaAvatarStore.getState().setCustomImage("javascript:alert(1)");
     expect(useGuaguaAvatarStore.getState().customImage).toBe(VALID_PNG_DATA_URL);
 
-    useGuaguaAvatarStore.getState().setPreset("jensen");
+    useGuaguaAvatarStore.getState().setPreset("claude56_04");
     const state = useGuaguaAvatarStore.getState();
-    expect(state.preset).toBe("jensen");
+    expect(state.preset).toBe("claude56_04");
     expect(state.customImage).toBeNull();
-    expect(resolveGuaguaAvatarSrc(state)).toContain("jensen");
+    expect(resolveGuaguaAvatarSrc(state)).toContain("claude56_04");
   });
 
   it("normalizes custom names (trim, control chars, newline, max length) and persists them", async () => {
