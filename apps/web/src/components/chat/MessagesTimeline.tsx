@@ -191,7 +191,7 @@ import {
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
-import { useGuaguaAvatarHistory } from "./useGuaguaAvatarHistory";
+import { useGuaguaExpressions } from "./guaguaExpressions";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import {
@@ -857,13 +857,14 @@ const ConversationTimeline = memo(function ConversationTimeline({
         isCompacting,
       })
     : rawRows;
-  const avatarHistory = useGuaguaAvatarHistory(
+  const expressions = useGuaguaExpressions(
     listIdentityKey,
     visibleRows,
     hideBackgroundRelayTurns && chatAvatarSettings.enabled,
     latestRun,
+    awaitingUser === "approval" || pendingApprovalRequestIds.size > 0,
   );
-  const rows = useStableRows(avatarHistory.rows, listIdentityKey);
+  const rows = useStableRows(expressions.rows, listIdentityKey);
   // A long turn can page its user message out; that thread opens at the end like any other.
   const anchorLastUserMessage =
     openAtLastUserMessage &&
@@ -1709,7 +1710,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       ? worktreeSetup
       : null;
   const activityState: TimelineRowActivityState = {
-    managerWaitAvatarSrc: avatarHistory.waitSrc,
+    managerWaitAvatarSrc: expressions.waitSrc,
     isWorking,
     isCompacting: compactionAwaitingRow,
     isRevertingCheckpoint,

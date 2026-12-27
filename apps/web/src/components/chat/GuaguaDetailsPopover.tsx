@@ -6,7 +6,9 @@ import { PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import {
+  DEFAULT_GUAGUA_AVATAR_PRESET,
   GUAGUA_AVATAR_PRESETS,
+  xiaomiStillSrc,
   normalizeGuaguaAvatarDataUrl,
   useGuaguaAvatarStore,
   useGuaguaDefaultDisplayName,
@@ -192,6 +194,7 @@ export function GuaguaDetailsPopover(props: {
 
   const preset = useGuaguaAvatarStore((state) => state.preset);
   const customImage = useGuaguaAvatarStore((state) => state.customImage);
+  const dynamic = customImage === null && preset === DEFAULT_GUAGUA_AVATAR_PRESET;
   const customName = useGuaguaAvatarStore((state) => state.customName);
   const setPreset = useGuaguaAvatarStore((state) => state.setPreset);
   const setCustomImage = useGuaguaAvatarStore((state) => state.setCustomImage);
@@ -409,6 +412,16 @@ export function GuaguaDetailsPopover(props: {
               }}
               className="h-8 min-w-0 flex-1 rounded-lg border border-border/80 bg-background/70 px-2.5 text-xs font-medium text-foreground transition-colors outline-hidden placeholder:text-muted-foreground/75 hover:border-foreground/25 focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
             />
+            <Button
+              type="button"
+              size="compact"
+              variant={dynamic ? "default" : "outline"}
+              aria-pressed={dynamic}
+              title={gt`Follow chat status`}
+              onClick={() => handleSelectPreset(DEFAULT_GUAGUA_AVATAR_PRESET)}
+            >
+              {gt({ context: "avatar changes with chat status" })`Dynamic`}
+            </Button>
           </div>
 
           <input
@@ -425,6 +438,7 @@ export function GuaguaDetailsPopover(props: {
               const selected = customImage === null && preset === entry.id;
               const label = m(entry.label);
               const src = resolveStaticAvatarImageSrc(entry.src);
+              const still = xiaomiStillSrc(src);
               return (
                 <SharedTooltipTrigger
                   key={entry.id}
@@ -438,23 +452,25 @@ export function GuaguaDetailsPopover(props: {
                       data-guagua-avatar-preset={entry.id}
                       onClick={() => handleSelectPreset(entry.id)}
                       className={cn(
-                        "aspect-square cursor-pointer overflow-hidden rounded-xl border-2 bg-card transition-colors outline-hidden focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-ring",
+                        "aspect-square cursor-pointer overflow-hidden rounded-xl border-2 bg-transparent p-0.5 transition-colors hover:bg-accent/50 outline-hidden focus-visible:outline-2 focus-visible:-outline-offset-4 focus-visible:outline-ring",
                         selected
                           ? "border-primary"
                           : "border-transparent hover:border-foreground/30",
-                        selected && "p-0.5",
                       )}
                     />
                   }
                 >
-                  <img
-                    src={src}
-                    alt=""
-                    width={96}
-                    height={96}
-                    decoding="async"
-                    className="block size-full rounded-lg object-cover"
-                  />
+                  <picture className="contents">
+                    {still && <source media="(prefers-reduced-motion: reduce)" srcSet={still} />}
+                    <img
+                      src={src}
+                      alt=""
+                      width={96}
+                      height={96}
+                      decoding="async"
+                      className="block size-full object-contain"
+                    />
+                  </picture>
                 </SharedTooltipTrigger>
               );
             })}

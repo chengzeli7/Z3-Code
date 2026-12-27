@@ -74,7 +74,7 @@ describe("Guagua standalone console UI", () => {
     expect(entry).not.toBeNull();
     expect(entry?.getAttribute("aria-current")).toBe("page");
     expect(entry?.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
-    expect(entry?.querySelector("img")?.src).toContain("claude56_03.webp");
+    expect(entry?.querySelector("img")?.src).toContain("xiaomi-headphones-still.webp");
     expect(entry?.textContent).toContain("Guagua");
     expect(entry?.getAttribute("aria-label")).toBe("Guagua (⌘0)");
     expect(entry?.querySelector('[data-guagua-shortcut-hint="true"]')).toBeNull();
@@ -194,9 +194,7 @@ describe("Guagua standalone console UI", () => {
       '[data-guagua-details-tab="avatar"]',
     );
     avatarTab?.click();
-    await expect
-      .element(screen.getByRole("button", { name: "Claude56 · Windswept flames (default)" }))
-      .toBeInTheDocument();
+    await expect.element(screen.getByRole("button", { name: "Dynamic" })).toBeInTheDocument();
 
     expect(
       screen.container.querySelector(
@@ -207,21 +205,35 @@ describe("Guagua standalone console UI", () => {
       screen.container.querySelectorAll<HTMLButtonElement>("[data-guagua-avatar-preset]"),
     );
     expect(buttons.map((button) => button.dataset.guaguaAvatarPreset)).toEqual([
-      "claude56_03",
-      "claude56_01",
-      "claude56_02",
-      "claude56_04",
-      "claude56_05",
+      "xiaomi-headphones",
+      "xiaomi-coffee",
+      "xiaomi-wink",
+      "xiaomi-blush",
+      "xiaomi-arms",
     ]);
     const selected = () =>
       buttons.filter((button) => button.getAttribute("aria-pressed") === "true");
-    expect(selected()).toEqual([buttons[0]]);
+    const dynamic = screen.getByRole("button", { name: "Dynamic" });
+    await expect.element(dynamic).toHaveAttribute("aria-pressed", "true");
+    expect(selected()).toHaveLength(0);
     for (const button of buttons) {
       const image = button.querySelector("img")!;
       await image.decode();
-      expect([image.naturalWidth, image.naturalHeight]).toEqual([512, 512]);
+      expect([image.naturalWidth, image.naturalHeight]).toEqual([256, 256]);
       expect(image.src).toContain(button.dataset.guaguaAvatarPreset + ".webp");
-      expect(getComputedStyle(image).objectFit).toBe("cover");
+      expect(getComputedStyle(image).objectFit).toBe("contain");
+      expect(image.closest("picture")?.querySelector("source")?.srcset).toContain("-still");
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 256;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const alpha = (x: number, y: number) => context.getImageData(x, y, 1, 1).data[3];
+      expect([alpha(0, 0), alpha(255, 0), alpha(0, 255), alpha(255, 255)]).toEqual([0, 0, 0, 0]);
+      expect(alpha(128, 118)).toBe(255);
+      if (button.dataset.guaguaAvatarPreset === "xiaomi-coffee") {
+        expect(alpha(173, 206)).toBe(255);
+        expect(alpha(122, 228)).toBe(255);
+      }
       await screen.getByRole("button", { name: button.getAttribute("aria-label")! }).click();
       expect(selected()).toEqual([button]);
       expect(useGuaguaAvatarStore.getState().preset).toBe(button.dataset.guaguaAvatarPreset);
@@ -229,6 +241,10 @@ describe("Guagua standalone console UI", () => {
         image.getAttribute("src"),
       );
     }
+    await expect.element(dynamic).toHaveAttribute("aria-pressed", "false");
+    await dynamic.click();
+    expect(useGuaguaAvatarStore.getState().preset).toBe("xiaomi-dynamic");
+    expect(selected()).toHaveLength(0);
     const uploadTile = screen.container.querySelector<HTMLButtonElement>(
       '[data-guagua-avatar-upload-tile="true"]',
     );
@@ -239,7 +255,7 @@ describe("Guagua standalone console UI", () => {
     expect(screen.container.querySelector('[data-guagua-avatar-upload-button="true"]')).toBeNull();
     const avatarPanelText =
       screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "";
-    expect(avatarPanelText).not.toContain("Claude56");
+    expect(avatarPanelText).not.toContain("Kurisu");
     expect(avatarPanelText).not.toContain("Upload image");
 
     // Upload tile triggers the hidden file input and highlights when a custom image is active.
@@ -259,9 +275,9 @@ describe("Guagua standalone console UI", () => {
     await expect
       .element(screen.getByRole("button", { name: "Upload custom image" }))
       .toHaveAttribute("aria-pressed", "true");
-    await screen.getByRole("button", { name: "Claude56 · Halo" }).click();
+    await screen.getByRole("button", { name: "Kurisu · Headphones" }).click();
     expect(useGuaguaAvatarStore.getState().customImage).toBeNull();
-    expect(useGuaguaAvatarStore.getState().preset).toBe("claude56_01");
+    expect(useGuaguaAvatarStore.getState().preset).toBe("xiaomi-headphones");
 
     // Name input: IME composing Enter must not commit, normal Enter commits, clearing restores default.
     const nameInput = screen.container.querySelector<HTMLInputElement>(
@@ -325,11 +341,69 @@ describe("Guagua standalone console UI", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("loads the default avatar for retired IDs and preserves custom images and names", async () => {
+    using _reset = resetAvatarStore();
+    const restore = async (preset: string, customImage: string | null) => {
+      window.localStorage.setItem(
+        GUAGUA_AVATAR_STORAGE_KEY,
+        JSON.stringify({
+          version: 1,
+          state: { preset, customImage, customName: "Marsk", customNameSyncedWithServer: true },
+        }),
+      );
+      await useGuaguaAvatarStore.persist.rehydrate();
+      expect(useGuaguaAvatarStore.getState()).toMatchObject({
+        preset: "xiaomi-dynamic",
+        customImage,
+        customName: "Marsk",
+        customNameSyncedWithServer: true,
+      });
+    };
+    for (const id of [
+      "arctic-fox",
+      "dachshund",
+      "ragdoll",
+      "samoyed",
+      "altman",
+      "jensen",
+      "musk",
+      "tibo",
+      "trump",
+      "claude56_01",
+      "claude56_02",
+      "claude56_03",
+      "claude56_04",
+      "claude56_05",
+    ]) {
+      useGuaguaAvatarStore.getState().setPreset("xiaomi-arms");
+      await restore(id, null);
+      await using screen = await render(
+        <SidebarGuaguaEntry isActive shortcutLabel="⌘0" onSelect={() => {}} />,
+      );
+      const image = screen.container.querySelector<HTMLImageElement>("[data-guagua-avatar] img")!;
+      await image.decode();
+      expect(image.src).toContain("xiaomi-headphones-still.webp");
+      expect(image.naturalWidth).toBe(256);
+      expect(screen.container.textContent).toContain("Marsk");
+    }
+    await restore(
+      "claude56_05",
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+XioAAAAASUVORK5CYII=",
+    );
+    await using screen = await render(
+      <SidebarGuaguaEntry isActive shortcutLabel="⌘0" onSelect={() => {}} />,
+    );
+    const image = screen.container.querySelector<HTMLImageElement>("[data-guagua-avatar] img")!;
+    await image.decode();
+    expect(image.naturalWidth).toBe(1);
+    expect(screen.container.textContent).toContain("Marsk");
+  });
+
   it("falls back to localized Chinese default name (呱呱) and Chinese portrait labels in zh locale", async () => {
     using _reset = resetAvatarStore();
     window.localStorage.setItem(
       GUAGUA_AVATAR_STORAGE_KEY,
-      JSON.stringify({ state: { preset: "xiaomi-coffee" }, version: 1 }),
+      JSON.stringify({ state: { preset: "claude56_03" }, version: 1 }),
     );
     await useGuaguaAvatarStore.persist.rehydrate();
     await using screen = await render(
@@ -355,20 +429,21 @@ describe("Guagua standalone console UI", () => {
       screen.container.querySelector<HTMLInputElement>('[data-guagua-name-input="true"]')
         ?.placeholder,
     ).toBe("呱呱");
-    const logo = screen.getByRole("button", { name: "Claude56 · 逆风燃发（默认）" });
-    await expect.element(logo).toHaveAttribute("aria-pressed", "true");
+    const dynamic = screen.getByRole("button", { name: "动态" });
+    await expect.element(dynamic).toHaveAttribute("aria-pressed", "true");
     const portraits = screen.container.querySelectorAll<HTMLImageElement>(
       "[data-guagua-avatar] img",
     );
     expect(portraits).toHaveLength(2);
+    await expect.poll(() => portraits[1]?.src).toContain("xiaomi-headphones.webp");
+    expect(portraits[0]?.src).toContain("xiaomi-headphones-still.webp");
     for (const image of portraits) {
       await image.decode();
-      expect(image.src).toContain("claude56_03.webp");
-      expect(image.naturalWidth).toBe(512);
+      expect(image.naturalWidth).toBe(256);
     }
-    for (const label of ["逆风燃发（默认）", "光环", "聆听", "泡泡糖", "嘘"]) {
+    for (const label of ["戴耳机", "喝咖啡", "眨眼", "脸红", "抱臂"]) {
       await expect
-        .element(screen.getByRole("button", { name: "Claude56 · " + label }))
+        .element(screen.getByRole("button", { name: "红莉栖 · " + label }))
         .toBeInTheDocument();
     }
     expect(
@@ -376,7 +451,7 @@ describe("Guagua standalone console UI", () => {
     ).toContain("上传");
     expect(
       screen.container.querySelector('[data-guagua-details-panel="avatar"]')?.textContent ?? "",
-    ).not.toContain("逆风燃发");
+    ).not.toContain("红莉栖");
   });
 
   it("hides the Z3 Dot project prefix and renders Guagua avatar and custom name in ChatHeader", async () => {
@@ -412,7 +487,7 @@ describe("Guagua standalone console UI", () => {
     expect(screen.container.querySelector('[data-guagua-avatar="true"]')).not.toBeNull();
     expect(
       screen.container.querySelector<HTMLImageElement>("[data-guagua-avatar] img")?.src,
-    ).toContain("claude56_03.webp");
+    ).toContain("xiaomi-headphones-still.webp");
 
     useGuaguaAvatarStore.getState().setCustomName("大老板");
     await expect

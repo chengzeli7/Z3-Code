@@ -29,28 +29,27 @@ describe("guaguaAvatarStore", () => {
     });
   });
 
-  it("offers only the five logo portraits and defaults to the third portrait", () => {
+  it("offers only five Kurisu expressions and follows chat status by default", () => {
     expect(GUAGUA_AVATAR_PRESETS.map((entry) => entry.id)).toEqual([
-      "claude56_03",
-      "claude56_01",
-      "claude56_02",
-      "claude56_04",
-      "claude56_05",
+      "xiaomi-headphones",
+      "xiaomi-coffee",
+      "xiaomi-wink",
+      "xiaomi-blush",
+      "xiaomi-arms",
     ]);
     const state = useGuaguaAvatarStore.getInitialState();
-    expect(state.preset).toBe("claude56_03");
+    expect(state.preset).toBe("xiaomi-dynamic");
     expect(state.customImage).toBeNull();
     expect(state.customName).toBeNull();
-    expect(resolveGuaguaAvatarSrc(state)).toContain("claude56_03.webp");
+    expect(resolveGuaguaAvatarSrc(state)).toContain("xiaomi-headphones.webp");
   });
 
   it.each([
-    "xiaomi-dynamic",
-    "xiaomi-headphones",
-    "xiaomi-coffee",
-    "xiaomi-wink",
-    "xiaomi-blush",
-    "xiaomi-arms",
+    "claude56_01",
+    "claude56_02",
+    "claude56_03",
+    "claude56_04",
+    "claude56_05",
     "dachshund",
     "arctic-fox",
     "samoyed",
@@ -65,9 +64,9 @@ describe("guaguaAvatarStore", () => {
     "silver-cat",
     "border-collie",
     "unknown",
-  ])("falls back to the logo when restoring %s", async (removed) => {
+  ])("falls back to dynamic expressions when restoring %s", async (removed) => {
     expect(isGuaguaAvatarPreset(removed)).toBe(false);
-    expect(guaguaAvatarPresetMeta(removed).id).toBe("claude56_03");
+    expect(guaguaAvatarPresetMeta(removed).id).toBe("xiaomi-headphones");
     const storage = useGuaguaAvatarStore.persist.getOptions().storage!;
     await storage.setItem("t3code:guagua-avatar:v1", {
       state: { preset: removed as never, customImage: null, customName: "Marsk" },
@@ -75,10 +74,10 @@ describe("guaguaAvatarStore", () => {
     });
     await useGuaguaAvatarStore.persist.rehydrate();
     const state = useGuaguaAvatarStore.getState();
-    expect(state.preset).toBe("claude56_03");
+    expect(state.preset).toBe("xiaomi-dynamic");
     expect(state.customName).toBe("Marsk");
     expect(state.customImage).toBeNull();
-    expect(resolveGuaguaAvatarSrc(state)).toContain("claude56_03.webp");
+    expect(resolveGuaguaAvatarSrc(state)).toContain("xiaomi-headphones.webp");
   });
 
   it("persists custom uploaded image and restores across rehydration", async () => {
@@ -93,7 +92,7 @@ describe("guaguaAvatarStore", () => {
     const storage = useGuaguaAvatarStore.persist.getOptions().storage!;
     const persistedSnapshot = await storage.getItem("t3code:guagua-avatar:v1");
     expect(persistedSnapshot).not.toBeNull();
-    useGuaguaAvatarStore.setState({ preset: "claude56_01", customImage: null, customName: null });
+    useGuaguaAvatarStore.setState({ preset: "xiaomi-wink", customImage: null, customName: null });
     await storage.setItem("t3code:guagua-avatar:v1", persistedSnapshot!);
     await useGuaguaAvatarStore.persist.rehydrate();
     expect(useGuaguaAvatarStore.getState().customImage).toBe(VALID_PNG_DATA_URL);
@@ -104,11 +103,11 @@ describe("guaguaAvatarStore", () => {
     useGuaguaAvatarStore.getState().setCustomImage("javascript:alert(1)");
     expect(useGuaguaAvatarStore.getState().customImage).toBe(VALID_PNG_DATA_URL);
 
-    useGuaguaAvatarStore.getState().setPreset("claude56_04");
+    useGuaguaAvatarStore.getState().setPreset("xiaomi-arms");
     const state = useGuaguaAvatarStore.getState();
-    expect(state.preset).toBe("claude56_04");
+    expect(state.preset).toBe("xiaomi-arms");
     expect(state.customImage).toBeNull();
-    expect(resolveGuaguaAvatarSrc(state)).toContain("claude56_04");
+    expect(resolveGuaguaAvatarSrc(state)).toContain("xiaomi-arms");
   });
 
   it("normalizes custom names (trim, control chars, newline, max length) and persists them", async () => {

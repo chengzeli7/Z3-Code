@@ -13,11 +13,16 @@ import { msg, useMessages } from "gt-react";
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 
-import claude56Avatar01 from "./assets/guagua-avatars/claude56_01.webp";
-import claude56Avatar02 from "./assets/guagua-avatars/claude56_02.webp";
-import claude56Avatar03 from "./assets/guagua-avatars/claude56_03.webp";
-import claude56Avatar04 from "./assets/guagua-avatars/claude56_04.webp";
-import claude56Avatar05 from "./assets/guagua-avatars/claude56_05.webp";
+import headphonesAvatarUrl from "./assets/guagua-avatars/xiaomi-headphones.webp";
+import coffeeAvatarUrl from "./assets/guagua-avatars/xiaomi-coffee.webp";
+import winkAvatarUrl from "./assets/guagua-avatars/xiaomi-wink.webp";
+import blushAvatarUrl from "./assets/guagua-avatars/xiaomi-blush.webp";
+import armsAvatarUrl from "./assets/guagua-avatars/xiaomi-arms.webp";
+import headphonesStill from "./assets/guagua-avatars/xiaomi-headphones-still.webp";
+import coffeeStill from "./assets/guagua-avatars/xiaomi-coffee-still.webp";
+import winkStill from "./assets/guagua-avatars/xiaomi-wink-still.webp";
+import blushStill from "./assets/guagua-avatars/xiaomi-blush-still.webp";
+import armsStill from "./assets/guagua-avatars/xiaomi-arms-still.webp";
 import { resolveStaticAvatarImageSrc } from "./components/chat/chatAvatar.logic";
 import { m, type MessageResolver } from "./i18n/messages";
 import { resolveStorage } from "./lib/storage";
@@ -29,20 +34,45 @@ export const DEFAULT_GUAGUA_DISPLAY_NAME_MSG = msg("Guagua");
 const VALID_GUAGUA_AVATAR_DATA_URL_PATTERN =
   /^data:(image\/(?:webp|jpeg|png|gif));base64,([A-Za-z0-9+/=]+)$/;
 
+export type GuaguaExpression = "headphones" | "coffee" | "wink" | "blush" | "arms";
+
+// Match the row's actual asset, including frozen history, independently of
+// the current preset. Vite may hash filenames in production.
+const xiaomiStills = new Map<string, string>();
+for (const [animated, still] of [
+  [headphonesAvatarUrl, headphonesStill],
+  [coffeeAvatarUrl, coffeeStill],
+  [winkAvatarUrl, winkStill],
+  [blushAvatarUrl, blushStill],
+  [armsAvatarUrl, armsStill],
+] as const) {
+  const poster = resolveStaticAvatarImageSrc(still);
+  xiaomiStills.set(resolveStaticAvatarImageSrc(animated), poster);
+  xiaomiStills.set(poster, poster);
+}
+
+export function xiaomiStillSrc(src: string): string | undefined {
+  return xiaomiStills.get(src);
+}
+
+export const DEFAULT_GUAGUA_AVATAR_PRESET = "xiaomi-dynamic";
+
 export const GUAGUA_AVATAR_PRESETS = [
-  { id: "claude56_03", label: msg("Claude56 · Windswept flames (default)"), src: claude56Avatar03 },
-  { id: "claude56_01", label: msg("Claude56 · Halo"), src: claude56Avatar01 },
-  { id: "claude56_02", label: msg("Claude56 · Listening"), src: claude56Avatar02 },
-  { id: "claude56_04", label: msg("Claude56 · Bubble gum"), src: claude56Avatar04 },
-  { id: "claude56_05", label: msg("Claude56 · Hush"), src: claude56Avatar05 },
+  { id: "xiaomi-headphones", label: msg("Kurisu · Headphones"), src: headphonesAvatarUrl },
+  { id: "xiaomi-coffee", label: msg("Kurisu · Coffee"), src: coffeeAvatarUrl },
+  { id: "xiaomi-wink", label: msg("Kurisu · Wink"), src: winkAvatarUrl },
+  { id: "xiaomi-blush", label: msg("Kurisu · Blushing"), src: blushAvatarUrl },
+  { id: "xiaomi-arms", label: msg("Kurisu · Folded arms"), src: armsAvatarUrl },
 ] as const;
 
 export type GuaguaAvatarPresetMeta = (typeof GUAGUA_AVATAR_PRESETS)[number];
-export type GuaguaAvatarPreset = GuaguaAvatarPresetMeta["id"];
-export const DEFAULT_GUAGUA_AVATAR_PRESET = GUAGUA_AVATAR_PRESETS[0].id;
+export type GuaguaAvatarPreset = typeof DEFAULT_GUAGUA_AVATAR_PRESET | GuaguaAvatarPresetMeta["id"];
 
 export function isGuaguaAvatarPreset(value: unknown): value is GuaguaAvatarPreset {
-  return GUAGUA_AVATAR_PRESETS.some((entry) => entry.id === value);
+  return (
+    value === DEFAULT_GUAGUA_AVATAR_PRESET ||
+    GUAGUA_AVATAR_PRESETS.some((entry) => entry.id === value)
+  );
 }
 
 export function guaguaAvatarPresetMeta(preset: unknown): GuaguaAvatarPresetMeta {
@@ -220,7 +250,9 @@ export const useGuaguaAvatarStore = create<GuaguaAvatarStoreState>()(
         const persisted = persistedState as Partial<GuaguaAvatarPersistedState> | undefined;
         return {
           ...currentState,
-          preset: guaguaAvatarPresetMeta(persisted?.preset).id,
+          preset: isGuaguaAvatarPreset(persisted?.preset)
+            ? persisted.preset
+            : DEFAULT_GUAGUA_AVATAR_PRESET,
           customImage: normalizeGuaguaAvatarDataUrl(persisted?.customImage ?? null),
           customName: normalizeGuaguaCustomName(persisted?.customName ?? null),
           customNameSyncedWithServer: persisted?.customNameSyncedWithServer === true,
