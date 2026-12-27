@@ -365,6 +365,7 @@ interface CompletionNotice {
   readonly runId: RunId;
   readonly environmentId: EnvironmentId | undefined;
   readonly finalRunId: RunId;
+  readonly parentRunId?: RunId | null;
   readonly status: "completed" | "failed";
   readonly startedAt: number;
   readonly durable: boolean;
@@ -440,6 +441,7 @@ export const dispatchCompletionNotice = Effect.fn("mcp.dispatchCompletionNotice"
     text: `The thread you ${action}, ${link ?? threadId}, ended: ${status}. Read it with t3_thread_read threadId ${threadId}${where}.`,
     notification: {
       source: { kind: "system" },
+      ...(input.parentRunId && { sourceRunId: input.parentRunId }),
       outcome: status,
       summary: target.kind === "launch" ? `Launched thread ${status}` : `Thread ${status}`,
     },

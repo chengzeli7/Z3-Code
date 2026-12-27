@@ -101,6 +101,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
               ...(receipt.noticeSend && { sentAt: receipt.noticeSend.sentAt }),
             },
             callerId: item.threadId,
+            parentRunId: receipt.parentRunId,
             runId,
             environmentId,
             finalRunId: resultRunId,
@@ -218,6 +219,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
       projectId: child.projectId,
       threadId,
       runId,
+      launchReceipt: receipt,
     });
     const result = waited.resultRun ?? waited.run;
     if (waited.timedOut || !result) return yield* progress(undefined, child.title);

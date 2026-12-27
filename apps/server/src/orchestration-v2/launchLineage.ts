@@ -46,8 +46,8 @@ export function launchReceiptsFor(
   });
 }
 
-// Launch notices deliberately have no sourceRunId. Only the server-issued ID
-// for this receipt's final run can bridge that gap, including across restarts.
+// The queue stamp keeps batches separate. Verify the full receipt even
+// when stamped, and accept legacy notices that predate the stamp.
 export function wakeParent(
   message: OrchestrationV2ConversationMessage | undefined,
   launches: readonly ManagerCompletionReceipt[],
@@ -62,6 +62,8 @@ export function wakeParent(
         r.childThreadId &&
         r.resultRunId &&
         r.parentThreadId === message.threadId &&
+        (message.notification?.sourceRunId === undefined ||
+          message.notification.sourceRunId === r.parentRunId) &&
         r.status === message.notification?.outcome &&
         message.id ===
           "message:launch-notice:" +

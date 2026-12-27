@@ -22,6 +22,7 @@ import {
 import { makeMessage, makeDynamicToolItem } from "../../testkit/PersistenceFixtures.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import { ThreadManagementService } from "./ThreadManagementService.ts";
+import { makeWorkObserver } from "../guaguaDot/service.ts";
 import { registerCompletionNotice } from "../mcp/completionNotice.ts";
 import { reconcileManagerReceipts } from "../mcp/managerReceiptWorker.ts";
 import { McpInvocationContext } from "../mcp/McpInvocationContext.ts";
@@ -3383,6 +3384,58 @@ it.live("answers three manager questions while a slow investigation is still blo
       );
     }).pipe(Effect.ensuring(Deferred.succeed(release, undefined)), Effect.provide(layer));
   }),
+);
+
+it.effect(
+  "keeps launch notices for distinct parent turns separate while the manager drains its queue",
+  () =>
+    Effect.gen(function* () {
+      const { parent, engine, snapshot } = yield* managerFixture;
+      const first = yield* seedLiveThread("first");
+      yield* register(first);
+      yield* finishForeground(parent.threadId);
+      yield* engine.dispatch({
+        ...managerQuestion(parent.threadId, "voice"),
+        messageId: MessageId.make("dot:voice:second"),
+        createdBy: "agent",
+        creationSource: "server",
+      });
+      const voice = (yield* snapshot).runs.at(-1)!;
+      const second = yield* seedLiveThread("second");
+      yield* register(second);
+      yield* endChild(first.threadId, "completed");
+      yield* reconcile;
+      yield* endChild(second.threadId, "completed");
+      yield* reconcile;
+      assert.lengthOf(
+        (yield* snapshot).runs.filter((r) => r.status === "queued"),
+        2,
+      );
+      yield* finishForeground(parent.threadId);
+      yield* engine.resumeQueuedRuns;
+      const check = (yield* makeWorkObserver)({
+        threadId: parent.threadId,
+        projectId: (yield* snapshot).thread.projectId,
+        runId: voice.id,
+        workRequestId: "second",
+        requestId: "voice",
+      });
+      assert.equal((yield* check)?.status, "waiting");
+      const view = yield* snapshot;
+      const firstWake = view.runs.find((r) => r.status === "starting")!;
+      const queued = view.runs.filter((r) => r.status === "queued");
+      assert.lengthOf(queued, 1);
+      assert.notInclude(
+        view.messages.find((m) => m.id === firstWake.userMessageId)!.text,
+        second.threadId,
+      );
+      yield* finishForeground(parent.threadId);
+      yield* engine.resumeQueuedRuns;
+      assert.equal((yield* snapshot).runs.find((r) => r.status === "starting")?.id, queued[0]!.id);
+      assert.equal((yield* check)?.status, "waiting");
+      yield* finishForeground(parent.threadId);
+      assert.equal((yield* check)?.status, "succeeded");
+    }).pipe(Effect.provide(managerLayer)),
 );
 
 it.effect(

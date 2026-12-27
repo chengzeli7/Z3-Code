@@ -109,14 +109,17 @@ export function launchBatch(
   projection: Pick<OrchestrationV2ThreadProjection, "messages" | "runs">,
   first: OrchestrationV2ConversationMessage,
 ) {
-  if (!launchNotice(first)) return;
+  // Older notices have no parent stamp. Keep them separate rather than
+  // cancelling the only wake that can finish another request.
+  const parent = first.notification?.sourceRunId;
+  if (!parent || !launchNotice(first)) return;
   const messages = new Map(projection.messages.map((m) => [m.id, m]));
   const consumed: OrchestrationV2Run[] = [];
   let text = first.text;
   for (const run of queuedRunsInDeliveryOrder(projection)) {
     if (run.queueHeld || run.userMessageId === first.id) continue;
     const next = messages.get(run.userMessageId);
-    if (!next || !launchNotice(next)) continue;
+    if (!next || !launchNotice(next) || next.notification?.sourceRunId !== parent) continue;
     if (text.length + next.text.length > 16000) break;
     text += "\n" + next.text;
     consumed.push(run);

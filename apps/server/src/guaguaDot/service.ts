@@ -248,10 +248,19 @@ export const makeWorkObserver = Effect.gen(function* () {
           !requested ||
           !result ||
           !isTerminalRunStatus(requested.status) ||
-          !isTerminalRunStatus(result.status) ||
-          !(yield* ownsResult(childThreadId, requestedRunId, result, []))
+          !isTerminalRunStatus(result.status)
         )
           return waiting;
+        if (requestedRunId !== resultRunId) {
+          // Use the same PR stamps, provider wakes and restart chain as the receipt worker.
+          const scope = yield* threads.inspectDelegatedWorkSettlement({
+            threadId: childThreadId,
+            projectId: child.thread.projectId,
+            runId: requestedRunId,
+            launchReceipt: launch,
+          });
+          if (!scope.receiptResultOwned) return waiting;
+        }
         if (result.status !== "completed")
           return {
             runId,

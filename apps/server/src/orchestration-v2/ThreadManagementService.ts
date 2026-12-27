@@ -574,9 +574,13 @@ export interface ThreadManagementServiceShape {
     input: Pick<ThreadManagementWaitInput, "threadId" | "projectId"> & {
       readonly runId: RunId;
       readonly strictLineage?: true;
+      readonly launchReceipt?: ManagerCompletionReceipt;
     },
   ) => Effect.Effect<
-    ThreadManagementWaitResult & { readonly launches?: readonly ManagerCompletionReceipt[] },
+    ThreadManagementWaitResult & {
+      readonly launches?: readonly ManagerCompletionReceipt[];
+      readonly receiptResultOwned?: boolean;
+    },
     ThreadManagementError
   >;
   readonly waitForThread: (
@@ -1258,7 +1262,10 @@ const make = Effect.gen(function* () {
   });
 
   const evaluateThread = Effect.fnUntraced(function* (
-    input: Omit<ThreadManagementWaitInput, "timeoutMs"> & { readonly strictLineage?: true },
+    input: Omit<ThreadManagementWaitInput, "timeoutMs"> & {
+      readonly strictLineage?: true;
+      readonly launchReceipt?: ManagerCompletionReceipt;
+    },
     timeoutMs?: number,
   ) {
     const loadError = (cause: unknown) =>
@@ -1353,6 +1360,8 @@ const make = Effect.gen(function* () {
       };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
+    const inspectingLaunch = input.launchReceipt?.source === "launch";
+    let receiptResultOwned: boolean | undefined;
     let launches: ManagerCompletionReceipt[] | undefined;
     const delegatedWorkResult = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
       // A named run removed before it started has no work; another run's reply is not its answer.
@@ -1395,7 +1404,10 @@ const make = Effect.gen(function* () {
             })).messages;
       const messagesByRun = Map.groupBy(laterMessages, (message) => message.runId);
       const dropped = new Set<RunId>();
-      const windowIds = bounded ? new Set(all.runs.map((candidate) => candidate.id)) : undefined;
+      const windowIds =
+        bounded || inspectingLaunch
+          ? new Set(all.runs.map((candidate) => candidate.id))
+          : undefined;
       const kept = (id: RunId | null | undefined) =>
         id == null || ((!windowIds || windowIds.has(id)) && !dropped.has(id));
       // A later run can reuse a watch. Only older records need the timestamp fallback.
@@ -1442,7 +1454,25 @@ const make = Effect.gen(function* () {
           if (!kept(run.restartContinuationOfRunId)) dropped.add(run.id);
           continue;
         }
-        const own = messagesByRun.get(run.id) ?? [];
+        let own = messagesByRun.get(run.id) ?? [];
+        if (inspectingLaunch) {
+          // Only the automatic input that started this run can link it to a
+          // receipt. An external send or a later steer cannot supply ownership.
+          const primary = own.find((m) => m.id === run.userMessageId);
+          if (
+            !primary ||
+            primary.createdBy !== "agent" ||
+            (primary.creationSource !== "server" && primary.creationSource !== "provider") ||
+            (!primary.notification && !primary.delegatedCompletion) ||
+            (primary.notification?.source.kind === "system" &&
+              !primary.notification.sourceRunId &&
+              !primary.id.startsWith("message:launch-notice:"))
+          ) {
+            dropped.add(run.id);
+            continue;
+          }
+          own = [primary];
+        }
         const wakes = own.flatMap((message) => {
           if (message.delegatedCompletion !== undefined) {
             return [message.delegatedCompletion.parentRunId];
@@ -1483,6 +1513,15 @@ const make = Effect.gen(function* () {
           pendingBackgroundTasks: thread.pendingBackgroundTasks?.filter((task) => kept(task.runId)),
         })),
       };
+      // A later wake may change which run is latest. Check the frozen
+      // receipt against the worker's scope without selecting a new answer.
+      const receipt = input.launchReceipt;
+      if (receipt?.resultRunId) {
+        receiptResultOwned =
+          receipt.childThreadId === input.threadId &&
+          receipt.requestedRunId === input.runId &&
+          records.runs.some((r) => r.id === receipt.resultRunId);
+      }
       const progress = delegatedTaskProgress(records);
       // A thread rolled back past all its work, with nothing left running, has no answer to wait for.
       if (
@@ -1579,6 +1618,7 @@ const make = Effect.gen(function* () {
       run: current.run,
       timedOut: !current.settled,
       ...(launches ? { launches } : {}),
+      ...(receiptResultOwned === undefined ? {} : { receiptResultOwned }),
       ...("pendingQuestionRequestIds" in current
         ? { pendingQuestionRequestIds: current.pendingQuestionRequestIds }
         : {}),

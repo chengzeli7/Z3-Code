@@ -9,6 +9,8 @@ import {
   EventId,
   type ManagerCompletionReceipt,
   MessageId,
+  NodeId,
+  type OrchestrationV2NotificationSource,
   ProjectId,
   RunId,
   ThreadId,
@@ -802,5 +804,103 @@ it.effect("waits for all launches of one parent even after a successful wake", (
       ],
     });
     expect(yield* a.check).toMatchObject({ status: "waiting" });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect.each([
+  "watch",
+  "other watch",
+  "provider",
+  "command",
+  "nested launch",
+  "question",
+  "foreign watch",
+  "user",
+  "external",
+  "unrelated notice",
+] as const)("verifies the recorded child result against the receipt lineage for %s", (kind) =>
+  Effect.gen(function* () {
+    const { work, sink, child, now } = yield* launchFixture;
+    const a = work(1);
+    const result = RunId.make("child-result");
+    const stamp = {
+      host: "github.com",
+      repository: "example/project",
+      number: 7,
+      watchStartedAt: DateTime.formatIso(now),
+      headSha: null,
+      completionRunId: a.requested,
+    };
+    const foreign = { ...stamp, number: 8, completionRunId: RunId.make("other") };
+    const sources: Record<typeof kind, OrchestrationV2NotificationSource> = {
+      watch: { kind: "monitor", pullRequest: stamp },
+      "other watch": { kind: "monitor", pullRequest: foreign, otherPullRequests: [stamp] },
+      "foreign watch": { kind: "monitor", pullRequest: foreign },
+      provider: { kind: "background_task" },
+      command: { kind: "command" },
+      "nested launch": { kind: "system" },
+      question: { kind: "delegated_task", taskIds: [NodeId.make("question")] },
+      user: { kind: "system" },
+      external: { kind: "background_task" },
+      "unrelated notice": { kind: "system" },
+    };
+    const userMessageId = MessageId.make(
+      kind === "nested launch" ? "message:launch-notice:shared-child::nested:answer" : "wake",
+    );
+    yield* sink.write({
+      events: [
+        ...a.start,
+        ...a.finish("completed", result),
+        runEvent(
+          "child-result",
+          "run.created",
+          makeRun(child, result, now, { ordinal: 2, userMessageId }),
+        ),
+        messageUpdatedEvent(
+          "child-wake",
+          makeMessage(child, userMessageId, now, {
+            role: "user",
+            runId: result,
+            createdBy: kind === "user" ? "user" : "agent",
+            creationSource:
+              kind === "provider"
+                ? "provider"
+                : kind === "user"
+                  ? "web"
+                  : kind === "external"
+                    ? "mcp"
+                    : "server",
+            ...(kind === "user"
+              ? {}
+              : { notification: { source: sources[kind], outcome: "completed", summary: "done" } }),
+          }),
+        ),
+        // Subsequent activity must not replace the result frozen by the worker.
+        runEvent("later", "run.created", makeRun(child, RunId.make("later"), now, { ordinal: 3 })),
+        messageUpdatedEvent(
+          "later-wake",
+          makeMessage(child, MessageId.make("message:later"), now, {
+            role: "user",
+            runId: RunId.make("later"),
+            createdBy: "agent",
+            creationSource: "provider",
+            notification: {
+              source: { kind: "background_task" },
+              outcome: "completed",
+              summary: "done",
+            },
+          }),
+        ),
+        ...a.wake(2, result, "abcdef1234"),
+      ],
+    });
+    if (
+      kind === "foreign watch" ||
+      kind === "user" ||
+      kind === "external" ||
+      kind === "unrelated notice"
+    )
+      expect(yield* a.check).toMatchObject({ status: "waiting" });
+    else expect(yield* a.check).toMatchObject({ status: "succeeded", commit: "abcdef1234" });
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );
