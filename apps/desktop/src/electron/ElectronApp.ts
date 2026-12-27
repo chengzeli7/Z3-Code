@@ -195,6 +195,13 @@ export const make = ElectronApp.of({
   setName: Effect.fn("ElectronApp.setName")(function (name) {
     return Effect.sync(() => {
       Electron.app.setName(name);
+      // Keep the native name used by safeStorage. Change only the release UA token,
+      // before the default session is created. Never reset a preview's Chrome UA.
+      if (name === "Z3 Code Beta") {
+        const ua = Electron.app.userAgentFallback;
+        const branded = ua.replace(/(^| )Z3CodeBeta(?=\/)/, "$1Z3Code");
+        if (branded !== ua) Electron.app.userAgentFallback = branded;
+      }
     });
   }),
   setAboutPanelOptions: Effect.fn("ElectronApp.setAboutPanelOptions")(function (options) {

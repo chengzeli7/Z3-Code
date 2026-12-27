@@ -160,9 +160,23 @@ describe("DesktopAppIdentity", () => {
     ),
   );
 
-  it.effect.each([{ stage: "Beta", environment: {} }])(
-    "uses a valid native User-Agent product name for $stage",
-    ({ stage, environment }) => {
+  it.effect.each([
+    { stage: "Beta", environment: {}, product: "Z3CodeBeta", displayName: "Z3 Code" },
+    {
+      stage: "Dev",
+      environment: { env: { VITE_DEV_SERVER_URL: "http://localhost:5173" } },
+      product: "Z3CodeDev",
+      displayName: "Z3 Code",
+    },
+    {
+      stage: "Nightly",
+      environment: { appVersion: "1.2.3-nightly.20261227.1" },
+      product: "Z3CodeNightly",
+      displayName: "Z3 Code (Nightly)",
+    },
+  ])(
+    "keeps the $stage channel while configuring the native product and About panel",
+    ({ stage, environment, product, displayName }) => {
       const calls: ElectronAppCalls = {
         setAboutPanelOptions: [],
         setDockIcon: [],
@@ -176,9 +190,10 @@ describe("DesktopAppIdentity", () => {
 
           const runtimeName = calls.setName[0];
           assert.isDefined(runtimeName);
-          assert.equal(runtimeName, `Z3 Code ${stage}`);
+          assert.equal((yield* DesktopEnvironment.DesktopEnvironment).branding.stageLabel, stage);
+          assert.equal(runtimeName.replaceAll(" ", ""), product);
           assert.match(runtimeName.replaceAll(" ", ""), /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/);
-          assert.equal(calls.setAboutPanelOptions[0]?.applicationName, `Z3 Code (${stage})`);
+          assert.equal(calls.setAboutPanelOptions[0]?.applicationName, displayName);
         }),
         { calls, environment },
       );

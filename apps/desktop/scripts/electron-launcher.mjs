@@ -13,7 +13,9 @@ const repoRoot = NodePath.resolve(desktopDir, "..", "..");
 const devBundleIdSuffix = NodePath.basename(repoRoot)
   .toLowerCase()
   .replaceAll(/[^a-z0-9]+/g, "");
-const APP_DISPLAY_NAME = isDevelopment ? "Z3 Code" : "Z3 Code (Beta)";
+// The existing bundle path and CFBundleName identify installed launchers and their credentials.
+const APP_BUNDLE_NAME = isDevelopment ? "Z3 Code" : "Z3 Code (Beta)";
+const APP_DISPLAY_NAME = "Z3 Code";
 const APP_BUNDLE_ID_BASE = process.env.Z3_DESKTOP_APP_ID?.trim() || "com.chengzeli7.zecode";
 const APP_BUNDLE_ID = isDevelopment
   ? `${APP_BUNDLE_ID_BASE}.dev.${devBundleIdSuffix || "local"}`
@@ -272,7 +274,7 @@ function ensureMacIconIcns(runtimeDir) {
 function resolveMacBundleInfoPlistStrings(executableName) {
   return {
     CFBundleDisplayName: APP_DISPLAY_NAME,
-    CFBundleName: APP_DISPLAY_NAME,
+    CFBundleName: APP_BUNDLE_NAME,
     CFBundleIdentifier: APP_BUNDLE_ID,
     CFBundleExecutable: executableName,
     CFBundleIconFile: "icon.icns",
@@ -323,7 +325,11 @@ function patchHelperBundleInfoPlists(appBundlePath) {
     }
 
     setPlistString(infoPlistPath, "CFBundleDisplayName", bundleDisplayName);
-    setPlistString(infoPlistPath, "CFBundleName", bundleDisplayName);
+    setPlistString(
+      infoPlistPath,
+      "CFBundleName",
+      bundleDisplayName.replace(APP_DISPLAY_NAME, APP_BUNDLE_NAME),
+    );
     setPlistString(
       infoPlistPath,
       "CFBundleIdentifier",
@@ -353,7 +359,7 @@ export function resolveMacLauncherPaths(appBundlePath, displayName = APP_DISPLAY
 function buildMacLauncher(electronBinaryPath) {
   const sourceAppBundlePath = NodePath.resolve(NodePath.dirname(electronBinaryPath), "../..");
   const runtimeDir = NodePath.join(desktopDir, ".electron-runtime");
-  const targetAppBundlePath = NodePath.join(runtimeDir, `${APP_DISPLAY_NAME}.app`);
+  const targetAppBundlePath = NodePath.join(runtimeDir, `${APP_BUNDLE_NAME}.app`);
   const developmentPaths = resolveMacLauncherPaths(targetAppBundlePath);
   const runtimeElectronBinaryPath = developmentPaths.runtimeElectronBinaryPath;
   const launcherBinaryPath = isDevelopment
@@ -366,6 +372,7 @@ function buildMacLauncher(electronBinaryPath) {
 
   const expectedMetadata = {
     launcherVersion: LAUNCHER_VERSION,
+    ...(!isDevelopment ? { displayName: APP_DISPLAY_NAME } : {}),
     sourceAppBundlePath,
     sourceAppMtimeMs: NodeFS.statSync(sourceAppBundlePath).mtimeMs,
     iconMtimeMs: NodeFS.statSync(iconPath).mtimeMs,

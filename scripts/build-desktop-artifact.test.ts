@@ -25,6 +25,7 @@ import {
   packWindowsServerAsar,
   pruneOnnxBindings,
   renderMacPasskeyEntitlements,
+  resolveDesktopProductName,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
@@ -235,6 +236,11 @@ const makeLinuxPackagedAppFixture = Effect.fn("test.makeLinuxPackagedAppFixture"
   },
 );
 
+it("keeps the installed product names for in-place upgrades", () => {
+  assert.equal(resolveDesktopProductName("0.1.17"), "Z3 Code (Beta)");
+  assert.equal(resolveDesktopProductName("0.1.17-nightly.20261227.1"), "Z3 Code (Nightly)");
+});
+
 it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
   it.effect(
     "builds web, server and desktop with the resolved version, restores changed manifests and preserves edits to matching ones",
@@ -390,6 +396,38 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         enableNodeCliInspectArguments: false,
         resetAdHocDarwinSignature: false,
       });
+    }),
+  );
+
+  it.effect("sets only the release display labels on macOS and Linux", () =>
+    Effect.gen(function* () {
+      const mac = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.1.17",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      const linux = yield* createBuildConfig(
+        "linux",
+        "AppImage",
+        "0.1.17",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
+      assert.equal(mac.productName, "Z3 Code (Beta)");
+      assert.equal(
+        (mac.mac as { extendInfo: { CFBundleDisplayName: string } }).extendInfo.CFBundleDisplayName,
+        "Z3 Code",
+      );
+      assert.equal(
+        (linux.linux as { desktop: { entry: { Name: string } } }).desktop.entry.Name,
+        "Z3 Code",
+      );
     }),
   );
 
