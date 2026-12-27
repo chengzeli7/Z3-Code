@@ -1,4 +1,13 @@
-import { CommandId, MessageId, ProjectId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts";
+import {
+  CommandId,
+  type ManagerCompletionReceipt,
+  type OrchestrationV2Run,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import { IdAllocatorV2 } from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { guaguaDotEnabled, workRequestsEnabled } from "./enabled.ts";
@@ -10,10 +19,14 @@ import * as Path from "effect/Path";
 
 import { ServerConfig } from "../config.ts";
 import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
+import { wakeParent } from "../orchestration-v2/launchLineage.ts";
 import { makeGuaguaManagerRoleResolver } from "../orchestration-v2/guaguaManagerRole.ts";
 import { ProjectStoreV2 } from "../orchestration-v2/ProjectStore.ts";
 import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
-import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import {
+  isTerminalRunStatus,
+  ThreadManagementService,
+} from "../orchestration-v2/ThreadManagementService.ts";
 import {
   type Delivery,
   type Execution,
@@ -154,6 +167,142 @@ class InboxStartError extends Schema.TaggedError<InboxStartError>()("GuaguaDotIn
   cause: Schema.Defect(),
 }) {}
 
+export const makeWorkObserver = Effect.gen(function* () {
+  const threads = yield* ThreadManagementService;
+  const projections = yield* ProjectionStoreV2;
+  const ownsResult = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    runId: RunId,
+    result: OrchestrationV2Run,
+    launches: readonly ManagerCompletionReceipt[],
+  ) {
+    let ancestor = result;
+    const seen = new Set<RunId>();
+    while (ancestor.id !== runId) {
+      if (seen.has(ancestor.id) || ancestor.threadId !== threadId) return false;
+      seen.add(ancestor.id);
+      const message = ancestor.restartContinuationOfRunId
+        ? undefined
+        : yield* projections.getRunMessage(threadId, ancestor.id);
+      const parentId = ancestor.restartContinuationOfRunId ?? wakeParent(message, launches);
+      if (!parentId) return false;
+      const parent = yield* projections.getRun(threadId, parentId);
+      if (!parent) return false;
+      ancestor = parent;
+    }
+    return ancestor.threadId === threadId;
+  });
+  // Only the durable user-message link may establish ownership. Never use
+  // the manager's latest turn, a time window or a matching reply.
+  return Effect.fn("GuaguaDot.observe")(function* (binding: WorkBinding) {
+    const threadId = ThreadId.make(binding.threadId);
+    const messageId = MessageId.make(`dot:voice:${binding.workRequestId}`);
+    const source =
+      binding.runId === null
+        ? (yield* projections.getThreadRecords(threadId, ["runs"], { runForMessageId: messageId }))
+            .runs[0]
+        : yield* projections.getRun(threadId, RunId.make(binding.runId));
+    if (!source || source.threadId !== threadId || source.userMessageId !== messageId) return;
+    const runId = source.id;
+    let record = source;
+    let readAnswer = true;
+    if (source.status === "completed" || source.status === "interrupted") {
+      // A finished parent may still owe a delegated answer. Keep the original
+      // binding even when a linked completion wake writes the final response.
+      const settled = yield* threads.inspectDelegatedWorkSettlement({
+        threadId,
+        projectId: ProjectId.make(binding.projectId),
+        runId,
+        strictLineage: true,
+      });
+      const waiting = { runId, status: "waiting", started: true } satisfies Execution;
+      const launches = settled.launches ?? [];
+      if (
+        settled.timedOut ||
+        !settled.resultRun ||
+        launches.some(
+          (r) =>
+            r.status === "running" || r.status === "approval_pending" || r.status === "updated",
+        )
+      )
+        return waiting;
+      if (!(yield* ownsResult(threadId, runId, settled.resultRun, launches))) return waiting;
+      record = settled.resultRun;
+      // A successful manager wake can be reporting a failed child.
+      if (launches.some((r) => r.status === "failed"))
+        return { runId, status: "failed", started: true } satisfies Execution;
+      if (launches.some((r) => r.status === "cancelled"))
+        return { runId, status: "cancelled", started: true } satisfies Execution;
+      readAnswer = !launches.some((r) => r.parentRunId === record.id);
+      for (const launch of launches) {
+        const { childThreadId, requestedRunId, resultRunId } = launch;
+        if (!childThreadId || !requestedRunId || !resultRunId) return waiting;
+        if (launch.environmentId !== undefined) continue;
+        const child = yield* projections.getThreadRecords(childThreadId, ["runs"], {
+          runIds: [requestedRunId, resultRunId],
+        });
+        const requested = child.runs.find((r) => r.id === requestedRunId);
+        const result = child.runs.find((r) => r.id === resultRunId);
+        if (
+          (launch.childProjectId && child.thread.projectId !== launch.childProjectId) ||
+          !requested ||
+          !result ||
+          !isTerminalRunStatus(requested.status) ||
+          !isTerminalRunStatus(result.status) ||
+          !(yield* ownsResult(childThreadId, requestedRunId, result, []))
+        )
+          return waiting;
+        if (result.status !== "completed")
+          return {
+            runId,
+            status: result.status === "failed" ? "failed" : "cancelled",
+            started: true,
+          } satisfies Execution;
+        // A terminal read can suppress the notice. Never release the launch
+        // acknowledgement as the answer in place of the child's result.
+        if (launches.length === 1 && !readAnswer && record.status === "completed") {
+          record = result;
+          readAnswer = true;
+        }
+      }
+    }
+    const started = source.startedAt !== null || record.startedAt !== null;
+    switch (record.status) {
+      case "starting":
+      case "preparing":
+      case "queued":
+        return { runId, status: "delivered", started: false } satisfies Execution;
+      case "waiting":
+      case "running":
+        return { runId, status: record.status, started: true } satisfies Execution;
+      case "cancelled":
+      case "interrupted":
+      case "rolled_back":
+        return { runId, status: "cancelled", started } satisfies Execution;
+      case "failed":
+        return { runId, status: "failed", started } satisfies Execution;
+      case "completed": {
+        // A bare short commit is the only free-form answer we can release.
+        // Never persist a transcript, tool output, provider error or attachment.
+        if (!readAnswer) return { runId, status: "succeeded", started: true } satisfies Execution;
+        const { messages } = yield* projections.getThreadRecords(record.threadId, ["messages"], {
+          messageRunIds: [record.id],
+          messageRoles: ["assistant"],
+          recentMessageLimit: 1,
+        });
+        const answer = messages[0];
+        const commit = answer?.runId === record.id && !answer.streaming ? answer.text.trim() : "";
+        return {
+          runId,
+          status: "succeeded",
+          started: true,
+          ...(isShortCommit(commit) ? { commit } : {}),
+        } satisfies Execution;
+      }
+    }
+  });
+});
+
 export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
   root: string,
   stateDir: string,
@@ -188,82 +337,7 @@ export const openInbox = Effect.fn("GuaguaDot.openInbox")(function* (
     });
     return "delivered" as const;
   });
-  // Only the durable user-message link may establish ownership. Never use
-  // the manager's latest turn, a time window or a matching reply.
-  const observe = Effect.fn("GuaguaDot.observe")(function* (binding: WorkBinding) {
-    const threadId = ThreadId.make(binding.threadId);
-    const messageId = MessageId.make(`dot:voice:${binding.workRequestId}`);
-    const source =
-      binding.runId === null
-        ? (yield* projections.getThreadRecords(threadId, ["runs"], { runForMessageId: messageId }))
-            .runs[0]
-        : yield* projections.getRun(threadId, RunId.make(binding.runId));
-    if (!source || source.threadId !== threadId || source.userMessageId !== messageId) return;
-    const runId = source.id;
-    let record = source;
-    if (source.status === "completed" || source.status === "interrupted") {
-      // A finished parent may still owe a delegated answer. Keep the original
-      // binding even when a linked completion wake writes the final response.
-      const settled = yield* threads.inspectDelegatedWorkSettlement({
-        threadId,
-        projectId: ProjectId.make(binding.projectId),
-        runId,
-      });
-      if (settled.timedOut || !settled.resultRun)
-        return { runId, status: "waiting", started: true } satisfies Execution;
-      let ancestor = settled.resultRun;
-      const seen = new Set<RunId>();
-      while (ancestor.id !== runId) {
-        if (seen.has(ancestor.id) || ancestor.threadId !== threadId) return;
-        seen.add(ancestor.id);
-        const message = ancestor.restartContinuationOfRunId
-          ? undefined
-          : yield* projections.getRunMessage(threadId, ancestor.id);
-        const parentId =
-          ancestor.restartContinuationOfRunId ??
-          message?.delegatedCompletion?.parentRunId ??
-          message?.notification?.sourceRunId;
-        if (!parentId) return;
-        const parent = yield* projections.getRun(threadId, parentId);
-        if (!parent) return;
-        ancestor = parent;
-      }
-      record = settled.resultRun;
-    }
-    const started = source.startedAt !== null || record.startedAt !== null;
-    switch (record.status) {
-      case "starting":
-      case "preparing":
-      case "queued":
-        return { runId, status: "delivered", started: false } satisfies Execution;
-      case "waiting":
-      case "running":
-        return { runId, status: record.status, started: true } satisfies Execution;
-      case "cancelled":
-      case "interrupted":
-      case "rolled_back":
-        return { runId, status: "cancelled", started } satisfies Execution;
-      case "failed":
-        return { runId, status: "failed", started } satisfies Execution;
-      case "completed": {
-        // A bare short commit is the only free-form answer we can release.
-        // Never persist a transcript, tool output, provider error or attachment.
-        const { messages } = yield* projections.getThreadRecords(threadId, ["messages"], {
-          messageRunIds: [record.id],
-          messageRoles: ["assistant"],
-          recentMessageLimit: 1,
-        });
-        const answer = messages[0];
-        const commit = answer?.runId === record.id && !answer.streaming ? answer.text.trim() : "";
-        return {
-          runId,
-          status: "succeeded",
-          started: true,
-          ...(isShortCommit(commit) ? { commit } : {}),
-        } satisfies Execution;
-      }
-    }
-  });
+  const observe = yield* makeWorkObserver;
   const run = Effect.runPromiseWith(yield* Effect.context<never>());
   const inbox = yield* Effect.acquireRelease(
     Effect.tryPromise({

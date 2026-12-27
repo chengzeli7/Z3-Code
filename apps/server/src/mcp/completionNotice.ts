@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 
+import { launchNoticeKey } from "../orchestration-v2/launchLineage.ts";
 import { runOutcome } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
@@ -427,9 +428,7 @@ export const dispatchCompletionNotice = Effect.fn("mcp.dispatchCompletionNotice"
   ) {
     return;
   }
-  const key = [callerId, environmentId ?? "", threadId, finalRunId]
-    .map(encodeURIComponent)
-    .join(":");
+  const key = launchNoticeKey(callerId, environmentId, threadId, finalRunId);
   const where = environmentId === undefined ? "" : ` environmentId ${environmentId}`;
   const action = target.kind === "launch" ? "launched" : "messaged";
   const messageId = MessageId.make(`message:launch-notice:${key}`);

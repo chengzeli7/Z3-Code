@@ -3,7 +3,17 @@ import * as NodeSqlite from "node:sqlite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
-import { CommandId, EventId, MessageId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  canonicalJsonDigest,
+  CommandId,
+  EventId,
+  type ManagerCompletionReceipt,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -20,6 +30,8 @@ import {
   makeMessage,
   makeRun,
   makeThread,
+  messageUpdatedEvent,
+  turnItemUpdatedEvent,
   runEvent,
   threadCreatedEvent,
 } from "../../testkit/PersistenceFixtures.ts";
@@ -33,7 +45,7 @@ import { ProjectionStoreV2 } from "../orchestration-v2/ProjectionStore.ts";
 import { ServerConfig } from "../config.ts";
 import { ServerRuntimeStartup } from "../serverRuntimeStartup.ts";
 import * as GuaguaDotConfig from "./enabled.ts";
-import { makeNotices, openInbox, serve } from "./service.ts";
+import { makeNotices, makeWorkObserver, openInbox, serve } from "./service.ts";
 
 function sendFrame(file: string, frame: unknown) {
   return new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -526,5 +538,269 @@ it.live("dispatches voice work through the real socket into one manager message 
       expect(second.userMessageId).toBe(`dot:voice:${b.workRequestId}`);
       expect(await send("work_request", input)).toEqual(a);
     });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+const launchFixture = Effect.gen(function* () {
+  const { sink, now, projectId, id, projections } = yield* setupManager;
+  const child = ThreadId.make("shared-child");
+  const observe = yield* makeWorkObserver;
+  yield* sink.write({
+    events: [
+      threadCreatedEvent("manager", makeThread(id, now, { projectId })),
+      threadCreatedEvent("child", makeThread(child, now, { projectId })),
+    ],
+  });
+  const work = (n: number) => {
+    const runId = RunId.make("parent-" + n);
+    const requested = RunId.make("child-" + n);
+    const binding = {
+      requestId: String(n),
+      workRequestId: "work-" + n,
+      runId,
+      projectId,
+      threadId: id,
+    };
+    const parent = makeRun(id, runId, now, {
+      ordinal: n,
+      userMessageId: MessageId.make("dot:voice:" + binding.workRequestId),
+    });
+    const receipt = (
+      status: Extract<
+        ManagerCompletionReceipt["status"],
+        "running" | "failed" | "completed" | "cancelled"
+      >,
+      resultRunId?: RunId,
+    ) =>
+      turnItemUpdatedEvent("receipt-" + n + status, {
+        id: TurnItemId.make("receipt-" + n),
+        threadId: id,
+        runId,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: n,
+        type: "system_notice",
+        title: "watch",
+        message: "same",
+        level: "info",
+        startedAt: now,
+        updatedAt: now,
+        completedAt: status === "running" ? null : now,
+        status,
+        managerCompletionReceipt: {
+          source: "launch",
+          key: canonicalJsonDigest([null, child, requested]),
+          parentThreadId: id,
+          parentProjectId: projectId,
+          parentRunId: runId,
+          childThreadId: child,
+          childProjectId: projectId,
+          requestedRunId: requested,
+          status,
+          ...(resultRunId ? { resultRunId } : {}),
+        },
+      });
+    const start = [
+      runEvent("parent-" + n, "run.created", parent),
+      messageUpdatedEvent(
+        "answer-" + n,
+        makeMessage(id, MessageId.make("answer-" + n), now, { runId, text: "123456789a" }),
+      ),
+      runEvent(
+        "child-" + n,
+        "run.created",
+        makeRun(child, requested, now, { ordinal: n, status: "running" }),
+      ),
+      receipt("running"),
+    ];
+    const finish = (
+      status: "completed" | "failed" | "cancelled" | "interrupted",
+      result = requested,
+    ) => [
+      runEvent(
+        "end-" + n,
+        "run.updated",
+        makeRun(child, requested, now, { ordinal: n, status, completedAt: now }),
+      ),
+      receipt(status === "interrupted" ? "cancelled" : status, result),
+    ];
+    const wake = (ordinal: number, result: RunId, text: string) => {
+      const key = [id, "", child, result].map(encodeURIComponent).join(":");
+      const userMessageId = MessageId.make("message:launch-notice:" + key);
+      const wakeId = RunId.make("wake-" + ordinal);
+      return [
+        runEvent(wakeId, "run.created", makeRun(id, wakeId, now, { ordinal, userMessageId })),
+        messageUpdatedEvent(
+          "notice-" + ordinal,
+          makeMessage(id, userMessageId, now, {
+            role: "user",
+            createdBy: "agent",
+            creationSource: "server",
+            runId: wakeId,
+            notification: { source: { kind: "system" }, outcome: "completed", summary: "same" },
+          }),
+        ),
+        messageUpdatedEvent(
+          "final-" + ordinal,
+          makeMessage(id, MessageId.make("final-" + ordinal), now, { runId: wakeId, text }),
+        ),
+      ];
+    };
+    return { start, finish, wake, requested, runId, receipt, check: observe(binding) };
+  };
+  return { work, sink, projections, id, child, now };
+});
+
+it.effect("waits for an independent launch and takes only its final continuation notice", () =>
+  Effect.gen(function* () {
+    const { work, sink, child, now } = yield* launchFixture;
+    const a = work(1);
+    yield* sink.write({ events: a.start });
+    expect(yield* a.check).toMatchObject({ runId: a.runId, status: "waiting" });
+    const final = RunId.make("restarted");
+    // The worker queues the notice before persisting the terminal receipt.
+    yield* sink.write({ events: a.wake(2, final, "abcdef3412") });
+    expect(yield* a.check).toMatchObject({ runId: a.runId, status: "waiting" });
+    yield* sink.write({
+      events: [
+        ...a.finish("completed", final),
+        runEvent(
+          "restarted",
+          "run.created",
+          makeRun(child, final, now, { ordinal: 2, restartContinuationOfRunId: a.requested }),
+        ),
+        ...a.wake(3, a.requested, "123456789a"),
+      ],
+    });
+    expect(yield* a.check).toMatchObject({
+      runId: a.runId,
+      status: "succeeded",
+      commit: "abcdef3412",
+    });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect(
+  "keeps concurrent requests on one child separate across reordered and unrelated wakes",
+  () =>
+    Effect.gen(function* () {
+      const { work, sink, projections, id } = yield* launchFixture;
+      const a = work(1),
+        b = work(2);
+      yield* sink.write({
+        events: [
+          ...a.start,
+          ...b.start,
+          ...b.finish("completed"),
+          ...b.wake(3, b.requested, "abcdef1234"),
+        ],
+      });
+      expect(yield* a.check).toMatchObject({ status: "waiting" });
+      expect(yield* b.check).toMatchObject({ status: "succeeded", commit: "abcdef1234" });
+      yield* sink.write({
+        events: [
+          ...a.finish("completed"),
+          ...a.wake(4, a.requested, "abcdef1235"),
+          ...a.wake(5, RunId.make("unrelated"), "abcdef1236"),
+        ],
+      });
+      for (let i = 0; i < 2; i++) {
+        expect(yield* b.check).toMatchObject({
+          runId: b.runId,
+          status: "succeeded",
+          commit: "abcdef1234",
+        });
+        expect(yield* a.check).toMatchObject({
+          runId: a.runId,
+          status: "succeeded",
+          commit: "abcdef1235",
+        });
+      }
+      expect((yield* projections.getThreadRecords(id, ["runs"])).runs).toHaveLength(5);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect.each(["failed", "cancelled", "interrupted"] as const)(
+  "does not report success when the independent launch is %s",
+  (status) =>
+    Effect.gen(function* () {
+      const { work, sink } = yield* launchFixture;
+      const a = work(1);
+      yield* sink.write({ events: [...a.start, ...a.finish(status)] });
+      expect(yield* a.check).toMatchObject({
+        runId: a.runId,
+        status: status === "failed" ? "failed" : "cancelled",
+      });
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("uses the verified child answer when a terminal read suppresses the notice", () =>
+  Effect.gen(function* () {
+    const { work, sink, child, now } = yield* launchFixture;
+    const a = work(1);
+    yield* sink.write({
+      events: [
+        ...a.start,
+        ...a.finish("completed"),
+        messageUpdatedEvent(
+          "child-answer",
+          makeMessage(child, MessageId.make("child-answer"), now, {
+            runId: a.requested,
+            text: "abcd123456",
+          }),
+        ),
+        ...a.wake(2, RunId.make("other"), "123456789a"),
+      ],
+    });
+    expect(yield* a.check).toMatchObject({
+      runId: a.runId,
+      status: "succeeded",
+      commit: "abcd123456",
+    });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("rejects a notice whose result cannot be traced back to the requested child run", () =>
+  Effect.gen(function* () {
+    const { work, sink, child, now } = yield* launchFixture;
+    const a = work(1);
+    const foreign = RunId.make("unrelated-child-run");
+    yield* sink.write({
+      events: [
+        ...a.start,
+        ...a.finish("completed", foreign),
+        runEvent("foreign", "run.created", makeRun(child, foreign, now, { ordinal: 2 })),
+        ...a.wake(2, foreign, "abcdef1234"),
+      ],
+    });
+    expect(yield* a.check).toMatchObject({ status: "waiting" });
+  }).pipe(Effect.scoped, Effect.provide(layer)),
+);
+
+it.effect("waits for all launches of one parent even after a successful wake", () =>
+  Effect.gen(function* () {
+    const { work, sink } = yield* launchFixture;
+    const a = work(1),
+      b = work(2);
+    const extra = b.receipt("running").payload;
+    assert.isTrue(extra.type === "system_notice");
+    if (extra.type !== "system_notice" || !extra.managerCompletionReceipt)
+      return yield* Effect.die("missing receipt");
+    yield* sink.write({
+      events: [
+        ...a.start,
+        ...a.finish("completed"),
+        ...a.wake(2, a.requested, "abcdef1234"),
+        turnItemUpdatedEvent("additional-launch", {
+          ...extra,
+          runId: a.runId,
+          managerCompletionReceipt: { ...extra.managerCompletionReceipt, parentRunId: a.runId },
+        }),
+      ],
+    });
+    expect(yield* a.check).toMatchObject({ status: "waiting" });
   }).pipe(Effect.scoped, Effect.provide(layer)),
 );

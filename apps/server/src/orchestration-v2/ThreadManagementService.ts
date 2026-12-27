@@ -12,6 +12,7 @@ import type {
 import {
   canonicalJsonDigest,
   type ChatAttachment,
+  type ManagerCompletionReceipt,
   CommandId,
   isCompactionCommandMessage,
   isDelegatedAppThread,
@@ -84,6 +85,7 @@ import {
   latestRestartContinuation,
   neverStarted,
 } from "./RestartBackgroundNote.ts";
+import { launchReceiptsFor, wakeParent } from "./launchLineage.ts";
 import { contextBoundaryOrdinal } from "./contextBoundary.ts";
 import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -569,8 +571,14 @@ export interface ThreadManagementServiceShape {
   readonly hasReceipt: (commandId: CommandId) => Effect.Effect<boolean>;
   /** A single projection evaluation. An unsettled run returns immediately with timedOut set. */
   readonly inspectDelegatedWorkSettlement: (
-    input: Pick<ThreadManagementWaitInput, "threadId" | "projectId"> & { readonly runId: RunId },
-  ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
+    input: Pick<ThreadManagementWaitInput, "threadId" | "projectId"> & {
+      readonly runId: RunId;
+      readonly strictLineage?: true;
+    },
+  ) => Effect.Effect<
+    ThreadManagementWaitResult & { readonly launches?: readonly ManagerCompletionReceipt[] },
+    ThreadManagementError
+  >;
   readonly waitForThread: (
     input: ThreadManagementWaitInput,
   ) => Effect.Effect<ThreadManagementWaitResult, ThreadManagementError>;
@@ -1250,7 +1258,7 @@ const make = Effect.gen(function* () {
   });
 
   const evaluateThread = Effect.fnUntraced(function* (
-    input: Omit<ThreadManagementWaitInput, "timeoutMs">,
+    input: Omit<ThreadManagementWaitInput, "timeoutMs"> & { readonly strictLineage?: true },
     timeoutMs?: number,
   ) {
     const loadError = (cause: unknown) =>
@@ -1345,6 +1353,7 @@ const make = Effect.gen(function* () {
       };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
+    let launches: ManagerCompletionReceipt[] | undefined;
     const delegatedWorkResult = Effect.fnUntraced(function* (run: OrchestrationV2Run) {
       // A named run removed before it started has no work; another run's reply is not its answer.
       if (input.runId !== undefined && neverStarted(run)) return { resultRun: run, runs: [] };
@@ -1355,8 +1364,15 @@ const make = Effect.gen(function* () {
         anchorRun.restartContinuationOfRunId === undefined;
       const all = yield* getProjectThreadRecords(
         input,
-        ["runs", "messages", "subagents", "providerThreads"],
+        [
+          "runs",
+          "messages",
+          "subagents",
+          "providerThreads",
+          ...(input.strictLineage ? ["turnItems" as const] : []),
+        ],
         {
+          ...(input.strictLineage ? { turnItemTypes: ["system_notice" as const] } : {}),
           delegatedTaskMessagesOnly: true,
           omitSettledSubagents: true,
           providerThreadsWithPendingBackgroundTasksOnly: true,
@@ -1410,7 +1426,18 @@ const make = Effect.gen(function* () {
           if (run.ordinal < anchorRun.ordinal && !continued.has(run.id)) dropped.add(run.id);
         }
       }
+      // Receipt inspection must never adopt an unscoped wake. Read launches
+      // with the runs so a terminal receipt cannot race ahead of its queued wake.
+      const receipts = input.strictLineage ? launchReceiptsFor(input, all.turnItems) : undefined;
+      const owned = new Set([anchorRun.id]);
       for (const run of laterRuns) {
+        if (receipts) {
+          const message = messagesByRun.get(run.id)?.find((m) => m.id === run.userMessageId);
+          const parent = run.restartContinuationOfRunId ?? wakeParent(message, receipts);
+          if (parent && owned.has(parent)) owned.add(run.id);
+          else dropped.add(run.id);
+          continue;
+        }
         if (run.restartContinuationOfRunId !== undefined) {
           if (!kept(run.restartContinuationOfRunId)) dropped.add(run.id);
           continue;
@@ -1438,6 +1465,7 @@ const make = Effect.gen(function* () {
         if (wakes.length > 0 || own.some((message) => message.notification === undefined))
           dropped.add(run.id);
       }
+      launches = receipts?.filter((r) => r.parentRunId && owned.has(r.parentRunId));
       const records = {
         ...all,
         runs: all.runs.filter((run) => kept(run.id)),
@@ -1550,6 +1578,7 @@ const make = Effect.gen(function* () {
       threadId: input.threadId,
       run: current.run,
       timedOut: !current.settled,
+      ...(launches ? { launches } : {}),
       ...("pendingQuestionRequestIds" in current
         ? { pendingQuestionRequestIds: current.pendingQuestionRequestIds }
         : {}),
