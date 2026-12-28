@@ -47,6 +47,8 @@ const buttonVariants = cva(
         xs: "h-7 gap-1.5 px-[calc(--spacing(2)-1px)] text-sm sm:h-6 sm:text-xs [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
         "xs-multiline":
           "min-h-7 gap-1.5 px-[calc(--spacing(2)-1px)] py-[calc(--spacing(1)-1px)] text-sm whitespace-normal sm:min-h-6 sm:text-xs [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
+        "xs-option":
+          "min-h-8 gap-2 px-[calc(--spacing(2.5)-1px)] py-[calc(--spacing(1.5)-1px)] text-sm leading-5 whitespace-normal",
         "xs-pill":
           "h-6 gap-1 rounded-full px-[calc(--spacing(2)-1px)] text-sm before:rounded-full sm:h-5 sm:text-xs [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
       },
@@ -79,6 +81,12 @@ const buttonVariants = cva(
         overlay: "border-transparent bg-black/70 text-white/65 [:hover,[data-pressed]]:bg-black/90",
         secondary:
           "border-transparent bg-secondary text-secondary-foreground [:active,[data-pressed]]:bg-secondary/80 [:hover,[data-pressed]]:bg-secondary/90",
+        decision:
+          "border-foreground/55 bg-card text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_8%,var(--card))] active:bg-[color-mix(in_srgb,var(--foreground)_14%,var(--card))] dark:bg-[color-mix(in_srgb,var(--foreground)_12%,var(--card))] dark:hover:bg-[color-mix(in_srgb,var(--foreground)_18%,var(--card))] dark:active:bg-[color-mix(in_srgb,var(--foreground)_24%,var(--card))]",
+        "decision-recommended":
+          "border-warning-foreground/80 bg-[color-mix(in_srgb,var(--warning)_18%,var(--card))] font-semibold text-foreground hover:border-warning-foreground hover:bg-[color-mix(in_srgb,var(--warning)_25%,var(--card))] active:bg-[color-mix(in_srgb,var(--warning)_32%,var(--card))]",
+        "decision-confirm":
+          "border-warning-foreground bg-warning-foreground text-card hover:bg-[color-mix(in_srgb,var(--warning-foreground)_88%,var(--foreground))]",
         "warning-outline":
           "border-warning/32 bg-warning-surface text-warning-foreground shadow-xs/5 [:disabled,:active,[data-pressed]]:shadow-none [:hover,[data-pressed]]:border-warning/40 [:hover,[data-pressed]]:bg-warning/16 dark:[:hover,[data-pressed]]:bg-warning/24",
       },

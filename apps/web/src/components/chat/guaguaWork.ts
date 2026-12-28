@@ -182,14 +182,13 @@ export function projectWork(input: {
     }
     return undefined;
   }
-  // A failure belongs to one run. A newer run, a settled or archived thread, or a dismissal ends it.
+  // Approval subscriptions can outlive the request. Failures belong to one run.
   function expired({ id, receipt, updatedAt }: ManagerActivity) {
-    if (receipt.status !== "failed") return false;
-    if (input.dismissed?.["receipt:" + id] === String(updatedAt)) return true;
+    const approval = receipt.status === "approval_pending";
+    if (!approval && input.dismissed?.["receipt:" + id] === String(updatedAt)) return true;
     const child = receipt.childThreadId;
-    if (!child || (receipt.environmentId && receipt.environmentId !== input.environmentId)) {
-      return false;
-    }
+    if (!child) return approval;
+    if (receipt.environmentId && receipt.environmentId !== input.environmentId) return false;
     const shell = shells.get(child);
     // The list leaves out archived and deleted threads. An empty list has not loaded yet.
     if (!shell) return shells.size > 0;
@@ -199,6 +198,18 @@ export function projectWork(input: {
       (shell.settledAt != null && shell.settledOverride !== "active")
     ) {
       return true;
+    }
+    if (approval) {
+      // A coordinator may be idle while a nested reviewer is waiting on the user.
+      if (
+        shell.hasPendingApprovals ||
+        shell.hasPendingUserInput ||
+        shell.pendingSubagentRequest ||
+        receipt.followUpOwnership
+      )
+        return false;
+      // Do not discard a fresh receipt while the shell subscription catches up.
+      return Date.parse(shell.updatedAt) >= updatedAt;
     }
     const failedRun = receipt.resultRunId ?? receipt.requestedRunId;
     const run = shell.latestRun;
@@ -212,6 +223,8 @@ export function projectWork(input: {
     input.tasks.filter((task) => needsAttention(task.receipt) && !expired(task)),
   );
   const represented = new Set<string>();
+  // Several subscriptions can point to the same review destination.
+  const localApprovals = new Set<ThreadId>();
   const liveSubscriptions = new Map<ThreadId, number>();
   for (const task of input.tasks) {
     const { receipt } = task;
@@ -221,6 +234,10 @@ export function projectWork(input: {
       (!receipt.environmentId || receipt.environmentId === input.environmentId) &&
       (receipt.status === "running" || outstanding.has(task))
     ) {
+      if (receipt.status === "approval_pending") {
+        if (localApprovals.has(id)) continue;
+        localApprovals.add(id);
+      }
       liveSubscriptions.set(id, (liveSubscriptions.get(id) ?? 0) + 1);
     }
   }
@@ -242,6 +259,7 @@ export function projectWork(input: {
     const id = markerOf(task);
     if (id && !goals.has(id)) goals.set(id, newGoal(id, task.title, "running", null));
   }
+  const reviews = new Set<string>();
   for (const task of tasks) {
     const { childThreadId, environmentId, status, requestedRunId, resultRunId } = task.receipt;
     const local =
@@ -273,12 +291,21 @@ export function projectWork(input: {
       represented.add(local);
       if (unambiguous && !bindings.has(local)) bind(local, goal);
     }
+    goal.steps.push(task);
     if (outstanding.has(task)) {
+      if (status === "approval_pending") {
+        const destination = JSON.stringify([
+          goal.key,
+          environmentId ?? input.environmentId,
+          childThreadId,
+        ]);
+        if (reviews.has(destination)) continue;
+        reviews.add(destination);
+      }
       goal.attention.push(task);
       // The ledger already weighs its own threads, including how long a failure may wait.
       if (!ledgerOf(goal)) goal.phase = "decision";
     }
-    goal.steps.push(task);
   }
 
   for (const shell of shells.values()) {

@@ -111,13 +111,31 @@ function useStatusLabel(status: ManagerCompletionReceipt["status"]) {
   }
 }
 
-function OpenTask({ task, open }: { task: ManagerActivity; open: OpenThread }) {
+function OpenTask({
+  task,
+  open,
+  destination,
+  decision = false,
+}: {
+  task: ManagerActivity;
+  open: OpenThread;
+  destination?: string | undefined;
+  decision?: boolean;
+}) {
   const gt = useGT();
   const { childThreadId, environmentId, status } = task.receipt;
   if (!childThreadId) return null;
   return (
-    <Button size="xs" variant="outline" onClick={() => open(childThreadId, environmentId)}>
-      {status === "approval_pending" ? gt`Review request` : gt`Open thread`}
+    <Button
+      size={destination ? "xs-multiline" : "xs"}
+      variant={decision ? "decision" : "outline"}
+      className="min-w-0 max-w-full text-start wrap-anywhere"
+      onClick={() => open(childThreadId, environmentId)}
+    >
+      <span>
+        {status === "approval_pending" ? gt`Review request` : gt`Open thread`}
+        {destination && " · " + destination}
+      </span>
       <ArrowUpRightIcon />
     </Button>
   );
@@ -224,7 +242,15 @@ export function ManagerReceipt({
   );
 }
 
-function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread }) {
+function ActivityItem({
+  task,
+  open,
+  hideAction = false,
+}: {
+  task: ManagerActivity;
+  open: OpenThread;
+  hideAction?: boolean;
+}) {
   const gt = useGT();
   const label = useStatusLabel(task.receipt.status);
   const [expanded, setExpanded] = useState(false);
@@ -278,7 +304,7 @@ function ActivityItem({ task, open }: { task: ManagerActivity; open: OpenThread 
           {expanded && <Evidence task={task} />}
           {expanded && !attention && <OpenTask task={task} open={open} />}
         </details>
-        {attention && task.receipt.childThreadId && (
+        {!hideAction && attention && task.receipt.childThreadId && (
           <div className="mt-1">
             <OpenTask task={task} open={open} />
           </div>
@@ -735,12 +761,21 @@ function GoalRow({
         <PromiseDetails todo={todo} update={updateLedger} />
       )}
       {direct &&
-        goal.attention.map((task) => (
+        goal.attention.map((task, index) => (
           <div
             key={task.id}
             className={cn("flex flex-wrap gap-1.5 px-2.5", expanded ? "pb-2.5" : "pb-2")}
           >
-            <OpenTask task={task} open={open} />
+            <OpenTask
+              task={task}
+              open={open}
+              decision
+              destination={
+                goal.attention.length > 1
+                  ? [index + 1, shortWorkTitle(task.title)].filter(Boolean).join(". ")
+                  : undefined
+              }
+            />
             {task.receipt.status === "failed" && !ledger && (
               <Button
                 type="button"
@@ -890,7 +925,11 @@ function GoalRow({
                       {item.prompt}
                     </p>
                   )}
-                  <ActivityItem task={step} open={open} />
+                  <ActivityItem
+                    task={step}
+                    open={open}
+                    hideAction={direct || !goal.attention.includes(step)}
+                  />
                 </div>
               );
             }

@@ -137,18 +137,20 @@ function ArmedButton({
   run: () => Promise<unknown>;
   disabled?: boolean;
   title?: string;
-  variant?: "ghost-muted" | "outline";
+  variant?: "ghost-muted" | "outline" | "decision" | "decision-recommended";
   "data-ledger-action"?: string;
 }) {
+  const option = variant === "decision" || variant === "decision-recommended";
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const text = armed ? confirm : label;
   return (
     <Button
       {...data}
       type="button"
-      size="xs-multiline"
+      size={option ? "xs-option" : "xs-multiline"}
       className="min-w-0 max-w-full justify-start text-start wrap-anywhere"
-      variant={armed ? "warning-outline" : variant}
+      variant={armed ? (option ? "decision-confirm" : "warning-outline") : variant}
       disabled={disabled || busy}
       title={title}
       onBlur={() => setArmed(false)}
@@ -162,7 +164,8 @@ function ArmedButton({
         void run().finally(() => setBusy(false));
       }}
     >
-      {armed ? confirm : label}
+      {armed && option && <CheckIcon aria-hidden className="shrink-0" />}
+      {option ? <span className="min-w-0 text-balance">{text}</span> : text}
     </Button>
   );
 }
@@ -179,16 +182,19 @@ export function QuestionOptions({
   const { id, revision } = todo;
   if (!question || !id || revision === undefined) return null;
   return (
-    <div data-ledger-question={question.id} className="min-w-0 space-y-1.5 px-2.5 pb-2.5">
+    <div
+      data-ledger-question={question.id}
+      className="mx-2.5 min-w-0 space-y-2 border-t border-warning/20 pt-2 pb-2.5"
+    >
       <p className="text-xs leading-4.5 wrap-anywhere text-foreground">{question.text}</p>
-      <div className="flex min-w-0 flex-wrap gap-1.5">
+      <div className="flex min-w-0 flex-col gap-1.5">
         {question.options.map((choice) => (
           <ArmedButton
             key={choice}
             data-ledger-action="answer"
             label={choice === question.recommended ? gt`${{ choice }} (recommended)` : choice}
             confirm={gt`Confirm: ${{ choice }}`}
-            variant="outline"
+            variant={choice === question.recommended ? "decision-recommended" : "decision"}
             run={() => update({ action: "answer", id, revision, questionId: question.id, choice })}
           />
         ))}

@@ -664,6 +664,60 @@ function failure(key: string, child: string, run: string) {
   return { ...entry, receipt: { ...entry.receipt, requestedRunId: RunId.make(run) } };
 }
 
+it("keeps a single review action per thread and retains every subscription as evidence", () => {
+  const first = step("a", "approval_pending", "build", "T12 · Build");
+  const second = step("b", "approval_pending", "build", "T12 · Build");
+  const latest = { ...second, updatedAt: 3, receipt: { ...second.receipt, environmentId: env } };
+  const other = step("c", "approval_pending", "review", "T12 · Review");
+  const tasks = [first, latest, other];
+  const [goal] = projectWork({ ...base, tasks }).decisions;
+  expect(goal?.attention.map((task) => task.id)).toEqual(["b", "c"]);
+  expect(goal?.steps).toHaveLength(3);
+});
+
+it("binds repeated unnumbered approvals to their todo even before the run loads", () => {
+  const tasks = ["launch", "watch"].map((key) => step(key, "approval_pending", "build", "Build"));
+  const { decisions } = projectWork({ ...base, tasks });
+  expect(decisions.map((goal) => goal.key)).toEqual(["T12"]);
+  expect(decisions[0]?.attention).toHaveLength(1);
+  expect(decisions[0]?.steps).toHaveLength(2);
+});
+
+it("retires invalid approvals while preserving live, nested, unloaded and remote requests", () => {
+  const task = step("a", "approval_pending", "build", "T12 · Build");
+  const project = (shells: Shell[], receipt: ManagerCompletionReceipt = task.receipt) =>
+    projectWork({ ...base, tasks: [{ ...task, receipt }], shells }).decisions;
+  const ended = shell("build", "old", "completed", {
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+  });
+  const { childThreadId: _child, ...missing } = task.receipt;
+  expect(project([], missing)).toEqual([]);
+  expect(project([ended])).toEqual([]);
+  expect(project([{ ...ended, updatedAt: "1970-01-01T00:00:00Z" }])).toHaveLength(1);
+  expect(project([{ ...ended, pendingSubagentRequest: "approval" }])).toHaveLength(1);
+  expect(project([{ ...ended, settledOverride: "settled" }])).toEqual([]);
+  expect(project([{ ...ended, archivedAt: ended.updatedAt }])).toEqual([]);
+  expect(project([{ ...ended, hasPendingUserInput: true }])).toHaveLength(1);
+  expect(project([{ ...ended, hasPendingApprovals: true }])).toHaveLength(1);
+  expect(
+    project([ended], {
+      ...task.receipt,
+      followUpOwnership: {
+        index: 0,
+        round: 1,
+        fixing: false,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      },
+    }),
+  ).toHaveLength(1);
+  expect(project([])).toHaveLength(1);
+  expect(
+    project([ended], { ...task.receipt, environmentId: EnvironmentId.make("air") }),
+  ).toHaveLength(1);
+});
+
 it("retires a failed run once its thread moves on, settles, is archived or is dismissed", () => {
   const failed = failure("old", "child", "run-1");
   const project = (shells: Shell[], dismissed = {}) =>

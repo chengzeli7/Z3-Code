@@ -3,7 +3,8 @@ import { page } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
-import { FeishuNotes, PromiseDetails, useLedgerStatus } from "./GuaguaLedger";
+import stylesheet from "~/index.css?inline";
+import { FeishuNotes, PromiseDetails, QuestionOptions, useLedgerStatus } from "./GuaguaLedger";
 
 const promise = {
   person: "Rian",
@@ -45,6 +46,61 @@ function Status({ item }: { item: ManagerTodo }) {
 }
 
 const query = (selector: string) => document.querySelector<HTMLElement>(selector);
+
+it("distinguishes long recommended answers in both themes and confirms only on a second press", async () => {
+  const choice = "修格式、推送并重打 dev 包后话题 @刘亚龙";
+  const base = todo("asked");
+  const item: ManagerTodo = {
+    ...base,
+    group: "decision",
+    ledger: {
+      ...base.ledger,
+      phase: "question",
+      promise: null,
+      question: {
+        id: 7,
+        text: "是否重打 dev 包？",
+        options: ["先不改代码", choice],
+        recommended: choice,
+      },
+    },
+  };
+  const root = document.documentElement;
+  const dark = root.classList.contains("dark");
+  using _theme = { [Symbol.dispose]: () => root.classList.toggle("dark", dark) };
+  const update = vi.fn(async () => ({ status: "ok" }));
+  await using app = await render(
+    <div data-manager-chat="" style={{ width: 300 }}>
+      <style>{stylesheet}</style>
+      <div className="manager-decision">
+        <QuestionOptions todo={item} update={update} />
+      </div>
+    </div>,
+    { locale: "zh" },
+  );
+  const [normal, recommended] = app.container.querySelectorAll("button");
+  expect(recommended!.textContent).toBe(choice + "（推荐）");
+  for (const value of [true, false]) {
+    root.classList.toggle("dark", value);
+    const primary = getComputedStyle(recommended!);
+    const secondary = getComputedStyle(normal!);
+    expect(primary.backgroundColor).not.toEqual(secondary.backgroundColor);
+    expect(primary.borderTopColor).not.toEqual(secondary.borderTopColor);
+    expect(recommended!.scrollWidth).toBeLessThanOrEqual(recommended!.clientWidth);
+    expect(recommended!.offsetWidth).toBe(normal!.offsetWidth);
+  }
+  await act(() => recommended!.click());
+  expect(update).not.toHaveBeenCalled();
+  expect(recommended!.textContent).not.toContain("推荐");
+  await act(() => recommended!.click());
+  expect(update).toHaveBeenCalledExactlyOnceWith({
+    action: "answer",
+    id: item.id,
+    revision: 4,
+    questionId: 7,
+    choice,
+  });
+});
 
 it("offers an investigation for a promise and only a copy for the finished answer", async () => {
   await page.viewport(360, 640);
