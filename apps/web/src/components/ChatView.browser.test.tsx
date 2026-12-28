@@ -3754,6 +3754,49 @@ const sentItem = (
   ...fields,
 });
 
+it("shows the manager's inline HTML in a sandbox above the reply", async () => {
+  await using opened = await openMessenger("inline", true);
+  const { manager } = opened;
+  const run = manager.runs[0]!;
+  const htmlRender = { attachmentId: "inline-chart-html", title: "Chart", height: 180 };
+  const html = `<button>Chart</button><script>
+    parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height:234}}, "*");
+  </script>`;
+  using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+    Effect.succeed({
+      relativeUrl: "data:text/html," + encodeURIComponent(html),
+      expiresAt: Number.MAX_SAFE_INTEGER,
+    }),
+  );
+  const send = (payload: OrchestrationV2TurnItem) =>
+    act(() => emitThreadEvent(manager.id, { type: "turn-item.updated", payload }));
+  await send({
+    ...assistantItem(manager.id, run.id, "page", 1, ""),
+    type: "dynamic_tool",
+    toolName: "t3-code.html_render",
+    input: { title: htmlRender.title },
+    output: JSON.stringify({ htmlRender }),
+  });
+  await send(assistantItem(manager.id, run.id, "reply", 2, "Choose a layout."));
+  await act(() =>
+    emitThreadEvent(manager.id, {
+      type: "run.updated",
+      payload: { ...run, status: "completed", completedAt: SENT_AT },
+    }),
+  );
+  await expect.element(page.getByText("Choose a layout.")).toBeVisible();
+  await vi.waitFor(() => {
+    const frames = managerChat().querySelectorAll('iframe[title="Chart"]');
+    expect(frames).toHaveLength(1);
+    const frame = frames[0]!;
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+    expect(rectOf(frame).height).toBe(234);
+    expect(rectOf(frame).bottom).toBeLessThanOrEqual(
+      rectOf(page.getByText("Choose a layout.").element()).top,
+    );
+  });
+});
+
 it("puts five quick messages on screen at once and sends them in order", async () => {
   await using opened = await openMessenger("burst", false);
   const { manager } = opened;

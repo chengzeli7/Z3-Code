@@ -77,6 +77,64 @@ const optimistic = (id: string, second: number): ChatMessage => ({
   streaming: false,
 });
 
+describe("inline pages in manager chat", () => {
+  const htmlRender = { attachmentId: "manager-chart-html", title: "Chart", height: 580 };
+  const page = {
+    ...base("chart", 2),
+    type: "dynamic_tool",
+    toolName: "t3-code.html_render",
+    input: { title: "Chart" },
+    output: JSON.stringify({ htmlRender }),
+  } satisfies Item;
+  const turn = [ask("question", 1), page, reply("answer", 3)];
+  const done = settled("completed");
+
+  it("keeps a published page between the question and reply as the turn completes", () => {
+    const chat = openChat();
+    expect(chat(turn.slice(0, 2))).toContainEqual(
+      expect.objectContaining({ kind: "html-render", htmlRender }),
+    );
+    expect(flow(chat(turn, done))).toEqual(["question", "html-render", "answer"]);
+    expect(flow(rowsOf(turn, done))).toEqual(["question", "html-render", "answer"]);
+  });
+
+  it("places a page fetched with older history next to its own reply", () => {
+    const chat = openChat();
+    const old = RunId.make("old");
+    const history = [
+      ask("question", 1, old),
+      { ...page, runId: old },
+      reply("answer", 3, false, old),
+    ];
+    const recent = [ask("recent", 5), reply("latest", 6)];
+    chat(recent, done);
+    expect(flow(chat([...history, ...recent], done))).toEqual([
+      "question",
+      "html-render",
+      "answer",
+      "recent",
+      "latest",
+    ]);
+  });
+
+  it("keeps failed, unrelated and incomplete tool results out of the conversation", () => {
+    expect(
+      flow(
+        rowsOf(
+          [
+            ask("question", 1),
+            { ...page, status: "failed" },
+            { ...page, ...base("other", 3), toolName: "other.html_render" },
+            { ...page, ...base("partial", 4), output: "Preparing page" },
+            reply("answer", 5),
+          ],
+          done,
+        ),
+      ),
+    ).toEqual(["question", "answer"]);
+  });
+});
+
 describe("messages sent while the manager is answering", () => {
   const q1 = ask("q1", 1);
   const tool = command("t1", 2);

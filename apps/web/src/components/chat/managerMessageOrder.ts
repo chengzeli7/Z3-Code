@@ -66,7 +66,13 @@ export function createManagerMessageOrder() {
     for (const row of rows) {
       const item = projected(row);
       if (rank.has(row.id)) known.push(row);
-      else if (item === undefined && (openedAt !== null || !stored(row))) arrived.push(row);
+      // Published pages have a server timestamp but no projected item. Backfill them with their turn.
+      else if (
+        item === undefined &&
+        row.kind !== "html-render" &&
+        (openedAt !== null || !stored(row))
+      )
+        arrived.push(row);
       else if (
         openedAt === null ||
         time(row) < openedAt ||

@@ -180,7 +180,10 @@ export function managerTimeline(entries: readonly TimelineEntry[]) {
         showAssistantCopyButton: false,
         assistantCopyStreaming: false,
       });
-    } else if (entry.kind === "message" && !isCompactionCommandMessage(entry.message)) {
+    } else if (
+      entry.kind === "html-render" ||
+      (entry.kind === "message" && !isCompactionCommandMessage(entry.message))
+    ) {
       conversation.push(entry);
     } else if (entry.kind === "sent-message") {
       // The same delivered mid-turn message can appear again during history catch-up.
@@ -258,7 +261,7 @@ export function isManagerConversationRow(row: MessagesTimelineRow) {
     if (message.role === "assistant") return message.streaming || message.text.trim().length > 0;
     return isManagerUserMessage(message) && !isCompactionCommandMessage(message);
   }
-  if (row.kind === "manager-unfinished") return true;
+  if (row.kind === "manager-unfinished" || row.kind === "html-render") return true;
   return (
     row.kind === "event" &&
     (row.managerActivity !== undefined || dotDeliveryText(row.projectedItem) !== null)
