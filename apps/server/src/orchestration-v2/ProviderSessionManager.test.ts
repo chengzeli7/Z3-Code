@@ -22,6 +22,7 @@ import {
   type ProviderSessionId,
   RunId,
   RuntimeRequestId,
+  ScheduledTaskId,
   ThreadId,
   TurnItemId,
   ServerSettingsError,
@@ -3295,53 +3296,145 @@ const suggestionBackfillLayer = (
     }),
   );
 
-const seedSuggestionBackfill = Effect.gen(function* () {
-  const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
-  const sink = yield* EventSink.EventSinkV2;
-  const idAllocator = yield* IdAllocator.IdAllocatorV2;
-  const now = yield* DateTime.now;
-  const threadId = ThreadId.make("thread-backfill");
-  const runId = RunId.make("run-backfill");
-  const userMessageId = MessageId.make("user-backfill");
-  const common = { threadId, runId, occurredAt: now };
-  yield* sink.write({
-    events: [
-      yield* makeThreadCreatedEvent({ idAllocator, threadId, now }),
-      {
-        ...common,
-        id: EventId.make("backfill-run"),
-        type: "run.created",
-        payload: makeTestRun({
-          id: runId,
+const seedSuggestion = (scenario: string) =>
+  Effect.gen(function* () {
+    const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+    const sink = yield* EventSink.EventSinkV2;
+    const idAllocator = yield* IdAllocator.IdAllocatorV2;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread-backfill");
+    const runId = RunId.make("run-backfill");
+    const userMessageId = MessageId.make("user-backfill");
+    const common = { threadId, runId, occurredAt: now };
+    yield* sink.write({
+      events: [
+        yield* makeThreadCreatedEvent({
+          idAllocator,
           threadId,
-          ordinal: 1,
-          modelSelection,
-          userMessageId,
-          status: "completed",
           now,
+          ...(scenario === "delegated" ? { delegatedBy: ThreadId.make("parent") } : {}),
         }),
-      },
-      ...(["user", "assistant"] as const).map((role) => ({
-        ...common,
-        id: EventId.make(`backfill-${role}`),
-        type: "message.updated" as const,
-        payload: makeTestMessage({
-          id: role === "user" ? userMessageId : MessageId.make("assistant-backfill"),
-          threadId,
-          runId,
-          role,
-          text: role === "user" ? "Check" : "Done",
-          now,
-        }),
-      })),
-    ],
+        {
+          ...common,
+          id: EventId.make("backfill-run"),
+          type: "run.created",
+          payload: makeTestRun({
+            id: runId,
+            threadId,
+            ordinal: 1,
+            modelSelection,
+            userMessageId,
+            status: "completed",
+            now,
+          }),
+        },
+        ...(["user", "assistant"] as const).map((role) => ({
+          ...common,
+          id: EventId.make(`backfill-${role}`),
+          type: "message.updated" as const,
+          payload: {
+            ...makeTestMessage({
+              id: role === "user" ? userMessageId : MessageId.make("assistant-backfill"),
+              threadId,
+              runId,
+              role,
+              text: role === "user" ? "Check" : "Run tests?",
+              now: role === "user" ? now : DateTime.add(now, { seconds: 1 }),
+            }),
+            ...(role === "user" && scenario === "workflow" ? { workflowScript: true } : {}),
+            ...(role === "user" && scenario === "scheduled"
+              ? { scheduledTaskId: ScheduledTaskId.make("schedule") }
+              : {}),
+            ...(role === "user" && scenario === "notification"
+              ? { senderThreadId: ThreadId.make("sender") }
+              : {}),
+            ...(role === "assistant" && scenario === "receipt"
+              ? { text: "T388 已绑定执行中。" }
+              : {}),
+            ...(role === "assistant" && scenario === "finished"
+              ? { text: "已完成，测试通过。" }
+              : {}),
+          },
+        })),
+        ...(scenario === "approval"
+          ? [
+              {
+                ...common,
+                id: EventId.make("backfill-approval"),
+                type: "runtime-request.updated" as const,
+                payload: {
+                  id: RuntimeRequestId.make("approval"),
+                  nodeId: NodeId.make("node"),
+                  providerTurnId: null,
+                  nativeRequestRef: null,
+                  kind: "command" as const,
+                  status: "pending" as const,
+                  responseCapability: { type: "message" as const },
+                  createdAt: now,
+                  resolvedAt: null,
+                },
+              },
+            ]
+          : []),
+        ...(scenario === "latest user"
+          ? [
+              {
+                ...common,
+                id: EventId.make("new-message"),
+                type: "message.updated" as const,
+                payload: makeTestMessage({
+                  id: MessageId.make("new-user"),
+                  threadId,
+                  runId,
+                  role: "user",
+                  text: "继续",
+                  now: DateTime.add(now, { seconds: 2 }),
+                }),
+              },
+            ]
+          : []),
+      ],
+    });
+    return {
+      threadId,
+      runId,
+      subscribe: (generate = true) => manager.subscribePromptSuggestion(threadId, generate),
+    };
   });
-  return {
-    threadId,
-    runId,
-    subscribe: (generate = true) => manager.subscribePromptSuggestion(threadId, generate),
-  };
-});
+
+const seedSuggestionBackfill = seedSuggestion("interactive");
+
+it.effect.each([
+  "latest user",
+  "delegated",
+  "workflow",
+  "scheduled",
+  "notification",
+  "receipt",
+  "finished",
+  "approval",
+])("skips prompt suggestion backfill before generation for %s", (scenario) =>
+  Effect.gen(function* () {
+    let calls = 0;
+    const layer = suggestionBackfillLayer(() =>
+      Effect.sync(() => {
+        calls++;
+        return "上";
+      }),
+    );
+    yield* Effect.gen(function* () {
+      const { subscribe } = yield* seedSuggestion(scenario);
+      const updates = yield* Queue.unbounded<unknown>();
+      yield* subscribe().pipe(
+        Stream.runForEach((value) => Queue.offer(updates, value)),
+        Effect.forkScoped,
+      );
+      assert.isNull(yield* Queue.take(updates));
+      yield* TestClock.adjust("26 seconds");
+      assert.equal(calls, 0);
+    }).pipe(Effect.provide(layer), Effect.scoped);
+  }),
+);
 
 it.effect(
   "keeps one suggestion backfill across unsubscribe, writes disk and notifies other subscribers",
@@ -3385,7 +3478,7 @@ it.effect(
         const config = yield* ServerConfig.ServerConfig;
         assert.deepEqual(
           JSON.parse(
-            yield* fs.readFileString(path.join(config.stateDir, "prompt-suggestions.json")),
+            yield* fs.readFileString(path.join(config.stateDir, "prompt-suggestions-v2.json")),
           ),
           [[threadId, expected]],
         );
@@ -3578,7 +3671,7 @@ it.effect(
                 runId: run1Id,
                 role: "assistant",
                 text: "   ",
-                now: reply1At,
+                now: DateTime.add(now, { milliseconds: 250 }),
               }),
             },
             {
@@ -3594,7 +3687,7 @@ it.effect(
                 role: "user",
                 text: "/compact",
                 idleCompaction: "onReturn",
-                now: reply1At,
+                now: DateTime.add(now, { milliseconds: 500 }),
               }),
             },
             {
@@ -3724,8 +3817,8 @@ it.effect(
                 threadId,
                 runId: run2Id,
                 role: "assistant",
-                text: "已经修好啦。",
-                now,
+                text: "已经修好啦，要看截图吗？",
+                now: DateTime.add(now, { seconds: 2 }),
               }),
             },
             {
@@ -4038,7 +4131,7 @@ it.effect(
                 runId: run1Id,
                 role: "assistant",
                 text: "First answer",
-                now,
+                now: DateTime.add(now, { seconds: 1 }),
               }),
             },
             {
@@ -4452,7 +4545,7 @@ it.effect(
 );
 
 it.effect(
-  "condenses progress fragments per run, preserves ~2500-char latest assistant options, extracts user style samples, and injects a compact turn summary without tool output",
+  "condenses progress fragments per run, preserves ~2500-char latest assistant options, extracts user style samples, and excludes tool output",
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
@@ -4807,7 +4900,6 @@ it.effect(
         // 3. User style samples contain recent short unique human messages only.
         assert.isDefined(sent.userStyleSamples);
         assert.deepEqual(sent.userStyleSamples, [
-          "先查下原因",
           "帮我改掉",
           "跑下单测",
           "修下类型",
@@ -4817,15 +4909,9 @@ it.effect(
         ]);
         assert.isTrue(sent.userStyleSamples!.every((sample) => sample.length <= 120));
 
-        // 4. Compact one-line turn summary includes title, PR, and tool counts — never raw output/diff.
-        assert.isDefined(sent.turnSummary);
-        assert.notInclude(sent.turnSummary!, "\n");
-        assert.include(sent.turnSummary!, "Thread: Prompt suggestion polish");
-        assert.include(sent.turnSummary!, "PR #412 (open, checks passing)");
-        assert.include(sent.turnSummary!, "edited 1 file");
-        assert.include(sent.turnSummary!, "ran 1 cmd (ok)");
-        assert.notInclude(sent.turnSummary!, "SECRET_DIFF_RAW_PAYLOAD_MUST_NOT_LEAK");
-        assert.notInclude(sent.turnSummary!, "SECRET_COMMAND_STDOUT_MUST_NOT_LEAK");
+        assert.notProperty(sent, "turnSummary");
+        assert.notInclude(JSON.stringify(sent), "SECRET_DIFF_RAW_PAYLOAD_MUST_NOT_LEAK");
+        assert.notInclude(JSON.stringify(sent), "SECRET_COMMAND_STDOUT_MUST_NOT_LEAK");
 
         yield* Fiber.interrupt(subFiber);
       }).pipe(
@@ -5092,7 +5178,7 @@ it.effect(
 );
 
 it.effect(
-  "extracts safe bounded workspaceContext from memory/PROFILE.md and memory/TODOS.md and silently skips when absent",
+  "excludes workspace memory and unnecessary Git status even when PROFILE.md and TODOS.md exist",
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
@@ -5305,36 +5391,11 @@ it.effect(
         const sentWithMemory = generationInputs[0];
         assert.isDefined(sentWithMemory);
         assert.equal(sentWithMemory.cwd, workspaceWithMemory);
-        const workspaceContext = sentWithMemory.workspaceContext;
-        assert.isDefined(workspaceContext);
-        assert.isAtMost(workspaceContext.length, 650);
-        const lines = workspaceContext.split("\n");
-        const profileLine = lines.find((line) => line.startsWith("沟通与边界:"));
-        assert.isDefined(profileLine);
-        assert.isAtMost(profileLine.length, 260);
-        assert.include(profileLine, "中文短句结论先行");
-        assert.include(profileLine, "未经明确确认禁止自动合 PR");
+        assert.notProperty(sentWithMemory, "workspaceContext");
+        assert.notInclude(JSON.stringify(sentWithMemory), "中文短句结论先行");
+        assert.notInclude(JSON.stringify(sentWithMemory), "确认 PR #512 合并时机");
+        assert.isUndefined(sentWithMemory.workspaceState);
 
-        const todosPart = lines
-          .filter((line) => line.startsWith("等你拍板:") || line.startsWith("在途派活:"))
-          .join("\n");
-        assert.isAtMost(todosPart.length, 360);
-        assert.include(todosPart, "确认 PR #512 合并时机");
-        assert.include(todosPart, "推进安卓构建缓存优化");
-
-        // Sensitive / completed / noisy content must never leak.
-        assert.notInclude(workspaceContext, "oc_secret_group_id");
-        assert.notInclude(workspaceContext, "token_should_never_leak");
-        assert.notInclude(workspaceContext, "核心飞书群与后台");
-        assert.notInclude(workspaceContext, "已拍板旧事项");
-        assert.notInclude(workspaceContext, "已完成子项");
-        assert.notInclude(workspaceContext, "归档段落中的条目");
-        assert.notInclude(workspaceContext, "threadId");
-        assert.notInclude(workspaceContext, "deadbeef1234");
-        assert.notInclude(workspaceContext, "abc123def4567890");
-        assert.notInclude(workspaceContext, "https://");
-
-        // 2. Workspace without memory files silently omits workspaceContext.
         const threadWithoutMemory = yield* idAllocator.allocate.thread({
           fixtureName: "thread-mem-absent",
           projectId: projectWithoutMemory,
@@ -5344,7 +5405,7 @@ it.effect(
         const sentWithoutMemory = generationInputs[1];
         assert.isDefined(sentWithoutMemory);
         assert.equal(sentWithoutMemory.cwd, workspaceWithoutMemory);
-        assert.isUndefined(sentWithoutMemory.workspaceContext);
+        assert.notProperty(sentWithoutMemory, "workspaceContext");
       }).pipe(
         Effect.provide(
           Layer.merge(
@@ -5366,7 +5427,7 @@ it.effect(
 );
 
 it.effect(
-  "expands prompt suggestion context to 6 tiered turns, earliest thread goal anchor, 3-run turnSummary, and live git workspaceState",
+  "keeps six tiered turns and one Git status line for a failed command without old goals or tool output",
   () =>
     Effect.gen(function* () {
       const state = yield* Ref.make(emptyState);
@@ -5637,19 +5698,10 @@ it.effect(
         assert.isAbove(sent.conversation[11]!.text.length, 900);
         assert.isAtMost(sent.conversation[11]!.text.length, 2_500);
 
-        // 2. Earliest valid user message injected as threadGoal (skipping workflowScript).
-        assert.isDefined(sent.threadGoal);
-        assert.include(sent.threadGoal!, "初始总目标：补齐 6 轮上下文与实时 Git 感知");
-        assert.notInclude(sent.threadGoal!, "WORKFLOW_SCRIPT_SHOULD_BE_SKIPPED");
-        assert.isAtMost(sent.threadGoal!.length, 260);
-
-        // 3. Multi-run turnSummary across latest 3 completed runs.
-        assert.isDefined(sent.turnSummary);
-        assert.include(sent.turnSummary!, "Latest run: ran 1 cmd (1 failed)");
-        assert.include(sent.turnSummary!, "Prior recent: edited 1 file, 1 subagent");
-        assert.isAtMost(sent.turnSummary!.length, 420);
-
-        // 4. Live git + failed command workspaceState (<= 320 chars, no .env leak).
+        assert.notProperty(sent, "threadGoal");
+        assert.notProperty(sent, "turnSummary");
+        assert.notInclude(sent.workspaceState!, "\n");
+        assert.notInclude(sent.workspaceState!, "files:");
         assert.isDefined(sent.workspaceState);
         assert.isAtMost(sent.workspaceState!.length, 320);
         assert.include(sent.workspaceState!, "branch feat/prompt-context-e2e");

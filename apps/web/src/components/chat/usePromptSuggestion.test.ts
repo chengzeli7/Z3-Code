@@ -1,7 +1,7 @@
 import { RunId } from "@t3tools/contracts";
 import { expect, it } from "vite-plus/test";
 
-import { isCurrentSuggestion } from "./usePromptSuggestion";
+import { canRequestPromptSuggestion, isCurrentSuggestion } from "./usePromptSuggestion";
 
 const runId = RunId.make("current");
 const thread = {
@@ -38,3 +38,11 @@ it.each(["cancelled", "rolled_back", "failed"] as const)(
     ).toBe(false);
   },
 );
+
+it("does not subscribe while the draft or a pending request owns the composer", () => {
+  expect(canRequestPromptSuggestion("", false, false)).toBe(true);
+  expect(canRequestPromptSuggestion(" ", false, false)).toBe(false);
+  expect(canRequestPromptSuggestion("上", false, false)).toBe(false);
+  expect(canRequestPromptSuggestion("", true, false)).toBe(false);
+  expect(canRequestPromptSuggestion("", false, true)).toBe(false);
+});

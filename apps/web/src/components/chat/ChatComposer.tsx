@@ -394,7 +394,11 @@ import {
 import { HELD_COMPOSER_SEND_BANNER_ID } from "./ComposerHeldSendBanner";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
-import { promptSuggestionToAccept, usePromptSuggestion } from "./usePromptSuggestion";
+import {
+  canRequestPromptSuggestion,
+  promptSuggestionToAccept,
+  usePromptSuggestion,
+} from "./usePromptSuggestion";
 import { useFreshSessionArmed } from "./freshSessionArms";
 import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
 
@@ -2843,6 +2847,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setComposerHighlightedSearchKey(composerMenuSearchKey);
   };
 
+  // An open subscription can start a model request even when the hint is hidden.
+  const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
+  const canSuggest =
+    phase !== "running" &&
+    !isSendBusy &&
+    !freshSessionArmed &&
+    !activePendingProgress &&
+    !projectSelectionRequired &&
+    !showProviderUnavailable &&
+    canRequestPromptSuggestion(
+      prompt,
+      hasMessageToSend || composerContextRecords.size > 0 || voiceInputActive,
+      isComposerApprovalState || pendingUserInputs.length > 0,
+    );
+  const { suggestion: offeredPromptSuggestion, dismiss: dismissPromptSuggestion } =
+    usePromptSuggestion(environmentId, activeThread, activeThreadRuns, canSuggest);
+
   const blurMobileComposerAfterSend = () => {
     if (!isSoftwareKeyboardOpen) return;
     if (composerBlurFrameRef.current !== null) {
@@ -3170,28 +3191,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     });
   };
   const expandMobileComposerStable = useStableCallback(expandMobileComposer);
-
-  // Escape dismisses the suggestion so Tab moves focus again.
-  const { suggestion: promptSuggestion, dismiss: dismissPromptSuggestion } = usePromptSuggestion(
-    environmentId,
-    activeThread,
-    activeThreadRuns,
-  );
-  // After /clear the next message starts a fresh session that cannot see what the suggestion refers to.
-  const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
-  // Offered only where the default placeholder would show, so it never hides a pending question.
-  const offeredPromptSuggestion =
-    phase !== "running" &&
-    !isSendBusy &&
-    !freshSessionArmed &&
-    !voiceInputActive &&
-    composerContextRecords.size === 0 &&
-    !isComposerApprovalState &&
-    !activePendingProgress &&
-    !projectSelectionRequired &&
-    !showProviderUnavailable
-      ? promptSuggestion
-      : null;
 
   const canRecallPromptHistory = useStableCallback(
     (targetKey: string, edge: "start" | "end") =>

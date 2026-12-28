@@ -20,10 +20,15 @@ export interface TextGeneratorConnection {
 /** Why a model API call failed, worded for the person who configured it. */
 export class TextGeneratorRequestError extends Schema.TaggedError<TextGeneratorRequestError>()(
   "TextGeneratorRequestError",
-  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  {
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+    invalidOutput: Schema.optional(Schema.Boolean),
+  },
 ) {}
 
 export interface TextGeneratorGenerateOptions {
+  readonly system?: string | undefined;
   readonly temperature?: number | undefined;
   readonly maxTokens?: number | undefined;
   readonly timeout?: Duration.Input | undefined;
@@ -162,7 +167,10 @@ const openAICompatible: TextGeneratorDriver = {
     let request = HttpClientRequest.post(endpoint(connection, "/chat/completions")).pipe(
       HttpClientRequest.bodyJsonUnsafe({
         model,
-        messages: [{ role: "user", content: prompt }],
+        messages: [
+          ...(options?.system ? [{ role: "system", content: options.system }] : []),
+          { role: "user", content: prompt },
+        ],
         ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
         ...(options?.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
       }),
@@ -174,12 +182,20 @@ const openAICompatible: TextGeneratorDriver = {
         const text = choice?.message.content?.trim();
         if (choice?.finish_reason === "length") {
           return Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
+            new TextGeneratorRequestError({
+              detail: `${label} reached its output limit.`,
+              invalidOutput: true,
+            }),
           );
         }
         return text
           ? Effect.succeed(text)
-          : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
+          : Effect.fail(
+              new TextGeneratorRequestError({
+                detail: `${label} returned no text.`,
+                invalidOutput: true,
+              }),
+            );
       }),
       withTimeout(label, options?.timeout ?? GENERATE_TIMEOUT),
     );
@@ -226,6 +242,7 @@ const anthropic: TextGeneratorDriver = {
           model,
           max_tokens: options?.maxTokens ?? 8192,
           ...(options?.temperature !== undefined ? { temperature: options.temperature } : {}),
+          ...(options?.system ? { system: options.system } : {}),
           messages: [{ role: "user", content: prompt }],
         }),
       ),
@@ -235,7 +252,10 @@ const anthropic: TextGeneratorDriver = {
       Effect.flatMap((message) => {
         if (message.stop_reason === "max_tokens") {
           return Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
+            new TextGeneratorRequestError({
+              detail: `${label} reached its output limit.`,
+              invalidOutput: true,
+            }),
           );
         }
         const text = message.content
@@ -244,7 +264,12 @@ const anthropic: TextGeneratorDriver = {
           .trim();
         return text
           ? Effect.succeed(text)
-          : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
+          : Effect.fail(
+              new TextGeneratorRequestError({
+                detail: `${label} returned no text.`,
+                invalidOutput: true,
+              }),
+            );
       }),
       withTimeout(label, options?.timeout ?? GENERATE_TIMEOUT),
     );

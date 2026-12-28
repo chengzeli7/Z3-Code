@@ -1311,9 +1311,15 @@ it("clears the suggested prompt on send before the next run arrives", async () =
     acceptCommands: true,
     settings: { promptSuggestionsEnabled: true },
   });
+  let closed = false;
   using _suggestion = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion, () =>
     Stream.make({ runId: thread.runs[0]!.id, text: "Run the checks" }).pipe(
       Stream.concat(Stream.never),
+      Stream.ensuring(
+        Effect.sync(() => {
+          closed = true;
+        }),
+      ),
     ),
   );
   await page.viewport(1280, 800);
@@ -1333,7 +1339,10 @@ it("clears the suggested prompt on send before the next run arrives", async () =
   await expect.element(hint).toBeVisible();
   const editor = page.getByTestId("composer-editor");
   await userEvent.click(editor);
-  await userEvent.keyboard("Another question{Enter}");
+  await userEvent.keyboard("Another question");
+  await expect.element(hint).not.toBeInTheDocument();
+  await vi.waitFor(() => expect(closed).toBe(true));
+  await userEvent.keyboard("{Enter}");
   await vi.waitFor(() => expect(dispatchedCommands().length).toBeGreaterThan(0));
   await vi.waitFor(() => expect(editor.element().textContent).toBe(""));
   await expect.element(hint).not.toBeInTheDocument();

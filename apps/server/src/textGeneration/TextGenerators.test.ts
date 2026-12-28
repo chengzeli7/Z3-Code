@@ -232,6 +232,7 @@ it.effect.each([
       const suggestion = yield* run!({
         operation: "generatePromptSuggestion",
         cwd: "/unused",
+        system: "Fixed rules",
         prompt: "Predict next message.",
         outputSchema: Schema.Struct({ suggestion: Schema.String }),
         modelSelection: { instanceId: ID, model: "fast/model" },
@@ -244,12 +245,61 @@ it.effect.each([
       expect(title).toEqual({ title: "Long task" });
 
       expect(bodies[0]?.temperature).toBe(0.2);
-      expect(bodies[0]?.max_tokens).toBe(256);
+      expect(bodies[0]?.max_tokens).toBe(64);
+      const user = { role: "user", content: "Predict next message." };
+      if (api.kind === "openaiCompatible") {
+        expect(bodies[0]?.messages).toEqual([{ role: "system", content: "Fixed rules" }, user]);
+      } else {
+        expect(bodies[0]?.system).toBe("Fixed rules");
+        expect(bodies[0]?.messages).toEqual([user]);
+      }
+      expect(bodies[1]?.system).toBeUndefined();
       expect(bodies[1]?.temperature).toBeUndefined();
       if (api.kind === "openaiCompatible") {
         expect(bodies[1]?.max_tokens).toBeUndefined();
       } else {
         expect(bodies[1]?.max_tokens).toBe(8192);
+      }
+    }),
+);
+
+it.effect.each(["openaiCompatible", "anthropic"] as const)(
+  "%s returns an empty suggestion for truncated, empty or malformed model output",
+  (kind) =>
+    Effect.gen(function* () {
+      const generators = yield* TextGenerators.TextGenerators.pipe(
+        Effect.provide(layer({ kind, apiKey: "secret" })),
+      );
+      const run = yield* generators.runner(ID);
+      for (const [text, limited] of [
+        ['{"suggestion":"上"}', true],
+        ["", false],
+        ['{"suggestion":', false],
+      ] as const) {
+        const upstream = vi.fn<typeof fetch>(async () =>
+          Response.json(
+            kind === "openaiCompatible"
+              ? {
+                  choices: [
+                    { finish_reason: limited ? "length" : "stop", message: { content: text } },
+                  ],
+                }
+              : {
+                  stop_reason: limited ? "max_tokens" : "end_turn",
+                  content: [{ type: "text", text }],
+                },
+          ),
+        );
+        const result = yield* run!({
+          operation: "generatePromptSuggestion",
+          cwd: "/",
+          prompt: "data",
+          system: "rules",
+          outputSchema: Schema.Struct({ suggestion: Schema.String }),
+          modelSelection: { instanceId: ID, model: "gemini-3.1-flash-lite" },
+        }).pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+        expect(result).toEqual({ suggestion: "" });
+        expect(upstream).toHaveBeenCalledTimes(1);
       }
     }),
 );

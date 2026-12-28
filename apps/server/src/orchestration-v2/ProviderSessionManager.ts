@@ -1,4 +1,8 @@
-import { isInternalPromptSuggestion } from "@t3tools/provider-core/server/promptSuggestion";
+import {
+  isInternalPromptSuggestion,
+  shouldSkipPromptSuggestion,
+  filterPromptSuggestion,
+} from "@t3tools/provider-core/server/promptSuggestion";
 import { routineSpan } from "@t3tools/shared/observability";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -12,7 +16,6 @@ import {
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
   OrchestrationV2DomainEvent,
   OrchestrationV2ProviderSession,
   type OrchestrationV2PromptSuggestion,
@@ -117,18 +120,13 @@ import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import {
   buildPromptSuggestionConversation,
-  buildPromptSuggestionTurnSummary,
-  buildPromptSuggestionWorkspaceContext,
   buildPromptSuggestionWorkspaceState,
   collectPromptSuggestionGitState,
   collectPromptSuggestionUserStyleSamples,
   condensePromptSuggestionMessages,
-  extractPromptSuggestionThreadGoal,
-  PROMPT_SUGGESTION_EARLIEST_USER_MESSAGE_SCAN_LIMIT,
+  needsPromptSuggestionGitState,
   PROMPT_SUGGESTION_RECENT_MESSAGE_LIMIT,
   PROMPT_SUGGESTION_RECENT_RUN_LIMIT,
-  PROMPT_SUGGESTION_SUMMARY_RUN_LIMIT,
-  PROMPT_SUGGESTION_SUMMARY_TURN_ITEM_TYPES,
 } from "./PromptSuggestionContext.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
@@ -647,7 +645,7 @@ export const layerWithOptions = (
       const config = yield* Effect.serviceOption(ServerConfig.ServerConfig);
       const promptSuggestionFile = Option.match(config, {
         onNone: () => null,
-        onSome: ({ stateDir }) => path.join(stateDir, "prompt-suggestions.json"),
+        onSome: ({ stateDir }) => path.join(stateDir, "prompt-suggestions-v2.json"),
       });
       const savedPromptSuggestions =
         promptSuggestionFile === null
@@ -760,17 +758,6 @@ export const layerWithOptions = (
           ? [config.value.cwd]
           : [];
       });
-      const readOptionalWorkspaceMemoryFile = Effect.fn(
-        "ProviderSessionManagerV2.readOptionalWorkspaceMemoryFile",
-      )(function* (roots: ReadonlyArray<string>, fileName: "PROFILE.md" | "TODOS.md") {
-        for (const root of roots) {
-          const content = yield* fileSystem
-            .readFileString(path.join(root, "memory", fileName))
-            .pipe(Effect.orElseSucceed(() => null));
-          if (content !== null) return content;
-        }
-        return null;
-      });
       const textGeneration = yield* Effect.serviceOption(TextGeneration);
       const generateSuggestion =
         options.generatePromptSuggestion ??
@@ -787,12 +774,18 @@ export const layerWithOptions = (
           Effect.orElseSucceed(() => false),
         );
       const latestSuggestionState = (threadId: ThreadId) =>
-        projectionStore.getThreadRecords(threadId, ["runs", "subagents", "providerThreads"], {
-          latestRunLimit: PROMPT_SUGGESTION_RECENT_RUN_LIMIT,
-          omitSettledSubagents: true,
-          providerThreadsWithPendingBackgroundTasksOnly: true,
-          omitSettledSubagentRecords: true,
-        });
+        projectionStore.getThreadRecords(
+          threadId,
+          ["runs", "subagents", "providerThreads", "messages", "runtimeRequests"],
+          {
+            latestRunLimit: PROMPT_SUGGESTION_RECENT_RUN_LIMIT,
+            recentMessageLimit: 1,
+            runtimeRequestStatuses: ["pending"],
+            omitSettledSubagents: true,
+            providerThreadsWithPendingBackgroundTasksOnly: true,
+            omitSettledSubagentRecords: true,
+          },
+        );
       const threadHasPendingAutoWake = Effect.fn(
         "ProviderSessionManagerV2.threadHasPendingAutoWake",
       )(function* (
@@ -844,7 +837,15 @@ export const layerWithOptions = (
           }
           const suggestionState = yield* latestSuggestionState(threadId);
           const { thread } = suggestionState;
-          if (thread.deletedAt !== null || isDelegatedAppThread(thread)) return;
+          if (
+            thread.deletedAt !== null ||
+            thread.archivedAt !== null ||
+            isDelegatedAppThread(thread) ||
+            thread.workflowRun != null ||
+            thread.lineage.workflowStep === true ||
+            thread.originScheduledTaskId != null
+          )
+            return;
           const latest = suggestionState.runs.at(-1);
           if (latest?.status !== "completed" || latest.delegatedTaskId !== undefined) return;
 
@@ -857,104 +858,73 @@ export const layerWithOptions = (
             }),
             (acquired) =>
               Effect.gen(function* () {
-                if (yield* threadHasPendingAutoWake(threadId, suggestionState)) {
+                const last = suggestionState.messages.at(-1);
+                if (
+                  last?.role !== "assistant" ||
+                  last.runId !== latest.id ||
+                  suggestionState.runtimeRequests.length > 0 ||
+                  (yield* threadHasPendingAutoWake(threadId, suggestionState))
+                ) {
                   yield* clearPromptSuggestion(threadId);
                   return;
                 }
                 const cached = (yield* SubscriptionRef.get(promptSuggestionStore)).get(threadId);
                 if (cached?.runId === latest.id) return;
-                const recentCompletedRunIds = suggestionState.runs
-                  .filter((run) => run.status === "completed")
-                  .slice(-PROMPT_SUGGESTION_SUMMARY_RUN_LIMIT)
-                  .map((run) => run.id);
-                const runWindowExceedsStart = (suggestionState.runs[0]?.ordinal ?? 1) > 1;
-                const [
-                  { messages, turnItems },
-                  { messages: recentUserMessages },
-                  earliestUserResult,
-                ] = yield* Effect.all([
-                  projectionStore.getThreadRecords(threadId, ["messages", "turnItems"], {
+                const recentRunIds = suggestionState.runs.slice(-2).map((run) => run.id);
+                const { messages, turnItems } = yield* projectionStore.getThreadRecords(
+                  threadId,
+                  ["messages", "turnItems"],
+                  {
                     messageRoles: ["user", "assistant"],
                     messageRunIds: suggestionState.runs.map((run) => run.id),
-                    turnItemRunIds: recentCompletedRunIds,
-                    turnItemTypes: PROMPT_SUGGESTION_SUMMARY_TURN_ITEM_TYPES,
-                  }),
-                  projectionStore.getThreadRecords(threadId, ["messages"], {
-                    messageRoles: ["user"],
-                    recentMessageLimit: 24,
-                  }),
-                  runWindowExceedsStart
-                    ? projectionStore.getThreadRecords(threadId, ["messages"], {
-                        messageRoles: ["user"],
-                        earliestMessageLimit: PROMPT_SUGGESTION_EARLIEST_USER_MESSAGE_SCAN_LIMIT,
-                      })
-                    : Effect.succeed({
-                        messages: [] as ReadonlyArray<OrchestrationV2ConversationMessage>,
-                      }),
-                ]);
+                    turnItemRunIds: recentRunIds,
+                    turnItemTypes: ["file_change", "command_execution"],
+                  },
+                );
                 const condensedMessages = condensePromptSuggestionMessages(messages);
                 const recentMessages = condensedMessages.slice(
                   -PROMPT_SUGGESTION_RECENT_MESSAGE_LIMIT,
                 );
+                // Never expose an older reply when the current message is a filtered receipt.
                 if (
-                  !recentMessages.some(({ role }) => role === "user") ||
-                  !recentMessages.some(
-                    (message) => message.role === "assistant" && message.runId === latest.id,
-                  )
-                ) {
+                  recentMessages.at(-1)?.id !== last.id ||
+                  shouldSkipPromptSuggestion(recentMessages)
+                )
                   return;
-                }
-                const historyExceedsWindow =
-                  runWindowExceedsStart ||
-                  condensedMessages.length > PROMPT_SUGGESTION_RECENT_MESSAGE_LIMIT;
-                const threadGoal = extractPromptSuggestionThreadGoal({
-                  earliestUserMessages: runWindowExceedsStart
-                    ? earliestUserResult.messages
-                    : messages,
-                  recentMessages,
-                  historyExceedsWindow,
-                });
                 const conversation = buildPromptSuggestionConversation({
                   recentMessages,
                   latestRunId: latest.id,
                 });
+                const { messages: recentUserMessages } = yield* projectionStore.getThreadRecords(
+                  threadId,
+                  ["messages"],
+                  { messageRoles: ["user"], recentMessageLimit: 24 },
+                );
                 const userStyleSamples =
                   collectPromptSuggestionUserStyleSamples(recentUserMessages);
-                const turnSummary = buildPromptSuggestionTurnSummary({
-                  thread,
-                  turnItems,
-                  latestRunId: latest.id,
-                });
                 const latestTurnItems = turnItems.filter((item) => item.runId === latest.id);
                 const workspaceRoots = yield* resolvePromptSuggestionWorkspaceRoots(thread);
-                const [profileMarkdown, todosMarkdown, gitState] = yield* Effect.all(
-                  [
-                    readOptionalWorkspaceMemoryFile(workspaceRoots, "PROFILE.md"),
-                    readOptionalWorkspaceMemoryFile(workspaceRoots, "TODOS.md"),
-                    collectPromptSuggestionGitState({
+                const gitState = needsPromptSuggestionGitState(
+                  recentMessages,
+                  turnItems,
+                  recentRunIds,
+                )
+                  ? yield* collectPromptSuggestionGitState({
                       cwd: workspaceRoots[0],
                       processRunner: promptSuggestionProcessRunner,
                       platform: hostPlatform,
-                    }),
-                  ],
-                  { concurrency: "unbounded" },
-                );
-                const workspaceContext = buildPromptSuggestionWorkspaceContext({
-                  profileMarkdown,
-                  todosMarkdown,
-                });
+                    })
+                  : null;
                 const workspaceState = buildPromptSuggestionWorkspaceState({
                   gitState,
                   latestTurnItems,
                 });
+                if (!promptSuggestionSubscribers.has(threadId)) return;
                 const suggestion = yield* generate({
                   cwd: workspaceRoots[0] ?? config.value.cwd,
                   conversation,
-                  ...(threadGoal !== undefined ? { threadGoal } : {}),
                   ...(userStyleSamples.length > 0 ? { userStyleSamples } : {}),
-                  ...(turnSummary !== undefined ? { turnSummary } : {}),
                   ...(workspaceState !== undefined ? { workspaceState } : {}),
-                  ...(workspaceContext !== undefined ? { workspaceContext } : {}),
                   modelSelection: latest.modelSelection,
                   projectId: thread.projectId,
                 }).pipe(Effect.timeout("25 seconds"));
@@ -962,18 +932,29 @@ export const layerWithOptions = (
                 const newest = newestState.runs.at(-1);
                 if (
                   newest?.id !== latest.id ||
+                  newest.status !== "completed" ||
                   !(yield* isPromptSuggestionFallbackAllowedForThread(threadId))
                 ) {
                   return;
                 }
-                if (yield* threadHasPendingAutoWake(threadId, newestState)) {
+                if (
+                  newestState.messages.at(-1)?.id !== last.id ||
+                  newestState.runtimeRequests.length > 0 ||
+                  (yield* threadHasPendingAutoWake(threadId, newestState))
+                ) {
                   yield* clearPromptSuggestion(threadId);
                   return;
                 }
                 const latestUserMessage = recentMessages.findLast(
                   (message) => message.role === "user",
                 );
-                const trimmedSuggestion = suggestion.trim();
+                // A skipped or automated run must not widen the evidence window.
+                const trimmedSuggestion = filterPromptSuggestion(
+                  suggestion,
+                  recentMessages.filter(
+                    (message) => message.runId !== null && recentRunIds.includes(message.runId),
+                  ),
+                );
                 const repeatsAttachment =
                   latestUserMessage !== undefined &&
                   latestUserMessage.attachments.length > 0 &&

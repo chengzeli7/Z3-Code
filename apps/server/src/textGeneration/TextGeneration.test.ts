@@ -165,7 +165,10 @@ it.effect.each([
       yield* service.generatePromptSuggestion!({
         cwd: "/tmp",
         projectId: ProjectId.make("project-a"),
-        conversation: [{ role: "user", text: "hello" }],
+        conversation: [
+          { role: "user", text: "hello" },
+          { role: "assistant", text: "Run tests?" },
+        ],
         modelSelection: {
           instanceId,
           model: "gpt-6.2-sol",
@@ -202,7 +205,7 @@ it.effect.each(["legacy unsupported", "legacy exhausted", "preferred exhausted"]
           orchestrationAdapter: makeTestOrchestrationAdapter(instanceId, driver),
           textGeneration: makeRecordingTextGeneration(
             calls,
-            JSON.stringify({ suggestion: "Continue" }),
+            JSON.stringify({ suggestion: "跟进 T999" }),
           ),
           snapshot: makeStaticSnapshot({
             instanceId,
@@ -247,14 +250,22 @@ it.effect.each(["legacy unsupported", "legacy exhausted", "preferred exhausted"]
       const selection = { instanceId: codex, model: legacy };
       const service = yield* makeService(
         instances,
-        ServerSettings.layerTest({ promptSuggestionModelSelection: selection }),
+        ServerSettings.layerTest({
+          promptSuggestionModelSelection: selection,
+          promptSuggestionFallbackModelSelections: [{ instanceId: fallback, model: "other" }],
+        }),
       );
-      yield* service.generatePromptSuggestion!({
+      const suggestion = yield* service.generatePromptSuggestion!({
         cwd: "/tmp",
         projectId: ProjectId.make("project-suggestions"),
-        conversation: [{ role: "user", text: "hello" }],
+        conversation: [
+          { role: "user", text: "hello" },
+          { role: "assistant", text: "Run tests?" },
+        ],
         modelSelection: selection,
       });
+      // A rejected prediction succeeds with empty text and must not trigger another candidate.
+      expect(suggestion).toBe("");
       expect(calls).toHaveLength(1);
       expect(calls[0]?.instanceId).toBe(scenario === "preferred exhausted" ? fallback : codex);
       if (scenario !== "preferred exhausted") expect(calls[0]?.model).toBe(preferred);

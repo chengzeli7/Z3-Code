@@ -1,8 +1,5 @@
 import {
   MessageId,
-  NodeId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
@@ -22,12 +19,11 @@ import { assert, describe, it } from "@effect/vitest";
 import * as ProcessRunner from "../processRunner.ts";
 import {
   buildPromptSuggestionConversation,
-  buildPromptSuggestionTurnSummary,
   buildPromptSuggestionWorkspaceState,
   collectPromptSuggestionGitState,
   collectPromptSuggestionUserStyleSamples,
   condensePromptSuggestionMessages,
-  extractPromptSuggestionThreadGoal,
+  needsPromptSuggestionGitState,
   parseGitStatusPorcelainV2,
   PROMPT_SUGGESTION_GIT_STATUS_TIMEOUT_MS,
   PROMPT_SUGGESTION_RECENT_MESSAGE_LIMIT,
@@ -123,35 +119,8 @@ function makeCommandItem(
   };
 }
 
-function makeSubagentItem(runId: RunId, id: string): OrchestrationV2TurnItem {
-  return {
-    type: "subagent",
-    id: TurnItemId.make(id),
-    threadId: THREAD_ID,
-    runId,
-    nodeId: null,
-    providerThreadId: null,
-    providerTurnId: null,
-    nativeItemRef: null,
-    parentItemId: null,
-    ordinal: 3,
-    status: "completed",
-    title: "Research helper",
-    startedAt: BASE_TIME,
-    completedAt: BASE_TIME,
-    updatedAt: BASE_TIME,
-    subagentId: NodeId.make("subagent-node-1"),
-    origin: "app_owned",
-    driver: ProviderDriverKind.make("antigravity"),
-    providerInstanceId: ProviderInstanceId.make("antigravity"),
-    childThreadId: null,
-    prompt: "Check module usage",
-    result: "done",
-  };
-}
-
 describe("PromptSuggestionContext", () => {
-  it("excludes automated turns from conversation, style and goal", () => {
+  it("excludes automated turns from conversation and style", () => {
     const runId = RunId.make("internal");
     const reply = makeMessage({ id: "a", runId, role: "assistant", text: "Received" });
     const human = makeMessage({
@@ -165,14 +134,6 @@ describe("PromptSuggestionContext", () => {
       const messages = [human, reminder, reply];
       assert.deepEqual(condensePromptSuggestionMessages(messages), [human]);
       assert.deepEqual(collectPromptSuggestionUserStyleSamples(messages), [human.text]);
-      assert.equal(
-        extractPromptSuggestionThreadGoal({
-          earliestUserMessages: [reminder, human],
-          recentMessages: [],
-          historyExceedsWindow: true,
-        }),
-        human.text,
-      );
     }
     assert.deepEqual(condensePromptSuggestionMessages([human, reply]), [human]);
   });
@@ -254,148 +215,64 @@ describe("PromptSuggestionContext", () => {
     assert.include(latestAssistant.text, "A6_END");
   });
 
-  it("extracts earliest valid thread goal when history exceeds 6-turn window and deduplicates", () => {
-    const run1 = RunId.make("run-g-1");
-    const run2 = RunId.make("run-g-2");
-    const run8 = RunId.make("run-g-8");
-
-    const workflowMsg = makeMessage({
-      id: "msg-workflow",
-      runId: run1,
-      role: "user",
-      text: "workflow script payload",
-      workflowScript: true,
-    });
-    const delegatedMsg = makeMessage({
-      id: "msg-delegated",
-      runId: run1,
-      role: "user",
-      text: "delegated completion wake",
-      delegatedCompletion: {
-        parentRunId: run1,
-        generation: 1,
-        taskIds: [NodeId.make("task-1")],
-      },
-    });
-    const blankMsg = makeMessage({
-      id: "msg-blank",
-      runId: run1,
-      role: "user",
-      text: "   \n\t  ",
-    });
-    const longGoalMsg = makeMessage({
-      id: "msg-goal",
-      runId: run2,
-      role: "user",
-      text: `主目标：重构 prompt suggestion 上下文窗口并接入实时状态感知\n${"细节".repeat(200)}`,
-    });
-    const recentUser = makeMessage({
-      id: "msg-recent-user",
-      runId: run8,
-      role: "user",
-      text: "顺便解释一下这个报错",
-    });
-
-    // 1. Omitted when history does not exceed the 6-turn window.
-    assert.isUndefined(
-      extractPromptSuggestionThreadGoal({
-        earliestUserMessages: [longGoalMsg],
-        recentMessages: [recentUser],
-        historyExceedsWindow: false,
-      }),
-    );
-
-    // 2. Skips workflowScript, delegatedCompletion, and blank messages; clips to <= 260 chars.
-    const extracted = extractPromptSuggestionThreadGoal({
-      earliestUserMessages: [workflowMsg, delegatedMsg, blankMsg, longGoalMsg],
-      recentMessages: [recentUser],
-      historyExceedsWindow: true,
-    });
-    assert.isDefined(extracted);
-    assert.isAtMost(extracted!.length, 260);
-    assert.include(extracted!, "主目标：重构 prompt suggestion");
-    assert.notInclude(extracted!, "\n");
-    assert.isTrue(extracted!.endsWith("..."));
-
-    // 3. Deduplicates when earliest valid user message is already in conversation by ID.
-    assert.isUndefined(
-      extractPromptSuggestionThreadGoal({
-        earliestUserMessages: [workflowMsg, longGoalMsg],
-        recentMessages: [longGoalMsg, recentUser],
-        historyExceedsWindow: true,
-      }),
-    );
-
-    // 4. Deduplicates when normalized text already appears in conversation.
-    const shortGoal = makeMessage({
-      id: "msg-short-goal",
-      runId: run2,
-      role: "user",
-      text: "重构   认证模块",
-    });
-    const sameTextRecent = makeMessage({
-      id: "msg-recent-same-text",
-      runId: run8,
-      role: "user",
-      text: "重构 认证模块",
-    });
-    assert.isUndefined(
-      extractPromptSuggestionThreadGoal({
-        earliestUserMessages: [shortGoal],
-        recentMessages: [sameTextRecent],
-        historyExceedsWindow: true,
-      }),
+  it("takes only six recent distinct short human samples", () => {
+    const runId = RunId.make("style");
+    const messages = [
+      "old",
+      "one",
+      "two",
+      "three",
+      "four",
+      "five",
+      "six",
+      "six",
+      "x".repeat(61),
+      "a\nb",
+    ].map((text, i) => makeMessage({ id: String(i), runId, role: "user", text }));
+    const sample = messages[0]!;
+    assert.deepEqual(
+      collectPromptSuggestionUserStyleSamples([
+        ...messages,
+        { ...sample, workflowScript: true, text: "workflow" },
+        { ...sample, senderThreadId: THREAD_ID, text: "agent" },
+        { ...sample, createdBy: "agent", text: "machine" },
+      ]),
+      ["one", "two", "three", "four", "five", "six"],
     );
   });
 
-  it("summarizes turnItems across latest and prior recent completed runs within 420 chars", () => {
-    const run7 = RunId.make("run-sum-7");
-    const run8 = RunId.make("run-sum-8");
-    const run9 = RunId.make("run-sum-9");
-    const thread = {
-      title: "Prompt suggestion context upgrade",
-      pullRequests: [],
-      linkedPullRequest: null,
-      branchPullRequest: null,
-    };
-
-    // Case 1: Latest run is a pure Q&A (no tool items), prior 2 runs edited files and ran tests/subagent.
-    const summaryAfterSideChat = buildPromptSuggestionTurnSummary({
-      thread,
-      latestRunId: run9,
-      turnItems: [
-        makeFileChangeItem(run7, "item-f1", "a.ts"),
-        makeFileChangeItem(run8, "item-f2", "b.ts"),
-        makeCommandItem(run8, "item-c1", { status: "completed", exitCode: 0 }),
-        makeSubagentItem(run8, "item-s1"),
-      ],
-    });
-    assert.isDefined(summaryAfterSideChat);
-    assert.notInclude(summaryAfterSideChat!, "Latest run:");
-    assert.include(
-      summaryAfterSideChat!,
-      "Prior recent: edited 2 files, ran 1 cmd (ok), 1 subagent",
+  it("only requests Git for repository activity or failures in the last two runs", () => {
+    const old = RunId.make("old");
+    const prior = RunId.make("prior");
+    const current = RunId.make("latest");
+    const ids = [prior, current];
+    const messages = [
+      { runId: old, text: "提交代码" },
+      { runId: current, text: "看下文案" },
+    ];
+    assert.isFalse(
+      needsPromptSuggestionGitState(
+        messages,
+        [
+          makeFileChangeItem(old, "file", "old.ts"),
+          makeCommandItem(old, "old", { exitCode: 1 }),
+          makeCommandItem(current, "ok", { exitCode: 0 }),
+        ],
+        ids,
+      ),
     );
-    assert.notInclude(summaryAfterSideChat!, "SECRET_DIFF_SHOULD_NOT_LEAK");
-    assert.notInclude(summaryAfterSideChat!, "SECRET_STDOUT_SHOULD_NOT_LEAK");
-    assert.isAtMost(summaryAfterSideChat!.length, 420);
-
-    // Case 2: Both latest run and prior runs have tool activity.
-    const summaryBoth = buildPromptSuggestionTurnSummary({
-      thread,
-      latestRunId: run9,
-      turnItems: [
-        makeFileChangeItem(run7, "item-f1", "a.ts"),
-        makeCommandItem(run9, "item-c2", { status: "failed", exitCode: 1 }),
-      ],
-    });
-    assert.isDefined(summaryBoth);
-    assert.include(summaryBoth!, "Latest run: ran 1 cmd (1 failed)");
-    assert.include(summaryBoth!, "Prior recent: edited 1 file");
-    assert.isAtMost(summaryBoth!.length, 420);
+    for (const text of ["改一下代码", "换分支", "提交", "PR #21", "命令失败", "git status"]) {
+      assert.isTrue(needsPromptSuggestionGitState([{ runId: prior, text }], [], ids), text);
+    }
+    for (const item of [
+      makeFileChangeItem(prior, "f", "new.ts"),
+      makeCommandItem(current, "fail", { exitCode: 1 }),
+    ]) {
+      assert.isTrue(needsPromptSuggestionGitState(messages, [item], ids));
+    }
   });
 
-  it("parses git status --porcelain=v2 --branch, sanitizes sensitive paths, and caps at 5 sample paths", () => {
+  it("counts git status changes without including any filenames", () => {
     const porcelain = [
       "# branch.oid 0123456789abcdef0123456789abcdef01234567",
       "# branch.head lichengze/feat-prompt-suggestion-context",
@@ -425,15 +302,7 @@ describe("PromptSuggestionContext", () => {
     assert.equal(parsed!.unstagedCount, 1);
     assert.equal(parsed!.unmergedCount, 1);
     assert.equal(parsed!.untrackedCount, 8);
-    assert.equal(parsed!.samplePaths.length, 5);
-    assert.isFalse(parsed!.samplePaths.some((p) => p.includes(".env")));
-    assert.isFalse(parsed!.samplePaths.some((p) => p.includes("secrets.json")));
-    assert.isFalse(parsed!.samplePaths.some((p) => p.includes("id_rsa")));
-    assert.isFalse(parsed!.samplePaths.some((p) => p.includes("/etc/passwd")));
-    assert.isFalse(
-      parsed!.samplePaths.some((p) => p.includes("outside.txt") || /(?:^|\/)\.\.(?:\/|$)/.test(p)),
-    );
-
+    assert.notProperty(parsed!, "samplePaths");
     const state = buildPromptSuggestionWorkspaceState({
       gitState: parsed,
       latestTurnItems: [makeCommandItem(RunId.make("run-fail"), "cmd-fail", { exitCode: 2 })],
@@ -470,7 +339,7 @@ describe("PromptSuggestionContext", () => {
     );
     assert.isNotNull(truncated);
     assert.equal(truncated!.untrackedCount, 1);
-    assert.deepEqual(truncated!.samplePaths, ["ok.ts"]);
+    assert.notProperty(truncated!, "samplePaths");
 
     assert.isUndefined(
       buildPromptSuggestionWorkspaceState({ gitState: null, latestTurnItems: [] }),
@@ -528,9 +397,7 @@ describe("PromptSuggestionContext", () => {
         assert.equal(realGitState!.branch, "feat/live-state");
         assert.equal(realGitState!.unstagedCount, 1);
         assert.equal(realGitState!.untrackedCount, 2);
-        assert.include(realGitState!.samplePaths, "tracked.ts");
-        assert.include(realGitState!.samplePaths, "new-file.ts");
-        assert.isFalse(realGitState!.samplePaths.some((p) => p.includes(".env")));
+        assert.notProperty(realGitState!, "samplePaths");
 
         // 3. Timeout silently degrades to null and enforces <= 1500ms timeout + --no-optional-locks.
         const observedInputs: Array<ProcessRunner.ProcessRunInput> = [];

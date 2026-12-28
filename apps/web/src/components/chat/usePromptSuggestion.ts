@@ -6,6 +6,14 @@ import { useServerConfigs } from "../../state/entities";
 import { orchestrationEnvironment } from "../../state/orchestration";
 import { useEnvironmentQuery } from "../../state/query";
 
+export function canRequestPromptSuggestion(
+  draft: string,
+  hasContent: boolean,
+  hasPendingRequest: boolean,
+): boolean {
+  return draft.length === 0 && !hasContent && !hasPendingRequest;
+}
+
 export function isCurrentSuggestion(
   suggestionRunId: RunId,
   thread: Pick<Thread, "latestRun" | "latestUserMessageAt"> | undefined,
@@ -52,9 +60,11 @@ export function usePromptSuggestion(
   environmentId: EnvironmentId,
   thread: Thread | undefined,
   runs: ReadonlyArray<OrchestrationV2Run>,
+  canSuggest: boolean,
 ): { readonly suggestion: string | null; readonly dismiss: () => void } {
   // Older servers decode the missing setting as false, so true also proves the method exists.
-  const enabled = useServerConfigs().get(environmentId)?.settings.promptSuggestionsEnabled === true;
+  const settings = useServerConfigs().get(environmentId)?.settings;
+  const enabled = canSuggest && settings?.promptSuggestionsEnabled === true;
   const { data } = useEnvironmentQuery(
     // A local draft has no run, and so no suggestion, until its first send.
     enabled && thread?.latestRun

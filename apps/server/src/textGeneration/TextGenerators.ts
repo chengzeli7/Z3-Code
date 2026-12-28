@@ -30,7 +30,7 @@ import {
 
 const PROMPT_SUGGESTION_GENERATE_OPTIONS: TextGeneratorGenerateOptions = {
   temperature: 0.2,
-  maxTokens: 256,
+  maxTokens: 64,
   timeout: "8 seconds",
 };
 
@@ -101,8 +101,9 @@ export const make = Effect.gen(function* () {
       const label = generatorLabel(config);
       const generateOptions =
         request.operation === "generatePromptSuggestion"
-          ? PROMPT_SUGGESTION_GENERATE_OPTIONS
+          ? { ...PROMPT_SUGGESTION_GENERATE_OPTIONS, system: request.system }
           : undefined;
+      const emptyPrediction = '{"suggestion":""}';
       return connect(config).pipe(
         Effect.flatMap((connection) =>
           driver.generate(
@@ -113,6 +114,11 @@ export const make = Effect.gen(function* () {
           ),
         ),
         Effect.provideService(HttpClient.HttpClient, http),
+        // A completed but unusable prediction must not invoke another model.
+        Effect.catchIf(
+          (error) => generateOptions !== undefined && error.invalidOutput === true,
+          () => Effect.succeed(emptyPrediction),
+        ),
         Effect.mapError(
           (error) =>
             new TextGenerationError({
@@ -121,7 +127,16 @@ export const make = Effect.gen(function* () {
               cause: error,
             }),
         ),
-        Effect.flatMap((text) => TextGenerationOperations.decodeJsonReply(request, label, text)),
+        Effect.flatMap((text) => {
+          const decoded = TextGenerationOperations.decodeJsonReply(request, label, text);
+          return generateOptions
+            ? decoded.pipe(
+                Effect.catch(() =>
+                  TextGenerationOperations.decodeJsonReply(request, label, emptyPrediction),
+                ),
+              )
+            : decoded;
+        }),
       );
     };
 
