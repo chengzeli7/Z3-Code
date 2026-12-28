@@ -663,22 +663,24 @@ function GoalRow({
     ) : null;
   const todo = goal.todos[0];
   const direct = goal.phase === "decision";
-  const localActions = new Set<ThreadId>();
+  const shortcutKey = (id: ThreadId, env = threadRef.environmentId) =>
+    scopedThreadKey(scopeThreadRef(env, id));
+  const shortcuts = new Set<string>();
+  const hasShortcut = (id: ThreadId, env = threadRef.environmentId) =>
+    shortcuts.has(shortcutKey(id, env));
   for (const { receipt } of direct ? goal.attention : []) {
-    if (
-      receipt.childThreadId &&
-      (!receipt.environmentId || receipt.environmentId === threadRef.environmentId)
-    ) {
-      localActions.add(receipt.childThreadId);
-    }
+    if (receipt.childThreadId)
+      shortcuts.add(shortcutKey(receipt.childThreadId, receipt.environmentId));
   }
-  const fallback = goal.orphans.filter((item) => !localActions.has(item.threadId));
-  for (const item of fallback) localActions.add(item.threadId);
-  const approvalThread = direct
-    ? goal.todos.find((entry) => entry.ledger?.phase === "approval")?.threadId
-    : null;
-  const reviewLedger = approvalThread && !localActions.has(approvalThread);
-  if (approvalThread) localActions.add(approvalThread);
+  const fallback = goal.orphans.filter((item) => !hasShortcut(item.threadId, item.environmentId));
+  for (const item of fallback) shortcuts.add(shortcutKey(item.threadId, item.environmentId));
+  // The latest ledger binding need not be the thread that actually requested approval.
+  const approvalThread =
+    direct && !goal.attention.some((task) => task.receipt.status === "approval_pending")
+      ? goal.todos.find((entry) => entry.ledger?.phase === "approval")?.threadId
+      : null;
+  const reviewLedger = approvalThread && !hasShortcut(approvalThread);
+  if (approvalThread) shortcuts.add(shortcutKey(approvalThread));
   const failures = !ledger ? goal.attention.filter((task) => task.receipt.status === "failed") : [];
   const canIgnore = goal.orphans.length > 0 || failures.length > 0;
   const liveStatus =
@@ -862,14 +864,6 @@ function GoalRow({
         >
           <h4 className="font-medium text-muted-foreground">{gt`Original goal`}</h4>
           <p className="whitespace-pre-wrap text-foreground">{goal.title}</p>
-          {goal.todos.slice(1).map((entry) => (
-            <p
-              key={JSON.stringify([entry.id, entry.threadId, entry.title])}
-              className="whitespace-pre-wrap text-muted-foreground"
-            >
-              {entry.title} · {entry.status}
-            </p>
-          ))}
           {(ledger?.note ?? goal.status) && (
             <p className="whitespace-pre-wrap text-muted-foreground">
               {ledger?.note ?? goal.status}
@@ -900,19 +894,28 @@ function GoalRow({
             </a>
           ))}
           {goal.todos.map((entry, index) => {
-            const showQuote = !direct && goal.phase !== "done";
+            const showQuote = (!direct || index > 0) && goal.phase !== "done";
+            const showOpen =
+              entry.threadId &&
+              !hasShortcut(entry.threadId) &&
+              goal.todos.findIndex((other) => other.threadId === entry.threadId) === index;
             const remove =
               ledger && updateLedger ? (
                 <LedgerActions todo={entry} update={updateLedger} />
               ) : ledger ? null : (
                 archiveAction(entry)
               );
-            if (!showQuote && !entry.threadId && !remove) return null;
+            if (!showQuote && !showOpen && !remove && goal.todos.length === 1) return null;
             return (
               <div
                 key={JSON.stringify([entry.id, index])}
                 className="flex flex-wrap items-center gap-1.5"
               >
+                {goal.todos.length > 1 && (
+                  <p className="w-full whitespace-pre-wrap text-muted-foreground">
+                    {[entry.id, entry.title, entry.status].filter(Boolean).join(" · ")}
+                  </p>
+                )}
                 {showQuote && (
                   <Button
                     variant="ghost-muted"
@@ -920,7 +923,7 @@ function GoalRow({
                     onClick={() => onBringToChat(buildManagerTodoQuote(entry))}
                   >{gt`Quote`}</Button>
                 )}
-                {entry.threadId && !localActions.has(entry.threadId) && (
+                {showOpen && (
                   <Button
                     variant="outline"
                     size="xs"
@@ -938,7 +941,7 @@ function GoalRow({
             .filter(
               (thread) =>
                 thread.lineage.relationshipToParent === "subagent" &&
-                !localActions.has(thread.id) &&
+                !hasShortcut(thread.id) &&
                 !goal.steps.some((step) =>
                   "receipt" in step
                     ? step.receipt.childThreadId === thread.id
@@ -967,7 +970,7 @@ function GoalRow({
               <p className="whitespace-pre-wrap text-foreground">
                 {workLinkLabels(round.title)} {round.status}
               </p>
-              {round.threadId && !localActions.has(round.threadId) && (
+              {round.threadId && !hasShortcut(round.threadId) && (
                 <Button
                   size="xs"
                   variant="outline"
@@ -996,9 +999,7 @@ function GoalRow({
                     hideAction={direct || !goal.attention.includes(step)}
                     hasShortcut={
                       !!step.receipt.childThreadId &&
-                      (!step.receipt.environmentId ||
-                        step.receipt.environmentId === threadRef.environmentId) &&
-                      localActions.has(step.receipt.childThreadId)
+                      hasShortcut(step.receipt.childThreadId, step.receipt.environmentId)
                     }
                   />
                 </div>

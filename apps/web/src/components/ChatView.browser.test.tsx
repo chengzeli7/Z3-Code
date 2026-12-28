@@ -3857,8 +3857,38 @@ it("shows one actionable card for a stuck thread with a ledger binding and a rep
       facts: [],
     },
   };
+  const more = Promise.withResolvers<void>();
+  const latest = {
+    ...todo,
+    threadId: ThreadId.make("newer-binding"),
+    ledger: {
+      ...todo.ledger,
+      facts: [
+        {
+          kind: "thread",
+          ref: child.id,
+          state: "approval",
+          title,
+          url: null,
+          observedAt: null,
+          stale: false,
+        },
+      ],
+    },
+  };
+  const otherTitle = "核对构建结果";
   using _todos = answerRpc(WS_METHODS.managerTodos, () =>
-    Stream.make({ items: [todo] }).pipe(Stream.concat(Stream.never)),
+    Stream.make({ items: [todo] }).pipe(
+      Stream.concat(
+        Stream.fromEffect(
+          Effect.promise(async () => {
+            await more.promise;
+            return { items: [latest, { ...latest, id: "T377", title: otherTitle }] };
+          }),
+        ),
+      ),
+      Stream.concat(Stream.never),
+    ),
   );
   using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
     Stream.make({ runs: [], workflows: [], questions: [] }).pipe(Stream.concat(Stream.never)),
@@ -3915,6 +3945,21 @@ it("shows one actionable card for a stuck thread with a ledger binding and a rep
   );
   await toggle();
   expect(cards()).toHaveLength(1);
+  await act(() => more.resolve());
+  await userEvent.click(cards()[0]!.querySelector("button[aria-expanded]")!);
+  await vi.waitFor(() => expect(buttons("引用")).toHaveLength(2));
+  expect(cards()).toHaveLength(1);
+  expect(buttons("去处理")).toHaveLength(1);
+  expect(buttons("打开会话")).toHaveLength(1);
+  expect(buttons("引用")[1]!.parentElement?.querySelector("p")?.textContent).toBe(
+    "T377 · " + otherTitle,
+  );
+  await userEvent.click(buttons("引用")[1]!);
+  await vi.waitFor(() =>
+    expect(
+      document.querySelector('[data-composer-banner-id="guagua-card-quote"]')?.textContent,
+    ).toContain(otherTitle),
+  );
   await userEvent.click(buttons("去处理")[0]!);
   await vi.waitFor(() => expect(hasThreadSubscriber(child.id)).toBe(true));
 });
