@@ -268,16 +268,37 @@ function formatNumericDate(date: Date, sameYear: boolean, timeZone: string | und
   }).format(date);
 }
 
+const bubbleOptions: Intl.DateTimeFormatOptions = {
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+};
+const bubbleClock = new Intl.DateTimeFormat("en-GB", { ...bubbleOptions, timeZone: "UTC" });
+
+function bubbleTime(date: Date, timeZone?: string): string {
+  return timeZone
+    ? new Intl.DateTimeFormat("en-GB", { ...bubbleOptions, timeZone }).format(date)
+    : bubbleClock.format(wallClockAsUtc(date));
+}
+
+export function formatBubbleTime(isoDate: string): string {
+  const date = parseTimestampDate(isoDate);
+  return date ? bubbleTime(date) : "";
+}
+
 export function formatDayAwareTimestamp(
   isoDate: string,
-  timestampFormat: TimestampFormat,
+  timestampFormat: TimestampFormat | "bubble",
   nowMs: number = Date.now(),
   timeZone?: string,
   resolve: MessageResolver = mSource,
 ): string {
   const date = parseTimestampDate(isoDate);
   if (!date) return "";
-  const time = formatTime(date, timestampFormat, timeZone);
+  const time =
+    timestampFormat === "bubble"
+      ? bubbleTime(date, timeZone)
+      : formatTime(date, timestampFormat, timeZone);
 
   const today = calendarDay(new Date(nowMs), timeZone);
   const messageDay = calendarDay(date, timeZone);
