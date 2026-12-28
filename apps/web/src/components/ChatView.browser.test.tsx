@@ -2,6 +2,7 @@ import {
   MessageId,
   NodeId,
   TurnItemId,
+  RuntimeRequestId,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
   ProjectId,
@@ -3915,4 +3916,180 @@ it("shows a message the server queued as sent, and passes it on without a press"
   );
   expect(shownInChat().at(-1)).toBe("压缩时发的");
   expectNoQueue();
+});
+
+it("shows one actionable card for a stuck thread with a ledger binding and a replayed approval", async () => {
+  await page.viewport(1440, 900);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  vi.setSystemTime("2026-03-17T19:12:28.000Z");
+  using _clock = { [Symbol.dispose]: () => vi.useRealTimers() };
+  const projectId = ProjectId.make("merge-dot");
+  const history = threadWithHistory("merge-manager", 1);
+  const title = "动态开场合入最新 main 并重打 dev 包";
+  const child = {
+    ...threadWithHistory("merge-child", 2),
+    title,
+    providerSubagentOf: history.id,
+    pendingRuntimeRequest: {
+      id: RuntimeRequestId.make("review"),
+      kind: "permission" as const,
+      createdAt: DateTime.makeUnsafe("2026-03-17T19:12:28.000Z"),
+    },
+  };
+  const run = history.runs[0]!.id;
+  const manager = {
+    ...history,
+    projectId,
+    title: "总管",
+    pinned: true as const,
+    items: [
+      ...history.items,
+      {
+        ...assistantItem(history.id, run, "approval", 2, ""),
+        type: "system_notice" as const,
+        status: "waiting" as const,
+        message: title,
+        managerCompletionReceipt: {
+          source: "launch" as const,
+          parentThreadId: history.id,
+          parentProjectId: projectId,
+          parentRunId: run,
+          key: "approval",
+          status: "approval_pending" as const,
+          childThreadId: child.id,
+          requestedRunId: child.runs[0]!.id,
+        },
+      },
+    ],
+  };
+  using _environment = installFakeEnvironment([manager, child], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+  });
+  const todo = {
+    id: "T376",
+    revision: 1,
+    group: "decision",
+    title,
+    threadId: child.id,
+    status: null,
+    ledger: {
+      phase: "approval",
+      overdue: false,
+      note: null,
+      waitKind: null,
+      waitFor: null,
+      changedAt: null,
+      question: null,
+      facts: [],
+    },
+  };
+  const more = Promise.withResolvers<void>();
+  const latest = {
+    ...todo,
+    threadId: ThreadId.make("newer-binding"),
+    ledger: {
+      ...todo.ledger,
+      facts: [
+        {
+          kind: "thread",
+          ref: child.id,
+          state: "approval",
+          title,
+          url: null,
+          observedAt: null,
+          stale: false,
+        },
+      ],
+    },
+  };
+  const otherTitle = "核对构建结果";
+  using _todos = answerRpc(WS_METHODS.managerTodos, () =>
+    Stream.make({ items: [todo] }).pipe(
+      Stream.concat(
+        Stream.fromEffect(
+          Effect.promise(async () => {
+            await more.promise;
+            return { items: [latest, { ...latest, id: "T377", title: otherTitle }] };
+          }),
+        ),
+      ),
+      Stream.concat(Stream.never),
+    ),
+  );
+  using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+    Stream.make({ runs: [], workflows: [], questions: [] }).pipe(Stream.concat(Stream.never)),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  const rail = () => document.querySelector("[data-manager-activity]")!;
+  await vi.waitFor(() =>
+    expect(rail()?.querySelector("[data-ledger-phase=approval]")).toBeTruthy(),
+  );
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-manager-receipt="approval_pending"]')).toBeTruthy(),
+  );
+  await page.screenshot({ path: "__screenshots__/merged-thread.png" });
+  const cards = () => rail().querySelectorAll("[data-work-phase], [data-guagua-orphan-child]");
+  expect(cards()).toHaveLength(1);
+  expect(rail().querySelector("[data-manager-todos=decision] h3")?.textContent).toBe("需要你处理1");
+  const buttons = (label: string) =>
+    [...cards()[0]!.querySelectorAll("button")].filter((b) => b.textContent === label);
+  for (const label of ["去处理", "引用", "忽略"]) expect(buttons(label)).toHaveLength(1);
+  expect(cards()[0]!.scrollWidth).toBeLessThanOrEqual(cards()[0]!.clientWidth);
+  await userEvent.click(buttons("引用")[0]!);
+  await vi.waitFor(() =>
+    expect(
+      document.querySelector('[data-composer-banner-id="guagua-card-quote"]')?.textContent,
+    ).toContain(title),
+  );
+  await userEvent.click(cards()[0]!.querySelector("button[aria-expanded]")!);
+  expect(buttons("打开会话")).toHaveLength(0);
+  expect(buttons("去处理")).toHaveLength(1);
+  expect(buttons("引用")).toHaveLength(1);
+  await userEvent.click(buttons("忽略")[0]!);
+  await vi.waitFor(() => expect(buttons("忽略")).toHaveLength(0));
+  expect(cards()).toHaveLength(1);
+  const toggle = () =>
+    page.elementLocator(document.querySelector("[data-manager-activity-toggle]")!).click();
+  await toggle();
+  await vi.waitFor(() =>
+    expect(document.querySelector("[data-manager-pending]")?.textContent).toContain("· 1"),
+  );
+  await toggle();
+  expect(cards()).toHaveLength(1);
+  await act(() => more.resolve());
+  await userEvent.click(cards()[0]!.querySelector("button[aria-expanded]")!);
+  await vi.waitFor(() => expect(buttons("引用")).toHaveLength(2));
+  expect(cards()).toHaveLength(1);
+  expect(buttons("去处理")).toHaveLength(1);
+  expect(buttons("打开会话")).toHaveLength(1);
+  expect(buttons("引用")[1]!.parentElement?.querySelector("p")?.textContent).toBe(
+    "T377 · " + otherTitle,
+  );
+  await userEvent.click(buttons("引用")[1]!);
+  await vi.waitFor(() =>
+    expect(
+      document.querySelector('[data-composer-banner-id="guagua-card-quote"]')?.textContent,
+    ).toContain(otherTitle),
+  );
+  await userEvent.click(buttons("去处理")[0]!);
+  await vi.waitFor(() => expect(hasThreadSubscriber(child.id)).toBe(true));
 });

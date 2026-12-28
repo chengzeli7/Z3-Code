@@ -1061,7 +1061,7 @@ function GenericDecisionCard(props: {
   );
 }
 
-function OrphanChildRow(props: {
+export function OrphanChildRow(props: {
   readonly item: GuaguaOrphanChildItem;
   readonly leaving: boolean;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
@@ -1790,6 +1790,8 @@ export function BackgroundRelayRail(props: {
     props.renderActivity && focused
       ? {
           ...fullModel,
+          // The manager projects stuck children together with ledger rows and receipts.
+          needs: fullModel.needs.filter((item) => item.kind !== "orphan-child"),
           working: focused.model.working.filter(
             (item) => item.kind === "workflow-run" && item.workflowKind === "feishu",
           ),
