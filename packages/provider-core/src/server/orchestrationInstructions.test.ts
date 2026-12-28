@@ -47,8 +47,11 @@ describe("Manager reply instructions", () => {
     const text = manager.join("\n");
     assert.include(text, "same goal, exact revision and purpose");
     assert.notInclude(text, "Start a new `delegate_task` by default for reviews");
-    assert.include(text, "GPT-6.3 Astra with serviceTier default only");
-    assert.include(text, "never priority, ultrafast or persistent");
+    assert.include(
+      text,
+      "GPT-6.3 Astra with serviceTier ultrafast when supported, otherwise priority",
+    );
+    assert.include(text, "Never use default or persistent for personal Codex");
     assert.include(text, "at most one heavy and two light");
     assert.include(text, "25% hard memory guard");
     assert.include(text, "Never bypass actual admission");
