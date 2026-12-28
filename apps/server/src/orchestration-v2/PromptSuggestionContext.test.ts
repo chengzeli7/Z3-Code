@@ -25,6 +25,7 @@ import {
   buildPromptSuggestionTurnSummary,
   buildPromptSuggestionWorkspaceState,
   collectPromptSuggestionGitState,
+  collectPromptSuggestionUserStyleSamples,
   condensePromptSuggestionMessages,
   extractPromptSuggestionThreadGoal,
   parseGitStatusPorcelainV2,
@@ -150,6 +151,49 @@ function makeSubagentItem(runId: RunId, id: string): OrchestrationV2TurnItem {
 }
 
 describe("PromptSuggestionContext", () => {
+  it("excludes automated turns from conversation, style and goal", () => {
+    const runId = RunId.make("internal");
+    const reply = makeMessage({ id: "a", runId, role: "assistant", text: "Received" });
+    const human = makeMessage({
+      id: "h",
+      runId: RunId.make("human"),
+      role: "user",
+      text: "检查 T387 的进度",
+    });
+    for (const text of ["[台账提醒]\n用 ze-todo 更新台账", "[系统自动触发：定时检查]"]) {
+      const reminder = makeMessage({ id: "u", runId, role: "user", text });
+      const messages = [human, reminder, reply];
+      assert.deepEqual(condensePromptSuggestionMessages(messages), [human]);
+      assert.deepEqual(collectPromptSuggestionUserStyleSamples(messages), [human.text]);
+      assert.equal(
+        extractPromptSuggestionThreadGoal({
+          earliestUserMessages: [reminder, human],
+          recentMessages: [],
+          historyExceedsWindow: true,
+        }),
+        human.text,
+      );
+    }
+    assert.deepEqual(condensePromptSuggestionMessages([human, reply]), [human]);
+  });
+
+  it("does not fall back to progress when the final reply only acknowledges ledger work", () => {
+    const runId = RunId.make("ledger");
+    const user = makeMessage({ id: "u", runId, role: "user", text: "处理一下" });
+    const progress = makeMessage({ id: "p", runId, role: "assistant", text: "Checking" });
+    const receipt = {
+      ...progress,
+      id: MessageId.make("a"),
+      text: "已同步通知 P0 修复线程，T387 已绑定执行中。",
+    };
+    assert.deepEqual(condensePromptSuggestionMessages([user, progress, receipt]), [user]);
+    assert.deepEqual(condensePromptSuggestionMessages([user, { ...receipt, text: "NO_REPLY" }]), [
+      user,
+    ]);
+    const question = { ...receipt, text: "T387 已绑定执行中。需要同步给谁？" };
+    assert.deepEqual(condensePromptSuggestionMessages([user, question]), [user, question]);
+  });
+
   it("applies 6-turn tiered char budgets for latest, recent (2-3), and older (4-6) turns", () => {
     const messages: Array<OrchestrationV2ConversationMessage> = [];
     const runIds = [1, 2, 3, 4, 5, 6].map((n) => RunId.make(`run-tier-${n}`));

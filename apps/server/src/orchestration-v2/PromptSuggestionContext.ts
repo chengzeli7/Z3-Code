@@ -1,3 +1,4 @@
+import { isInternalPromptMessage } from "@t3tools/provider-core/server/promptSuggestion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import type {
   MessageId,
@@ -127,7 +128,13 @@ export function isEligiblePromptSuggestionMessage(
   message: OrchestrationV2ConversationMessage,
 ): message is OrchestrationV2ConversationMessage & { readonly role: "user" | "assistant" } {
   return (
-    (message.role === "user" || message.role === "assistant") &&
+    (message.role === "assistant" ||
+      (message.role === "user" &&
+        message.createdBy === "user" &&
+        message.scheduledTaskId === undefined &&
+        message.senderThreadId === undefined &&
+        message.linkedSender === undefined &&
+        !isInternalPromptMessage(message.text))) &&
     !message.streaming &&
     !message.workflowScript &&
     !message.delegatedCompletion &&
@@ -137,10 +144,19 @@ export function isEligiblePromptSuggestionMessage(
   );
 }
 
+function isSilentReceipt(text: string): boolean {
+  return /^(?:NO_REPLY|已(?:静默)?(?:同步|更新|记录)台账|(?:已同步通知[^。！？!?\n]{0,120}[，,。]\s*)?T\d+\s*已(?:绑定(?:执行中)?|更新台账|登记|同步))[。.]?$/i.test(
+    text.trim(),
+  );
+}
+
 export function condensePromptSuggestionMessages(
   messages: ReadonlyArray<OrchestrationV2ConversationMessage>,
 ): ReadonlyArray<OrchestrationV2ConversationMessage & { readonly role: "user" | "assistant" }> {
   const eligible = messages.filter(isEligiblePromptSuggestionMessage);
+  const humanRuns = new Set(
+    eligible.filter((message) => message.role === "user").map((message) => message.runId),
+  );
   // Keep only the final complete assistant reply per run, dropping intermediate progress updates.
   const lastAssistantIdByRun = new Map<RunId, MessageId>();
   for (const message of eligible) {
@@ -150,6 +166,8 @@ export function condensePromptSuggestionMessages(
   }
   return eligible.filter((message, index, list) => {
     if (message.role !== "assistant") return true;
+    // Check the final reply after grouping so a receipt cannot expose an earlier progress update.
+    if (!humanRuns.has(message.runId) || isSilentReceipt(message.text)) return false;
     if (message.runId !== null) {
       return lastAssistantIdByRun.get(message.runId) === message.id;
     }
@@ -229,20 +247,7 @@ export function collectPromptSuggestionUserStyleSamples(
   const seen = new Set<string>();
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
-    if (
-      message.role !== "user" ||
-      message.createdBy !== "user" ||
-      message.streaming ||
-      message.workflowScript ||
-      message.delegatedCompletion !== undefined ||
-      message.idleCompaction !== undefined ||
-      message.notification !== undefined ||
-      message.scheduledTaskId !== undefined ||
-      message.senderThreadId !== undefined ||
-      message.linkedSender !== undefined
-    ) {
-      continue;
-    }
+    if (message.role !== "user" || !isEligiblePromptSuggestionMessage(message)) continue;
     const raw = message.text.trim();
     if (
       raw.length === 0 ||

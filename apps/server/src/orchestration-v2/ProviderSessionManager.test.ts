@@ -4382,6 +4382,21 @@ it.effect(
               }),
             },
             {
+              id: EventId.make("evt-wake-msg-3-user"),
+              type: "message.updated",
+              threadId,
+              runId: run3Id,
+              occurredAt: t3,
+              payload: makeTestMessage({
+                id: user3Id,
+                threadId,
+                runId: run3Id,
+                role: "user",
+                text: "审查结果怎么样？",
+                now: t3,
+              }),
+            },
+            {
               id: EventId.make("evt-wake-msg-3-assistant"),
               type: "message.updated",
               threadId,

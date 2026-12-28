@@ -1,3 +1,4 @@
+import { isInternalPromptSuggestion } from "@t3tools/provider-core/server/promptSuggestion";
 import { routineSpan } from "@t3tools/shared/observability";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -4969,7 +4970,9 @@ export const layerWithOptions = (
           const updates = SubscriptionRef.changes(promptSuggestionStore).pipe(
             Stream.map((suggestions) => {
               const suggestion = suggestions.get(threadId);
-              return suggestion?.text ? suggestion : null;
+              return suggestion?.text && !isInternalPromptSuggestion(suggestion.text)
+                ? suggestion
+                : null;
             }),
             Stream.changes,
             Stream.mapEffect((suggestion) =>

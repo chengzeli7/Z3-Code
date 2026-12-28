@@ -8,7 +8,25 @@ import type * as Scope from "effect/Scope";
 import type { ProviderAdapterTurnInput } from "./ProviderAdapter.ts";
 
 export const USER_REPLY_RULE =
-  "Write only the human user's next short instruction or reply to the AI assistant. Never speak as the assistant or report delivery (文档整理好了, 已为你完成, 这是链接, 请查阅). Never invent URLs, Markdown links, or placeholder links.";
+  "Write only the human user's next short instruction or reply to the AI assistant. Never speak as the assistant or report delivery (文档整理好了, 已为你完成, 这是链接, 请查阅). Never output internal tool commands or machine status fields. Never invent URLs, Markdown links, or placeholder links.";
+
+export function isInternalPromptMessage(text: string): boolean {
+  return /^\s*\[(?:台账提醒\]|系统自动触发|T3 Code: the agent in T3 thread)/i.test(text);
+}
+
+export function isInternalPromptSuggestion(text: string): boolean {
+  const candidate = text
+    .trim()
+    .replace(/^`+|`+$/g, "")
+    .trim();
+  return (
+    isInternalPromptMessage(candidate) ||
+    /^(?:\$\s*)?(?:python(?:3(?:\.\d+)?)?\s+)?(?:\S*\/)?(?:ze-todo|mem\.py|handoff_registry(?:\.py)?)(?:\s|$)/i.test(
+      candidate,
+    ) ||
+    /^(?:T\d+\s+)?status\s*[:=：]\s*[a-z][\w-]*[.。]?$/i.test(candidate)
+  );
+}
 
 function suggestionUrls(text: string): string[] {
   return (text.match(/https?:\/\/[^\s<>"'`，。！？；、（）【】]*/gi) ?? []).map((url) =>
@@ -18,6 +36,7 @@ function suggestionUrls(text: string): string[] {
 
 export function isUnsafePromptSuggestion(text: string, context: string): boolean {
   if (
+    isInternalPromptSuggestion(text) ||
     /(?:文档|方案|报告)(?:已经|已)?(?:整理|写|准备)好了|已(?:经)?为[你您]|请查阅|已完成并|这是(?:文档|方案)?链接|\b(?:here(?:'s| is) the link|I(?:'ve| have) completed)\b/iu.test(
       text,
     ) ||
@@ -70,6 +89,10 @@ export function offerablePromptSuggestion(
   if (
     !/[\p{L}\p{N}]/u.test(text) ||
     isDelegatedAppThread(turn.appThread) ||
+    turn.message.createdBy !== "user" ||
+    turn.message.scheduledTaskId !== undefined ||
+    turn.message.senderThreadId !== undefined ||
+    isInternalPromptMessage(turn.message.text.slice(turn.inlineContextLength)) ||
     text.startsWith("Delegated task") ||
     /^Update on pull request #\d+(?: \(|[,:])/i.test(text) ||
     isUnsafePromptSuggestion(text, turn.message.text) ||
