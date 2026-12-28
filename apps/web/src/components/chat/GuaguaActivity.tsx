@@ -663,11 +663,11 @@ function GoalRow({
     ) : null;
   const todo = goal.todos[0];
   const direct = goal.phase === "decision";
-  const shortcutKey = (id: ThreadId, env = threadRef.environmentId) =>
+  const localEnvironment = threadRef.environmentId;
+  const shortcutKey = (id: ThreadId, env = localEnvironment) =>
     scopedThreadKey(scopeThreadRef(env, id));
   const shortcuts = new Set<string>();
-  const hasShortcut = (id: ThreadId, env = threadRef.environmentId) =>
-    shortcuts.has(shortcutKey(id, env));
+  const hasShortcut = (id: ThreadId, env = localEnvironment) => shortcuts.has(shortcutKey(id, env));
   for (const { receipt } of direct ? goal.attention : []) {
     if (receipt.childThreadId)
       shortcuts.add(shortcutKey(receipt.childThreadId, receipt.environmentId));
