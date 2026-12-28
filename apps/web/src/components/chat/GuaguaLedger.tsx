@@ -211,10 +211,10 @@ export function QuestionOptions({
   return (
     <div
       data-ledger-question={question.id}
-      className="mx-2.5 min-w-0 space-y-2 border-t border-warning/20 pt-2 pb-2.5"
+      className="mx-2.5 min-w-0 space-y-1 border-t border-warning/20 py-1.5"
     >
       <p className="text-xs leading-4.5 wrap-anywhere text-foreground">{question.text}</p>
-      <div className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex min-w-0 flex-col gap-1">
         {question.options.map((choice) => (
           <ArmedButton
             key={choice}
