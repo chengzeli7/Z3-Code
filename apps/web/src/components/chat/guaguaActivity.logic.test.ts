@@ -700,18 +700,21 @@ it("retires invalid approvals while preserving live, nested, unloaded and remote
   expect(project([{ ...ended, archivedAt: ended.updatedAt }])).toEqual([]);
   expect(project([{ ...ended, hasPendingUserInput: true }])).toHaveLength(1);
   expect(project([{ ...ended, hasPendingApprovals: true }])).toHaveLength(1);
-  expect(
-    project([ended], {
-      ...task.receipt,
-      followUpOwnership: {
-        index: 0,
-        round: 1,
-        fixing: false,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-      },
-    }),
-  ).toHaveLength(1);
+  const pipeline: ManagerCompletionReceipt = {
+    ...task.receipt,
+    followUpOwnership: {
+      index: 0,
+      round: 1,
+      fixing: false,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    },
+  };
+  expect(project([ended], pipeline)).toHaveLength(1);
+  // A reconnect can include the manager but omit its paused, idle pipeline child.
+  expect(project([shell("manager", "other")], pipeline)).toHaveLength(1);
+  expect(project([{ ...ended, archivedAt: ended.updatedAt }], pipeline)).toEqual([]);
+  expect(project([{ ...ended, settledOverride: "settled" }], pipeline)).toEqual([]);
   expect(project([])).toHaveLength(1);
   expect(
     project([ended], { ...task.receipt, environmentId: EnvironmentId.make("air") }),

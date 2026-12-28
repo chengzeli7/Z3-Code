@@ -47,6 +47,54 @@ function Status({ item }: { item: ManagerTodo }) {
 
 const query = (selector: string) => document.querySelector<HTMLElement>(selector);
 
+it("summarizes all builds before truncating facts and leaves closed PRs out of active work", async () => {
+  const base = todo("asked");
+  const closed = {
+    kind: "pr" as const,
+    ref: "repo#1",
+    title: null,
+    url: null,
+    state: "closed",
+    stale: true,
+    observedAt: "2026-01-01T00:00:00Z",
+  };
+  const status = (states: string[], phase: "running" | "approval" | "waiting" = "running") => (
+    <Status
+      item={{
+        ...base,
+        ledger: {
+          ...base.ledger,
+          phase,
+          promise: null,
+          facts: [
+            closed,
+            ...states.map((state, i) => ({
+              ...closed,
+              kind: "build" as const,
+              ref: "repo#" + (10 + i),
+              state,
+              stale: false,
+            })),
+          ],
+        },
+      }}
+    />
+  );
+  await using app = await render(status(["failed", "success"]), { locale: "zh" });
+  const text = () => app.container.querySelector("output")!.textContent?.replaceAll("\u00a0", " ");
+  expect(text()).toBe("正在执行 · 2 次打包 · 1 成功、1 失败");
+  await app.rerender(status(["failed", "success", "running"]));
+  expect(text()).toBe("正在执行 · 3 次打包 · 1 进行中、1 成功、1 失败");
+  await app.rerender(status(["unknown", "success", "success"]));
+  expect(text()).toBe("正在执行 · 3 次打包 · 2 成功、1 待查询");
+  await app.rerender(status(["success"]));
+  expect(text()).toBe("正在执行 · 打包成功");
+  await app.rerender(status([], "approval"));
+  expect(text()).toBe("等待审批或答复");
+  await app.rerender(status([], "waiting"));
+  expect(text()).toContain("PR #1 已关闭");
+});
+
 it("distinguishes long recommended answers in both themes and confirms only on a second press", async () => {
   const choice = "修格式、推送并重打 dev 包后话题 @刘亚龙";
   const base = todo("asked");

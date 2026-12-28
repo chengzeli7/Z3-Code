@@ -5,7 +5,7 @@ import type {
   ManagerTaskFact,
   ManagerTodo,
 } from "@t3tools/contracts";
-import { useGT, useMessages } from "gt-react";
+import { useGT, useLocale, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CheckIcon, CopyIcon } from "lucide-react";
 import { useState } from "react";
 
@@ -85,6 +85,24 @@ export function useLedgerStatus() {
   const gt = useGT();
   const m = useMessages();
   const factLabel = useFactLabel();
+  const locale = useLocale();
+  function buildSummary(builds: readonly ManagerTaskFact[]) {
+    const total = builds.length;
+    if (total < 2) return builds[0] ? factLabel(builds[0]) : null;
+    const running = builds.filter((build) => build.state === "running").length;
+    const success = builds.filter((build) => build.state === "success").length;
+    const failed = builds.filter((build) => build.state === "failed").length;
+    const unknown = total - running - success - failed;
+    const summary = [
+      running && gt`${{ running }} running`,
+      success && gt`${{ success }} succeeded`,
+      failed && gt({ context: "build results" })`${{ failed }} failed`,
+      unknown && gt`${{ unknown }} pending lookup`,
+    ]
+      .filter(Boolean)
+      .join(locale === "zh" ? "、" : ", ");
+    return gt`${{ total }} builds · ${{ summary }}`;
+  }
   return (item: LedgerItem) => {
     const phase = {
       question: gt`Needs your decision`,
@@ -105,8 +123,17 @@ export function useLedgerStatus() {
       asked: gt`Handed over to look into`,
       reply: gt`Looked into, ready to answer`,
     }[item.phase];
-    const facts = item.facts.flatMap((fact) => factLabel(fact) ?? []);
-    const oldest = item.facts
+    // Keep historical links in the expanded card without displacing current progress.
+    const active = ["running", "approval", "question", "queued", "dispatch", "asked"].includes(
+      item.phase,
+    );
+    const visible = item.facts.filter(
+      (fact) => !(active && fact.kind === "pr" && fact.state === "closed"),
+    );
+    const builds = buildSummary(visible.filter((fact) => fact.kind === "build"));
+    const facts = visible.flatMap((fact) => (fact.kind === "build" ? [] : (factLabel(fact) ?? [])));
+    if (builds) facts.unshift(builds);
+    const oldest = visible
       .filter((fact) => fact.stale && fact.observedAt)
       .map((fact) => fact.observedAt!)
       .sort()[0];

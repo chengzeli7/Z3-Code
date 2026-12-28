@@ -190,8 +190,8 @@ export function projectWork(input: {
     if (!child) return approval;
     if (receipt.environmentId && receipt.environmentId !== input.environmentId) return false;
     const shell = shells.get(child);
-    // The list leaves out archived and deleted threads. An empty list has not loaded yet.
-    if (!shell) return shells.size > 0;
+    // Reconnect snapshots can omit an idle pipeline child paused for a decision.
+    if (!shell) return shells.size > 0 && !(approval && receipt.followUpOwnership);
     if (
       shell.archivedAt != null ||
       shell.settledOverride === "settled" ||
