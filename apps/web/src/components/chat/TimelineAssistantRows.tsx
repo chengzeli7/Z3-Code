@@ -299,32 +299,39 @@ function AssistantMessageMeta({
   return (
     <div
       className={cn(
-        "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
-        alwaysVisible || (!message.streaming && !revealOnHover)
-          ? "opacity-100"
-          : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
+        "flex items-center gap-2 text-xs tabular-nums",
         // The buttons come when the reply ends. The room is there before, so nothing below moves.
         ctx.managerChat && "min-h-6 pointer-coarse:min-h-8",
         className,
       )}
     >
-      {!ctx.managerChat && projectedItem && projectedItem.item.status !== "completed" ? (
-        <AssistantStatusBadge status={projectedItem.item.status} />
-      ) : null}
-      <AssistantCopyButton
-        message={message}
-        showCopyButton={showCopyButton}
-        streaming={copyStreaming}
-      />
-      {projectedItem?.item.type === "assistant_message" ? (
-        <AssistantForkButton projectedItem={projectedItem} />
-      ) : null}
-      {!message.streaming && projectedItem ? (
-        <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
-      ) : null}
-      {!copyStreaming && message.text?.trim() && (
-        <ReadAloudButton id={`${ctx.routeThreadKey}:${message.id}`} text={message.text} />
-      )}
+      <div
+        data-assistant-actions=""
+        className={cn(
+          "flex items-center gap-2 empty:hidden",
+          !alwaysVisible &&
+            (message.streaming || revealOnHover) &&
+            "opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100 motion-reduce:transition-none",
+        )}
+      >
+        {!ctx.managerChat && projectedItem && projectedItem.item.status !== "completed" ? (
+          <AssistantStatusBadge status={projectedItem.item.status} />
+        ) : null}
+        <AssistantCopyButton
+          message={message}
+          showCopyButton={showCopyButton}
+          streaming={copyStreaming}
+        />
+        {projectedItem?.item.type === "assistant_message" ? (
+          <AssistantForkButton projectedItem={projectedItem} />
+        ) : null}
+        {!message.streaming && projectedItem ? (
+          <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
+        ) : null}
+        {!copyStreaming && message.text?.trim() && (
+          <ReadAloudButton id={`${ctx.routeThreadKey}:${message.id}`} text={message.text} />
+        )}
+      </div>
       {!message.streaming && (
         <SharedTooltipTrigger
           render={<p className="text-muted-foreground text-xs tabular-nums" />}

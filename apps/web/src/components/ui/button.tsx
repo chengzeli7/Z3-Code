@@ -48,7 +48,7 @@ const buttonVariants = cva(
         "xs-multiline":
           "min-h-7 gap-1.5 px-[calc(--spacing(2)-1px)] py-[calc(--spacing(1)-1px)] text-sm whitespace-normal sm:min-h-6 sm:text-xs [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
         "xs-option":
-          "min-h-6 gap-1.5 rounded-md px-2 py-1 text-xs leading-4 whitespace-normal before:rounded-[calc(var(--radius-md)-1px)] sm:text-xs sm:leading-4 pointer-coarse:min-h-11",
+          "min-h-8 w-full gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-normal leading-4.5 whitespace-normal before:rounded-[calc(var(--radius-md)-1px)] sm:text-xs sm:leading-4.5 pointer-coarse:min-h-11 transition-[background-color,border-color,box-shadow,scale] duration-150 motion-reduce:transition-none",
         "xs-pill":
           "h-6 gap-1 rounded-full px-[calc(--spacing(2)-1px)] text-sm before:rounded-full sm:h-5 sm:text-xs [&_svg:not([class*='size-'])]:size-4 sm:[&_svg:not([class*='size-'])]:size-3.5",
       },
@@ -82,11 +82,11 @@ const buttonVariants = cva(
         secondary:
           "border-transparent bg-secondary text-secondary-foreground [:active,[data-pressed]]:bg-secondary/80 [:hover,[data-pressed]]:bg-secondary/90",
         decision:
-          "border-foreground/55 bg-card text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_8%,var(--card))] active:bg-[color-mix(in_srgb,var(--foreground)_14%,var(--card))] dark:bg-[color-mix(in_srgb,var(--foreground)_12%,var(--card))] dark:hover:bg-[color-mix(in_srgb,var(--foreground)_18%,var(--card))] dark:active:bg-[color-mix(in_srgb,var(--foreground)_24%,var(--card))]",
+          "border-input bg-foreground/3 text-foreground hover:border-foreground/25 hover:bg-foreground/7 active:bg-foreground/10",
         "decision-recommended":
-          "border-warning-foreground/80 bg-[color-mix(in_srgb,var(--warning)_18%,var(--card))] font-semibold text-foreground hover:border-warning-foreground hover:bg-[color-mix(in_srgb,var(--warning)_25%,var(--card))] active:bg-[color-mix(in_srgb,var(--warning)_32%,var(--card))]",
+          "border-info/35 bg-foreground/6 text-foreground hover:border-info/55 hover:bg-foreground/9 active:bg-foreground/12",
         "decision-confirm":
-          "border-warning-foreground bg-warning-foreground text-card hover:bg-[color-mix(in_srgb,var(--warning-foreground)_88%,var(--foreground))]",
+          "border-info/65 bg-info/12 text-info-foreground hover:border-info hover:bg-info/16 active:bg-info/20",
         "warning-outline":
           "border-warning/32 bg-warning-surface text-warning-foreground shadow-xs/5 [:disabled,:active,[data-pressed]]:shadow-none [:hover,[data-pressed]]:border-warning/40 [:hover,[data-pressed]]:bg-warning/16 dark:[:hover,[data-pressed]]:bg-warning/24",
       },

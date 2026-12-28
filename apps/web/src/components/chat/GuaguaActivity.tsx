@@ -690,7 +690,41 @@ function GoalRow({
     ledger?.phase === "bounced" ||
     (ledger?.phase === "promise" && ledger.overdue);
   const framed = direct || expanded;
-  const innerDividerClass = direct ? "border-warning/20" : "border-border/70";
+  const projectLabel = project || gt`No project`;
+  const statusLabel = ledger
+    ? liveStatus && ledger.phase !== "question" && ledger.phase !== "approval"
+      ? liveStatus
+      : ledgerStatus(ledger)
+    : label + (status && status !== label ? " · " + status : "");
+  const statusLine = (
+    <span className={cn("flex min-w-0 items-start gap-1.5", !direct && "mt-0.5")}>
+      <span
+        aria-hidden
+        className={cn(
+          "mt-1.25 size-1.5 shrink-0 rounded-full",
+          direct || troubled
+            ? "bg-warning"
+            : goal.phase === "done"
+              ? "bg-success"
+              : goal.phase === "running"
+                ? "bg-info"
+                : "bg-muted-foreground",
+        )}
+      />
+      <span data-work-status="" className="min-w-0 whitespace-pre-line">
+        {statusLabel}
+      </span>
+    </span>
+  );
+  const chevron = (
+    <ChevronRightIcon
+      aria-hidden
+      className={cn(
+        "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
+        expanded && "rotate-90",
+      )}
+    />
+  );
   return (
     <li
       ref={onExit ? animateExit : order?.ref}
@@ -704,63 +738,66 @@ function GoalRow({
         onExit && "overflow-hidden",
         order?.dragging && "relative z-10 rounded-xl bg-card shadow-md",
         direct
-          ? "manager-decision my-1.5 rounded-xl"
+          ? "my-1.5 rounded-xl border border-border bg-card"
           : expanded
             ? "my-1.5 rounded-xl border border-border bg-card dark:border-input dark:bg-message"
             : "border-b border-border/50 last:border-b-0 has-[+[data-work-card]]:border-b-0",
       )}
     >
-      <div className="flex items-center">
+      <div className={direct ? "grid grid-cols-[minmax(0,1fr)_auto]" : "flex items-center"}>
         {order?.handle}
         <button
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded(!expanded)}
           className={cn(
-            "flex min-w-0 flex-1 cursor-pointer items-center gap-3 px-2.5 text-start focus-visible:outline-ring",
-            expanded
-              ? cn(
-                  "py-2.5 hover:bg-foreground/4",
-                  direct && todo ? "rounded-ss-xl" : "rounded-t-xl",
-                )
-              : "rounded-lg py-2 hover:bg-foreground/5",
+            "min-w-0 cursor-pointer text-start focus-visible:outline-ring",
+            direct
+              ? "col-span-full row-start-1 grid grid-cols-subgrid gap-y-1 rounded-t-xl py-2 text-2xs leading-4 wrap-anywhere text-muted-foreground transition-colors hover:bg-foreground/4"
+              : cn(
+                  "flex flex-1 items-center gap-3 px-2.5",
+                  expanded
+                    ? "rounded-t-xl py-2.5 hover:bg-foreground/4"
+                    : "rounded-lg py-2 hover:bg-foreground/5",
+                ),
           )}
         >
-          <span className="flex min-w-0 flex-1 flex-col gap-1 text-2xs leading-4 wrap-anywhere text-muted-foreground">
-            <span data-work-project="">{project || gt`No project`}</span>
-            <span data-work-title="" className="text-xs leading-4.5 font-semibold text-foreground">
-              {title}
-            </span>
-            <span className="mt-0.5 flex items-start gap-1.5">
-              <span
-                aria-hidden
-                className={cn(
-                  "mt-1.25 size-1.5 shrink-0 rounded-full",
-                  direct || troubled
-                    ? "bg-warning"
-                    : goal.phase === "done"
-                      ? "bg-success"
-                      : goal.phase === "running"
-                        ? "bg-info"
-                        : "bg-muted-foreground",
-                )}
-              />
-              <span data-work-status="" className="min-w-0 whitespace-pre-line">
-                {ledger
-                  ? liveStatus && ledger.phase !== "question" && ledger.phase !== "approval"
-                    ? liveStatus
-                    : ledgerStatus(ledger)
-                  : label + (status && status !== label ? " · " + status : "")}
+          {direct ? (
+            <>
+              <span className="flex min-w-0 items-start gap-1.5 ps-2.5 pe-1.5">
+                <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                  <span
+                    data-work-project=""
+                    className="rounded bg-foreground/6 px-1.5 py-0.5 font-medium text-foreground/80"
+                  >
+                    {projectLabel}
+                  </span>
+                  {statusLine}
+                </span>
+                <span className="flex h-5 items-center">{chevron}</span>
               </span>
-            </span>
-          </span>
-          <ChevronRightIcon
-            aria-hidden
-            className={cn(
-              "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 motion-reduce:transition-none",
-              expanded && "rotate-90",
-            )}
-          />
+              <span
+                data-work-title=""
+                className="col-span-full mx-2.5 text-xs leading-4.5 font-semibold text-foreground"
+              >
+                {title}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="flex min-w-0 flex-1 flex-col gap-1 text-2xs leading-4 wrap-anywhere text-muted-foreground">
+                <span data-work-project="">{projectLabel}</span>
+                <span
+                  data-work-title=""
+                  className="text-xs leading-4.5 font-semibold text-foreground"
+                >
+                  {title}
+                </span>
+                {statusLine}
+              </span>
+              {chevron}
+            </>
+          )}
         </button>
         {order?.toTop && (
           <Button
@@ -776,7 +813,7 @@ function GoalRow({
           </Button>
         )}
         {direct && todo && (
-          <div className={cn(expanded ? "pe-2" : "pe-1")}>
+          <div className="col-start-2 row-start-1 mt-2 me-1.5 flex self-start">
             <Button
               size="micro"
               variant="ghost-muted"
@@ -856,12 +893,7 @@ function GoalRow({
         </div>
       )}
       {expanded && (
-        <div
-          className={cn(
-            "space-y-2.5 border-t p-2.5 text-2xs leading-relaxed wrap-anywhere select-text",
-            innerDividerClass,
-          )}
-        >
+        <div className="space-y-2.5 border-t border-border/70 p-2.5 text-2xs leading-relaxed wrap-anywhere select-text">
           <h4 className="font-medium text-muted-foreground">{gt`Original goal`}</h4>
           <p className="whitespace-pre-wrap text-foreground">{goal.title}</p>
           {(ledger?.note ?? goal.status) && (
@@ -959,9 +991,7 @@ function GoalRow({
               </button>
             ))}
           {(goal.steps.length > 0 || goal.rounds.length > 0) && (
-            <h4
-              className={cn("border-t pt-2.5 font-medium text-muted-foreground", innerDividerClass)}
-            >
+            <h4 className="border-t border-border/70 pt-2.5 font-medium text-muted-foreground">
               {gt`Steps and evidence`}
             </h4>
           )}

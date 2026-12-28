@@ -167,7 +167,9 @@ function ArmedButton({
   variant?: "ghost-muted" | "outline" | "decision" | "decision-recommended";
   "data-ledger-action"?: string;
 }) {
-  const option = variant === "decision" || variant === "decision-recommended";
+  const gt = useGT();
+  const recommended = variant === "decision-recommended";
+  const option = variant === "decision" || recommended;
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const text = armed ? confirm : label;
@@ -180,6 +182,7 @@ function ArmedButton({
       variant={armed ? (option ? "decision-confirm" : "warning-outline") : variant}
       disabled={disabled || busy}
       title={title}
+      aria-label={!armed && recommended ? gt`${{ choice: label }} (recommended)` : undefined}
       onBlur={() => setArmed(false)}
       onKeyDown={(event) => {
         if (event.key === "Escape") setArmed(false);
@@ -191,8 +194,19 @@ function ArmedButton({
         void run().finally(() => setBusy(false));
       }}
     >
-      {armed && option && <CheckIcon aria-hidden className="shrink-0" />}
-      {option ? <span className="min-w-0 text-balance">{text}</span> : text}
+      {armed && option && <CheckIcon aria-hidden className="size-3.5 shrink-0" />}
+      {option ? (
+        <span className="min-w-0 flex-1">
+          {!armed && recommended && (
+            <span className="me-1.5 inline-block rounded bg-info/10 px-1 text-2xs leading-4 font-medium text-info-foreground">
+              {gt`Recommended`}
+            </span>
+          )}
+          {text}
+        </span>
+      ) : (
+        text
+      )}
     </Button>
   );
 }
@@ -211,15 +225,15 @@ export function QuestionOptions({
   return (
     <div
       data-ledger-question={question.id}
-      className="mx-2.5 min-w-0 space-y-1.5 border-t border-warning/20 py-1.5"
+      className="mx-2.5 min-w-0 space-y-2 border-t border-border/70 pt-2 pb-2.5"
     >
-      <p className="text-xs leading-4.5 wrap-anywhere text-foreground">{question.text}</p>
+      <p className="text-xs leading-4.5 wrap-anywhere text-foreground/85">{question.text}</p>
       <div className="flex min-w-0 flex-col gap-1.5">
         {question.options.map((choice) => (
           <ArmedButton
             key={choice}
             data-ledger-action="answer"
-            label={choice === question.recommended ? gt`${{ choice }} (recommended)` : choice}
+            label={choice}
             confirm={gt`Confirm: ${{ choice }}`}
             variant={choice === question.recommended ? "decision-recommended" : "decision"}
             run={() => update({ action: "answer", id, revision, questionId: question.id, choice })}

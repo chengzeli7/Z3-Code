@@ -1884,7 +1884,7 @@ it.each([true, false])(
 );
 
 it.each(["ordinary", "manager", "without-receipts"] as const)(
-  "shows completed response actions without hovering (%s thread)",
+  "keeps reply times stable as historical manager actions fade in (%s thread)",
   async (mode) => {
     setup();
     await page.viewport(1024, 768);
@@ -1933,17 +1933,30 @@ it.each(["ordinary", "manager", "without-receipts"] as const)(
     } else {
       expect(header?.querySelector("button")?.getAttribute("aria-expanded")).toBe("false");
     }
-    const bar = (id: string) =>
-      screen.container
-        .querySelector(`[data-message-id="${id}"] [aria-label="Copy message"]`)!
-        .closest(".tabular-nums")!;
-    expect(getComputedStyle(bar("latest")).opacity).toBe("1");
-    // Every manager message has actions under its last reply. Only the newest stay in view.
-    for (const id of manager ? ["answer", "progress"] : ["answer"]) {
-      expect(getComputedStyle(bar(id)).opacity).toBe(manager ? "0" : "1");
-      if (!manager) continue;
-      await userEvent.hover(bar(id));
-      await vi.waitFor(() => expect(getComputedStyle(bar(id)).opacity).toBe("1"));
+    const actions = (id: string) =>
+      screen.container.querySelector<HTMLElement>(
+        `[data-message-id="${id}"] [data-assistant-actions]`,
+      )!;
+    for (const id of manager ? ["latest", "answer", "progress"] : ["latest", "answer"]) {
+      const bar = actions(id);
+      const time = bar.nextElementSibling!;
+      expect(time.textContent).toMatch(/\d+:\d{2}/);
+      await vi.waitFor(() =>
+        expect(time.checkVisibility({ opacityProperty: true }), id).toBe(true),
+      );
+      const copy = bar.querySelector<HTMLButtonElement>('[aria-label="Copy message"]')!;
+      const hidden = manager && id !== "latest";
+      expect(copy.checkVisibility({ opacityProperty: true })).toBe(!hidden);
+      if (!hidden) continue;
+      const position = time.getBoundingClientRect().left;
+      copy.focus();
+      await vi.waitFor(() => expect(getComputedStyle(bar).opacity).toBe("1"));
+      expect(time.getBoundingClientRect().left).toBe(position);
+      copy.blur();
+      await vi.waitFor(() => expect(getComputedStyle(bar).opacity).toBe("0"));
+      await userEvent.hover(time);
+      await vi.waitFor(() => expect(getComputedStyle(bar).opacity).toBe("1"));
+      expect(time.getBoundingClientRect().left).toBe(position);
     }
   },
 );

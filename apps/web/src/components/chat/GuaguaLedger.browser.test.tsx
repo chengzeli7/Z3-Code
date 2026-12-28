@@ -1,5 +1,5 @@
 import type { ManagerTodo } from "@t3tools/contracts";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
@@ -120,14 +120,16 @@ it("distinguishes long recommended answers in both themes and confirms only on a
   await using app = await render(
     <div data-manager-chat="" style={{ width: 300 }}>
       <style>{stylesheet}</style>
-      <div className="manager-decision">
+      <div className="rounded-xl border border-border bg-card">
         <QuestionOptions todo={item} update={update} />
       </div>
     </div>,
     { locale: "zh" },
   );
   const [normal, recommended] = app.container.querySelectorAll("button");
-  expect(recommended!.textContent).toBe(choice + "（推荐）");
+  expect(recommended!.textContent).toBe("推荐" + choice);
+  expect(recommended!.getAttribute("aria-label")).toBe(choice + "（推荐）");
+  expect(getComputedStyle(recommended!.firstElementChild!).textWrapStyle).toBe("auto");
   for (const value of [true, false]) {
     root.classList.toggle("dark", value);
     const primary = getComputedStyle(recommended!);
@@ -137,6 +139,15 @@ it("distinguishes long recommended answers in both themes and confirms only on a
     expect(recommended!.scrollWidth).toBeLessThanOrEqual(recommended!.clientWidth);
     expect(recommended!.offsetWidth).toBe(normal!.offsetWidth);
   }
+  recommended!.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(recommended!.textContent).toBe("确认：" + choice);
+  expect(recommended!.hasAttribute("aria-label")).toBe(false);
+  await userEvent.keyboard("{Escape}");
+  expect(recommended!.textContent).toBe("推荐" + choice);
+  await act(() => recommended!.click());
+  await act(() => normal!.focus());
+  expect(recommended!.textContent).toBe("推荐" + choice);
   await act(() => recommended!.click());
   expect(update).not.toHaveBeenCalled();
   expect(recommended!.textContent).not.toContain("推荐");

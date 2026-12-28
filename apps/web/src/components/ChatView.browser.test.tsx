@@ -3542,7 +3542,18 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
     expect(option.scrollWidth).toBeLessThanOrEqual(option.clientWidth);
     expect(box.height).toBeGreaterThan(2 * parseFloat(getComputedStyle(option).lineHeight));
   };
-  expect(option.textContent).toBe(`${choice}（推荐）`);
+  const card = row("T339");
+  const title = card.querySelector<HTMLElement>("[data-work-title]")!.getBoundingClientRect();
+  const project = card.querySelector<HTMLElement>("[data-work-project]")!.getBoundingClientRect();
+  const quote = [...card.querySelectorAll("button")].find(
+    (button) => button.textContent === "引用",
+  )!;
+  expect(quote.getBoundingClientRect().bottom).toBeLessThanOrEqual(title.top);
+  expect(project.top).toBeCloseTo(quote.getBoundingClientRect().top, 0);
+  expect(title.left).toBeCloseTo(option.getBoundingClientRect().left, 0);
+  expect(title.right).toBeCloseTo(option.getBoundingClientRect().right, 0);
+  expect(option.getAttribute("aria-label")).toBe(`${choice}（推荐）`);
+  expect(option.textContent).toBe(`推荐${choice}`);
   checkOption();
   await act(() => option.click());
   expect(option.textContent).toBe(`确认：${choice}`);
