@@ -1797,6 +1797,51 @@ it("does not trap sidebar navigation when a prefetched thread has no snapshot", 
   expect(document.querySelector(".messages-timeline-scroll")?.textContent).not.toContain(alpha.id);
 });
 
+it.each(["thread", "settings"] as const)(
+  "drops a pending cold click when a later %s navigation wins",
+  async (destination) => {
+    await page.viewport(1400, 900);
+    const alpha = threadWithHistory(`rapid-a-${destination}`, 1);
+    const beta = threadWithHistory(`rapid-b-${destination}`, 1);
+    const gamma = threadWithHistory(`rapid-c-${destination}`, 1);
+    using _environment = installFakeEnvironment([alpha, beta, gamma]);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const route = (thread: ThreadId) => `/${ENVIRONMENT_ID}/${thread}`;
+    const history = createMemoryHistory({ initialEntries: [route(alpha.id)] });
+    const router = getRouter(history);
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false });
+    await expect.element(page.getByText(`Answer 0 for ${alpha.id}.`)).toBeVisible();
+    const click = (thread: ThreadId) => {
+      const key = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, thread));
+      const row = document.querySelector<HTMLElement>(
+        `[role="button"][data-sidebar-row="${key}"]`,
+      )!;
+      row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+      row.click();
+    };
+    const paths: string[] = [];
+    const unsubscribe = history.subscribe(({ location }) => paths.push(location.pathname));
+    using _unsubscribe = { [Symbol.dispose]: unsubscribe };
+    // Neither cold target replies. The second click must own its full wait and only
+    // the winning navigation may enter history, even if the first wait expires.
+    using _pause = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () => Stream.never);
+    click(beta.id);
+    if (destination === "settings") {
+      await router.navigate({ to: "/settings/general" });
+      await expect.element(page.getByRole("dialog").first()).toBeVisible();
+      expect(router.state.location.pathname).toBe("/settings/general");
+    } else {
+      click(gamma.id);
+      await vi.waitFor(() => expect(router.state.location.pathname).toBe(route(gamma.id)));
+    }
+    expect(paths).not.toContain(route(beta.id));
+  },
+);
+
 // regression: #57058 clicking the open thread's sidebar row again left focus on the row
 it("clicking the open thread's sidebar row again keeps the composer ready to type", async () => {
   await page.viewport(1400, 900);

@@ -1,7 +1,10 @@
+import type { EnvironmentThreadState } from "@t3tools/client-runtime/state/threads";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { useEffect, useRef } from "react";
 
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { waitForAtomValue } from "~/state/waitForAtomValue";
 import { environmentThreadDetails, environmentThreadStateAtom } from "~/state/threads";
@@ -10,27 +13,55 @@ const INTENT_DELAY_MS = 150;
 // A tap leaves the row before its click opens the thread, so the hold outlives the pointer.
 const RELEASE_DELAY_MS = 1_000;
 
-// The pointer can press and release in the same task, before even a local snapshot arrives.
-// Give only an existing prefetch a short head start. The router owns superseding navigation,
-// and a slow or offline host still reaches the normal loading and error UI.
+// The click can follow pointerdown before a local snapshot arrives. Hold only that
+// click, never a router load, so an old snapshot cannot commit a newer pending route.
 const SNAPSHOT_GRACE_MS = 80;
 const intents = new Set<ScopedThreadRef>();
 
-export async function waitForThreadIntent(ref: ScopedThreadRef) {
-  for (const intent of intents) {
-    if (intent.environmentId !== ref.environmentId || intent.threadId !== ref.threadId) continue;
-    await waitForAtomValue({
-      registry: appAtomRegistry,
-      atom: environmentThreadDetails.stateAtom(ref),
-      predicate: (state) =>
+export function useThreadIntentNavigation() {
+  const router = useRouter();
+  const generation = useRef(0);
+  const cancel = useStableCallback(() => {
+    generation.current += 1;
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- discard delayed clicks on any other navigation or sidebar teardown
+  useEffect(() => {
+    const unlisten = router.history.subscribe(cancel);
+    const unsubscribe = router.subscribe("onBeforeLoad", ({ pathChanged }) => {
+      if (pathChanged) cancel();
+    });
+    return () => {
+      cancel();
+      unlisten();
+      unsubscribe();
+    };
+  }, [router, cancel]);
+
+  const open = useStableCallback((ref: ScopedThreadRef, navigate: () => void) => {
+    cancel();
+    const click = generation.current;
+    for (const intent of intents) {
+      if (intent.environmentId !== ref.environmentId || intent.threadId !== ref.threadId) continue;
+      const atom = environmentThreadDetails.stateAtom(ref);
+      const ready = (state: EnvironmentThreadState) =>
         Option.isSome(state.data) ||
         Option.isSome(state.error) ||
         state.status === "deleted" ||
-        state.status === "live",
-      timeoutMs: SNAPSHOT_GRACE_MS,
-    });
-    return;
-  }
+        state.status === "live";
+      if (ready(appAtomRegistry.get(atom))) break;
+      void waitForAtomValue({
+        registry: appAtomRegistry,
+        atom,
+        predicate: ready,
+        timeoutMs: SNAPSHOT_GRACE_MS,
+      }).then(() => {
+        if (click === generation.current) navigate();
+      });
+      return;
+    }
+    navigate();
+  });
+  return { open, cancel };
 }
 
 /**

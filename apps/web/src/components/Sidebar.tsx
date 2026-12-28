@@ -283,6 +283,7 @@ import {
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
+import { useThreadIntentNavigation } from "./sidebar/useThreadIntentPrefetch";
 import { SidebarGuaguaEntry } from "./sidebar/SidebarGuaguaEntry";
 import {
   guaguaShortcutLabel,
@@ -1995,7 +1996,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   };
 
   const readOpensPullRequestsInRightPanel = useStableCallback(() => routeThreadRef !== null);
+  const intentNavigation = useThreadIntentNavigation();
   const handleThreadClick = (event: ReactMouseEvent, threadRef: ScopedThreadRef) => {
+    intentNavigation.cancel();
     if (isSidebarNestedLinkClick(event.target)) return;
     const isMac = isMacPlatform(navigator.platform);
     const isModClick = isMac ? event.metaKey : event.ctrlKey;
@@ -2014,20 +2017,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       rangeSelectTo(threadKey, orderedThreadKeysRef.current, openThreadKey);
       return;
     }
+    if (routeThreadKey !== threadKey) {
+      intentNavigation.open(threadRef, () => navigateToThread(threadRef));
+      return;
+    }
     // macOS keeps counting quick clicks across rows, so only the open row's trailing click is a double-click.
-    if (routeThreadKey === threadKey) {
-      if (isTrailingDoubleClick(event.detail)) return;
-      // Staying on the same route skips the usual thread-entry focus effect.
-      if (event.detail === 1 && !isMobile && !window.matchMedia("(pointer: coarse)").matches) {
-        const { terminalOpen } = selectThreadTerminalUiState(
-          useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
-          threadRef,
-        );
-        if (!terminalOpen) composerRef?.current?.focusAtEnd();
-      }
+    if (isTrailingDoubleClick(event.detail)) return;
+    // Staying on the same route skips the usual thread-entry focus effect.
+    if (event.detail === 1 && !isMobile && !window.matchMedia("(pointer: coarse)").matches) {
+      const { terminalOpen } = selectThreadTerminalUiState(
+        useTerminalUiStateStore.getState().terminalUiStateByThreadKey,
+        threadRef,
+      );
+      if (!terminalOpen) composerRef?.current?.focusAtEnd();
     }
     navigateToThread(threadRef);
-    if (routeThreadKey !== threadKey) return;
     const doc = event.currentTarget.ownerDocument;
     restoreFocusOnThreadReenter(threadRef, doc);
     if (renamingThreadKey === threadKey) return;
@@ -3852,7 +3856,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const handleSelectGuaguaStable = useStableCallback(() => {
     if (primaryGuaguaThread === null) return;
     if (isSearchingThreads) clearThreadSearch();
-    openListedThread(scopeThreadRef(primaryGuaguaThread.environmentId, primaryGuaguaThread.id));
+    const ref = scopeThreadRef(primaryGuaguaThread.environmentId, primaryGuaguaThread.id);
+    intentNavigation.open(ref, () => openListedThread(ref));
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to window keydown for thread navigation shortcuts using the current thread list
