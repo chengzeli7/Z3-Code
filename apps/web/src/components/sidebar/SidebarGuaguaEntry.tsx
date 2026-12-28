@@ -12,6 +12,7 @@ import { useUiStateStore } from "~/uiStateStore";
 import { cn } from "~/lib/utils";
 import { resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { GuaguaAvatar } from "../chat/GuaguaAvatar";
+import { useThreadIntentPrefetch } from "./useThreadIntentPrefetch";
 import { guaguaSidebarThreadKey } from "./guaguaSidebar.logic";
 
 function UnreadPill({ count }: { readonly count: number }) {
@@ -91,6 +92,9 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
   readonly isWorking?: boolean | undefined;
   readonly onSelect: () => void;
 }) {
+  const prefetch = useThreadIntentPrefetch(
+    thread && !isActive ? { environmentId: thread.environmentId, threadId: thread.id } : null,
+  );
   const guaguaDisplayName = useGuaguaDisplayName();
   const customName = useGuaguaAvatarStore((state) => state.customName);
   const displayTitle = customName ?? title ?? guaguaDisplayName;
@@ -103,6 +107,7 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
         data-active={isActive ? "true" : "false"}
         aria-current={isActive ? "page" : undefined}
         aria-label={shortcutLabel ? `${displayTitle} (${shortcutLabel})` : displayTitle}
+        {...prefetch}
         onClick={onSelect}
         className={cn(
           "guagua-glass-island group/guagua-entry flex h-14 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",

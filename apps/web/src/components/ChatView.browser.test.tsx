@@ -1712,6 +1712,91 @@ it("a sent message keeps its prompt in the saved draft until its file finishes u
   expect(readComposerDraftPrompt(threadRef)).toContain("Summarise the slowest steps");
 });
 
+it("commits a prefetched sidebar thread with its messages and preserves the outgoing draft", async () => {
+  await page.viewport(1400, 900);
+  const alpha = threadWithHistory("fast-alpha", 1);
+  const beta = threadWithHistory("fast-beta", 12);
+  const projectId = ProjectId.make("fast-manager");
+  const manager = { ...threadWithHistory("fast-manager", 2), projectId, pinned: true as const };
+  using _environment = installFakeEnvironment([alpha, beta, manager], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${alpha.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  const editor = page.getByTestId("composer-editor");
+  await expect.element(page.getByText(`Answer 0 for ${alpha.id}.`)).toBeVisible();
+  await userEvent.click(editor);
+  await insertText("keep my draft");
+  await expect.element(editor).toHaveTextContent("keep my draft");
+
+  const row = (id: ThreadId) =>
+    document.querySelector<HTMLElement>(
+      id === manager.id
+        ? "[data-guagua-sidebar-entry]"
+        : `[role="button"][data-sidebar-row="${scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, id))}"]`,
+    )!;
+  const blank: string[] = [];
+  const observer = new MutationObserver(() => {
+    if (document.querySelector("[data-timeline-loading]"))
+      blank.push(router.state.location.pathname);
+  });
+  observer.observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["data-timeline-loading"],
+  });
+  using _stop = { [Symbol.dispose]: () => observer.disconnect() };
+  for (const thread of [beta, manager, alpha]) {
+    // No hover dwell. A click can follow pointerdown before the socket has responded.
+    const target = row(thread.id);
+    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "mouse" }));
+    target.click();
+    target.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" }));
+    await vi.waitFor(() => expect(row(thread.id).getAttribute("aria-current")).toBe("page"));
+    await expect
+      .element(page.getByText(`Answer ${thread.runs.length - 1} for ${thread.id}.`))
+      .toBeVisible();
+    if (thread !== alpha) await expect.element(editor).not.toHaveTextContent("keep my draft");
+  }
+  expect(blank).toEqual([]);
+  await expect.element(editor).toHaveTextContent("keep my draft");
+});
+
+it("does not trap sidebar navigation when a prefetched thread has no snapshot", async () => {
+  await page.viewport(1400, 900);
+  const alpha = threadWithHistory("slow-alpha", 1);
+  const beta = threadWithHistory("slow-beta", 1);
+  using _environment = installFakeEnvironment([alpha, beta]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${alpha.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByText(`Answer 0 for ${alpha.id}.`)).toBeVisible();
+  using _pause = answerRpc(ORCHESTRATION_V2_WS_METHODS.subscribeThread, () => Stream.never);
+  const key = scopedThreadKey(scopeThreadRef(ENVIRONMENT_ID, beta.id));
+  const row = page.elementLocator(
+    document.querySelector<HTMLElement>(`[role="button"][data-sidebar-row="${key}"]`)!,
+  );
+  await row.click();
+  await expect.element(row).toHaveAttribute("aria-current", "page");
+  expect(document.querySelector("[data-timeline-loading]")).not.toBeNull();
+  expect(document.querySelector(".messages-timeline-scroll")?.textContent).not.toContain(alpha.id);
+});
+
 // regression: #57058 clicking the open thread's sidebar row again left focus on the row
 it("clicking the open thread's sidebar row again keeps the composer ready to type", async () => {
   await page.viewport(1400, 900);
