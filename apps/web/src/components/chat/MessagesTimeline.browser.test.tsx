@@ -1884,7 +1884,7 @@ it.each([true, false])(
 );
 
 it.each(["ordinary", "manager", "without-receipts"] as const)(
-  "keeps reply times stable as historical manager actions fade in (%s thread)",
+  "keeps historical and latest reply actions visible beside stable timestamps (%s thread)",
   async (mode) => {
     setup();
     await page.viewport(1024, 768);
@@ -1945,15 +1945,14 @@ it.each(["ordinary", "manager", "without-receipts"] as const)(
         expect(time.checkVisibility({ opacityProperty: true }), id).toBe(true),
       );
       const copy = bar.querySelector<HTMLButtonElement>('[aria-label="Copy message"]')!;
-      const hidden = manager && id !== "latest";
-      expect(copy.checkVisibility({ opacityProperty: true })).toBe(!hidden);
-      if (!hidden) continue;
+      expect(copy.checkVisibility({ opacityProperty: true }), id).toBe(true);
+      expect(getComputedStyle(bar).opacity).toBe("1");
       const position = time.getBoundingClientRect().left;
       copy.focus();
       await vi.waitFor(() => expect(getComputedStyle(bar).opacity).toBe("1"));
       expect(time.getBoundingClientRect().left).toBe(position);
       copy.blur();
-      await vi.waitFor(() => expect(getComputedStyle(bar).opacity).toBe("0"));
+      expect(getComputedStyle(bar).opacity).toBe("1");
       await userEvent.hover(time);
       await vi.waitFor(() => expect(getComputedStyle(bar).opacity).toBe("1"));
       expect(time.getBoundingClientRect().left).toBe(position);
@@ -3934,6 +3933,10 @@ describe("P0 thinking status row and subagent aggregation", () => {
     )!;
     await click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    // Let the background activity reporter attach its listener before measuring text updates.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
     using added = vi.spyOn(document, "addEventListener");
     for (const next of ["First stage in progress", "First stage has finished"]) {
       await act(() => registry.set(text, next));
