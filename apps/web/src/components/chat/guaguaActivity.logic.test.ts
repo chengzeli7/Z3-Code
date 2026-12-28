@@ -806,3 +806,92 @@ it("moves one task within bounds and reports when nothing changes", () => {
   expect(movedOrder(ids, "T1", -1)).toBeNull();
   expect(movedOrder(ids, "T9", 1)).toBeNull();
 });
+
+const approvalTodo = {
+  ...target,
+  group: "decision" as const,
+  ledger: { ...ledger, phase: "approval" as const },
+};
+const stuck = {
+  kind: "orphan-child" as const,
+  key: "orphan:build",
+  threadId: target.threadId,
+  environmentId: env,
+  title: "Build",
+  state: "stuck" as const,
+  updatedAt: "2026-12-25T00:00:00Z",
+  errorDetail: null,
+};
+
+it("joins the live approval destination even when its subscription started on an earlier run", () => {
+  const request = step("review", "approval_pending", "build", "Build");
+  const input = {
+    ...base,
+    todos: [approvalTodo],
+    shells: [shell("build", "retry", "waiting", { hasPendingUserInput: true })],
+    tasks: [{ ...request, receipt: { ...request.receipt, requestedRunId: RunId.make("first") } }],
+    orphans: [stuck],
+  };
+  const groups = projectWork(input);
+  expect(groups.decisions.map((goal) => goal.key)).toEqual(["T12"]);
+  expect(groups.decisions[0]?.attention).toEqual(input.tasks);
+  expect(groups.decisions[0]?.orphans).toEqual([stuck]);
+  expect(groups.orphans).toEqual([]);
+  const finished = projectWork({
+    ...input,
+    todos: [target],
+    shells: [shell("build", "retry", "completed")],
+    orphans: [],
+  });
+  expect(finished.decisions).toEqual([]);
+  expect(finished.active[0]?.attention).toEqual([]);
+});
+
+it("keeps a remote approval separate and leaves unrelated stuck threads actionable", () => {
+  const request = step("remote", "approval_pending", "build", "Build");
+  const other = { ...stuck, threadId: ThreadId.make("another"), key: "orphan:another" };
+  const groups = projectWork({
+    ...base,
+    todos: [approvalTodo],
+    tasks: [
+      { ...request, receipt: { ...request.receipt, environmentId: EnvironmentId.make("air") } },
+    ],
+    orphans: [stuck, other],
+  });
+  expect(groups.decisions.map((goal) => goal.key)).toEqual(["T12", "remote"]);
+  expect(groups.decisions[0]?.attention).toEqual([]);
+  expect(groups.orphans).toEqual([other]);
+});
+
+it("keeps one copy of each action when a retry, failure and multiple reminders overlap", () => {
+  const request = step("review", "approval_pending", "build", "Build");
+  const tasks = [
+    step("retry", "running", "build", "Build"),
+    failure("failed", "build", "first"),
+    request,
+  ];
+  const groups = projectWork({
+    ...base,
+    todos: [approvalTodo, { ...approvalTodo, id: "T13" }],
+    tasks,
+    orphans: [stuck, stuck],
+  });
+  expect(groups.decisions).toHaveLength(1);
+  expect(groups.decisions[0]?.todos.map((todo) => todo.id)).toEqual(["T12", "T13"]);
+  expect(groups.decisions[0]?.steps).toHaveLength(3);
+  expect(groups.decisions[0]?.attention).toEqual([request]);
+  expect(groups.decisions[0]?.orphans).toEqual([stuck]);
+  expect(groups.background).toEqual([]);
+});
+
+it("ignores only the current stuck snapshot and never consumes a pending approval", () => {
+  const dismissed = { [env + ":" + target.threadId]: stuck.updatedAt };
+  const input = { ...base, dismissed, orphans: [stuck] };
+  expect(projectWork(input).active).toHaveLength(1);
+  const request = step("review", "approval_pending", "build", "Build");
+  const groups = projectWork({ ...input, tasks: [request] });
+  expect(groups.decisions[0]?.attention).toEqual([request]);
+  expect(groups.decisions[0]?.orphans).toEqual([]);
+  const newer = { ...stuck, updatedAt: "2026-12-26T00:00:00Z" };
+  expect(projectWork({ ...input, orphans: [newer] }).decisions[0]?.orphans).toEqual([newer]);
+});

@@ -7,7 +7,7 @@ import {
   workLinkLabels,
   type ManagerActivity,
 } from "./guaguaActivity.logic";
-import type { GuaguaWorkingItem } from "./guaguaRelayAdapter";
+import type { GuaguaOrphanChildItem, GuaguaWorkingItem } from "./guaguaRelayAdapter";
 
 type WorkPhase = "decision" | "running" | "queued" | "waiting" | "memo" | "done";
 export type WorkStep = ManagerActivity | GuaguaWorkingItem;
@@ -22,6 +22,7 @@ export interface WorkGoal {
   threads: EnvironmentThreadShell[];
   /** Requests and failures nobody has dealt with, newest first. */
   attention: ManagerActivity[];
+  orphans: GuaguaOrphanChildItem[];
 }
 
 /** The ledger row a goal was built from, when there is a ledger. */
@@ -96,6 +97,7 @@ function newGoal(key: string, title: string, phase: WorkPhase, status: string | 
     steps: [],
     threads: [],
     attention: [],
+    orphans: [],
   };
 }
 
@@ -106,6 +108,7 @@ export function projectWork(input: {
   archive: readonly ManagerTodo[];
   tasks: readonly ManagerActivity[];
   working: readonly GuaguaWorkingItem[];
+  orphans?: readonly GuaguaOrphanChildItem[];
   shells: readonly EnvironmentThreadShell[];
   dismissed?: Readonly<Record<string, string>>;
 }) {
@@ -127,13 +130,28 @@ export function projectWork(input: {
       ? JSON.stringify([todo.id, project])
       : todo.id;
   }
+  // Open bindings own attention even when a previous run also appears in the archive.
+  // Keep the stricter run matching below for historical steps.
+  const destinations = new Map<string, WorkGoal>();
+  const destination = (id: ThreadId, env = input.environmentId) => JSON.stringify([env, id]);
+  const decisionKeys = new Map<ThreadId, string>();
   for (const todo of input.todos) {
-    const key = keyFor(todo);
+    const review = todo.group === "decision" && todo.threadId;
+    const key = (review && decisionKeys.get(review)) || keyFor(todo);
+    if (review) decisionKeys.set(review, key);
     const goal = goals.get(key) ?? newGoal(key, todo.title, todoPhase(todo), todo.status);
     goal.todos.push(todo);
     if (todo.group === "decision") goal.phase = "decision";
     goals.set(key, goal);
     if (todo.threadId) bind(todo.threadId, goal);
+    const claim = (id: ThreadId) => {
+      const key = destination(id);
+      if (!destinations.has(key) || goal.phase === "decision") destinations.set(key, goal);
+    };
+    if (todo.threadId) claim(todo.threadId);
+    for (const fact of todo.ledger?.facts ?? []) {
+      if (fact.kind === "thread" && fact.ref) claim(ThreadId.make(fact.ref));
+    }
   }
   for (const todo of input.archive) {
     if (!todo.id || /-R\d+$/.test(todo.id)) continue;
@@ -222,6 +240,16 @@ export function projectWork(input: {
   const outstanding = new Set(
     input.tasks.filter((task) => needsAttention(task.receipt) && !expired(task)),
   );
+  const orphansByThread = new Map<string, GuaguaOrphanChildItem>();
+  for (const item of input.orphans ?? []) {
+    if (input.dismissed?.[item.environmentId + ":" + item.threadId] !== item.updatedAt)
+      orphansByThread.set(destination(item.threadId, item.environmentId), item);
+  }
+  const actionable = new Set(orphansByThread.keys());
+  for (const { receipt } of outstanding) {
+    if (receipt.childThreadId)
+      actionable.add(destination(receipt.childThreadId, receipt.environmentId));
+  }
   const represented = new Set<string>();
   // Several subscriptions can point to the same review destination.
   const localApprovals = new Set<ThreadId>();
@@ -257,9 +285,14 @@ export function projectWork(input: {
   for (const task of tasks) {
     if (task.receipt.status !== "running" && !outstanding.has(task)) continue;
     const id = markerOf(task);
-    if (id && !goals.has(id)) goals.set(id, newGoal(id, task.title, "running", null));
+    if (id && !goals.has(id)) {
+      const child = task.receipt.childThreadId;
+      if (child && actionable.has(destination(child)) && destinations.has(destination(child)))
+        continue;
+      goals.set(id, newGoal(id, task.title, "running", null));
+    }
   }
-  const reviews = new Set<string>();
+
   for (const task of tasks) {
     const { childThreadId, environmentId, status, requestedRunId, resultRunId } = task.receipt;
     const local =
@@ -278,6 +311,8 @@ export function projectWork(input: {
     const explicit = markerOf(task);
     const bound = local && unambiguous ? owner(local) : undefined;
     let goal = explicit ? (bound?.todos[0]?.id === explicit ? bound : goals.get(explicit)) : bound;
+    const target = childThreadId && destination(childThreadId, environmentId);
+    if (active && target && actionable.has(target)) goal = destinations.get(target) ?? goal;
     if (goal?.phase === "done" && active) goal = undefined;
     if (!goal && active) {
       goal = newGoal(task.id, task.title, "running", null);
@@ -287,24 +322,26 @@ export function projectWork(input: {
       if (child) goal.threads.push(child);
     }
     if (!goal) continue;
+    if (target && active && actionable.has(target)) destinations.set(target, goal);
     if (local && current && active) {
       represented.add(local);
       if (unambiguous && !bindings.has(local)) bind(local, goal);
     }
     goal.steps.push(task);
     if (outstanding.has(task)) {
-      if (status === "approval_pending") {
-        const destination = JSON.stringify([
-          goal.key,
-          environmentId ?? input.environmentId,
-          childThreadId,
-        ]);
-        if (reviews.has(destination)) continue;
-        reviews.add(destination);
-      }
-      goal.attention.push(task);
+      const index = target
+        ? goal.attention.findIndex(
+            ({ receipt }) =>
+              receipt.childThreadId === childThreadId &&
+              (receipt.environmentId ?? input.environmentId) ===
+                (environmentId ?? input.environmentId),
+          )
+        : -1;
+      if (index === -1) goal.attention.push(task);
+      else if (status === "approval_pending" && goal.attention[index]?.receipt.status === "failed")
+        goal.attention[index] = task;
       // The ledger already weighs its own threads, including how long a failure may wait.
-      if (!ledgerOf(goal)) goal.phase = "decision";
+      if (!ledgerOf(goal) || status === "approval_pending") goal.phase = "decision";
     }
   }
 
@@ -357,12 +394,22 @@ export function projectWork(input: {
     }
     goal.steps.push(item);
   }
-  const all = [...goals.values()];
+  const orphans: GuaguaOrphanChildItem[] = [];
+  for (const [key, item] of orphansByThread) {
+    const goal = destinations.get(key);
+    if (!goal) orphans.push(item);
+    else {
+      goal.orphans.push(item);
+      goal.phase = "decision";
+    }
+  }
+  const all = [...goals.values()].filter((goal) => goal.todos.length || goal.steps.length);
   for (const goal of all) goal.steps.sort((a, b) => stepTime(b) - stepTime(a));
   // A number the ledger has not delivered yet is still tracked work.
   const tracked = (goal: WorkGoal) => goal.todos.length > 0 || /^T\d+$/.test(goal.key);
   const open = all.filter((g) => g.phase !== "decision" && g.phase !== "done");
   return {
+    orphans,
     decisions: all.filter((g) => g.phase === "decision"),
     active: open.filter((g) => tracked(g) && (g.phase === "running" || g.phase === "queued")),
     waiting: open.filter((g) => tracked(g) && g.phase === "waiting"),

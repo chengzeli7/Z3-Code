@@ -23,7 +23,8 @@ import { readEnvironment } from "../../state/environments";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { isThreadPoppedOut } from "../../threadPopoutStore";
 import { useProjectFileQuery } from "../files/projectFilesQueryState";
-import { useGuaguaRailStore } from "../../backgroundRelayStore";
+import { OrphanChildRow } from "./BackgroundRelayRail";
+import { guaguaOrphanKey, useGuaguaRailStore } from "../../backgroundRelayStore";
 import {
   FeishuNotes,
   LedgerActions,
@@ -44,7 +45,7 @@ import {
   type WorkGoal,
   type WorkStep,
 } from "./guaguaWork";
-import type { ManagerCompletionReceipt, ScopedThreadRef } from "@t3tools/contracts";
+import type { ManagerCompletionReceipt, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
   ChevronRightIcon,
@@ -246,10 +247,12 @@ function ActivityItem({
   task,
   open,
   hideAction = false,
+  hasShortcut = false,
 }: {
   task: ManagerActivity;
   open: OpenThread;
   hideAction?: boolean;
+  hasShortcut?: boolean;
 }) {
   const gt = useGT();
   const label = useStatusLabel(task.receipt.status);
@@ -268,7 +271,7 @@ function ActivityItem({
           : Clock3Icon;
   return (
     <div className="flex items-start gap-2 py-1.5">
-      {childThreadId ? (
+      {childThreadId && !hasShortcut ? (
         <button
           className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-foreground/12"
           type="button"
@@ -302,7 +305,7 @@ function ActivityItem({
             </span>
           </summary>
           {expanded && <Evidence task={task} />}
-          {expanded && !attention && <OpenTask task={task} open={open} />}
+          {expanded && !attention && !hasShortcut && <OpenTask task={task} open={open} />}
         </details>
         {!hideAction && attention && task.receipt.childThreadId && (
           <div className="mt-1">
@@ -370,7 +373,7 @@ function RelayItem({
 
 type ArchiveInput = { id: string; revision: number };
 type ArchiveTodo = (input: ArchiveInput) => Promise<void>;
-type GoalActions = Pick<WorkProps, "relay" | "open" | "onBringToChat"> & {
+type GoalActions = Pick<WorkProps, "relay" | "open" | "onBringToChat" | "threadRef"> & {
   archiveTodo: ArchiveTodo | null;
   updateLedger: UpdateLedger;
 };
@@ -566,6 +569,7 @@ function GoalRow({
   open,
   onBringToChat,
   archiveTodo,
+  threadRef,
   updateLedger,
   relay,
   onExit,
@@ -622,7 +626,8 @@ function GoalRow({
     ? request.receipt.status === "failed"
       ? gt`Failed`
       : gt`Needs approval or an answer`
-    : (goal.phase === "running" ? progress : null) ||
+    : (goal.orphans.length ? gt`Stuck` : null) ||
+      (goal.phase === "running" ? progress : null) ||
       goal.status ||
       (workflow?.workflowKind === "pr_watch"
         ? gt`Watching CI & reviews…`
@@ -658,6 +663,26 @@ function GoalRow({
     ) : null;
   const todo = goal.todos[0];
   const direct = goal.phase === "decision";
+  const localActions = new Set<ThreadId>();
+  for (const { receipt } of direct ? goal.attention : []) {
+    if (
+      receipt.childThreadId &&
+      (!receipt.environmentId || receipt.environmentId === threadRef.environmentId)
+    ) {
+      localActions.add(receipt.childThreadId);
+    }
+  }
+  const fallback = goal.orphans.filter((item) => !localActions.has(item.threadId));
+  for (const item of fallback) localActions.add(item.threadId);
+  const approvalThread = direct
+    ? goal.todos.find((entry) => entry.ledger?.phase === "approval")?.threadId
+    : null;
+  const reviewLedger = approvalThread && !localActions.has(approvalThread);
+  if (approvalThread) localActions.add(approvalThread);
+  const failures = !ledger ? goal.attention.filter((task) => task.receipt.status === "failed") : [];
+  const canIgnore = goal.orphans.length > 0 || failures.length > 0;
+  const liveStatus =
+    request?.receipt.status === "approval_pending" || goal.orphans.length ? status : null;
   const troubled =
     ledger?.phase === "failed" ||
     ledger?.phase === "bounced" ||
@@ -720,7 +745,9 @@ function GoalRow({
               />
               <span data-work-status="" className="min-w-0 whitespace-pre-line">
                 {ledger
-                  ? ledgerStatus(ledger)
+                  ? liveStatus && ledger.phase !== "question" && ledger.phase !== "approval"
+                    ? liveStatus
+                    : ledgerStatus(ledger)
                   : label + (status && status !== label ? " · " + status : "")}
               </span>
             </span>
@@ -756,17 +783,26 @@ function GoalRow({
           </div>
         )}
       </div>
-      {direct && todo && updateLedger && <QuestionOptions todo={todo} update={updateLedger} />}
-      {todo?.ledger?.promise && (direct || expanded || ledger?.phase === "promise") && (
-        <PromiseDetails todo={todo} update={updateLedger} />
-      )}
       {direct &&
-        goal.attention.map((task, index) => (
-          <div
-            key={task.id}
-            className={cn("flex flex-wrap gap-1.5 px-2.5", expanded ? "pb-2.5" : "pb-2")}
-          >
+        updateLedger &&
+        goal.todos.map(
+          (entry) =>
+            entry.ledger?.question && (
+              <QuestionOptions key={entry.id} todo={entry} update={updateLedger} />
+            ),
+        )}
+      {goal.todos.map(
+        (entry) =>
+          entry.ledger?.promise &&
+          (direct || expanded || entry.ledger.phase === "promise") && (
+            <PromiseDetails key={entry.id} todo={entry} update={updateLedger} />
+          ),
+      )}
+      {direct && (goal.attention.length > 0 || fallback.length > 0 || reviewLedger) && (
+        <div className={cn("flex flex-wrap gap-1.5 px-2.5", expanded ? "pb-2.5" : "pb-2")}>
+          {goal.attention.map((task, index) => (
             <OpenTask
+              key={task.id}
               task={task}
               open={open}
               decision
@@ -776,19 +812,47 @@ function GoalRow({
                   : undefined
               }
             />
-            {task.receipt.status === "failed" && !ledger && (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost-muted"
-                data-dismiss-failure={task.id}
-                onClick={() =>
-                  dismiss([{ key: receiptDismissKey(task), updatedAt: String(task.updatedAt) }])
-                }
-              >{gt`Ignore`}</Button>
-            )}
-          </div>
-        ))}
+          ))}
+          {fallback.map((item) => (
+            <Button
+              key={item.key}
+              size="xs"
+              variant="decision"
+              onClick={() => open(item.threadId, item.environmentId)}
+            >
+              {item.threadId === approvalThread ? gt`Review request` : gt`Open thread`}
+              <ArrowUpRightIcon />
+            </Button>
+          ))}
+          {reviewLedger && (
+            <Button size="xs" variant="decision" onClick={() => open(approvalThread)}>
+              {gt`Review request`}
+              <ArrowUpRightIcon />
+            </Button>
+          )}
+          {canIgnore && (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-muted"
+              data-dismiss-failure={failures[0]?.id}
+              onClick={() =>
+                dismiss([
+                  ...goal.orphans.map((item) => ({
+                    key: guaguaOrphanKey(item.environmentId, item.threadId),
+                    updatedAt: item.updatedAt,
+                  })),
+                  ...goal.steps.flatMap((step) =>
+                    !ledger && "receipt" in step && step.receipt.status === "failed"
+                      ? [{ key: receiptDismissKey(step), updatedAt: String(step.updatedAt) }]
+                      : [],
+                  ),
+                ])
+              }
+            >{gt`Ignore`}</Button>
+          )}
+        </div>
+      )}
       {expanded && (
         <div
           className={cn(
@@ -800,7 +864,7 @@ function GoalRow({
           <p className="whitespace-pre-wrap text-foreground">{goal.title}</p>
           {goal.todos.slice(1).map((entry) => (
             <p
-              key={entry.threadId ?? entry.title}
+              key={JSON.stringify([entry.id, entry.threadId, entry.title])}
               className="whitespace-pre-wrap text-muted-foreground"
             >
               {entry.title} · {entry.status}
@@ -856,7 +920,7 @@ function GoalRow({
                     onClick={() => onBringToChat(buildManagerTodoQuote(entry))}
                   >{gt`Quote`}</Button>
                 )}
-                {entry.threadId && (
+                {entry.threadId && !localActions.has(entry.threadId) && (
                   <Button
                     variant="outline"
                     size="xs"
@@ -874,6 +938,7 @@ function GoalRow({
             .filter(
               (thread) =>
                 thread.lineage.relationshipToParent === "subagent" &&
+                !localActions.has(thread.id) &&
                 !goal.steps.some((step) =>
                   "receipt" in step
                     ? step.receipt.childThreadId === thread.id
@@ -902,7 +967,7 @@ function GoalRow({
               <p className="whitespace-pre-wrap text-foreground">
                 {workLinkLabels(round.title)} {round.status}
               </p>
-              {round.threadId && (
+              {round.threadId && !localActions.has(round.threadId) && (
                 <Button
                   size="xs"
                   variant="outline"
@@ -929,6 +994,12 @@ function GoalRow({
                     task={step}
                     open={open}
                     hideAction={direct || !goal.attention.includes(step)}
+                    hasShortcut={
+                      !!step.receipt.childThreadId &&
+                      (!step.receipt.environmentId ||
+                        step.receipt.environmentId === threadRef.environmentId) &&
+                      localActions.has(step.receipt.childThreadId)
+                    }
                   />
                 </div>
               );
@@ -1070,12 +1141,14 @@ function WorkPanel({
   const completed = readCompletedGoals(
     enabled && !archive.error ? (archive.data?.contents ?? "") : "",
   );
+  const dismissOrphan = useGuaguaRailStore((state) => state.dismissOrphan);
   const groups = projectWork({
     environmentId: threadRef.environmentId,
     todos: query.data?.items?.filter((item) => !removed.has(item)) ?? [],
     archive: completed,
     tasks,
     working: relay.working,
+    orphans: relay.needs.filter((item) => item.kind === "orphan-child"),
     shells,
     dismissed,
   });
@@ -1094,7 +1167,7 @@ function WorkPanel({
   const changed = groups.waiting.filter(
     (goal) => (ledgerOf(goal)?.changedAt ?? "") > seenAt,
   ).length;
-  const decisionCount = pending + groups.decisions.length;
+  const decisionCount = pending + groups.decisions.length + groups.orphans.length;
   const outcomes = groups.done.slice(0, 5);
   const past = groups.done.slice(outcomes.length);
   const archiveTodo: ArchiveTodo = async (input) => {
@@ -1181,6 +1254,7 @@ function WorkPanel({
     setWaiting(!waiting);
   };
   const actions = {
+    threadRef,
     relay,
     open,
     onBringToChat,
@@ -1218,7 +1292,28 @@ function WorkPanel({
       >
         <GoalList
           items={groups.decisions}
-          decision={{ count: decisionCount, inbox }}
+          decision={{
+            count: decisionCount,
+            inbox: (
+              <>
+                {inbox}
+                {groups.orphans.map((item) => (
+                  <OrphanChildRow
+                    key={item.key}
+                    item={item}
+                    leaving={false}
+                    onOpenThread={open}
+                    onDismiss={(entry) =>
+                      dismissOrphan(
+                        guaguaOrphanKey(entry.environmentId, entry.threadId),
+                        entry.updatedAt,
+                      )
+                    }
+                  />
+                ))}
+              </>
+            ),
+          }}
           {...actions}
         />
         {query.error || query.data?.items === null ? (
@@ -1408,18 +1503,31 @@ export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
   const gt = useGT();
   const { relay, toggle, visible: shown } = props;
   // Ordinary Feishu messages have their own section and count.
-  const needs = relay.needs.filter((item) => !isRadarOnly(item));
+  const needs = relay.needs.filter((item) => !isRadarOnly(item) && item.kind !== "orphan-child");
   const pending = Math.max(
     needs.length + relay.alerts.length,
-    relay.counts.unlistedOpenQuestions - (relay.needs.length - needs.length),
+    relay.counts.unlistedOpenQuestions - relay.needs.filter(isRadarOnly).length,
   );
   // The same subscription the panel uses. A question must stay visible while the panel is closed.
   const todos = useEnvironmentQuery(
     serverEnvironment.managerTodos({ environmentId: props.threadRef.environmentId, input: {} }),
   );
-  const asked = todos.data?.items?.filter((item) => item.ledger && item.group === "decision") ?? [];
-  const outstanding = pending + asked.length;
-  const firstDecision = needs[0] ?? relay.alerts[0] ?? asked[0];
+  const shells = useQuietThreadShells({ enabled: !shown });
+  const dismissed = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
+  const hidden = shown
+    ? null
+    : projectWork({
+        environmentId: props.threadRef.environmentId,
+        todos: todos.data?.items ?? [],
+        archive: [],
+        tasks: props.tasks,
+        working: [],
+        shells,
+        dismissed,
+        orphans: relay.needs.filter((item) => item.kind === "orphan-child"),
+      });
+  const outstanding = pending + (hidden?.decisions.length ?? 0) + (hidden?.orphans.length ?? 0);
+  const firstDecision = needs[0] ?? relay.alerts[0] ?? hidden?.orphans[0] ?? hidden?.decisions[0];
   return (
     <>
       {!shown && outstanding > 0 && (
