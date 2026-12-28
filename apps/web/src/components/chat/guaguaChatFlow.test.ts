@@ -51,6 +51,7 @@ function openChat() {
     return quietManagerRows(withManagerTasks(raw, [], manager.deliveries), {
       entries,
       queued: manager.queued,
+      ledgerRuns: manager.ledgerRuns,
       place: (rows, liveRunId) => place("manager", rows, liveRunId),
       latestRun,
       runningRunId: isWorking ? live : null,
@@ -88,6 +89,48 @@ describe("inline pages in manager chat", () => {
   } satisfies Item;
   const turn = [ask("question", 1), page, reply("answer", 3)];
   const done = settled("completed");
+
+  const reminder = {
+    ...(ask("[台账提醒]\n- x", 1) as Extract<Item, { type: "user_message" }>),
+    createdBy: "agent",
+    creationSource: "mcp",
+  } satisfies Item;
+
+  it.each(["无需补登，圆桌讨论进行中", "已补登台账 T380", "已同步通知修复线程"])(
+    "hides internal receipts through streaming and replay: %s",
+    (text) => {
+      const chat = openChat();
+      expect(flow(chat([reminder, reply(text, 2, true)]))).toEqual([]);
+      expect(flow(chat([reminder, page, reply(text, 3)], done))).toEqual(["html-render"]);
+      expect(flow(rowsOf([reminder, reply(text, 3)], done))).toEqual([]);
+      expect(flow(rowsOf([ask(reminder.text, 1), reply(text, 3)], done))).toEqual([
+        reminder.text,
+        text,
+      ]);
+    },
+  );
+
+  it("keeps receipts in separate human turns even after queued reminders", () => {
+    const old = RunId.make("old-ledger");
+    const items = [
+      { ...reminder, inputIntent: "queued_turn" as const, runId: old },
+      reply("已同步通知", 2, false, old),
+      ask("处理了吗", 3),
+      reply("已同步通知用户", 4),
+    ];
+    expect(flow(rowsOf(items, done))).toEqual(["处理了吗", "已同步通知用户"]);
+  });
+
+  it("keeps alerts and human takeovers in a ledger run", () => {
+    const items = [
+      reminder,
+      reply("已核对台账，无需登记", 2),
+      reply("插报一个故障：构建失败", 3),
+      steer("接下来呢", 4, "read"),
+      reply("已同步通知", 6),
+    ];
+    expect(flow(rowsOf(items, done))).toEqual(["插报一个故障：构建失败", "接下来呢", "已同步通知"]);
+  });
 
   it("keeps a published page between the question and reply as the turn completes", () => {
     const chat = openChat();

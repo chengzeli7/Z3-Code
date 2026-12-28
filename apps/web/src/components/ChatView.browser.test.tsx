@@ -3754,6 +3754,28 @@ const sentItem = (
   ...fields,
 });
 
+it("silences ledger receipts without hiding a subsequent manager alert", async () => {
+  await using opened = await openMessenger("ledger", false);
+  const { manager } = opened;
+  const reminder = { messageId: MessageId.make("ledger-trigger"), text: "[台账提醒]\n- x" };
+  const run = runningRun(manager.id, "ledger-run", 2, reminder.messageId);
+  await act(() => emitThreadEvent(manager.id, { type: "run.updated", payload: run }));
+  const send = (payload: OrchestrationV2TurnItem) =>
+    act(() => emitThreadEvent(manager.id, { type: "turn-item.updated", payload }));
+  await send(
+    sentItem(manager.id, reminder, run.id, 10, {
+      inputIntent: "turn_start",
+      createdBy: "agent",
+      creationSource: "mcp",
+    }),
+  );
+  await send(assistantItem(manager.id, run.id, "receipt", 11, "无需补登，圆桌讨论进行中"));
+  await send(assistantItem(manager.id, run.id, "alert", 12, "构建失败，请查看日志"));
+  await expect.element(page.getByText("构建失败，请查看日志")).toBeVisible();
+  expect(managerChat().textContent).not.toMatch(/台账提醒|无需补登/);
+  expect(managerChat().textContent).toContain("ledger: question 0");
+});
+
 it("shows the manager's inline HTML in a sandbox above the reply", async () => {
   await using opened = await openMessenger("inline", true);
   const { manager } = opened;

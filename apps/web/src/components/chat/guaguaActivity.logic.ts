@@ -147,6 +147,21 @@ export function dotDeliveryText({ item }: OrchestrationV2ProjectedTurnItem): str
   return null;
 }
 
+// A ledger run can also carry a real alert. Only suppress bookkeeping acknowledgements.
+function ledgerReceipt(text: string) {
+  const body = text.trim().replace(/\*\*/g, "");
+  if (/[?？]|故障|请你|请承泽|失败|阻塞求助/.test(body)) return false;
+  if (/^(?:这条)?(?:暂时|当前|现在)?还?不需要你拍板/.test(body)) return true;
+  if (/需要你/.test(body)) return false;
+  return (
+    /^(?:无需(?:补登|登记|更新)|不(?:用|必|需要)补登|已(?:补登|同步通知|核对台账|登记台账|更新台账))/.test(
+      body,
+    ) ||
+    /^已确认.{0,64}(?:无需登记|未到需拍板|无需补登)/.test(body) ||
+    /^(?:已更新|已将)?\s*T\d+.{0,40}(?:台账|收进备忘|登记|已更新)/.test(body)
+  );
+}
+
 // Extract deliveries before background routing and turn folding can swallow them.
 // Retain user-role relay markers until routing has removed their associated replies.
 export function managerTimeline(entries: readonly TimelineEntry[]) {
@@ -155,7 +170,32 @@ export function managerTimeline(entries: readonly TimelineEntry[]) {
   const queued: MessageRow[] = [];
   const deliveries: EventRow[] = [];
   const sentMessageIds = new Set<string>();
+  const ledgerRuns = new Set<RunId>();
   for (const entry of entries) {
+    if (entry.kind === "message" && entry.message.runId) {
+      const { role, runId, text, createdBy, inputIntent, streaming } = entry.message;
+      if (role === "user") {
+        if (createdBy === "agent" && /^\s*\[台账提醒\]/.test(text)) {
+          if (inputIntent !== "steer") ledgerRuns.add(runId);
+          continue;
+        }
+        if (ledgerRuns.has(runId) && isManagerUserMessage(entry.message)) ledgerRuns.delete(runId);
+      } else if (
+        role === "assistant" &&
+        ledgerRuns.has(runId) &&
+        (streaming || ledgerReceipt(text))
+      ) {
+        continue;
+      }
+    }
+    if (
+      entry.kind === "sent-message" &&
+      entry.runId &&
+      ledgerRuns.has(entry.runId) &&
+      ledgerReceipt(entry.text)
+    ) {
+      continue;
+    }
     const projectedItem =
       entry.kind === "work"
         ? entry.entry.projectedItem
@@ -209,7 +249,7 @@ export function managerTimeline(entries: readonly TimelineEntry[]) {
       });
     }
   }
-  return { conversation, deliveries, queued };
+  return { conversation, deliveries, queued, ledgerRuns };
 }
 
 // Keep the original projection position, even when a late result updates an older turn.
@@ -274,6 +314,7 @@ type UnfinishedRow = Extract<MessagesTimelineRow, { kind: "manager-unfinished" }
 interface ManagerTurnState {
   readonly entries: readonly TimelineEntry[];
   readonly queued?: readonly MessagesTimelineRow[];
+  readonly ledgerRuns?: ReadonlySet<RunId>;
   /** Puts the visible messages in the order they appeared. */
   readonly place: (
     rows: readonly MessagesTimelineRow[],
@@ -471,7 +512,7 @@ export function quietManagerRows(rows: MessagesTimelineRow[], turn?: ManagerTurn
   const working =
     wait !== undefined ||
     (turn?.isWorking === true && (turn.isCompacting === true || visible.some(streaming)));
-  if (working && !streaming(visible.at(-1))) {
+  if (working && !(active && turn?.ledgerRuns?.has(active)) && !streaming(visible.at(-1))) {
     visible.push({
       kind: "thinking",
       id: wait?.id ?? LIVE_ACTIVITY_ROW_ID,

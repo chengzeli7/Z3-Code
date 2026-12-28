@@ -850,6 +850,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     ? quietManagerRows(withManagerTasks(rawRows, managerTasks ?? [], manager.deliveries), {
         entries: timelineEntries,
         queued: manager.queued,
+        ledgerRuns: manager.ledgerRuns,
         place: (messages, liveRunId) => placeManagerMessages(listIdentityKey, messages, liveRunId),
         latestRun,
         runningRunId,
