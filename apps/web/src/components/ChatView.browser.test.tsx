@@ -1916,6 +1916,20 @@ it.each([
       expect(card("Missing child").textContent).toContain("Full evidence for Missing child"),
     );
     await expect.element(page.getByText("Answer 0 for review-live.")).toBeVisible();
+    const pane = document.querySelector(`[data-side-chat-pane="${first.id}"]`)!;
+    const updated = assistantItem(
+      first.id,
+      first.runs[0]!.id,
+      `${first.id}-assistant-0`,
+      1,
+      "Live review update.",
+    );
+    await act(() => emitThreadEvent(first.id, { type: "turn-item.updated", payload: updated }));
+    await expect.element(page.getByText(updated.text)).toBeVisible();
+    expect(pane.textContent).toContain(updated.text);
+    expect(main.textContent).not.toContain(updated.text);
+    expect(router.state.location.pathname).toBe(route);
+    expect(draft.textContent).toBe("Preserved draft");
     await router.navigate({ to: `/${ENVIRONMENT_ID}/${ordinary.id}` });
     await expect.element(page.getByText("Answer 0 for ordinary-cards.")).toBeVisible();
     expect(document.querySelector("[data-manager-receipt], [data-side-chat-pane]")).toBeNull();
