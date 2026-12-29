@@ -52,7 +52,7 @@ describe("Manager reply instructions", () => {
       "GPT-6.3 Astra with serviceTier ultrafast when supported, otherwise priority",
     );
     assert.include(text, "Never use default or persistent for personal Codex");
-    assert.include(text, "at most one heavy and two light");
+    assert.include(text, "at most one heavy and fifteen light");
     assert.include(text, "25% hard memory guard");
     assert.include(text, "Never bypass actual admission");
     assert.isTrue(manager.every((section) => new TextEncoder().encode(section).length <= 4000));

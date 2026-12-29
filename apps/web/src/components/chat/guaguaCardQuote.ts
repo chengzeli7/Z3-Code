@@ -127,6 +127,7 @@ export function buildGuaguaCardContextRecord(card: GuaguaBringToChatInput): Unkn
     contextId,
     label,
     payload: {
+      ...(card.cardKind === "feishu" ? { referenceOnly: true, authorization: "none" } : {}),
       code: card.code,
       ...(card.todo ? { todo: card.todo } : {}),
       ...(card.cardKind !== undefined ? { cardKind: card.cardKind } : {}),
@@ -212,8 +213,9 @@ export function parseGuaguaCardContextRecord(
 }
 
 export function resolveGuaguaAutoDismissChoice(
-  card: Pick<GuaguaBringToChatInput, "dismissChoiceValue">,
+  card: Pick<GuaguaBringToChatInput, "dismissChoiceValue" | "cardKind">,
 ): string | null {
+  if (card.cardKind === "feishu") return null;
   const choice = card.dismissChoiceValue?.trim();
   return choice && choice.length > 0 ? choice : null;
 }
@@ -221,7 +223,7 @@ export function resolveGuaguaAutoDismissChoice(
 export type GuaguaAutoDismissOutcome = "dismissed" | "skipped" | "failed";
 
 /**
- * Automatically closes the corresponding pending Guagua card after a front-desk message
+ * Keeps Feishu references open and closes other eligible cards after a front-desk message
  * carrying its quote has been sent successfully. Triggers the rail exit animation before
  * awaiting `workflows.answer` so a fast `workflowsLive` snapshot cannot cut off the transition,
  * and rolls back cleanly if answering fails.
@@ -243,8 +245,13 @@ export async function dismissQuotedGuaguaCardAfterSend(input: {
   ) => void;
   readonly formatReceiptSummary: (receiptKind: GuaguaExecutionReceiptKind, title: string) => string;
   readonly draftQuestionPrefix: string;
+  readonly setDiscussion?: (key: string, active: boolean) => void;
   readonly now?: () => string;
 }): Promise<GuaguaAutoDismissOutcome> {
+  if (input.card.cardKind === "feishu") {
+    input.setDiscussion?.(input.draftQuestionPrefix, true);
+    return "skipped";
+  }
   const choice = resolveGuaguaAutoDismissChoice(input.card);
   if (choice === null) return "skipped";
 

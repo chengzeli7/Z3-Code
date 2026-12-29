@@ -88,15 +88,15 @@ it("summarizes all builds before truncating facts and leaves closed PRs out of a
   );
   await using app = await render(status(["failed", "success"]), { locale: "zh" });
   const text = () => app.container.querySelector("output")!.textContent?.replaceAll("\u00a0", " ");
-  expect(text()).toBe("正在执行 · 2 次打包 · 1 成功、1 失败");
+  expect(text()?.split(" · 上次核对")[0]).toBe("正在执行 · 2 次打包 · 1 成功、1 失败");
   await app.rerender(status(["failed", "success", "running"]));
-  expect(text()).toBe("正在执行 · 3 次打包 · 1 进行中、1 成功、1 失败");
+  expect(text()?.split(" · 上次核对")[0]).toBe("正在执行 · 3 次打包 · 1 进行中、1 成功、1 失败");
   await app.rerender(status(["unknown", "success", "success"]));
-  expect(text()).toBe("正在执行 · 3 次打包 · 2 成功、1 待查询");
+  expect(text()?.split(" · 上次核对")[0]).toBe("正在执行 · 3 次打包 · 2 成功、1 待查询");
   await app.rerender(status(["success"]));
-  expect(text()).toBe("正在执行 · 打包成功");
+  expect(text()?.split(" · 上次核对")[0]).toBe("正在执行 · 打包成功");
   await app.rerender(status([], "approval"));
-  expect(text()).toBe("等待审批或答复");
+  expect(text()).toBe("等待审批或答复 · 上次核对 --:--");
   await app.rerender(status([], "waiting"));
   expect(text()).toContain("PR #1 已关闭");
 });
@@ -226,7 +226,9 @@ it("says where a promise stands", async () => {
     [todo("reply"), "查完了，可以回复"],
   ] as const) {
     await using _app = await render(<Status item={item} />, { locale: "zh" });
-    expect(query("output")!.textContent).toBe(text);
+    expect(query("output")!.textContent?.replaceAll("\u00a0", " ")).toBe(
+      text + " · 上次核对 --:--",
+    );
   }
 });
 
@@ -356,4 +358,41 @@ it("waits for a successful ledger snapshot after the reply before reopening an u
   expect(choice().disabled).toBe(false);
   await act(() => choice().click());
   expect(update).toHaveBeenCalledTimes(1);
+});
+
+it("keeps Last checked visible for verified, stale and unverified ledger states at 260px", async () => {
+  const base = todo("asked");
+  const now = new Date(2026, 0, 1, 7, 8, 0, 0);
+  const fact = {
+    kind: "thread" as const,
+    ref: "work",
+    state: "running",
+    title: null,
+    url: null,
+    stale: false,
+    observedAt: now.toISOString(),
+  };
+  const show = (phase: "running" | "unknown" | "dispatch", facts: (typeof fact)[]) => (
+    <div style={{ width: 260 }}>
+      <Status item={{ ...base, ledger: { ...base.ledger, phase, promise: null, facts } }} />
+    </div>
+  );
+  await using app = await render(show("unknown", []), { locale: "zh" });
+  const text = () => app.container.querySelector("output")!.textContent?.replaceAll("\u00a0", " ");
+  expect(text()).toBe("状态未核对 · 上次核对 --:--");
+  await app.rerender(show("dispatch", []));
+  expect(text()).toBe("状态未核对 · 上次核对 --:--");
+  await app.rerender(show("running", [fact]));
+  expect(text()).toMatch(/^正在执行 · 上次核对 .*07:08$/);
+  await app.rerender(
+    show("running", [
+      { ...fact, observedAt: new Date(now.getTime() + 60_000).toISOString() },
+      { ...fact, stale: true },
+    ]),
+  );
+  expect(text()).toMatch(/^正在执行 · 数据已过期 · 上次核对 .*07:08$/);
+  const box = app.container.querySelector("div")!;
+  expect(box.scrollWidth).toBeLessThanOrEqual(box.clientWidth);
+  await app.rerender(show("unknown", [{ ...fact, state: "unknown", stale: true }]));
+  expect(text()).toBe("状态未核对 · 上次核对 --:--");
 });

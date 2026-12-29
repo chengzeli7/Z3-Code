@@ -207,7 +207,8 @@ WITH placed AS (
       WHEN t.wait_kind IS NOT NULL OR s.external THEN 'waiting'
       WHEN p.owns_task AND p.asked_at > t.collected_at THEN 'asked'
       WHEN p.owns_task THEN 'promise'
-      ELSE 'dispatch'
+      -- Missing evidence says nothing about whether work has already started.
+      ELSE 'unknown'
     END AS phase
   FROM tasks t
   JOIN task_signals s ON s.id = t.id

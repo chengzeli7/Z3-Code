@@ -16,7 +16,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
+import { makeMessage, makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
 import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
@@ -25,7 +25,13 @@ import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
 import { internalTurn } from "../orchestration-v2/managerForeground.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as Persistence from "../persistence/Sqlite.ts";
-import { dispatchLedgerWake, readLedgerWake, isDailyLedgerHome } from "./ledgerWake.ts";
+import {
+  dispatchLedgerWake,
+  readLedgerWake,
+  isDailyLedgerHome,
+  readFollowResults,
+  registerFollowResult,
+} from "./ledgerWake.ts";
 
 const owner = ThreadId.make("manager");
 const id = "1".repeat(64);
@@ -198,6 +204,151 @@ it.effect(
           origin: "ledger",
           visibility: "attention",
         });
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(Persistence.layerMemory)),
+);
+
+it.effect(
+  "uses only new, enabled, versioned and uniquely bound final continuation deliveries",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const file = (yield* fs.makeTempDirectoryScoped()) + "/ledger.sqlite";
+      const db = new NodeSqlite.DatabaseSync(file);
+      try {
+        db.exec(`CREATE TABLE meta(key PRIMARY KEY,value);
+       CREATE TABLE tasks(id,intent,version);
+       CREATE TABLE bindings(task_id,kind,ref,released_at);
+       INSERT INTO meta VALUES('source:follow','on');
+       INSERT INTO tasks VALUES('T4','do',5);
+       INSERT INTO bindings VALUES('T4','thread','child',NULL);`);
+        const plan = {
+          task: "T4",
+          version: 5,
+          owner,
+          thread: "child",
+          run: "r",
+          message: "msg",
+          key: "follow-" + id,
+          state: "stopped",
+          notifyOwner: true,
+        };
+        for (const patch of [
+          { version: 4 },
+          { state: "armed" },
+          { notifyOwner: false },
+          { task: "T5" },
+          {},
+        ]) {
+          db.prepare("INSERT OR REPLACE INTO meta VALUES('follow:T4',?)").run(
+            encodeJson({ ...plan, ...patch }),
+          );
+          assert.equal(readFollowResults(file).length, Object.keys(patch).length ? 0 : 1);
+        }
+        db.exec("UPDATE bindings SET released_at='today'");
+        assert.deepEqual(readFollowResults(file), []);
+        db.exec("UPDATE bindings SET released_at=NULL; INSERT INTO meta VALUES ('notify','off')");
+        assert.deepEqual(readFollowResults(file), []);
+      } finally {
+        db.close();
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "recovers a single manager watch for the last CLI delivery and rejects unrelated messages",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const child = ThreadId.make("child");
+      const run = RunId.make("auto");
+      const message = MessageId.make("msg");
+      const projectId = ProjectId.make("project:test");
+      const plan = { task: "T4", owner, thread: child, run, message, key: "follow-" + id };
+      const layer = makeScheduledTaskServiceLayer({
+        sql,
+        scheduler: { register: () => Effect.void },
+        decorateThreadManagement: (real) => ({
+          ...real,
+          managerReceipts: {
+            ...real.managerReceipts!,
+            enabled: true,
+            owns: (p) => Effect.succeed(p.id === owner),
+          },
+        }),
+      });
+      yield* Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const earlier = DateTime.subtract(now, { minutes: 1 });
+        const sink = yield* EventSinkV2;
+        const payload = makeRun(child, run, now, { userMessageId: message, ordinal: 2 });
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("owner"),
+              type: "thread.created",
+              threadId: owner,
+              occurredAt: earlier,
+              payload: makeThread(owner, earlier, { projectId, pinnedAt: earlier }),
+            },
+            {
+              id: EventId.make("child"),
+              type: "thread.created",
+              threadId: child,
+              occurredAt: earlier,
+              payload: makeThread(child, earlier, { projectId }),
+            },
+            {
+              id: EventId.make("source"),
+              type: "message.updated",
+              threadId: child,
+              occurredAt: earlier,
+              payload: makeMessage(child, MessageId.make("first"), earlier, {
+                role: "user",
+                createdBy: "agent",
+                creationSource: "mcp",
+                senderThreadId: owner,
+              }),
+            },
+            {
+              id: EventId.make("run"),
+              type: "run.created",
+              threadId: child,
+              runId: run,
+              occurredAt: now,
+              payload,
+            },
+            {
+              id: EventId.make("msg"),
+              type: "message.updated",
+              threadId: child,
+              occurredAt: now,
+              payload: makeMessage(child, message, now, {
+                role: "user",
+                runId: run,
+                createdBy: "agent",
+                creationSource: "mcp",
+                text:
+                  "Before any work run ze-todo resume-work T4 --key " +
+                  plan.key +
+                  " --json. Stop on refusal.",
+              }),
+            },
+          ],
+        });
+        const threads = yield* ThreadManagementService;
+        yield* registerFollowResult({ ...plan, key: "follow-" + "a".repeat(64) });
+        yield* registerFollowResult({ ...plan, message: MessageId.make("wrong") });
+        assert.lengthOf((yield* threads.getThreadRecords(owner, ["turnItems"])).turnItems, 0);
+        yield* registerFollowResult(plan);
+        yield* registerFollowResult(plan);
+        const saved = (yield* threads.getThreadRecords(owner, ["turnItems"])).turnItems.flatMap(
+          (i) => (i.type === "system_notice" ? [i.managerCompletionReceipt] : []),
+        );
+        assert.equal(saved.length, 1);
+        assert.equal(saved[0]?.requestedRunId, run);
+        assert.equal(saved[0]?.launchNoticeLink, child);
+        assert.equal(saved[0]?.noticeSend?.messageId, message);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(Persistence.layerMemory)),
 );

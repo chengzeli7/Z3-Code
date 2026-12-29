@@ -71,8 +71,11 @@ export function coordinatorStage(plan: Plan, cursor: Cursor) {
           (cursor.blocked.index + 1) +
           " is blocked. Only perform this independent read-only check. Do not resolve, repeat or assume success of the blocked work."
         : "",
+    !probe && !review && plan.stages.some((s) => s === "review" || s === "review+fix")
+      ? "Before review, freeze the exact work and include one line SNAPSHOT <40 or 64 lowercase hex digest> before the verdict. Do not edit the frozen version."
+      : "",
     review && !probe
-      ? "Obtain an independent read-only review using delegate_task (role review, allowFallback false) within the brief. Do not edit or review your own work. Wait for its actual verdict. The server assigns authorized fixes separately."
+      ? "Obtain an independent read-only review using delegate_task (role review, allowFallback false) within the brief. Do not edit or review your own work. Wait for its actual verdict. The server assigns authorized fixes separately. Include the exact SNAPSHOT line once in the review task, reviewer result and your report before matching verdicts. Use Neon High for Codex authors and Astra XHigh for Antigravity authors. If evidence is absent, report BLOCKED."
       : "",
     "Report evidence and remaining issues. End with exactly one standalone line: " +
       (review ? "PASS or CHANGES_REQUESTED" : "DONE") +
@@ -118,7 +121,7 @@ export function advanceCoordinator(
   // A probe consumes the one retry even on timeout. It can never trigger repairs.
   if (probe && !passed) return failure("外部依赖复查未通过");
   const changes = review && verdict === "CHANGES_REQUESTED";
-  if (changes && stage === "review+fix" && cursor.round < 2)
+  if (changes && stage === "review+fix" && cursor.round < 1)
     return next(cursor.index, { round: cursor.round + 1, fixing: true });
   if (passed && cursor.fixing) return next(cursor.index, { round: cursor.round });
 
@@ -128,7 +131,7 @@ export function advanceCoordinator(
       ? "后台阶段失败或超时"
       : changes
         ? stage === "review+fix"
-          ? "两轮修复后复审仍未通过"
+          ? "两轮独审仍未通过"
           : "复审未通过，未授权自动修复"
         : external
           ? "等待外部依赖"

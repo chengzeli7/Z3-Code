@@ -2910,6 +2910,7 @@ export default function ChatView(props: ChatViewProps) {
     const envId = activeThread.environmentId;
     const store = useGuaguaRailStore.getState();
     void dismissQuotedGuaguaCardAfterSend({
+      setDiscussion: store.setDiscussion,
       environmentId: envId,
       card,
       answerQuestion: answerGuaguaQuestionStable,

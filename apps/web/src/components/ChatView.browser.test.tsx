@@ -3635,13 +3635,13 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   expect(waiting.querySelector("button")!.textContent).toBe("等待中1 项 · 1 项有变化");
   await act(() => waiting.querySelector("button")!.click());
   await vi.waitFor(() => expect(waiting.querySelector("button")!.textContent).toBe("等待中1"));
-  expect(row("T342").querySelector("[data-work-status]")!.textContent).toBe(
-    "等待中 · PR #2318 待审查",
-  );
+  const ledgerStatus = (id: string) =>
+    row(id).querySelector("[data-work-status]")!.textContent?.replaceAll("\u00a0", " ");
+  expect(ledgerStatus("T342")).toMatch(/^等待中 · PR #2318 待审查 · 上次核对 .*\d\d:\d\d$/);
   await act(() => row("T342").querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
   expect(row("T342").textContent).toContain("CI 运行中");
-  expect(row("T3").querySelector("[data-work-status]")!.textContent).toBe("结果已回，待收口");
-  expect(row("T2").querySelector("[data-work-status]")!.textContent).toBe("待派工");
+  expect(ledgerStatus("T3")).toBe("结果已回，待收口 · 上次核对 --:--");
+  expect(ledgerStatus("T2")).toBe("状态未核对 · 上次核对 --:--");
 
   // An answer takes two presses, and an open question blocks closing the task.
   const option = decision.querySelector<HTMLButtonElement>('[data-ledger-action="answer"]')!;

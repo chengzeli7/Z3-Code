@@ -1,3 +1,5 @@
+import * as NodeSqlite from "node:sqlite";
+import * as Clock from "effect/Clock";
 import {
   type OrchestrationV2ThreadProjection,
   RunId,
@@ -25,6 +27,8 @@ const decode = Schema.decodeUnknownEffect(
       threadId: ThreadId,
       anchor: Schema.Struct({ runId: RunId, ordinal: Schema.Number }),
       snapshot: TrimmedNonEmptyString,
+      preparedAt: Schema.String,
+      taskVersions: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Number))),
     }),
   ),
 );
@@ -59,6 +63,34 @@ export const readScheduledManagerHandoff = Effect.fn("readScheduledManagerHandof
     if (!(yield* fs.exists(file))) return;
     const raw = yield* fs.readFileString(file);
     const record = yield* decode(raw);
+    const age = (yield* Clock.currentTimeMillis) - Date.parse(record.preparedAt);
+    if (
+      !Number.isFinite(age) ||
+      age < 0 ||
+      age > (record.mode === "nightly" ? 8 * 3600_000 : 35 * 60_000)
+    )
+      return;
+    const ledger = path.join(root, "state", "ledger.sqlite");
+    if (record.taskVersions || (yield* fs.exists(ledger))) {
+      const expected = record.taskVersions;
+      if (!expected) return;
+      const current = yield* Effect.try({
+        try: () => {
+          const db = new NodeSqlite.DatabaseSync(ledger, { readOnly: true, timeout: 50 });
+          try {
+            const rows = db.prepare("SELECT id, version FROM rail").all();
+            return (
+              rows.length === Object.keys(expected).length &&
+              rows.every((row) => typeof row.id === "string" && expected[row.id] === row.version)
+            );
+          } finally {
+            db.close();
+          }
+        },
+        catch: () => "unreadable-ledger" as const,
+      });
+      if (!current) return;
+    }
     const last = projection.runs.reduce((a, b) => (a.ordinal > b.ordinal ? a : b));
     if (
       record.threadId !== threadId ||

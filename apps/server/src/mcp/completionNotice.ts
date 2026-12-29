@@ -21,6 +21,7 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
 import * as LaunchCompletionNoticeTracker from "./LaunchCompletionNoticeTracker.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
+import { matchesLaunchOwner } from "./launchOwner.ts";
 import { loadCaller } from "./threadAccess.ts";
 
 const NOTICE_WAIT_MS = LaunchCompletionNoticeTracker.LAUNCH_NOTICE_TRACKER_TTL_MS;
@@ -70,22 +71,50 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
     if (callerId === undefined || callerId === target.threadId) return;
     const tracker = yield* LaunchCompletionNoticeTracker.LaunchCompletionNoticeTracker;
     const targetKey = LaunchCompletionNoticeTracker.launchTargetKey(environmentId, target.threadId);
+    const threads = yield* ThreadManagement.ThreadManagementService;
+    const receipts = threads.managerReceipts;
+    let inherited = false;
     if (target.kind === "launch") {
       tracker.rememberOwner(targetKey, callerId);
     } else {
       const owner = target.delegatedFrom;
-      if (
-        target.notifyOnCompletion === undefined &&
-        !tracker.isOwner(targetKey, callerId) &&
-        !(owner?.environmentId === scope.environmentId && owner.threadId === callerId)
-      )
-        return;
+      if (target.notifyOnCompletion === undefined) {
+        const delegated =
+          owner?.environmentId === scope.environmentId && owner.threadId === callerId;
+        let launched = tracker.isOwner(targetKey, callerId);
+        if (
+          !launched &&
+          !delegated &&
+          receipts?.enabled &&
+          environmentId === undefined &&
+          target.runId
+        ) {
+          const parent = yield* threads.getThreadShell(callerId);
+          const child = yield* threads.getThreadShell(target.threadId);
+          if (
+            parent &&
+            child &&
+            child.deletedAt === null &&
+            child.archivedAt === null &&
+            (yield* receipts.owns(parent))
+          ) {
+            const { turnItems } = yield* threads.getThreadRecords(callerId, ["turnItems"], {
+              turnItemTypes: ["system_notice"],
+            });
+            launched = turnItems.some(
+              (item) =>
+                item.type === "system_notice" &&
+                matchesLaunchOwner(item.managerCompletionReceipt, parent, child),
+            );
+          }
+        }
+        if (!launched && !delegated) return;
+        inherited = launched && environmentId === undefined && !!receipts?.enabled;
+      }
     }
     const runId = target.runId;
     if (runId == null) return;
     const send = target.kind === "send" ? target : undefined;
-    const threads = yield* ThreadManagement.ThreadManagementService;
-    const receipts = threads.managerReceipts;
     const explicit = !send || send.notifyOnCompletion === true;
     if (receipts && (receipts.enabled || explicit) && send?.notifyOnCompletion !== false) {
       const key = canonicalJsonDigest([environmentId ?? null, target.threadId, runId]);
@@ -144,9 +173,12 @@ export const registerCompletionNotice = Effect.fn("mcp.registerCompletionNotice"
           yield* receipts.publish(
             {
               source: "launch",
-              launchNoticeLink: explicit ? (target.link ?? target.threadId) : undefined,
+              launchNoticeLink:
+                explicit || inherited ? (target.link ?? target.threadId) : undefined,
               noticeSend:
-                send && explicit ? { messageId: send.messageId, sentAt: send.sentAt } : undefined,
+                send && (explicit || inherited)
+                  ? { messageId: send.messageId, sentAt: send.sentAt }
+                  : undefined,
               key,
               status: "running",
               parentThreadId: parent.id,

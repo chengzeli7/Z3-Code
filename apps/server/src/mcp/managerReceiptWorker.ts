@@ -79,9 +79,19 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
       if (!resultRunId || outcome === "updated") return;
       // Keep the watch pending until the queue accepts the wake. If the process
       // stops between these writes the same command is safe to replay.
+      const ledgerBatch =
+        receipt.source === "background" &&
+        receipt.internalDelivery?.origin === "ledger" &&
+        /^ledger:[a-f0-9]{64}$/.test(receipt.key) &&
+        receipt.environmentId === undefined &&
+        receipt.childProjectId === receipt.parentProjectId;
+      const link = ledgerBatch
+        ? threadId
+        : receipt.source === "launch"
+          ? receipt.launchNoticeLink
+          : undefined;
       if (
-        receipt.source === "launch" &&
-        receipt.launchNoticeLink !== undefined &&
+        link !== undefined &&
         startedAt !== undefined &&
         runId &&
         (outcome === "completed" || outcome === "failed")
@@ -96,7 +106,7 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
             target: {
               kind: receipt.noticeSend ? "send" : "launch",
               threadId,
-              link: receipt.launchNoticeLink,
+              link,
               ...(receipt.noticeSend && { sentAt: receipt.noticeSend.sentAt }),
             },
             callerId: item.threadId,
@@ -249,10 +259,15 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         ? answerItem.failure.message
         : (messages.at(-1)?.text.trim() ??
           (answerItem?.type === "assistant_message" ? answerItem.text.trim() : undefined));
+    const blocked =
+      receipt.source === "launch" &&
+      runOutcome(result) === "completed" &&
+      text?.split("\n").at(-1)?.trim() === "BLOCKED";
+    const summary = text ? child.title + " · " + text.slice(0, 360) : child.title;
     yield* finish(
-      runOutcome(result),
+      blocked ? "failed" : runOutcome(result),
       result.id,
-      text ? child.title + " · " + text.slice(0, 360) : child.title,
+      blocked ? "受阻 · " + summary : summary,
       child.archivedAt !== null || child.settledOverride === "settled" || child.settledAt !== null
         ? undefined
         : DateTime.toEpochMillis(

@@ -1,6 +1,14 @@
 import * as NodeSqlite from "node:sqlite";
-import { CommandId, MessageId, NodeId, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  canonicalJsonDigest,
+  CommandId,
+  MessageId,
+  NodeId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -211,6 +219,115 @@ export function readLedgerDecisions(file: string) {
   }
 }
 
+const decodeFollow = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      task: Schema.String.check(Schema.isPattern(/^T[0-9]+$/)),
+      owner: ThreadId,
+      thread: ThreadId,
+      run: RunId,
+      message: MessageId,
+      key: Schema.String.check(Schema.isPattern(/^follow-[a-f0-9]{64}$/)),
+    }),
+  ),
+);
+
+// A final checkpoint and the CLI send receipt are a durable pair. Never replay old
+// silent jobs, transfer a result to a replacement manager or follow a released binding.
+export function readFollowResults(file: string) {
+  const db = new NodeSqlite.DatabaseSync(file, { readOnly: true, timeout: 500 });
+  try {
+    return db
+      .prepare(`SELECT m.value FROM meta m
+    JOIN tasks t ON m.key='follow:'||t.id AND t.intent='do'
+      AND t.version=json_extract(m.value,'$.version') AND t.id=json_extract(m.value,'$.task')
+    JOIN bindings b ON b.task_id=t.id AND b.kind='thread' AND b.released_at IS NULL
+      AND b.ref=json_extract(m.value,'$.thread')
+    WHERE m.key GLOB 'follow:*' AND json_extract(m.value,'$.notifyOwner')=1
+      AND json_extract(m.value,'$.state')='stopped'
+      AND EXISTS (SELECT 1 FROM meta WHERE key='source:follow' AND value='on')
+      AND NOT EXISTS (SELECT 1 FROM meta WHERE key IN ('notify','source:threads') AND value='off')
+      AND NOT EXISTS (SELECT 1 FROM bindings other JOIN tasks ot ON ot.id=other.task_id
+        WHERE other.kind='thread' AND other.ref=b.ref AND other.task_id<>t.id
+          AND other.released_at IS NULL AND ot.intent IN ('do','memo'))`)
+      .all()
+      .map((row) => decodeFollow(row.value));
+  } finally {
+    db.close();
+  }
+}
+
+export const registerFollowResult = Effect.fn("GuaguaDot.registerFollowResult")(function* (
+  plan: ReturnType<typeof readFollowResults>[number],
+) {
+  const threads = yield* ThreadManagementService;
+  const receipts = threads.managerReceipts;
+  if (!receipts?.enabled || plan.thread === plan.owner) return;
+  const key = canonicalJsonDigest([null, plan.thread, plan.run]);
+  if (yield* receipts.registered(plan.owner, key)) return;
+  const parent = yield* threads.getThreadShell(plan.owner);
+  if (!parent || !(yield* receipts.owns(parent))) return;
+  const child = yield* threads.getThreadShell(plan.thread);
+  if (
+    !child ||
+    child.deletedAt ||
+    child.archivedAt ||
+    child.settledAt ||
+    child.latestRunId !== plan.run
+  )
+    return;
+  const {
+    messages: [first],
+  } = yield* threads.getThreadRecords(plan.thread, ["messages"], {
+    messageRoles: ["user"],
+    earliestMessageLimit: 1,
+  });
+  if (
+    first?.senderThreadId !== parent.id ||
+    first.createdBy !== "agent" ||
+    (first.creationSource !== "mcp" && first.creationSource !== "server")
+  )
+    return;
+  const {
+    messages: [message],
+    runs: [run],
+  } = yield* threads.getThreadRecords(plan.thread, ["messages", "runs"], {
+    messageRoles: ["user"],
+    messageRunIds: [plan.run],
+    runIds: [plan.run],
+  });
+  if (
+    !run ||
+    run.id !== plan.run ||
+    run.userMessageId !== plan.message ||
+    message?.id !== plan.message ||
+    message.runId !== plan.run ||
+    message.createdBy !== "agent" ||
+    message.creationSource !== "mcp" ||
+    message.senderThreadId !== undefined ||
+    !message.text.startsWith(
+      "Before any work run ze-todo resume-work " + plan.task + " --key " + plan.key + " --json.",
+    )
+  )
+    return;
+  yield* receipts.publish(
+    {
+      source: "launch",
+      key,
+      launchNoticeLink: child.id,
+      noticeSend: { messageId: plan.message, sentAt: DateTime.toEpochMillis(run.requestedAt) },
+      parentThreadId: parent.id,
+      parentProjectId: parent.projectId,
+      parentRunId: null,
+      childThreadId: child.id,
+      childProjectId: child.projectId,
+      requestedRunId: plan.run,
+      status: "running",
+    },
+    child.title,
+  );
+});
+
 export const watchLedgerWakes = Effect.gen(function* () {
   if (!(yield* guaguaDotEnabled)) return;
   const path = yield* Path.Path;
@@ -272,6 +389,21 @@ export const watchLedgerWakes = Effect.gen(function* () {
         ),
       );
     }
+    yield* readSnapshot(() => readFollowResults(file)).pipe(
+      Effect.flatMap((plans) =>
+        Effect.forEach(
+          plans,
+          (plan) =>
+            registerFollowResult(plan).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Continuation receipt pending", { cause }),
+              ),
+            ),
+          { discard: true },
+        ),
+      ),
+      Effect.catchCause((cause) => Effect.logWarning("Continuation projection pending", { cause })),
+    );
     const wake = yield* readSnapshot(() => readLedgerWake(file));
     if (wake) {
       const current = yield* roles.readMainThreadId(path.join(home, ".z3-code-dot"));

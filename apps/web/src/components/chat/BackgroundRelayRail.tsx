@@ -386,6 +386,12 @@ function FeishuDecisionCard(props: {
   const legacy = !card.quote && !card.messageCount && Boolean(card.body);
   const [showFull, setShowFull] = useState(legacy);
   const clearDraftsForQuestion = useGuaguaRailStore((state) => state.clearDraftsForQuestion);
+  const discussionKey = guaguaDraftQuestionPrefix({
+    environmentId,
+    runId: card.runId,
+    questionName: card.questionName,
+  });
+  const discussing = useGuaguaRailStore((state) => state.discussions[discussionKey] === "active");
   const displayQuote = card.quote ? compactGuaguaQuoteText(card.quote) : null;
   const displayTitle = card.summary || card.title;
   const count = card.messageCount ?? 1;
@@ -395,21 +401,28 @@ function FeishuDecisionCard(props: {
   const submitDismiss = async () => {
     if (!card.dismissChoiceValue || busy || !props.canAnswer) return;
     setBusy(true);
-    const ok = await props.onSubmit(
-      {
-        runId: card.runId,
-        name: card.questionName,
-        choice: card.dismissChoiceValue,
-      },
-      {
-        code: card.code,
-        cardKind: "feishu",
-        title: displayTitle,
-        shadowMode: card.shadowMode,
-        instantDismiss: true,
-      },
-    );
+    const ok = await props
+      .onSubmit(
+        {
+          runId: card.runId,
+          name: card.questionName,
+          choice: card.dismissChoiceValue,
+        },
+        {
+          code: card.code,
+          cardKind: "feishu",
+          title: displayTitle,
+          shadowMode: card.shadowMode,
+          instantDismiss: true,
+        },
+      )
+      .catch(() => {
+        toastManager.add({ type: "error", title: gt`Could not submit decision` });
+        return false;
+      });
+    setBusy(false);
     if (ok) {
+      useGuaguaRailStore.getState().setDiscussion(discussionKey, false);
       clearDraftsForQuestion(
         guaguaDraftQuestionPrefix({
           environmentId,
@@ -418,13 +431,13 @@ function FeishuDecisionCard(props: {
         }),
       );
     }
-    setBusy(false);
   };
 
   return (
     <article
       data-guagua-card={card.code}
       data-guagua-kind="feishu"
+      data-guagua-discussing={discussing || undefined}
       data-chat-id={card.chatId}
       data-topic-key={card.topicKey}
       data-guagua-leaving={props.leaving ? "true" : "false"}
@@ -443,6 +456,11 @@ function FeishuDecisionCard(props: {
         badgeTone="info"
       />
 
+      {discussing ? (
+        <span className="text-2xs text-info">
+          <T>In discussion</T>
+        </span>
+      ) : null}
       {card.context ? (
         <p
           data-feishu-context
@@ -515,7 +533,7 @@ function FeishuDecisionCard(props: {
             disabled={busy || !props.canAnswer}
             onClick={() => void submitDismiss()}
           >
-            <T>Ignore</T>
+            {discussing ? <T>Confirm handled</T> : <T>Ignore</T>}
           </Button>
         ) : null}
 

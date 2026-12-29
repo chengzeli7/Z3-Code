@@ -18,6 +18,7 @@ import {
   isGuaguaManagerThread,
 } from "@t3tools/shared/guaguaManagerThread";
 import { managerBriefTitle, managerTaskTitle } from "@t3tools/shared/guaguaTodo";
+import { independentReview, snapshotOf } from "./reviewEvidence.ts";
 import { advanceCoordinator, coordinatorStage, managerPlan } from "./managerCoordinator.ts";
 import { observeManagerResources } from "./managerResourceObservation.ts";
 import {
@@ -18597,6 +18598,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return false;
   });
 
+  // Only the originating manager message can bind a review to a snapshot.
+  // Do not derive authority from an approval answer or a worker's paused report.
+  const reviewRequestSnapshot = Effect.fn("Orchestrator.reviewRequestSnapshot")(function* (
+    parent: ThreadId,
+    child: ThreadId,
+    run: OrchestrationV2Run,
+    index: number,
+  ) {
+    const message = yield* projectionStore.getRunMessage(child, run.id);
+    if (!message || message.createdBy !== "agent" || message.senderThreadId !== parent) return;
+    if (
+      message.creationSource !== "server" &&
+      !(index === 0 && run.ordinal === 1 && message.creationSource === "mcp")
+    )
+      return;
+    return snapshotOf(message.text);
+  });
+
   // Both thread locks are held in parent-child order. A restart observes either the
   // previous verdict or the next stage and its outbox, never a cursor with no run.
   const commitCoordinatorStage = Effect.fn("Orchestrator.commitCoordinatorStage")(
@@ -18641,6 +18660,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const effects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
       const stage = coordinatorStage(plan, decision.cursor);
       const paused = decision.kind === "pause";
+      const freeze = snapshotOf(report);
+      const stageText =
+        stage.text +
+        (freeze &&
+        !decision.cursor.fixing &&
+        snapshotOf(stage.text) !== freeze &&
+        plan.stages[decision.cursor.index]?.startsWith("review")
+          ? "\nSNAPSHOT " + freeze
+          : "");
       const progress = paused ? report : stage.progress;
       const managerCompletionReceipt = {
         ...receipt,
@@ -18671,7 +18699,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               creationSource: "server",
               allowFallback: false,
               text: input.ledgerDecision
-                ? stage.text +
+                ? stageText +
                   "\n\nThe user selected an option for this paused stage. Resume from the pause, without repeating prior actions. This is not native approval and does not expand the original scope. Decision data: " +
                   encodeLedgerChoice({
                     task: input.ledgerDecision.taskId,
@@ -18679,7 +18707,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     question: input.ledgerDecision.question,
                     choice: input.ledgerDecision.choice,
                   })
-                : stage.text,
+                : stageText,
               attachments: [],
               modelSelection: task.modelSelection,
               dispatchMode: { type: "start_immediately" },
@@ -18820,12 +18848,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             // Never answer a provider request or dispatch over an in-flight turn.
             if (shell.activeRunId || shell.pendingRuntimeRequest) return "retry" as const;
             const { pausedRunId: _paused, ...rest } = cursor;
+            const resumingReview =
+              !cursor.fixing && plan.stages[cursor.index]?.startsWith("review");
+            const frozen = resumingReview
+              ? yield* reviewRequestSnapshot(input.parent, input.child, run, cursor.index)
+              : undefined;
+            if (resumingReview && !frozen) return "stale" as const;
             const failure = yield* commitCoordinatorStage({
               task,
               parentTurnItem: item,
               childRun: run,
               plan,
-              report: "",
+              report: frozen ? "SNAPSHOT " + frozen : "",
               now: yield* DateTime.now,
               ledgerDecision: input,
               decision: { kind: "next", cursor: { ...rest, afterRunId: input.run } },
@@ -19094,6 +19128,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             !(yield* hasCoordinatorDecision(childControls, cursor.pausedRunId, childRun))
           )
             return;
+          const stage = plan.stages[cursor.index];
+          if (
+            !cursor.fixing &&
+            (stage === "review" || stage === "review+fix") &&
+            /^(PASS|CHANGES_REQUESTED)$/.test(result.text.trim().split("\n").at(-1)?.trim() ?? "")
+          ) {
+            const evidence = yield* projectionStore.getThreadRecords(childThreadId, ["subagents"]);
+            const snapshot = yield* reviewRequestSnapshot(
+              parentThreadId,
+              childThreadId,
+              childRun,
+              cursor.index,
+            );
+            if (
+              !independentReview(
+                evidence.subagents,
+                task,
+                childThreadId,
+                childRun.id,
+                snapshot,
+                result.text,
+              )
+            ) {
+              result = { ...result, text: "缺少同一冻结版本的独立审查回执，未放行。\nBLOCKED" };
+            }
+          }
           const decision = advanceCoordinator(
             plan,
             cursor,

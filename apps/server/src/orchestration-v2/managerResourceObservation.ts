@@ -35,7 +35,7 @@ export function observeManagerResources(
     heavy,
     light,
     unclassified,
-    decision: (requested === "heavy" ? heavy >= 1 : light >= 2)
+    decision: (requested === "heavy" ? heavy >= 1 : light >= 15)
       ? ("would_wait" as const)
       : unclassified > 0
         ? ("unknown" as const)

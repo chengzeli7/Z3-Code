@@ -129,7 +129,38 @@ describe("guaguaCardQuote", () => {
     ).not.toBe(record.contextId);
   });
 
-  it("auto-dismisses a quoted card after front-desk send succeeds, triggering exit before answering", async () => {
+  it("keeps Feishu open and preserves drafts until explicitly handled", async () => {
+    const card = { ...SAMPLE_CARD, dismissChoiceValue: "暂不回复" };
+    const answerQuestion = vi.fn();
+    const clearDraftsForQuestion = vi.fn();
+    const requestCardExit = vi.fn();
+    expect(
+      await dismissQuotedGuaguaCardAfterSend({
+        card,
+        environmentId: "env-1",
+        answerQuestion,
+        requestCardExit,
+        cancelCardExit: vi.fn(),
+        clearDraftsForQuestion,
+        completeSubmissions: vi.fn(),
+        formatReceiptSummary: vi.fn(),
+        draftQuestionPrefix: "env-1:key:",
+      }),
+    ).toBe("skipped");
+    expect(answerQuestion).not.toHaveBeenCalled();
+    expect(clearDraftsForQuestion).not.toHaveBeenCalled();
+    expect(requestCardExit).not.toHaveBeenCalled();
+    expect(buildGuaguaCardContextRecord(card).payload).toMatchObject({
+      referenceOnly: true,
+      authorization: "none",
+    });
+    useGuaguaRailStore.getState().setDiscussion("env-1:key:", true);
+    expect(useGuaguaRailStore.getState().discussions["env-1:key:"]).toBe("active");
+    useGuaguaRailStore.getState().setDiscussion("env-1:key:", false);
+    expect(useGuaguaRailStore.getState().discussions["env-1:key:"]).toBeUndefined();
+  });
+
+  it("auto-dismisses a quoted non-Feishu card after front-desk send succeeds, triggering exit before answering", async () => {
     const events: string[] = [];
     const requestCardExit = vi.fn((envId: string, key: string) => {
       events.push(`exit:${envId}:${key}`);
@@ -144,7 +175,7 @@ describe("guaguaCardQuote", () => {
 
     const outcome = await dismissQuotedGuaguaCardAfterSend({
       environmentId: "env-1",
-      card: { ...SAMPLE_CARD, dismissChoiceValue: "暂不回复" },
+      card: { ...SAMPLE_CARD, cardKind: "other", dismissChoiceValue: "暂不回复" },
       answerQuestion,
       requestCardExit,
       cancelCardExit,
@@ -173,7 +204,7 @@ describe("guaguaCardQuote", () => {
           code: "F1",
           title: "@Alex 发来新消息：请确认 Android 发布窗口",
           outcome: "done",
-          summary: "dismissed_no_send:@Alex 发来新消息：请确认 Android 发布窗口",
+          summary: "dismissed:@Alex 发来新消息：请确认 Android 发布窗口",
           completedAt: "2026-12-09T09:00:00.000Z",
         },
       },
@@ -210,7 +241,7 @@ describe("guaguaCardQuote", () => {
 
     const outcome = await dismissQuotedGuaguaCardAfterSend({
       environmentId: "env-1",
-      card: { ...SAMPLE_CARD, dismissChoiceValue: "暂不回复" },
+      card: { ...SAMPLE_CARD, cardKind: "other", dismissChoiceValue: "暂不回复" },
       answerQuestion: vi.fn(async () => false),
       requestCardExit: vi.fn(),
       cancelCardExit,

@@ -1,3 +1,5 @@
+import { liveTasks } from "../guaguaDot/liveTasks.ts";
+import { makeGuaguaManagerRoleResolver } from "./guaguaManagerRole.ts";
 import { quotaBucketKey } from "@t3tools/shared/usageLimits";
 import { ProviderRegistry } from "../provider/ProviderRegistry.ts";
 import { ProviderAdapterRegistryV2 } from "./ProviderAdapterRegistry.ts";
@@ -508,6 +510,7 @@ export const layer: Layer.Layer<
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const projects = yield* ProjectStore.ProjectStoreV2;
+    const managerRoles = yield* makeGuaguaManagerRoleResolver;
     const setupScripts = yield* ProjectSetupScriptRunner.ProjectSetupScriptRunner;
     // Optional so the orchestration core keeps running without the provider registry in tests.
     const providerRegistry = yield* Effect.serviceOption(ProviderRegistry);
@@ -2056,7 +2059,34 @@ export const layer: Layer.Layer<
       const resumeNote = attempt.automaticFallback?.hadProgress
         ? "Before continuing, inspect the current workspace changes and verify completed actions. Resume from the last safe step. Do not repeat completed writes."
         : null;
-      const userText = [resumeNote, promptText, outputSuffix]
+      let taskState: string | null = null;
+      if (
+        projection.thread.pinnedAt != null &&
+        !slashCommand &&
+        !goalCommand &&
+        !isProviderCommand(providerMessage)
+      ) {
+        taskState = yield* Effect.gen(function* () {
+          const project = Option.getOrUndefined(yield* projects.get(projection.thread.projectId));
+          if (!project?.workspaceRoot?.replace(/\/+$/, "").endsWith("/.z3-code-dot")) return null;
+          const manager = yield* managerRoles.resolveManagerIdentity({
+            project,
+            thread: projection.thread,
+          });
+          if (manager?.threadId !== projection.thread.id) return null;
+          const file = path.join(project.workspaceRoot, "state", "ledger.sqlite");
+          if (!(yield* fileSystem.exists(file))) return null;
+          return yield* Effect.try({
+            try: () => liveTasks(file),
+            catch: () => "ledger-unavailable" as const,
+          }).pipe(
+            Effect.orElseSucceed(
+              () => "Ledger unavailable. Recheck local state before reporting progress.",
+            ),
+          );
+        }).pipe(Effect.orElseSucceed(() => null));
+      }
+      const userText = [taskState, resumeNote, promptText, outputSuffix]
         .filter((part): part is string => part !== null && part.length > 0)
         .join("\n\n");
       // A scheduled side session can leave the last visible answer outside the conversation we resume.

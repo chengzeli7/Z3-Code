@@ -55,6 +55,7 @@ export interface GuaguaCardExitCommand {
 let nextCardExitCommandId = 1;
 
 interface GuaguaRailPersistedState {
+  readonly discussions: Readonly<Record<string, string>>;
   readonly draftsByKey: Readonly<Record<string, string>>;
   /** Maps `${environmentId}:${threadId}` -> dismissed `updatedAt` ISO string. */
   readonly dismissedOrphansByKey: Readonly<Record<string, string>>;
@@ -66,6 +67,7 @@ interface GuaguaRailStoreState extends GuaguaRailPersistedState {
   readonly activeBannerByEnv: Readonly<Record<string, GuaguaExecutionReceipt | null>>;
   readonly quotedCardByThreadKey: Readonly<Record<string, GuaguaBringToChatInput | null>>;
   readonly cardExitCommand: GuaguaCardExitCommand | null;
+  readonly setDiscussion: (key: string, active: boolean) => void;
   readonly setDraft: (key: string, value: string) => void;
   readonly clearDraftsForQuestion: (prefix: string) => void;
   readonly dismissOrphan: (key: string, updatedAt: string) => void;
@@ -120,6 +122,13 @@ export function guaguaOrphanKey(environmentId: string, threadId: string): string
 export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
   persist(
     (set) => ({
+      discussions: {},
+      setDiscussion: (key, active) =>
+        set((state) => {
+          const next = Object.entries(state.discussions).filter(([id]) => key !== id);
+          if (active) next.push([key, "active"]);
+          return { discussions: Object.fromEntries(next.slice(-100)) };
+        }),
       draftsByKey: {},
       dismissedOrphansByKey: {},
       pendingByEnv: {},
@@ -298,6 +307,7 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
       ),
       partialize: (state): GuaguaRailPersistedState => ({
+        discussions: state.discussions,
         draftsByKey: state.draftsByKey,
         dismissedOrphansByKey: state.dismissedOrphansByKey,
       }),
@@ -305,6 +315,7 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
         const persisted = persistedState as Partial<GuaguaRailPersistedState> | undefined;
         return {
           ...currentState,
+          discussions: normalizeStringRecord(persisted?.discussions, 100),
           draftsByKey: normalizeStringRecord(persisted?.draftsByKey, MAX_DRAFTS),
           dismissedOrphansByKey: normalizeStringRecord(
             persisted?.dismissedOrphansByKey,

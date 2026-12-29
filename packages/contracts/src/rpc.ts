@@ -2633,6 +2633,7 @@ const ManagerTaskPhase = Schema.Literals([
   "running",
   "queued",
   "dispatch",
+  "unknown",
   "collect",
   "failed",
   "bounced",

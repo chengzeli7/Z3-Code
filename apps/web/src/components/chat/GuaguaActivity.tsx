@@ -694,9 +694,12 @@ function GoalRow({
   const framed = direct || expanded;
   const projectLabel = project || gt`No project`;
   const statusLabel = ledger
-    ? liveStatus && ledger.phase !== "question" && ledger.phase !== "approval"
-      ? liveStatus
-      : ledgerStatus(ledger)
+    ? ledgerStatus(
+        ledger,
+        liveStatus && ledger.phase !== "question" && ledger.phase !== "approval"
+          ? liveStatus
+          : undefined,
+      )
     : label + (status && status !== label ? " · " + status : "");
   const statusLine = (
     <span className={cn("flex min-w-0 items-start gap-1.5", !direct && "mt-0.5")}>

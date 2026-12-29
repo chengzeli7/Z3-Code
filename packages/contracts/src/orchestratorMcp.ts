@@ -672,7 +672,7 @@ export const OrchestratorMcpThreadSendInput = Schema.Struct({
   notifyOnCompletion: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Wake once for this run. Defaults to your launch preference. False mutes this run.",
+        "Wake once for this run. Omit to inherit a verified launch or delegation. False mutes this run.",
     }),
   ),
   freshContext: Schema.optional(

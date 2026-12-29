@@ -6,6 +6,7 @@ import {
   ManagerLedgerUpdateResult,
   ManagerLinearItem,
   ManagerTodo,
+  type ManagerTaskFact,
   type OrchestrationV2DomainEvent,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -19,8 +20,8 @@ import * as ProcessRunner from "../processRunner.ts";
 import type { PullRequestMergeEvent } from "../pullRequest/PullRequestService.ts";
 import { guaguaDotEnabled } from "./enabled.ts";
 
-// Version 3 changes placement inside the rail view, keeping the version 2 columns.
-const SUPPORTED_SCHEMAS: ReadonlySet<unknown> = new Set([1, 2, 3]);
+// v4 replaces the v1–3 dispatch fallback without changing the columns.
+const SUPPORTED_SCHEMAS: ReadonlySet<unknown> = new Set([1, 2, 3, 4]);
 const RELEASE_REST = "11 seconds";
 
 export class LedgerUnreadableError extends Schema.TaggedError<LedgerUnreadableError>()(
@@ -46,7 +47,7 @@ const rail = (promise: string) => `
       SELECT ref FROM bindings WHERE task_id = r.id AND kind = 'thread' AND released_at IS NULL
       ORDER BY bound_at DESC LIMIT 1),
     'ledger', json_object(
-      'phase', r.phase,
+      'phase', CASE r.phase WHEN 'dispatch' THEN 'unknown' ELSE r.phase END,
       'overdue', json(iif(r.overdue, 'true', 'false')),
       'note', r.note,
       'waitKind', r.wait_kind,
@@ -80,11 +81,23 @@ const LINEAR = `
     'kind', kind, 'detail', detail, 'changedAt', changed_at, 'urgent', json(iif(urgent, 'true', 'false')),
     'stale', json(iif(stale, 'true', 'false'))) AS item FROM linear_inbox`;
 
+// Match the ledger refreshers. An initial lookup placeholder has never been observed.
+const refreshSeconds = { thread: 60, build: 50, pr: 300, linear: 290 } as const;
+function checkedFact(fact: ManagerTaskFact, now: number): ManagerTaskFact {
+  const checked = fact.observedAt ? Date.parse(fact.observedAt) : NaN;
+  if (!fact.state || fact.state === "unknown" || !Number.isFinite(checked) || checked > now) {
+    return { ...fact, observedAt: null, stale: true };
+  }
+  return { ...fact, stale: fact.stale || now - checked > 2_000 * refreshSeconds[fact.kind] };
+}
+
 /** Reads the ledger as it stands. The server never writes it: every change goes through its CLI. */
-export function readLedger(file: string) {
+export function readLedger(file: string, at?: number) {
   const db = new NodeSqlite.DatabaseSync(file, { readOnly: true, timeout: 2_000 });
   try {
     db.exec("BEGIN");
+    const now =
+      at ?? Number(db.prepare("SELECT round(unixepoch('subsec') * 1000) AS ms").get()?.ms);
     const version = db.prepare("PRAGMA user_version").get()?.user_version;
     if (!SUPPORTED_SCHEMAS.has(version)) throw new Error(`unsupported ledger schema ${version}`);
     const items = (sql: string) =>
@@ -94,7 +107,17 @@ export function readLedger(file: string) {
         .map((row) => JSON.parse(String(row.item)) as unknown);
     const revision = db.prepare("SELECT value FROM meta WHERE key = 'order_revision'").get();
     return {
-      items: decodeItems(items(rail(version !== 1 ? PROMISE : "NULL"))),
+      items: decodeItems(items(rail(version !== 1 ? PROMISE : "NULL"))).map((item) =>
+        item.ledger
+          ? {
+              ...item,
+              ledger: {
+                ...item.ledger,
+                facts: item.ledger.facts.map((fact) => checkedFact(fact, now)),
+              },
+            }
+          : item,
+      ),
       linear: decodeLinear(items(LINEAR)),
       feishuNotes: version !== 1 ? decodeNotes(items(NOTES)) : [],
       orderRevision: Number(revision?.value ?? 0),

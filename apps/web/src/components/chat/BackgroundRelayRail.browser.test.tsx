@@ -190,6 +190,7 @@ function makeViewModel(): GuaguaRelayViewModel {
 
 function resetGuaguaStore(): Disposable {
   useGuaguaRailStore.setState({
+    discussions: {},
     draftsByKey: {},
     dismissedOrphansByKey: {},
     pendingByEnv: {},
@@ -201,6 +202,7 @@ function resetGuaguaStore(): Disposable {
   return {
     [Symbol.dispose]() {
       useGuaguaRailStore.setState({
+        discussions: {},
         draftsByKey: {},
         dismissedOrphansByKey: {},
         pendingByEnv: {},
@@ -990,7 +992,7 @@ describe("BackgroundRelayRail", () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 
-  it("auto-dismisses a quoted card with two-stage exit when front-desk send succeeds and rolls back on answer failure", async () => {
+  it("keeps Feishu in discussion after quoting and only closes on successful confirmation", async () => {
     using _reset = resetGuaguaStore();
     const onAnswerQuestion = vi.fn<(input: GuaguaAnswerInput) => Promise<boolean>>(
       async (input) => input.runId === "run-f1",
@@ -1019,11 +1021,12 @@ describe("BackgroundRelayRail", () => {
     const quotedF1 = onBringToChat.mock.calls[0]?.[0];
     expect(quotedF1?.dismissChoiceValue).toBe("暂不回复");
 
-    // Simulate front-desk message send succeeding with quoted F1 -> triggers exit + workflow dismiss.
+    // The send succeeds, but the workflow is still open.
     const store = useGuaguaRailStore.getState();
     const outcome = await dismissQuotedGuaguaCardAfterSend({
       environmentId: ENV_ID,
       card: quotedF1!,
+      setDiscussion: store.setDiscussion,
       answerQuestion: onAnswerQuestion,
       requestCardExit: store.requestCardExit,
       cancelCardExit: store.cancelCardExit,
@@ -1036,7 +1039,22 @@ describe("BackgroundRelayRail", () => {
         questionName: quotedF1!.questionName,
       }),
     });
-    expect(outcome).toBe("dismissed");
+    expect(outcome).toBe("skipped");
+    expect(onAnswerQuestion).not.toHaveBeenCalled();
+    const discussion = () => screen.container.querySelector('[data-guagua-card="F1"]');
+    await vi.waitFor(() => expect(discussion()?.textContent).toContain("In discussion"));
+    const confirm = () => discussion()!.querySelector<HTMLButtonElement>("[data-guagua-dismiss]")!;
+    expect(confirm().textContent).toContain("Confirm handled");
+    onAnswerQuestion.mockRejectedValueOnce(new Error("offline"));
+    await userEvent.click(confirm());
+    await vi.waitFor(() => expect(confirm().disabled).toBe(false));
+    expect(discussion()?.textContent).toContain("In discussion");
+    onAnswerQuestion.mockResolvedValueOnce(false);
+    await userEvent.click(confirm());
+    await vi.waitFor(() => expect(discussion()?.getAttribute("data-guagua-leaving")).toBe("false"));
+    expect(discussion()?.textContent).toContain("In discussion");
+    await userEvent.click(confirm());
+    expect(onAnswerQuestion).toHaveBeenCalledTimes(3);
     expect(onAnswerQuestion).toHaveBeenCalledWith({
       runId: "run-f1",
       name: "decide-0",

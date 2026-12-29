@@ -5,11 +5,10 @@ import type {
   ManagerTaskFact,
   ManagerTodo,
 } from "@t3tools/contracts";
-import { useGT, useLocale, useMessages } from "gt-react";
+import { useGT, useLocale } from "gt-react";
 import { ArrowUpRightIcon, CheckIcon, CopyIcon } from "lucide-react";
 import { createContext, useContext, useId, useState, type ReactNode } from "react";
 
-import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
@@ -84,7 +83,6 @@ function useFactLabel() {
 /** What the systems report comes first. The typed note stays in the details. */
 export function useLedgerStatus() {
   const gt = useGT();
-  const m = useMessages();
   const factLabel = useFactLabel();
   const locale = useLocale();
   function buildSummary(builds: readonly ManagerTaskFact[]) {
@@ -104,13 +102,14 @@ export function useLedgerStatus() {
       .join(locale === "zh" ? "、" : ", ");
     return gt`${{ total }} builds · ${{ summary }}`;
   }
-  return (item: LedgerItem) => {
+  return (item: LedgerItem, liveStatus?: string) => {
     const phase = {
       question: gt`Needs your decision`,
       approval: gt`Needs approval or an answer`,
       running: gt`Executing`,
       queued: gt`Queued`,
-      dispatch: gt`Ready to dispatch`,
+      dispatch: gt`Status not verified`,
+      unknown: gt`Status not verified`,
       collect: gt`Result ready, not wrapped up`,
       failed: gt`Failed, needs handling`,
       bounced: gt`Returned by QA`,
@@ -125,25 +124,46 @@ export function useLedgerStatus() {
       reply: gt`Looked into, ready to answer`,
     }[item.phase];
     // Keep historical links in the expanded card without displacing current progress.
-    const active = ["running", "approval", "question", "queued", "dispatch", "asked"].includes(
-      item.phase,
-    );
+    const active = [
+      "running",
+      "approval",
+      "question",
+      "queued",
+      "dispatch",
+      "unknown",
+      "asked",
+    ].includes(item.phase);
     const visible = item.facts.filter(
       (fact) => !(active && fact.kind === "pr" && fact.state === "closed"),
     );
     const builds = buildSummary(visible.filter((fact) => fact.kind === "build"));
     const facts = visible.flatMap((fact) => (fact.kind === "build" ? [] : (factLabel(fact) ?? [])));
     if (builds) facts.unshift(builds);
-    const oldest = visible
-      .filter((fact) => fact.stale && fact.observedAt)
-      .map((fact) => fact.observedAt!)
-      .sort()[0];
-    const seen = oldest && formatRelativeTimeLabel(oldest, Date.now(), m);
+    // Use the oldest actual observation, not the task edit or the most recent successful source.
+    const oldest = Math.min(
+      ...visible.flatMap((fact) => {
+        if (!fact.observedAt || !fact.state || fact.state === "unknown") return [];
+        const time = Date.parse(fact.observedAt);
+        return Number.isFinite(time) ? [time] : [];
+      }),
+    );
+    const checked = new Date(oldest);
+    const seen = Number.isFinite(oldest)
+      ? checked.toLocaleString(locale, {
+          ...(checked.toDateString() === new Date().toDateString()
+            ? {}
+            : { year: "numeric", month: "2-digit", day: "2-digit" }),
+          hour: "2-digit",
+          minute: "2-digit",
+          hourCycle: "h23",
+        })
+      : "--:--";
     return [
-      phase,
+      liveStatus ?? phase,
       item.phase === "waiting" ? item.waitFor : null,
       ...facts.slice(0, 2),
-      seen ? gt`Last checked ${{ seen }}` : null,
+      visible.some((fact) => fact.stale) && Number.isFinite(oldest) ? gt`Outdated` : null,
+      gt`Last checked ${{ seen }}`,
     ]
       .filter(Boolean)
       .join(" · ");

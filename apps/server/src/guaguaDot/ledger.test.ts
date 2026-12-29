@@ -161,6 +161,7 @@ it.live("carries what is owed in Feishu, and still reads a ledger from before th
       [null, null],
     );
     assert.deepEqual(before.feishuNotes, []);
+    assert.equal(before.items[0]?.ledger?.phase, "unknown");
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
@@ -292,4 +293,56 @@ it.live("replays only accepted answers for the original bound task, question and
          VALUES ('T353','Next?','["A","B"]','A','${AT}');`);
     assert.deepEqual(readLedgerDecisions(file), []);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("never presents a missing observation as dispatchable or a placeholder as a check", () =>
+  Effect.gen(function* () {
+    const { file, create, sql, task } = yield* setup;
+    create();
+    task("T446", 1);
+    assert.equal(readLedger(file).items[0]?.ledger?.phase, "unknown");
+    sql(
+      "PRAGMA user_version=4; INSERT INTO bindings VALUES ('T446','thread','mcp:missing','manual','2026-01-01',NULL)",
+    );
+    const item = readLedger(file).items[0]?.ledger;
+    assert.equal(item?.phase, "unknown");
+    assert.isTrue(item?.facts[0]?.stale);
+    assert.isNull(item?.facts[0]?.observedAt);
+    sql(
+      `INSERT INTO facts(kind,ref,state,changed_at,observed_at) VALUES('thread','mcp:missing','unknown','${AT}','${AT}')`,
+    );
+    const placeholder = readLedger(file, Date.parse(AT)).items[0]?.ledger?.facts[0];
+    assert.isTrue(placeholder?.stale);
+    assert.isNull(placeholder?.observedAt);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live(
+  "ages each fact at strictly over two refresh cycles, even when the last read succeeded",
+  () =>
+    Effect.gen(function* () {
+      const { file, create, sql, task } = yield* setup;
+      create();
+      task("T1", 1);
+      const now = Date.parse(AT);
+      for (const [kind, period] of [
+        ["pr", 300],
+        ["build", 50],
+        ["thread", 60],
+        ["linear", 290],
+      ] as const) {
+        sql(`DELETE FROM bindings; DELETE FROM facts;
+        INSERT INTO bindings VALUES ('T1','${kind}','ref','manual','${AT}',NULL);
+        INSERT INTO facts(kind,ref,state,changed_at,observed_at) VALUES('${kind}','ref','running','${AT}','${AT}')`);
+        const read = (time: number) => readLedger(file, time).items[0]?.ledger?.facts[0];
+        assert.isFalse(read(now + period * 2000)?.stale);
+        assert.isTrue(read(now + period * 2000 + 1)?.stale);
+        sql("UPDATE facts SET error='offline'");
+        assert.isTrue(read(now)?.stale);
+        assert.equal(read(now)?.observedAt, AT);
+        sql("UPDATE facts SET error=NULL,observed_at='nonsense'");
+        assert.isTrue(read(now)?.stale);
+        assert.isNull(read(now)?.observedAt);
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
