@@ -621,6 +621,11 @@ export const AuthOtherClientSessionsRevokeResult = Schema.Struct({
 export type AuthOtherClientSessionsRevokeResult = typeof AuthOtherClientSessionsRevokeResult.Type;
 
 class EnvironmentMetadataHttpApi extends HttpApiGroup.make("metadata").add(
+  HttpApiEndpoint.post("smartLink", "/api/metadata/smart-link", {
+    headers: OptionalBearerHeaders,
+    payload: Schema.Struct({ url: Schema.String }),
+    success: Schema.Struct({ title: Schema.NullOr(Schema.String) }),
+  }).middleware(EnvironmentAuthenticatedAuth),
   HttpApiEndpoint.get("descriptor", "/.well-known/t3/environment", {
     success: ExecutionEnvironmentDescriptor,
   }),

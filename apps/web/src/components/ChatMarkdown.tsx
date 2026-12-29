@@ -1,3 +1,5 @@
+import { parseSmartLink } from "@t3tools/shared/smartLinks";
+import { SmartLinkContent } from "./SmartLink";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -1760,12 +1762,13 @@ const CHAT_MARKDOWN_COMPONENTS = {
               : undefined;
       const canOpenInPreview =
         canOperatePreview && Boolean(threadRef && isPreviewAvailableFor(threadRef.environmentId));
+      const smartLink = href && hastPlainTextDeep(node) === href ? parseSmartLink(href) : null;
       const linkChildren = <MarkdownLinkContext value>{children}</MarkdownLinkContext>;
       const link = (
         <a
           {...props}
           className={cn(props.className, pullRequestAutolink === "commit" && "font-mono")}
-          data-markdown-copy={pullRequestCopy}
+          data-markdown-copy={smartLink ? href : pullRequestCopy}
           data-markdown-image-link={!hasText || undefined}
           href={href}
           target={isSameDocumentLink ? undefined : "_blank"}
@@ -1927,7 +1930,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
             });
           }}
         >
-          {faviconHost && hasText && !isPullRequestAutolink ? (
+          {smartLink && href ? (
+            <SmartLinkContent key={smartLink.key} link={smartLink} url={href} />
+          ) : faviconHost && hasText && !isPullRequestAutolink ? (
             <MarkdownExternalLinkContent host={faviconHost} plainText={plainHastText(node)}>
               {linkChildren}
             </MarkdownExternalLinkContent>

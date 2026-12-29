@@ -2087,3 +2087,35 @@ it.each([
     );
   }
 });
+
+it.each([true, false])(
+  "updates smart links without changing their target (userMessage=%s)",
+  async (userMessage) => {
+    const { __setPrimaryHttpRunnerForTests } = await import("../lib/runtime");
+    const url =
+      "https://kaonai.feishu.cn/wiki/" + (userMessage ? "user123" : "reply123") + "?x=1#part";
+    const response = Promise.withResolvers<{ title: string }>();
+    __setPrimaryHttpRunnerForTests(() => response.promise as Promise<never>);
+    onTestFinished(() => __setPrimaryHttpRunnerForTests());
+    await using screen = await renderText(url, { extensions: { userMessage } });
+    const anchor = screen.container.querySelector("a")!;
+    expect(anchor.innerText).toBe(url);
+    response.resolve({ title: "Project notes" });
+    await vi.waitFor(() => expect(anchor.innerText).toBe("Project notes"));
+    expect(anchor.href).toBe(url);
+    expect(anchor.querySelector("[data-smart-link=wiki] svg")).toBeTruthy();
+  },
+);
+
+it("retains the bare link when metadata is unavailable", async () => {
+  const { __setPrimaryHttpRunnerForTests } = await import("../lib/runtime");
+  const url = "https://kaonai.feishu.cn/base/Denied123";
+  const request = vi.fn(async () => {
+    throw new Error("offline");
+  });
+  __setPrimaryHttpRunnerForTests(request);
+  onTestFinished(() => __setPrimaryHttpRunnerForTests());
+  await using screen = await renderText(url);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  expect(screen.container.querySelector("a")?.innerText).toBe(url);
+});

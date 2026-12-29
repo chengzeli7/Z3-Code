@@ -1,3 +1,4 @@
+import { ComposerSmartLinks } from "./composerSmartLinks";
 import "../composer-markdown-math";
 import { useNativeFileDrag } from "../useNativeFileDrag";
 import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
@@ -1268,6 +1269,7 @@ function createComposerExtensions(richText: boolean) {
     ComposerCitationExtension,
     ComposerContextReferenceExtension,
     ComposerChipSelectionExtension,
+    ComposerSmartLinks,
     ComposerImeSelectAll,
     ...(richText
       ? [

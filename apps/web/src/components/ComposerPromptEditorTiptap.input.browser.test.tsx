@@ -1212,3 +1212,73 @@ it.each([
     expect(editor.state.selection.anchor).toBe(collapsed ? end : 1);
   },
 );
+
+it("keeps a smart link sendable before resolution and copies, deletes and restores its URL", async () => {
+  const { __setPrimaryHttpRunnerForTests } = await import("../lib/runtime");
+  const response = Promise.withResolvers<{ title: string }>();
+  __setPrimaryHttpRunnerForTests(() => response.promise as Promise<never>);
+  using _reset = { [Symbol.dispose]: () => __setPrimaryHttpRunnerForTests() };
+  const url = "https://kaonai.feishu.cn/docx/AbC123?from=chat#section";
+  let sent = "";
+  await using screen = await mountEditor("", true, [], undefined, (key) => {
+    if (key !== "Enter") return false;
+    sent = serializeEditorDoc(screen.editor.state.doc).value;
+    return true;
+  });
+  const { editor } = screen;
+  await act(async () => {
+    editor.commands.focus();
+  });
+  await vi.waitFor(() => expect(document.activeElement).toBe(editor.view.dom));
+  const paste = async () =>
+    act(async () => {
+      const clipboardData = new DataTransfer();
+      clipboardData.setData("text/plain", url);
+      editor.view.dom.dispatchEvent(
+        new ClipboardEvent("paste", { clipboardData, cancelable: true }),
+      );
+    });
+  await paste();
+  await userEvent.keyboard("{Enter}");
+  expect(sent).toBe(url);
+  response.resolve({ title: "Design notes" });
+  const label = () => editor.view.dom.querySelector<HTMLElement>("[data-smart-link=docx]");
+  await vi.waitFor(() => expect(label()?.innerText).toBe("Design notes"));
+  expect(label()?.querySelector("svg")?.getBoundingClientRect().width).toBeGreaterThan(0);
+  await userEvent.keyboard("{Shift>}{ArrowLeft}{/Shift}");
+  const clipboardData = new DataTransfer();
+  editor.view.dom.dispatchEvent(
+    new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData }),
+  );
+  expect(clipboardData.getData("text/plain")).toBe(url);
+  await act(async () => {
+    editor.commands.setTextSelection(url.length + 1);
+  });
+  await userEvent.keyboard("{Backspace}");
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("");
+  await paste();
+  await vi.waitFor(() => expect(label()).toBeTruthy());
+  await act(async () => label()!.click());
+  expect(editor.view.dom.innerText).toContain(url);
+});
+
+it("preserves typing around multiple smart links and leaves a denied link visible", async () => {
+  const { __setPrimaryHttpRunnerForTests } = await import("../lib/runtime");
+  let calls = 0;
+  __setPrimaryHttpRunnerForTests(async () => ({ title: ++calls === 1 ? "Budget" : null }) as never);
+  using _reset = { [Symbol.dispose]: () => __setPrimaryHttpRunnerForTests() };
+  const sheet = "https://kaonai.feishu.cn/sheets/Sheet123";
+  const denied = "https://kaonai.feishu.cn/base/Base123";
+  const text = "See " + sheet + " and " + denied;
+  await using screen = await mountEditor(text, false);
+  const { editor } = screen;
+  await vi.waitFor(() => expect(editor.view.dom.innerText).toContain("Budget"));
+  expect(editor.view.dom.innerText).toContain(denied);
+  await act(async () => {
+    editor.commands.focus(5 + sheet.length);
+  });
+  await vi.waitFor(() => expect(document.activeElement).toBe(editor.view.dom));
+  await userEvent.keyboard(" now");
+  expect(serializeEditorDoc(editor.state.doc).value).toBe("See " + sheet + " now and " + denied);
+  expect(editor.view.dom.innerText).toContain("Budget now");
+});

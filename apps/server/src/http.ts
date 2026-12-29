@@ -1,3 +1,5 @@
+import { makeSmartLinks } from "./smartLinks.ts";
+import * as ProcessRunner from "./processRunner.ts";
 import * as NodeZlib from "node:zlib";
 
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
@@ -5,6 +7,7 @@ import * as Mime from "effect/http/Mime";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
 } from "@t3tools/contracts";
@@ -715,15 +718,25 @@ export const layerServerEnvironmentHttpApi = HttpApiBuilder.group(
   "metadata",
   Effect.fnUntraced(function* (handlers) {
     const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
-    return handlers.handle(
-      "descriptor",
-      Effect.fn("environment.metadata.descriptor")(function* (args) {
-        yield* annotateEnvironmentRequest(args.endpoint.identifier);
-        return yield* serverEnvironment.getDescriptor;
-      }, traceRelayRequest),
-    );
+    const resolveSmartLink = yield* makeSmartLinks();
+    return handlers
+      .handle(
+        "smartLink",
+        Effect.fn("environment.metadata.smartLink")(function* ({ payload }) {
+          const principal = yield* EnvironmentAuthenticatedPrincipal;
+          if (!principal.scopes.has(AuthOrchestrationOperateScope)) return { title: null };
+          return { title: yield* resolveSmartLink(payload.url) };
+        }),
+      )
+      .handle(
+        "descriptor",
+        Effect.fn("environment.metadata.descriptor")(function* (args) {
+          yield* annotateEnvironmentRequest(args.endpoint.identifier);
+          return yield* serverEnvironment.getDescriptor;
+        }, traceRelayRequest),
+      );
   }),
-);
+).pipe(Layer.provide(ProcessRunner.layer));
 
 // Answers only for a launch that was handed a readiness secret, so the desktop app can tell the
 // backend it started from any other listener at the same address.
