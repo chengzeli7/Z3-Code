@@ -704,3 +704,40 @@ describe("Guagua standalone console UI", () => {
     ).toBe(true);
   });
 });
+
+it("keeps live and failed ops visible while folding completed batches with navigable details", async () => {
+  const onOpenThread = vi.fn();
+  const now = Date.parse("2026-12-29T12:34:56");
+  vi.setSystemTime(now);
+  using _clock = { [Symbol.dispose]: () => vi.useRealTimers() };
+  const items = ["a", "b", "c", "d", "e"].map((id, i) => ({
+    environmentId: ENV_ID,
+    id: ThreadId.make(id),
+    title: i ? "台账同步 · T452 · 1 条" : "台账跟进",
+    updatedAt: new Date(now - i * 1000).toISOString(),
+    state: ([null, null, "running", "approval_pending", "failed"] as const)[i] ?? null,
+  }));
+  await using screen = await render(
+    <GuaguaDetailsPopover
+      primaryEnvironmentId={ENV_ID}
+      primaryThreadId={GUAGUA_THREAD_ID}
+      timestampFormat="24-hour"
+      opsThreadsOverride={items}
+      onOpenThread={onOpenThread}
+      onClose={vi.fn()}
+    />,
+    { locale: "zh" },
+  );
+  const root = screen.container;
+  const visible = () =>
+    [...root.querySelectorAll("[data-guagua-ops-thread]")].map((el) =>
+      el.getAttribute("data-guagua-ops-thread"),
+    );
+  expect(visible()).toEqual(["c", "d", "e"]);
+  const summary = root.querySelector<HTMLButtonElement>('[data-ops-group="ledger"] > button')!;
+  expect(summary.textContent).toContain("今日 2 次");
+  summary.click();
+  await vi.waitFor(() => expect(visible()).toEqual(["c", "d", "e", "a", "b"]));
+  root.querySelector<HTMLButtonElement>('[data-guagua-ops-thread="b"]')!.click();
+  expect(onOpenThread).toHaveBeenCalledWith("b", ENV_ID);
+});

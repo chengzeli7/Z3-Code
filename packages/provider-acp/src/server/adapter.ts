@@ -14915,7 +14915,10 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                   yield* cancelUnsettledReplyVerification(context);
                   context.promptSentAt = yield* Clock.currentTimeMillis;
                   const previousPromptSettled = yield* Deferred.isDone(context.promptWireSettled);
-                  if (trackSteer && context.steerBoundary !== undefined) {
+                  if (!trackSteer) {
+                    // A local outcome retry sends another prompt without a user steer receipt.
+                    context.steerBoundary?.onReplyResumed?.();
+                  } else if (context.steerBoundary !== undefined) {
                     const existingReply = lastAssistantReply(context);
                     const decision = context.steerBoundary.onSteerQueued({
                       previousPromptSettled: previousPromptSettled || wasPromptSettled,

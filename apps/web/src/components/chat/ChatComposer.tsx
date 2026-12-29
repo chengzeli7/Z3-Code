@@ -1575,9 +1575,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     (approval) => !heldRequestIds.has(approval.requestId),
   )
     ? "steer"
-    : // A manager chat has no queue to look after, so a message always joins the turn it can.
-      props.isGuaguaManager
-      ? "steer"
+    : props.isGuaguaManager
+      ? "queue"
       : settings.followUpBehavior;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const isChoiceOnlyPendingQuestion =
@@ -5334,7 +5333,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     canInterrupt={canInterrupt}
                     runId={activeThread?.runtime?.activeRunId ?? null}
                     followUpBehavior={followUpBehavior}
-                    canSteer={canSteer || props.isGuaguaManager === true}
+                    canSteer={canSteer}
                     alternateShortcutLabel={alternateSendShortcutLabel}
                     stopShortcutLabel={stopShortcutLabel}
                     voiceInputActive={voiceInputActive}

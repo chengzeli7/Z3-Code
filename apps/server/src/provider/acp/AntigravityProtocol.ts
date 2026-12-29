@@ -1537,19 +1537,21 @@ export function antigravitySubagentOutput(toolCall: AcpToolCallState): string | 
  * follow-up reply within the same turn.
  */
 export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
-  let replyOpen = false;
-  // True once a root model step ended with `usage_update` and no newer root work has started.
-  let idleAfterUsage = false;
+  // A settled prompt RPC can precede its first output. Only root work followed by
+  // usage_update closes that step, never a startup or stale usage notification.
+  let reply: "initial" | "awaiting_output" | "streaming" | "idle" = "initial";
   // The first reply after a steer that ends in text answers it; later tool calls must not fold it.
   let answeringSteer = false;
   let replyEndsInText = false;
   return {
     onSteerQueued: ({ previousPromptSettled, hasPendingSteers, hasAssistantReply }) => {
-      if (!replyOpen && !hasPendingSteers && (idleAfterUsage || previousPromptSettled)) {
+      if (
+        !hasPendingSteers &&
+        (reply === "idle" || (reply === "initial" && previousPromptSettled && hasAssistantReply))
+      ) {
         // Dispatching this steer wakes the idle root agent immediately; any follow-up steer
         // arriving before its first chunk must see a reply in flight and defer behind it.
-        replyOpen = true;
-        idleAfterUsage = false;
+        reply = "awaiting_output";
         answeringSteer = true;
         return hasAssistantReply ? "finalize_prior_reply" : "none";
       }
@@ -1564,8 +1566,8 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
     }) => {
       const update = notification.update;
       if (update.sessionUpdate === "usage_update") {
-        replyOpen = false;
-        idleAfterUsage = true;
+        if (reply !== "streaming") return "none";
+        reply = "idle";
         const answered = replyEndsInText;
         replyEndsInText = false;
         if (hasPendingSteers) return "mark_reply_complete";
@@ -1581,9 +1583,12 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
       ) {
         return "none";
       }
-      replyOpen = true;
-      idleAfterUsage = false;
-      if (update.sessionUpdate === "agent_message_chunk") replyEndsInText = true;
+      reply = "streaming";
+      if (
+        update.sessionUpdate === "agent_message_chunk" ||
+        update.sessionUpdate === "agent_message"
+      )
+        replyEndsInText = true;
       if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
         replyEndsInText = false;
       }
@@ -1603,22 +1608,19 @@ export function createAntigravityPromptSteerBoundary(): AcpPromptSteerBoundary {
       ) {
         return "none";
       }
-      replyOpen = true;
-      idleAfterUsage = false;
+      reply = "streaming";
       if (!hasCompletedPreSteerReply || !hasPendingSteers) return "none";
       answeringSteer = true;
       return "release_deferred";
     },
     onUserInputRequest: ({ hasPendingSteers, hasCompletedPreSteerReply }) => {
-      replyOpen = true;
-      idleAfterUsage = false;
+      reply = "streaming";
       if (!hasCompletedPreSteerReply || !hasPendingSteers) return "none";
       answeringSteer = true;
       return "release_deferred";
     },
     onReplyResumed: () => {
-      replyOpen = true;
-      idleAfterUsage = false;
+      if (reply !== "streaming") reply = "awaiting_output";
     },
   };
 }

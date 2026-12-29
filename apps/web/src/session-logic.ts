@@ -683,6 +683,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
       item.type === "user_message" &&
       item.inputIntent === "queued_turn" &&
       item.status === "pending" &&
+      input.sentMessages === undefined &&
       !input.queuedTurnItems?.includes(row)
     ) {
       queuedMessageIds.add(item.messageId);
@@ -907,7 +908,10 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
   for (const message of input.optimisticMessages) {
     // A steer that became queued shows in the queue, not here as well.
     if (queuedMessageIds.has(message.id)) continue;
-    if (message.inputIntent !== "queued_turn" && !retainedMessageIds.has(message.id)) {
+    if (
+      (input.sentMessages !== undefined || message.inputIntent !== "queued_turn") &&
+      !retainedMessageIds.has(message.id)
+    ) {
       retainedMessageIds.add(message.id);
       entries.push({
         id: message.id,

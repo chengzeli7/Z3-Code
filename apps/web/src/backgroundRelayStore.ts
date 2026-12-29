@@ -66,6 +66,7 @@ interface GuaguaRailStoreState extends GuaguaRailPersistedState {
   readonly recentReceiptsByEnv: Readonly<Record<string, ReadonlyArray<GuaguaExecutionReceipt>>>;
   readonly activeBannerByEnv: Readonly<Record<string, GuaguaExecutionReceipt | null>>;
   readonly quotedCardByThreadKey: Readonly<Record<string, GuaguaBringToChatInput | null>>;
+  readonly sectionRequest: { threadKey: string; section: "working" | "decision" } | null;
   readonly cardExitCommand: GuaguaCardExitCommand | null;
   readonly setDiscussion: (key: string, active: boolean) => void;
   readonly setDraft: (key: string, value: string) => void;
@@ -135,6 +136,7 @@ export const useGuaguaRailStore = create<GuaguaRailStoreState>()(
       recentReceiptsByEnv: {},
       activeBannerByEnv: {},
       quotedCardByThreadKey: {},
+      sectionRequest: null,
       cardExitCommand: null,
       setDraft: (key, value) => {
         if (key.trim().length === 0) return;

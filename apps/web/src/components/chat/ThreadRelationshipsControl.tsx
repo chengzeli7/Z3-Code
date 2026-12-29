@@ -3,7 +3,6 @@ import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import { ThreadHoverCardPopup } from "../ThreadHoverCard";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
-import { SectionHeaderStatus } from "../ui/collapsible-section-header";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -17,6 +16,7 @@ import {
   deriveThreadRelationshipGraph,
   immediateThreadRelationships,
   isParentThreadRelationship,
+  isPartnerActiveForFreshContext,
   partitionPartnersByFreshContext,
   resolveFreshContextCutoff,
   threadRelationshipRowStatus,
@@ -193,13 +193,62 @@ const lineageRowStatus = (row: LineageRow) =>
 const isRunningAgentStatus = (status: string | null) =>
   status === "running" || status === "in_progress";
 
-const isFinishedAgentStatus = (status: string | null | undefined) =>
-  ["completed", "failed", "error", "cancelled", "interrupted", "idle"].includes(status ?? "");
-
 function partnerRowRank(row: LineageRow): number {
   const status = lineageRowStatus(row);
-  if (isRunningAgentStatus(status)) return 0;
-  return isFinishedAgentStatus(status) ? 2 : 1;
+  if (status === "failed" || status === "error" || status === "waiting" || status === "blocked")
+    return 0;
+  return isRunningAgentStatus(status) ? 1 : 2;
+}
+
+function PartnerHistory<Row extends LineageRow>(props: {
+  readonly rows: ReadonlyArray<Row>;
+  readonly previous?: boolean;
+  readonly children: (rows: ReadonlyArray<Row>) => ReactNode;
+}) {
+  const gt = useGT();
+  const [expanded, setExpanded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
+  const { visibleRows, hiddenCount } = resolveThreadLineageWindow(props.rows, visibleCount);
+  if (props.rows.length === 0) return null;
+  return (
+    <div className="mt-0.5">
+      <ThreadDetailsControl
+        size="sm"
+        variant="ghost"
+        part="partner"
+        tone="muted"
+        aria-expanded={expanded}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        <ChevronDownIcon
+          aria-hidden
+          className={cn("size-3.5 shrink-0 transition-transform", !expanded && "-rotate-90")}
+        />
+        <span className="min-w-0 flex-1 truncate text-left">
+          {!props.previous ? (
+            gt`Completed partners (${{ count: props.rows.length }})`
+          ) : expanded ? (
+            <T>
+              Hide previous context (<Var>{props.rows.length}</Var>)
+            </T>
+          ) : (
+            <T>
+              Show previous context (<Var>{props.rows.length}</Var>)
+            </T>
+          )}
+        </span>
+      </ThreadDetailsControl>
+      {expanded ? (
+        <ThreadLineageRowList
+          ariaLabel={props.previous ? gt`Previous context partners` : gt`Completed partners`}
+          hiddenCount={hiddenCount}
+          onShowMore={() => setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)}
+        >
+          {props.children(visibleRows)}
+        </ThreadLineageRowList>
+      ) : null}
+    </div>
+  );
 }
 
 function ThreadLineageGroup<Row extends LineageRow>(props: {
@@ -214,25 +263,40 @@ function ThreadLineageGroup<Row extends LineageRow>(props: {
   const [uncontrolledExpanded, setUncontrolledExpanded] = useState(props.expanded);
   const expanded = props.onExpandedChange ? props.expanded : uncontrolledExpanded;
   const [visibleCount, setVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
-  const [previousExpanded, setPreviousExpanded] = useState(false);
-  const [previousVisibleCount, setPreviousVisibleCount] = useState(THREAD_LINEAGE_INITIAL_COUNT);
   const previousRows = props.previousRows ?? [];
-  const { visibleRows, hiddenCount } = resolveThreadLineageWindow(props.rows, visibleCount);
-  const previousWindow = resolveThreadLineageWindow(previousRows, previousVisibleCount);
-  const failedCount = props.rows.filter((row) => {
+  const active: Row[] = [];
+  const completed: Row[] = [];
+  let runningCount = 0;
+  let waitingCount = 0;
+  let failedCount = 0;
+  let queuedCount = 0;
+  for (const row of props.rows) {
+    // Unlabelled lists contain navigation targets such as parents, forks and side chats.
+    if (props.label === null) {
+      active.push(row);
+      continue;
+    }
     const status = lineageRowStatus(row);
-    return status === "failed" || status === "error";
-  }).length;
-  const runningCount = props.label
-    ? props.rows.filter((row) => isRunningAgentStatus(lineageRowStatus(row))).length
-    : 0;
-  if (props.rows.length === 0) return null;
+    if (isRunningAgentStatus(status)) runningCount++;
+    else if (status === "waiting" || status === "blocked") waitingCount++;
+    else if (status === "failed" || status === "error") failedCount++;
+    else if (status === "queued" || status === "pending") queuedCount++;
+    else if (!isPartnerActiveForFreshContext({ status })) {
+      completed.push(row);
+      continue;
+    }
+    active.push(row);
+  }
+  const { visibleRows, hiddenCount } = resolveThreadLineageWindow(active, visibleCount);
+  if (props.rows.length === 0 && previousRows.length === 0) return null;
+  const runningLabel = gt`${{ count: runningCount }} running`;
   return (
     <div>
       {props.label ? (
         <ThreadDetailsControl
+          multiline
           aria-expanded={expanded}
-          aria-description={runningCount > 0 ? gt`${{ count: runningCount }} running` : undefined}
+          aria-description={runningCount > 0 ? runningLabel : undefined}
           onClick={() => {
             const next = !expanded;
             if (props.onExpandedChange) props.onExpandedChange(next);
@@ -240,90 +304,64 @@ function ThreadLineageGroup<Row extends LineageRow>(props: {
           }}
         >
           <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-          <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "min-w-0 flex-1 truncate")}>
-            {props.label}
-          </span>
-          {failedCount > 0 ? (
-            <SectionHeaderStatus>
-              <T>
-                <Var>{failedCount}</Var> failed
-              </T>
-            </SectionHeaderStatus>
-          ) : null}
-          <span className="flex shrink-0 items-center gap-1.5">
+          <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            <span className={cn(THREAD_DETAILS_PANEL_LABEL_CLASS, "me-auto")}>{props.label}</span>
             {runningCount > 0 ? (
-              <span
-                aria-hidden
-                ref={observeVisibleAnimation}
-                className="size-1.5 shrink-0 rounded-full bg-info motion-safe:visible-animate-status-pulse"
-              />
-            ) : null}
-            {expanded ? null : (
-              <span className="text-xs font-normal tabular-nums text-muted-foreground">
-                {props.rows.length}
+              <span aria-hidden className="flex items-center gap-1 text-xs tabular-nums">
+                <span
+                  ref={observeVisibleAnimation}
+                  className="size-1.5 shrink-0 rounded-full bg-info motion-safe:visible-animate-status-pulse"
+                />
+                {runningLabel}
               </span>
-            )}
-            <ChevronDownIcon
-              aria-hidden
-              className={cn(
-                THREAD_DETAILS_PANEL_CHEVRON_CLASS,
-                "transition-transform",
-                !expanded && "-rotate-90",
-              )}
-            />
+            ) : null}
+            {waitingCount > 0 ? (
+              <span className="text-2xs tabular-nums text-warning-foreground">
+                {gt`${{ count: waitingCount }} waiting`}
+              </span>
+            ) : null}
+            {failedCount > 0 ? (
+              <span className="text-2xs tabular-nums text-destructive-foreground">
+                <T>
+                  <Var>{failedCount}</Var> failed
+                </T>
+              </span>
+            ) : null}
+            {queuedCount > 0 ? (
+              <span className="text-2xs font-normal tabular-nums text-muted-foreground">
+                {gt`${{ count: queuedCount }} queued`}
+              </span>
+            ) : null}
+            {active.length === 0 ? (
+              <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                {gt`History ${{ count: completed.length + previousRows.length }}`}
+              </span>
+            ) : null}
           </span>
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+              "transition-transform",
+              !expanded && "-rotate-90",
+            )}
+          />
         </ThreadDetailsControl>
       ) : null}
       {expanded ? (
         <>
-          <ThreadLineageRowList
-            hiddenCount={hiddenCount}
-            onShowMore={() => setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)}
-          >
-            {props.children(visibleRows)}
-          </ThreadLineageRowList>
-          {previousRows.length > 0 ? (
-            <div className="mt-0.5">
-              <button
-                type="button"
-                aria-expanded={previousExpanded}
-                onClick={() => setPreviousExpanded((open) => !open)}
-                className={`flex h-8 w-full cursor-pointer items-center rounded-lg ${THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS} text-xs font-medium text-muted-foreground/70 hover:bg-black/[0.055] hover:text-foreground/80 dark:hover:bg-white/[0.075]`}
-              >
-                <ChevronDownIcon
-                  aria-hidden
-                  className={cn(
-                    "size-3.5 shrink-0 transition-transform",
-                    !previousExpanded && "-rotate-90",
-                  )}
-                />
-                <span className="min-w-0 flex-1 truncate text-left">
-                  {previousExpanded ? (
-                    <T>
-                      Hide previous context (<Var>{previousRows.length}</Var>)
-                    </T>
-                  ) : (
-                    <T>
-                      Show previous context (<Var>{previousRows.length}</Var>)
-                    </T>
-                  )}
-                </span>
-              </button>
-              {previousExpanded ? (
-                <div className="opacity-75">
-                  <ThreadLineageRowList
-                    ariaLabel={gt`Previous context partners`}
-                    hiddenCount={previousWindow.hiddenCount}
-                    onShowMore={() =>
-                      setPreviousVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)
-                    }
-                  >
-                    {props.children(previousWindow.visibleRows)}
-                  </ThreadLineageRowList>
-                </div>
-              ) : null}
-            </div>
+          {visibleRows.length > 0 ? (
+            <ThreadLineageRowList
+              hiddenCount={hiddenCount}
+              onShowMore={() => setVisibleCount((count) => count + THREAD_LINEAGE_PAGE_COUNT)}
+            >
+              {props.children(visibleRows)}
+            </ThreadLineageRowList>
           ) : null}
+          <PartnerHistory rows={completed}>{props.children}</PartnerHistory>
+          <PartnerHistory rows={previousRows} previous>
+            {props.children}
+          </PartnerHistory>
         </>
       ) : null}
     </div>
@@ -840,8 +878,30 @@ export function ThreadRelationshipsPanel(props: {
       remoteByChild.set(key, remote);
     }
   }
+  const pendingNodes = new Set(
+    projection?.runtimeRequests?.flatMap((request) =>
+      request.status === "pending" ? [request.nodeId] : [],
+    ),
+  );
+  if (pendingNodes.size > 0) {
+    for (const node of projection?.nodes ?? []) {
+      if (node.parentNodeId && pendingNodes.has(node.id)) pendingNodes.add(node.parentNodeId);
+    }
+  }
+  const partnerShell = (id: ThreadId) =>
+    (liveShellIds.has(id) ? graph.nodes.get(id)?.thread : familyShellById.get(id)) ??
+    graph.nodes.get(id)?.thread ??
+    null;
   const allPartners: ReadonlyArray<LineageRow> = [
-    ...localPartners,
+    ...localPartners.map((row) => {
+      const agent = latestSubagentsByThreadId.get(row.threadId);
+      const shell = partnerShell(row.threadId);
+      const waiting =
+        shell?.pendingRuntimeRequest != null ||
+        (agent !== undefined &&
+          (pendingNodes.has(agent.id) || (agent.status === "idle" && agent.parked)));
+      return waiting ? { ...row, edge: { ...row.edge, status: "waiting" } } : row;
+    }),
     ...Array.from(remoteByChild.values(), (remote) => ({ remote })),
   ].sort((left, right) => partnerRowRank(left) - partnerRowRank(right));
   const freshContextCutoff = resolveFreshContextCutoff(projection);
@@ -859,16 +919,10 @@ export function ThreadRelationshipsPanel(props: {
         };
       }
       const subagent = latestSubagentsByThreadId.get(row.threadId);
-      const childThread =
-        (liveShellIds.has(row.threadId)
-          ? graph.nodes.get(row.threadId)?.thread
-          : familyShellById.get(row.threadId)) ??
-        graph.nodes.get(row.threadId)?.thread ??
-        null;
+      const childThread = partnerShell(row.threadId);
       return {
         runId: subagent?.runId ?? null,
-        status: childThread?.activityRunStatus ?? row.edge.status,
-        hasPendingRuntimeRequest: childThread?.pendingRuntimeRequest != null,
+        status: row.edge.status,
         startedAt: subagent?.startedAt ?? null,
         completedAt: subagent?.completedAt ?? null,
         updatedAt: subagent?.updatedAt ?? childThread?.updatedAt ?? null,
@@ -1165,6 +1219,7 @@ export function ThreadRelationshipsPanel(props: {
         )}
         {agent &&
         !failed &&
+        rowStatus !== "waiting" &&
         !parked &&
         (deriveSubagentElapsedMs(agent, 0) !== null || canStopWorkflow) ? (
           <span

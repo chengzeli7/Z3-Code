@@ -4186,6 +4186,115 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("only prunes settled native idle partners outside the requested window", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* addRolledBackRecoveryCandidate("native-idle");
+    const previous = (yield* store.getThreadProjection(threadId)).runs[0]!;
+    const now = yield* DateTime.now;
+    const active = {
+      ...previous,
+      id: RunId.make("run:native-idle:active"),
+      rootNodeId: NodeId.make("node:native-idle:active"),
+      ordinal: 2,
+      status: "running" as const,
+      completedAt: null,
+    };
+    yield* store.apply({
+      id: EventId.make("event:native-idle:active-run"),
+      type: "run.created",
+      threadId,
+      runId: active.id,
+      occurredAt: now,
+      payload: active,
+    });
+    yield* addSideChatCommands(threadId, [
+      { id: "item:native-idle:active", runId: active.id, ordinal: 2, input: "echo hello" },
+    ]);
+    const id = (name: string) => NodeId.make(`node:native-idle:task:${name}`);
+    const child = ThreadId.make("thread:native-idle:child");
+    const kept = ["active", "app", "child-request", "delivery", "parked", "request", "running"];
+    for (const name of [...kept, "settled"]) {
+      const run = name === "active" ? active : previous;
+      yield* store.apply({
+        id: EventId.make(`event:native-idle:${name}`),
+        type: "subagent.updated",
+        threadId,
+        runId: run.id,
+        nodeId: id(name),
+        occurredAt: now,
+        payload: {
+          id: id(name),
+          threadId,
+          runId: run.id,
+          parentNodeId: run.rootNodeId!,
+          origin: name === "app" ? "app_owned" : "provider_native",
+          createdBy: "agent",
+          driver,
+          providerInstanceId,
+          providerThreadId: null,
+          childThreadId: name === "child-request" ? child : null,
+          nativeTaskRef: null,
+          prompt: "Inspect",
+          title: name,
+          model: null,
+          status: name === "running" ? "running" : "idle",
+          ...(name === "parked" ? { parked: true as const } : {}),
+          ...(name === "delivery"
+            ? { completionDelivery: { state: "pending" as const, observedByRunId: null } }
+            : {}),
+          result: "Done",
+          startedAt: now,
+          completedAt: name === "running" ? null : now,
+          updatedAt: now,
+        },
+      });
+    }
+    for (const [owner, nodeId] of [
+      [threadId, id("request")],
+      [child, id("ask")],
+    ] as const) {
+      yield* store.apply({
+        id: EventId.make(`event:native-idle:question:${owner}`),
+        type: "runtime-request.updated",
+        threadId: owner,
+        nodeId,
+        occurredAt: now,
+        payload: {
+          id: RuntimeRequestId.make(`request:${owner}`),
+          nodeId,
+          providerTurnId: null,
+          nativeRequestRef: null,
+          kind: "user_input",
+          status: "pending",
+          responseCapability: { type: "message" },
+          createdAt: now,
+          resolvedAt: null,
+        },
+      });
+    }
+    const window = yield* store.getThreadSnapshotWindow(threadId, { rowLimit: 1 });
+    const command = yield* store.getThreadRecords(threadId, ["subagents"], {
+      omitSettledSubagents: true,
+    });
+    for (const projection of [window.projection, command]) {
+      assert.deepEqual(projection.subagents.map((agent) => agent.title).toSorted(), kept);
+    }
+    const explicit = yield* store.getThreadRecords(threadId, ["subagents"], {
+      omitSettledSubagents: { except: [id("settled")] },
+    });
+    assert.include(
+      explicit.subagents.map((agent) => agent.title),
+      "settled",
+    );
+    const full = yield* store.getThreadProjection(threadId);
+    assert.include(
+      full.subagents.map((agent) => agent.title),
+      "settled",
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("activeTurnSummary matches the full conversation count across a bounded window", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -4370,6 +4479,14 @@ it.effect("activeTurnSummary matches the full conversation count across a bounde
     const expected = { count: 17, throughRunOrdinal: 23 };
     assert.deepEqual(computeActiveTurnSummary(full.projection), expected);
     assert.deepEqual(window.projection.activeTurnSummary, expected);
+    const boundary = { ordinal: 2, timestamp: DateTime.formatIso(now) };
+    assert.deepEqual(window.projection.latestFreshContextBoundary, boundary);
+    assert.deepEqual(full.projection.latestFreshContextBoundary, boundary);
+    const anchored = yield* store.getThreadSnapshotWindow(threadId, {
+      rowLimit: 1,
+      anchorItemId: TurnItemId.make("item:active-turn-summary:23"),
+    });
+    assert.deepEqual(anchored.projection.latestFreshContextBoundary, boundary);
     const liveDelta = window.projection.runs.filter(
       (run) =>
         run.ordinal > expected.throughRunOrdinal && isCountedActiveTurnRun(run, window.projection),

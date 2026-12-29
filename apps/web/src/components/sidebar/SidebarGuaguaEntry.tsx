@@ -1,3 +1,4 @@
+import { SidebarManagerBadges } from "./SidebarManagerTasks";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
   hasUnseenCompletion,
@@ -101,44 +102,50 @@ export const SidebarGuaguaEntry = memo(function SidebarGuaguaEntry({
 
   return (
     <div className="mt-2 border-b border-sidebar-border/60 pb-2.5">
-      <button
-        type="button"
-        data-guagua-sidebar-entry="true"
+      <div
         data-active={isActive ? "true" : "false"}
-        aria-current={isActive ? "page" : undefined}
-        aria-label={shortcutLabel ? `${displayTitle} (${shortcutLabel})` : displayTitle}
-        {...prefetch}
-        onClick={onSelect}
-        className={cn(
-          "guagua-glass-island group/guagua-entry flex h-14 w-full cursor-pointer items-center gap-3 rounded-xl px-3 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-          isActive
-            ? "text-sidebar-foreground"
-            : "text-sidebar-foreground/95 hover:text-sidebar-foreground",
-        )}
+        className="guagua-glass-island flex h-14 w-full items-center gap-1 rounded-xl pe-2"
       >
-        <span className="relative z-10 inline-flex shrink-0 items-center justify-center rounded-full shadow-sm">
-          {isWorking !== undefined ? (
-            isWorking ? (
-              <span
-                data-guagua-working-ring="true"
-                aria-hidden="true"
-                className="guagua-working-ring"
-              />
-            ) : null
+        <button
+          type="button"
+          data-guagua-sidebar-entry="true"
+          data-active={isActive ? "true" : "false"}
+          aria-current={isActive ? "page" : undefined}
+          aria-label={shortcutLabel ? `${displayTitle} (${shortcutLabel})` : displayTitle}
+          {...prefetch}
+          onClick={onSelect}
+          className={cn(
+            "group/guagua-entry flex h-14 min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-xl ps-3 pe-1 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            isActive
+              ? "text-sidebar-foreground"
+              : "text-sidebar-foreground/95 hover:text-sidebar-foreground",
+          )}
+        >
+          <span className="relative z-10 inline-flex shrink-0 items-center justify-center rounded-full shadow-sm">
+            {isWorking !== undefined ? (
+              isWorking ? (
+                <span
+                  data-guagua-working-ring="true"
+                  aria-hidden="true"
+                  className="guagua-working-ring"
+                />
+              ) : null
+            ) : thread ? (
+              <SidebarGuaguaWorkingRing thread={thread} />
+            ) : null}
+            <GuaguaAvatar size="lg" className="size-9 ring-1 ring-white/25" />
+          </span>
+          <span className="relative z-10 min-w-0 flex-1 truncate text-base font-semibold tracking-tight">
+            {displayTitle}
+          </span>
+          {unreadCount !== undefined ? (
+            <UnreadPill count={unreadCount} />
           ) : thread ? (
-            <SidebarGuaguaWorkingRing thread={thread} />
+            <SidebarGuaguaLiveUnreadBadge thread={thread} />
           ) : null}
-          <GuaguaAvatar size="lg" className="size-9 ring-1 ring-white/25" />
-        </span>
-        <span className="relative z-10 min-w-0 flex-1 truncate text-base font-semibold tracking-tight">
-          {displayTitle}
-        </span>
-        {unreadCount !== undefined ? (
-          <UnreadPill count={unreadCount} />
-        ) : thread ? (
-          <SidebarGuaguaLiveUnreadBadge thread={thread} />
-        ) : null}
-      </button>
+        </button>
+        {thread && <SidebarManagerBadges thread={thread} onSelect={onSelect} />}
+      </div>
     </div>
   );
 });

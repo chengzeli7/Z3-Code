@@ -66,6 +66,13 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ModelManifest from "../../provider/ModelManifest.ts";
 import { resolveProviderCompatibility } from "../../provider/providerCompatibility.ts";
 import * as ProviderReplayHarness from "../../../testkit/ProviderReplayHarness.ts";
+import {
+  makePersistenceLayers,
+  messageUpdatedEvent,
+  threadCreatedEvent,
+  turnItemUpdatedEvent,
+} from "../../../testkit/PersistenceFixtures.ts";
+import { ProjectionStoreV2 } from "../ProjectionStore.ts";
 import { CODEX_DEFAULT_INSTANCE_ID, CODEX_DRIVER_KIND } from "./CodexAdapterSupport.ts";
 import * as CodexAdapter from "./CodexAdapter.ts";
 import {
@@ -4667,6 +4674,102 @@ describe("CodexAdapter retries, failure classification, reasoning & media", () =
           ["Checking the files", "CODEX_RECOVERY_OK", "CODEX_RECOVERY_OK", "Checking the files"],
         );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect.each([
+    { kind: "replacement", expected: "cancelled" },
+    { kind: "snapshot-only replacement", expected: "cancelled" },
+    { kind: "no replacement", expected: "interrupted" },
+    { kind: "older final", expected: "interrupted" },
+    { kind: "commentary", expected: "interrupted" },
+    { kind: "async update", expected: "interrupted" },
+    { kind: "empty final", expected: "interrupted" },
+    { kind: "unloaded items", expected: "interrupted" },
+    { kind: "confirmed draft", expected: "completed" },
+  ])("reconciles a steered stream with the terminal snapshot ($kind)", ({ kind, expected }) =>
+    Effect.gen(function* () {
+      const release = yield* Deferred.make<void>();
+      const draftText = "Roundtable queued, **19";
+      const draft = { type: "agentMessage", id: "draft", phase: "final_answer", text: "" };
+      const confirmed = { ...draft, text: draftText + ":45**." };
+      const answer = {
+        ...draft,
+        id: "other",
+        text: kind === "empty final" ? "" : "Second reply.",
+        phase: kind === "commentary" ? "commentary" : "final_answer",
+        ...(kind === "async update" ? { delivery: "async" } : {}),
+      };
+      const { harness, thread } = yield* openCodexHarness({
+        scenario: `steered-stream-${kind}`,
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              const ids = { threadId, turnId };
+              if (kind === "older final")
+                yield* controller.emitItem({ ...ids, phase: "completed", item: answer });
+              yield* controller.emitItem({ ...ids, phase: "started", item: draft });
+              yield* controller.emitNotification("item/agentMessage/delta", {
+                ...ids,
+                itemId: draft.id,
+                delta: draftText,
+              });
+              yield* Deferred.await(release);
+              if (["replacement", "commentary", "empty final", "async update"].includes(kind))
+                yield* controller.emitItem({ ...ids, phase: "completed", item: answer });
+              yield* controller.completeTurn({
+                ...ids,
+                ...(kind === "unloaded items"
+                  ? {}
+                  : {
+                      items:
+                        kind === "no replacement"
+                          ? []
+                          : [kind === "confirmed draft" ? confirmed : answer],
+                    }),
+              });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Schedule this.");
+      yield* turn.awaitStarted();
+      yield* turn.steer("Also check the room.");
+      yield* Deferred.succeed(release, undefined);
+      assert.equal((yield* turn.awaitTerminal()).status, "completed");
+      const store = yield* ProjectionStoreV2;
+      yield* store.apply(threadCreatedEvent("seed", thread.appThread));
+      for (const [index, event] of harness.events().entries()) {
+        if (event.type === "turn_item.updated")
+          yield* store.apply(turnItemUpdatedEvent(`item-${index}`, event.turnItem));
+        if (event.type === "message.updated")
+          yield* store.apply(messageUpdatedEvent(`message-${index}`, event.message));
+      }
+      const threadId = harness.defaultThreadId;
+      const { turnItems, messages } = yield* store.getThreadRecords(threadId, [
+        "turnItems",
+        "messages",
+      ]);
+      const item = turnItems.find((i) => i.nativeItemRef?.nativeId === draft.id);
+      assert.isTrue(item?.type === "assistant_message" && !item.streaming);
+      assert.equal(item?.status, expected);
+      assert.equal(
+        harness
+          .eventsOf("node.updated")
+          .findLast((e) => e.node.nativeItemRef?.nativeId === draft.id)?.node.status,
+        expected,
+      );
+      const texts = messages.filter((m) => m.role === "assistant").map((m) => m.text);
+      if (expected === "cancelled") {
+        assert.deepEqual(texts, [answer.text]);
+        assert.equal(item?.type === "assistant_message" && item.text, "");
+      } else if (expected === "completed") {
+        assert.deepEqual(texts, [confirmed.text]);
+      } else {
+        assert.include(texts, draftText);
+      }
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(Layer.merge(layerAdapterTest, makePersistenceLayers().layerStores)),
+    ),
   );
 
   it.effect("marks a reply cut off by Stop interrupted while keeping completed commentary", () =>

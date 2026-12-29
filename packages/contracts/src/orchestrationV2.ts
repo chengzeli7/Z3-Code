@@ -2781,6 +2781,10 @@ export const OrchestrationV2ThreadProjection = Schema.Struct({
     })),
   ),
   activeTurnSummary: Schema.optionalKey(OrchestrationV2ActiveTurnSummary),
+  /** Latest non-scheduled reset, even when its run is outside the snapshot window. */
+  latestFreshContextBoundary: Schema.optionalKey(
+    Schema.Struct({ ordinal: NonNegativeInt, timestamp: IsoDateTime }),
+  ),
   updatedAt: Schema.DateTimeUtc,
 });
 export type OrchestrationV2ThreadProjection = typeof OrchestrationV2ThreadProjection.Type;

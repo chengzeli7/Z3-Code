@@ -134,7 +134,7 @@ export function collectManagerActivity(
     const ledgerId = managerLedgerMarker(sourceTitle)?.id;
     const prompt = item.type === "subagent" ? item.prompt : "";
     const explicit =
-      sourceTitle === child || sourceTitle === receipt.key
+      sourceTitle === child || (sourceTitle === receipt.key && !/\s/u.test(sourceTitle))
         ? undefined
         : managerTaskTitle(sourceTitle, prompt);
     let title =
@@ -424,6 +424,14 @@ function withUnfinishedTurns(
   for (const [runId, turn] of turns) {
     const index = lastIndexByRun.get(runId);
     if (index === undefined || !asked.has(runId)) continue;
+    const last = rows[index];
+    if (
+      turn.outcome === "interrupted" &&
+      last?.kind === "message" &&
+      last.message.role === "assistant" &&
+      last.projectedItem?.item.status === "interrupted"
+    )
+      continue;
     notes.set(index, {
       kind: "manager-unfinished",
       id: `manager-unfinished:${runId}`,
@@ -616,4 +624,80 @@ export function splitTodoTitle(title: string) {
   if (boundary <= 0) return { project, heading: body, detail: "" };
   const split = offset + boundary;
   return { project, heading: body.slice(0, split + 1), detail: body.slice(split + 1) };
+}
+
+export type OpsSource =
+  | NonNullable<ManagerCompletionReceipt["internalDelivery"]>["origin"]
+  | "scheduled";
+export type OpsState = "running" | "approval_pending" | "failed";
+
+export function opsSource(
+  receipt: ManagerCompletionReceipt | undefined,
+  title: string,
+): OpsSource | null {
+  if (receipt?.internalDelivery) return receipt.internalDelivery.origin;
+  if (receipt?.source === "scheduled") return "scheduled";
+  // Legacy ops shells predate durable origins. Never classify an arbitrary user conversation.
+  if (/^台账(?:跟进|同步)(?:$|\s|·)/.test(title)) return "ledger";
+  if (/^(?:定时巡检|后台巡检|巡检)(?:$|\s|·)/.test(title)) return "inspection";
+  return null;
+}
+
+export function opsState(receipt: ManagerCompletionReceipt): OpsState | null {
+  return needsAttention(receipt)
+    ? receipt.status === "failed"
+      ? "failed"
+      : "approval_pending"
+    : isPending(receipt)
+      ? "running"
+      : null;
+}
+
+export interface OpsGroup<A> {
+  source: OpsSource;
+  environmentId: EnvironmentId;
+  items: A[];
+  latest: number;
+  today: number;
+}
+
+/** Count only the local calendar day, retaining all available details. Live work is never grouped. */
+export function groupOps<A>(
+  items: readonly A[],
+  today: string,
+  describe: (item: A) => {
+    source: OpsSource | null;
+    environmentId: EnvironmentId;
+    timestamp: number;
+    state: OpsState | null;
+  },
+) {
+  const groups = new Map<string, OpsGroup<A>>();
+  const pinned: A[] = [];
+  const other: A[] = [];
+  const sorted = items
+    .map((item) => ({ item, ...describe(item) }))
+    .sort((a, b) => b.timestamp - a.timestamp);
+  for (const { item, source, environmentId, timestamp, state } of sorted) {
+    if (state) {
+      pinned.push(item);
+      continue;
+    }
+    if (!source) {
+      other.push(item);
+      continue;
+    }
+    const key = JSON.stringify([environmentId, source]);
+    const group: OpsGroup<A> = groups.get(key) ?? {
+      source,
+      environmentId,
+      items: [],
+      latest: timestamp,
+      today: 0,
+    };
+    group.items.push(item);
+    if (new Date(timestamp).toDateString() === today) group.today++;
+    groups.set(key, group);
+  }
+  return { pinned, groups: [...groups.values()], other };
 }

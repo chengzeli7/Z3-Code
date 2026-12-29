@@ -112,6 +112,7 @@ const runCreated = (threadId: ThreadId, runId: RunId, at: DateTime.Utc) => {
       userMessageId: MessageId.make(`message:${runId}`),
       rootNodeId,
       activeAttemptId: null,
+      freshContext: true,
       status: "completed",
       requestedAt: at,
       startedAt: at,
@@ -244,6 +245,11 @@ it.layer(TestLayer)("thread snapshot body", (it) => {
         const streamed = yield* streamedBody(snapshot);
         assert.isTrue(streamed.bytes.equals(referenceBody(snapshot)));
         if (threadId === PARENT) {
+          assert.isTrue(
+            streamed.bytes.includes(
+              '"latestFreshContextBoundary":{"ordinal":1,"timestamp":"2026-10-01T00:00:00.000Z"}',
+            ),
+          );
           assert.strictEqual(snapshot.projection.turnItems.length, ITEMS + 2);
           assert.isTrue(
             snapshot.projection.turnItems.some(
@@ -253,6 +259,7 @@ it.layer(TestLayer)("thread snapshot body", (it) => {
           );
           assert.isAtMost(streamed.largestChunk, 1024 * 1024);
         } else {
+          assert.isFalse(streamed.bytes.includes('"latestFreshContextBoundary"'));
           // Inherited rows hold parent items that are not in this thread's turn items.
           assert.isTrue(
             snapshot.projection.visibleTurnItems.some((row) => row.visibility === "inherited"),

@@ -334,20 +334,23 @@ export function resolveFreshContextCutoff(
         readonly runs?: ReadonlyArray<FreshContextBoundaryRun> | undefined;
         readonly turnItems?: ReadonlyArray<FreshContextBoundaryTurnItem> | undefined;
         readonly messages?: ReadonlyArray<FreshContextBoundaryMessage> | undefined;
+        readonly latestFreshContextBoundary?: ThreadStructure["latestFreshContextBoundary"];
       }
     | null
     | undefined,
 ): FreshContextCutoff | null {
-  const runs = projection?.runs;
-  if (runs === undefined || runs.length === 0) return null;
+  const runs = projection?.runs ?? [];
+  const snapshotBoundary = projection?.latestFreshContextBoundary;
 
   const turnItems = projection?.turnItems ?? [];
   const messages = projection?.messages;
   const runOrdinalById = new Map<RunId, number>();
   let boundaryRun: FreshContextBoundaryRun | undefined;
+  let snapshotRunLoaded = false;
 
   for (const run of runs) {
     runOrdinalById.set(run.id, run.ordinal);
+    if (run.ordinal === snapshotBoundary?.ordinal) snapshotRunLoaded = true;
     if (
       run.freshContext !== true ||
       run.status === "queued" ||
@@ -381,6 +384,18 @@ export function resolveFreshContextCutoff(
     }
   }
 
+  // Prefer live run state, including a rollback, whenever the snapshot's reset is loaded.
+  if (
+    snapshotBoundary !== undefined &&
+    !snapshotRunLoaded &&
+    (boundaryRun === undefined || boundaryRun.ordinal < snapshotBoundary.ordinal)
+  ) {
+    return {
+      boundaryOrdinal: snapshotBoundary.ordinal,
+      runOrdinalById,
+      cutoffMs: timestampMillis(snapshotBoundary.timestamp),
+    };
+  }
   if (boundaryRun === undefined) return null;
 
   const cutoffMs =

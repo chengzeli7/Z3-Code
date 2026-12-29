@@ -67,6 +67,7 @@ import {
   MessageId,
   type NodeId,
   type ManagerBackgroundResourceClass,
+  type ManagerCompletionReceipt,
   type ModelSelection,
   OrchestrationV2Command,
   type OrchestrationV2InternalCommand,
@@ -565,6 +566,12 @@ export interface LedgerDecision {
 }
 
 export interface OrchestratorV2Shape {
+  /** Returns the request id if an approval arrived after the receipt worker checked. */
+  readonly archiveLedgerBatch?:
+    | ((
+        receipt: ManagerCompletionReceipt,
+      ) => Effect.Effect<string | undefined, OrchestratorV2Error>)
+    | undefined;
   /** Internal delivery only. Never expose this as a client command. */
   readonly acceptLedgerDecision?:
     | ((
@@ -22071,6 +22078,91 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     );
   });
 
+  // Archiving cancels queued messages and closes requests. Recheck ownership and activity
+  // under the same lock as the archive, including a steer that did not start another run.
+  const archiveLedgerBatch = Effect.fn("Orchestrator.archiveLedgerBatch")(function* (
+    receipt: ManagerCompletionReceipt,
+  ) {
+    const { childThreadId: threadId, requestedRunId: runId } = receipt;
+    if (
+      !threadId ||
+      !runId ||
+      threadId === receipt.parentThreadId ||
+      receipt.source !== "background" ||
+      receipt.internalDelivery?.origin !== "ledger" ||
+      receipt.environmentId !== undefined ||
+      receipt.status !== "completed" ||
+      receipt.resultRunId !== runId ||
+      !/^ledger:[a-f0-9]{64}$/u.test(receipt.key)
+    )
+      return;
+    const command = {
+      type: "thread.archive",
+      commandId: CommandId.make(`archive:${receipt.key}`),
+      threadId,
+    } as const;
+    return yield* threadDispatch.withLock(
+      threadId,
+      Effect.gen(function* () {
+        const shell = yield* projectionStore
+          .getThreadShell(threadId)
+          .pipe(mapDispatchError(command));
+        if (
+          !shell ||
+          shell.archivedAt ||
+          shell.deletedAt ||
+          shell.projectId !== receipt.childProjectId ||
+          shell.projectId !== receipt.parentProjectId ||
+          shell.createdBy !== "agent" ||
+          shell.creationSource !== "server"
+        )
+          return;
+        if (shell.pendingRuntimeRequest) return shell.pendingRuntimeRequest.id;
+        if (
+          shell.latestRunId !== runId ||
+          shell.activeRunId ||
+          shell.handoffBlocked ||
+          shell.pendingBackgroundTasks?.length ||
+          shell.runningSubagentCount ||
+          shell.pendingGuestMessageCount ||
+          shell.hasActionableProposedPlan ||
+          shell.pinnedAt ||
+          shell.autoSettleDisabledAt ||
+          shell.settledOverride === "active" ||
+          shell.snoozedAt ||
+          shell.group ||
+          shell.tags?.length ||
+          !/^台账同步 · (T\d+|\d{2}:\d{2}) · [1-8] 条$/u.test(shell.title)
+        )
+          return;
+        const { runs, messages, thread } = yield* projectionStore
+          .getThreadRecords(threadId, ["runs", "messages"], {
+            messageRoles: ["user"],
+            earliestMessageLimit: 2,
+          })
+          .pipe(mapDispatchError(command));
+        const [run] = runs;
+        const [prompt] = messages;
+        if (
+          runs.length !== 1 ||
+          !run ||
+          run.id !== runId ||
+          runOutcome(run) !== "completed" ||
+          run.userMessageId !== receipt.key ||
+          thread.guestShare ||
+          messages.length !== 1 ||
+          prompt?.id !== receipt.key ||
+          prompt.runId !== runId ||
+          prompt.createdBy !== "agent" ||
+          prompt.creationSource !== "server" ||
+          (yield* liveSideChatIds(threadId)).length
+        )
+          return;
+        yield* dispatchWithReceiptEffect(command);
+      }),
+    );
+  });
+
   const shellProjectionError = (cause: unknown) =>
     new OrchestratorProjectionError({ threadId: ThreadId.make("thread:shell"), cause });
 
@@ -22082,6 +22174,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
   return OrchestratorV2.of({
     managerReceipts,
+    archiveLedgerBatch,
     acceptLedgerDecision,
     resumeQueuedRuns,
     recoverDelegatedTasks,

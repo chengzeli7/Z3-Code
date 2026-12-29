@@ -2524,9 +2524,16 @@ describe("MessagesTimeline thread find", () => {
       expect(node?.querySelector('[data-message-role="user"]')?.checkVisibility()).toBe(true);
       return node!;
     });
-    await new Promise<void>((resolve) => {
-      scroller.addEventListener("scrollend", () => resolve(), { once: true });
-      scroller.scrollTop = 0;
+    // The opening end pin can still emit scrollend while history rows are first measured.
+    // An upward retry is meaningful only once the viewport actually reached the top.
+    await vi.waitFor(async () => {
+      if (scroller.scrollTop !== 0) {
+        await new Promise<void>((resolve) => {
+          scroller.addEventListener("scrollend", () => resolve(), { once: true });
+          scroller.scrollTop = 0;
+        });
+      }
+      expect(scroller.scrollTop).toBe(0);
     });
     expect(scroller.textContent).not.toMatch(/hidden-|Load earlier turns/);
     expect(onLoadEarlier).not.toHaveBeenCalled();

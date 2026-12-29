@@ -2484,7 +2484,9 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       ).toBeLessThan(editor.element().getBoundingClientRect().top);
     });
 
-    const completed = document.querySelector<HTMLElement>("[data-work-log] details")!;
+    const completed = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-work-log] details"),
+    ).find((item) => item.textContent?.includes("动态开场安装包已上传"))!;
     await act(() => completed.querySelector("summary")!.click());
     await vi.waitFor(() => expect(completed.querySelector("button")?.checkVisibility()).toBe(true));
     await act(() => completed.querySelector("summary")!.click());
@@ -2656,7 +2658,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     // A thread no task is bound to stays out of the numbered list.
     const working = () => document.querySelector("[data-manager-background]");
     await vi.waitFor(() => expect(working()).toBeTruthy());
-    await act(() => working()!.querySelector("button")!.click());
+    expect(working()!.querySelector('[data-work-phase="running"]')).toBeTruthy();
     await vi.waitFor(() => expect(working()?.textContent).toContain("远端复查"));
     await act(() =>
       emitThreadEvent(thread.id, {
@@ -2922,7 +2924,9 @@ it("restores the manager rail and follows a quoted todo send from history", asyn
   const banner = () => document.querySelector('[data-composer-banner-id="guagua-card-quote"]');
   await vi.waitFor(() => expect(banner()?.textContent).toContain("Z3 Code · 恢复服务"));
   await expect.element(editor).toHaveFocus();
-  expect(document.body.textContent).not.toContain("T260");
+  expect(document.querySelector('[data-manager-task="T260"]')?.textContent).toContain("T260");
+  expect(document.querySelector("[data-manager-chat]")?.textContent).not.toContain("T260");
+  expect(banner()?.textContent ?? "").not.toContain("T260");
   await page.getByRole("button", { name: "移除引用卡片" }).click();
   expect(banner()).toBeNull();
   await expect.element(editor).toHaveTextContent("请处理");
@@ -2958,7 +2962,9 @@ it("restores the manager rail and follows a quoted todo send from history", asyn
     JSON.stringify({ ...todo, title: "恢复服务：确认两个实例", project: "Z3 Code" }),
   );
   await vi.waitFor(() => expect(banner()).toBeNull());
-  expect(document.body.textContent).not.toContain("T260");
+  expect(document.querySelector('[data-manager-task="T260"]')?.textContent).toContain("T260");
+  expect(document.querySelector("[data-manager-chat]")?.textContent).not.toContain("T260");
+  expect(banner()?.textContent ?? "").not.toContain("T260");
   await vi.waitFor(() => expect(gap()).toBeLessThan(2));
   const run = runningRun(manager.id, "new-reply", 15, sent.messageId);
   await act(() => emitThreadEvent(manager.id, { type: "run.updated", payload: run }));
@@ -3273,6 +3279,88 @@ it("archives only the confirmed manager todo from expanded details", async () =>
   expect(items).toEqual([]);
 });
 
+it("jumps from a bound sidebar chat to each task section and opens the execution beside the manager", async () => {
+  await page.viewport(1580, 920);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const projectId = ProjectId.make("dot-jump");
+  const manager = {
+    ...threadWithHistory("jump-manager", 1),
+    projectId,
+    title: "总管",
+    pinned: true as const,
+  };
+  const execution = { ...threadWithHistory("execution", 1), title: "验证队列交互" };
+  using _environment = installFakeEnvironment([manager, execution], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+  });
+  const items = [
+    {
+      group: "working",
+      id: "T452",
+      threadId: execution.id,
+      title: "【Z3】防止连发截断",
+      status: "正在测试",
+    },
+    { group: "working", id: "T453", threadId: null, title: "【Z3】验证历史", status: "排队中" },
+    {
+      group: "decision",
+      id: "T454",
+      threadId: null,
+      title: "【Z3】审批安装",
+      status: "等待命令审批",
+    },
+  ];
+  using _todos = answerRpc(WS_METHODS.managerTodos, () =>
+    Stream.make({ items }).pipe(Stream.concat(Stream.never)),
+  );
+  using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+    Stream.make({ runs: [], questions: [], workflows: [] }).pipe(Stream.concat(Stream.never)),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${execution.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  const jump = (name: string) =>
+    document.querySelector<HTMLButtonElement>(`[data-manager-jump="${name}"]`)!;
+  await vi.waitFor(() => expect(jump("working")?.textContent).toBe("1 在跑"));
+  expect(jump("decision").textContent).toBe("1 待拍");
+  await vi.waitFor(() =>
+    expect(
+      document.querySelector('[data-manager-task="T452"]')?.getAttribute("data-task-phase"),
+    ).toBe("running"),
+  );
+  await userEvent.click(jump("decision"));
+  const section = (name: string) => document.querySelector(`[data-manager-todos="${name}"]`);
+  await vi.waitFor(() => expect(document.activeElement).toBe(section("decision")));
+  expect(section("decision")?.textContent).toContain("等待命令审批");
+  await userEvent.click(
+    document.querySelector<HTMLButtonElement>("[data-manager-activity-toggle]")!,
+  );
+  await vi.waitFor(() => expect(section("working")).toBeNull());
+  await userEvent.click(jump("working"));
+  await vi.waitFor(() => expect(document.activeElement).toBe(section("working")));
+  const view = document.querySelector<HTMLButtonElement>('[data-work-destination="execution"]')!;
+  expect(view.textContent).toContain("查看执行");
+  await userEvent.click(view);
+  await vi.waitFor(() => expect(document.body.textContent).toContain("execution: question 0"));
+  expect(router.state.location.pathname).toContain(manager.id);
+});
+
 it("keeps the work panel scannable and restores external waits and outcomes after a remount", async () => {
   await page.viewport(1440, 900);
   const style = document.createElement("style");
@@ -3404,7 +3492,8 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   expect(title.textContent).toBe(longTitle);
   expect(status.textContent).toContain(longStatus);
   expect(title.getBoundingClientRect().top - project.getBoundingClientRect().bottom).toBe(4);
-  expect(status.getBoundingClientRect().top - title.getBoundingClientRect().bottom).toBe(6);
+  // Waiting reasons lead the folded row, retaining all three lines at narrow widths.
+  expect(project.getBoundingClientRect().top - status.getBoundingClientRect().bottom).toBe(4);
   for (const line of [project, title, status]) {
     const style = getComputedStyle(line);
     expect(style.textOverflow).not.toBe("ellipsis");
@@ -3703,8 +3792,17 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
     const box = node.getBoundingClientRect();
     return { x: box.left + box.width / 2, y: box.top + 8 };
   };
-  const from = center(grip("T3"));
-  const to = center(grip("T1"));
+  // Raw pointer input bypasses the browser locator's hit testing. Wait until the drawer
+  // has scrolled both handles into view before taking the coordinates for the drag.
+  const { from, to } = await vi.waitFor(() => {
+    const hit = (id: string) => {
+      const handle = grip(id);
+      const point = center(handle);
+      expect(handle.contains(document.elementFromPoint(point.x, point.y))).toBe(true);
+      return point;
+    };
+    return { from: hit("T3"), to: hit("T1") };
+  });
   const mouse = (type: "mousePressed" | "mouseMoved" | "mouseReleased", y: number) =>
     cdp().send("Input.dispatchMouseEvent", {
       type,
@@ -3715,7 +3813,10 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
       clickCount: 1,
     });
   await mouse("mousePressed", from.y);
-  for (const part of [0.1, 0.4, 0.7, 1]) await mouse("mouseMoved", from.y + (to.y - from.y) * part);
+  // The first move activates the sensor. Wait for the lifted card before crossing the other rows.
+  await mouse("mouseMoved", from.y + (to.y - from.y) * 0.1);
+  await vi.waitFor(() => expect(getComputedStyle(row("T3")).zIndex).toBe("10"));
+  for (const part of [0.4, 0.7, 1]) await mouse("mouseMoved", from.y + (to.y - from.y) * part);
   await vi.waitFor(() => expect(row("T1").style.transform).not.toBe(""));
   await mouse("mouseMoved", to.y - 2);
   await mouse("mouseReleased", to.y - 2);
@@ -3939,6 +4040,41 @@ it("silences ledger progress and terminal replies while surfacing a durable fail
   );
   expect(managerChat().textContent).not.toMatch(/台账提醒|APP-19080/);
   expect(managerChat().textContent).toContain("ledger: question 0");
+  for (const [i, status] of (["completed", "completed", "running"] as const).entries()) {
+    const key = "batch-" + i;
+    await send({
+      ...failure,
+      id: TurnItemId.make(key),
+      ordinal: 14 + i,
+      status,
+      message: "台账同步 · T45" + i + " · 1 条",
+      managerCompletionReceipt: {
+        ...failure.managerCompletionReceipt,
+        key,
+        status,
+        childThreadId: ThreadId.make(key),
+      },
+    });
+  }
+  const panel = () => document.querySelector<HTMLElement>("[data-manager-activity]")!;
+  if (!panel())
+    await userEvent.click(
+      document.querySelector<HTMLButtonElement>("[data-manager-activity-toggle]")!,
+    );
+  const group = () =>
+    panel()?.querySelector<HTMLButtonElement>('[data-ops-group="ledger"] > button');
+  await vi.waitFor(() => expect(group()?.ariaExpanded).toBe("false"));
+  expect(panel().textContent).toContain("构建失败");
+  expect(panel().textContent).toContain("T452");
+  expect(panel().textContent).not.toContain("T451");
+  await userEvent.click(group()!);
+  await vi.waitFor(() =>
+    expect(panel().querySelectorAll('[data-ops-group="ledger"] li')).toHaveLength(2),
+  );
+  expect(panel().textContent).toContain("T451");
+  const timeline = managerChat().querySelector(".messages-timeline-scroll")!;
+  expect(timeline.textContent).not.toContain("台账同步");
+  expect(timeline.querySelectorAll("[data-manager-receipt]")).toHaveLength(1);
 });
 
 it.each(["manager", "ordinary"] as const)(
@@ -4321,6 +4457,39 @@ it.each(["manager", "ordinary"] as const)(
   },
 );
 
+it("finishes a streaming manager answer before a normal follow-up and offers to continue a cut-off answer", async () => {
+  await using opened = await openMessenger("follow-up", true);
+  if (document.querySelector("[data-manager-activity]")) {
+    await page.elementLocator(document.querySelector("[data-manager-activity-toggle]")!).click();
+  }
+  const { manager } = opened;
+  const run = manager.runs[0]!;
+  const draft = assistantItem(manager.id, run.id, "partial", 1, "圆桌已排队，**19", true);
+  await act(() => emitThreadEvent(manager.id, { type: "turn-item.updated", payload: draft }));
+  await expect.element(page.getByText(/圆桌已排队/)).toBeVisible();
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await sendText("第二条");
+  await vi.waitFor(() =>
+    expect(sentMessages()).toMatchObject([{ dispatchMode: { type: "queue_after_active" } }]),
+  );
+  expect(sentMessages()[0]?.deliveryIntent).toBeUndefined();
+  await expect.element(page.getByText("等待上一条回复")).toBeVisible();
+  await act(() =>
+    emitThreadEvent(manager.id, {
+      type: "turn-item.updated",
+      payload: { ...draft, status: "interrupted", completedAt: SENT_AT },
+    }),
+  );
+  await expect.element(page.getByText("回复已中断")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "续写" }));
+  await vi.waitFor(() =>
+    expect(sentMessages()[1]).toMatchObject({
+      text: expect.stringContaining("圆桌已排队"),
+      dispatchMode: { type: "queue_after_active" },
+    }),
+  );
+});
+
 it("puts five quick messages on screen at once and sends them in order", async () => {
   await using opened = await openMessenger("burst", false);
   const { manager } = opened;
@@ -4338,10 +4507,14 @@ it("puts five quick messages on screen at once and sends them in order", async (
   await vi.waitFor(() => expect(sentMessages().map((command) => command.text)).toEqual(texts));
   // They sit together, each just below the last, with one receipt line for the whole stack.
   const bubbles = [...managerChat().querySelectorAll("[data-user-message-bubble]")].slice(-5);
-  for (const [index, bubble] of bubbles.entries()) {
-    if (index > 0)
-      expect(rectOf(bubble).top - rectOf(bubbles[index - 1]!).bottom).toBeLessThanOrEqual(8);
-  }
+  // The virtual list applies the preceding row's reduced padding on its next measurement.
+  await vi.waitFor(() => {
+    expect(bubbles).toHaveLength(texts.length);
+    for (const [index, bubble] of bubbles.entries()) {
+      if (index > 0)
+        expect(rectOf(bubble).top - rectOf(bubbles[index - 1]!).bottom).toBeLessThanOrEqual(8);
+    }
+  });
   expect(receipts()).toHaveLength(1);
 
   const run = runningRun(manager.id, "burst-run", 2, sentMessages()[0]!.messageId);
@@ -4424,66 +4597,104 @@ it("shows messages sent while offline and delivers them once connected", async (
   await vi.waitFor(() => expect(shownInChat().slice(-3, -1)).toEqual(["断线一", "断线二"]));
 });
 
-it("shows a message the server queued as sent, and passes it on without a press", async () => {
-  await using opened = await openMessenger("queued", true);
-  const { manager } = opened;
-  await vi.waitFor(() => expect(shownInChat().at(-1)).toBe("…"));
-  await userEvent.click(page.getByTestId("composer-editor"));
-  await sendText("压缩时发的");
-  await vi.waitFor(() => expect(shownInChat().slice(-2)).toEqual(["压缩时发的", "…"]));
-  const sent = await vi.waitFor(() => {
-    expect(sentMessages()).toHaveLength(1);
-    return sentMessages()[0]!;
-  });
-  const queued: OrchestrationV2Run = {
-    ...runningRun(manager.id, "queued-next", 2, sent.messageId),
-    status: "queued",
-    startedAt: null,
-    queueHeld: true,
-  };
-  const item = sentItem(manager.id, sent, queued.id, 20, {
-    inputIntent: "queued_turn",
-    status: "pending",
-    startedAt: null,
-    completedAt: null,
-  });
-  const message = {
-    id: sent.messageId,
-    threadId: manager.id,
-    runId: queued.id,
-    nodeId: null,
-    role: "user" as const,
-    text: sent.text,
-    attachments: [],
-    streaming: false,
-    createdBy: "user" as const,
-    creationSource: "web" as const,
-    createdAt: SENT_AT,
-    updatedAt: SENT_AT,
-  };
-  await act(async () => {
-    await emitThreadEvent(manager.id, { type: "run.updated", payload: queued });
-    await emitThreadEvent(manager.id, { type: "message.updated", payload: message });
-    await emitThreadEvent(manager.id, { type: "turn-item.updated", payload: item });
-  });
-  await vi.waitFor(() => expect(receipts()).toEqual(["已送达"]));
-  expect(shownInChat().slice(-2)).toEqual(["压缩时发的", "…"]);
-  expectNoQueue();
-  // The turn ahead ends with the queue still held, as after a restart.
-  await act(() =>
-    emitThreadEvent(manager.id, {
-      type: "run.updated",
-      payload: { ...manager.runs[0]!, status: "completed", completedAt: SENT_AT },
-    }),
-  );
-  await vi.waitFor(() =>
-    expect(dispatchedCommands().filter(({ type }) => type === "queued-run.start")).toMatchObject([
-      { runId: queued.id },
-    ]),
-  );
-  expect(shownInChat().at(-1)).toBe("压缩时发的");
-  expectNoQueue();
-});
+it.each(["resume", "steer", "withdraw"] as const)(
+  "keeps a manager follow-up queued until %s",
+  async (action) => {
+    await using opened = await openMessenger("queued", true);
+    if (document.querySelector("[data-manager-activity]")) {
+      await page.elementLocator(document.querySelector("[data-manager-activity-toggle]")!).click();
+    }
+    const { manager } = opened;
+    await vi.waitFor(() => expect(shownInChat().at(-1)).toBe("…"));
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await sendText("压缩时发的");
+    await vi.waitFor(() => expect(shownInChat().slice(-2)).toEqual(["压缩时发的", "…"]));
+    const sent = await vi.waitFor(() => {
+      expect(sentMessages()).toHaveLength(1);
+      return sentMessages()[0]!;
+    });
+    expect(sent.dispatchMode).toEqual({ type: "queue_after_active" });
+    expect(sent.deliveryIntent).toBeUndefined();
+    await expect.element(page.getByText("等待上一条回复")).toBeVisible();
+    const queued: OrchestrationV2Run = {
+      ...runningRun(manager.id, "queued-next", 2, sent.messageId),
+      status: "queued",
+      startedAt: null,
+      queueHeld: true,
+    };
+    const item = sentItem(manager.id, sent, queued.id, 20, {
+      inputIntent: "queued_turn",
+      status: "pending",
+      startedAt: null,
+      completedAt: null,
+    });
+    const message = {
+      id: sent.messageId,
+      threadId: manager.id,
+      runId: queued.id,
+      nodeId: null,
+      role: "user" as const,
+      text: sent.text,
+      attachments: [],
+      streaming: false,
+      createdBy: "user" as const,
+      creationSource: "web" as const,
+      createdAt: SENT_AT,
+      updatedAt: SENT_AT,
+    };
+    await act(async () => {
+      await emitThreadEvent(manager.id, { type: "run.updated", payload: queued });
+      await emitThreadEvent(manager.id, { type: "message.updated", payload: message });
+      await emitThreadEvent(manager.id, { type: "turn-item.updated", payload: item });
+    });
+    await vi.waitFor(() => expect(receipts()).toEqual(["已送达"]));
+    expect(shownInChat().slice(-2)).toEqual(["压缩时发的", "…"]);
+    expectNoQueue();
+    await expect.element(page.getByText("等待上一条回复")).toBeVisible();
+    const promotions = () =>
+      dispatchedCommands().filter(({ type }) => type === "queued-message.promote-to-steer");
+    expect(promotions()).toEqual([]);
+    if (action === "withdraw") {
+      await userEvent.click(page.getByRole("button", { name: "撤回" }));
+      await vi.waitFor(() =>
+        expect(
+          dispatchedCommands().filter((command) => command.type === "queued-run.cancel"),
+        ).toMatchObject([{ runId: queued.id }]),
+      );
+      expect(promotions()).toEqual([]);
+      return;
+    }
+    if (action === "steer") {
+      await act(() =>
+        emitThreadEvent(manager.id, {
+          type: "run.updated",
+          payload: { ...manager.runs[0]!, status: "starting" },
+        }),
+      );
+      await userEvent.click(page.getByRole("button", { name: "立即插话" }));
+      await vi.waitFor(() =>
+        expect(promotions()).toMatchObject([
+          { queuedRunId: queued.id, targetRunId: manager.runs[0]!.id },
+        ]),
+      );
+      return;
+    }
+    // The turn ahead ends with the queue still held, as after a restart.
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "run.updated",
+        payload: { ...manager.runs[0]!, status: "completed", completedAt: SENT_AT },
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter(({ type }) => type === "queued-run.start")).toMatchObject([
+        { runId: queued.id },
+      ]),
+    );
+    expect(shownInChat().at(-1)).toBe("压缩时发的");
+    expectNoQueue();
+  },
+);
 
 it("withdraws a replayed coordinator card as soon as the child finishes without a request", async () => {
   await page.viewport(1440, 900);

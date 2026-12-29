@@ -1950,7 +1950,7 @@ export default function ChatView(props: ChatViewProps) {
     compactionRunning,
     activeRunId: activeRuntime?.activeRunId,
   });
-  useManagerQueueDelivery({
+  const managerQueueActions = useManagerQueueDelivery({
     enabled: hideBackgroundRelayTurns && canOperateThread && !activeEnvironmentUnavailable,
     environmentId,
     threadId,
@@ -2790,6 +2790,13 @@ export default function ChatView(props: ChatViewProps) {
     !viewingReceipt,
     Schema.Boolean,
   );
+  const sectionRequest = useGuaguaRailStore((state) =>
+    managerMode && state.sectionRequest?.threadKey === routeThreadKey ? state.sectionRequest : null,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a sidebar jump may reach an already mounted, collapsed manager
+  useLayoutEffect(() => {
+    if (sectionRequest && !activityOpen) setActivityOpen(true);
+  }, [activityOpen, sectionRequest, setActivityOpen]);
   const [backgroundRelayCollapsed, setBackgroundRelayCollapsed] = useState(false);
   const [guaguaDetailsPopoverOpen, setGuaguaDetailsPopoverOpen] = useState(false);
   const [backgroundRelayLastThreadKey, setBackgroundRelayLastThreadKey] = useState<string | null>(
@@ -4417,11 +4424,12 @@ export default function ChatView(props: ChatViewProps) {
   // something, by its own rule: an optimistic message stops counting once the server has it.
   const hasQueuedTurns =
     queuedRunCount > 0 ||
-    optimisticUserMessages.some(
-      (message) =>
-        message.inputIntent === "queued_turn" &&
-        !serverProjection?.messages.some((committed) => committed.id === message.id),
-    );
+    (!hideBackgroundRelayTurns &&
+      optimisticUserMessages.some(
+        (message) =>
+          message.inputIntent === "queued_turn" &&
+          !serverProjection?.messages.some((committed) => committed.id === message.id),
+      ));
   const scrollToEndSummary =
     [
       childInputNow?.waitingLabel ?? null,
@@ -4747,6 +4755,10 @@ export default function ChatView(props: ChatViewProps) {
               <GuaguaActivity
                 key={activeThreadKey}
                 tasks={managerTasks}
+                focusManager={() => {
+                  setActivityOpen(false);
+                  scheduleComposerFocusStable();
+                }}
                 attention={attention}
                 visible={activityOpen}
                 onBringToChat={bringGuaguaCardToChatStable}
@@ -4999,6 +5011,7 @@ export default function ChatView(props: ChatViewProps) {
                   availableRevertTurnCounts={availableRevertTurnCounts}
                   onRevertToTurnCount={onRevertTimelineTurnStable}
                   onUseArtifactTemplate={insertArtifactTemplateStable}
+                  managerQueueActions={managerQueueActions}
                   onSendAppMessage={sendAppMessageStable}
                   isRevertingCheckpoint={isRevertingCheckpoint}
                   onImageExpand={onExpandTimelineImageStable}
@@ -5427,6 +5440,7 @@ export default function ChatView(props: ChatViewProps) {
 
                 {hideBackgroundRelayTurns && guaguaDetailsPopoverOpen ? (
                   <GuaguaDetailsPopover
+                    tasks={receiptTasks}
                     key={`${activeThreadKey}:details`}
                     primaryEnvironmentId={activeThread.environmentId}
                     primaryThreadId={activeThread.id}

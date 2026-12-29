@@ -1214,11 +1214,11 @@ export function useComposerSend(input: ComposerSendInput) {
       resumeCompactionTokens,
       keepFullHistory,
       phase,
-      // Behind a message the server is still starting, this one joins that turn. After a lost
-      // connection only the server knows what is running, so it decides.
+      // A local idle snapshot can be stale during startup or reconnection. Queue under the
+      // server's thread lock, which starts the message immediately if nothing is running.
       dispatchMode:
-        instant && dispatchMode === "auto" && isSendBusy && !activeEnvironmentUnavailable
-          ? "steer"
+        instant && dispatchMode === "auto" && !sendCtx?.shownPendingApprovalIds.length
+          ? "queue"
           : dispatchMode,
       freshContext: freshArm !== undefined,
     });
@@ -1646,7 +1646,7 @@ export function useComposerSend(input: ComposerSendInput) {
     anchorNewTurn(
       scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
       messageIdForSend,
-      shouldQueueBehindActiveRun,
+      shouldQueueBehindActiveRun && !instant,
     );
     const optimisticMessage: ChatMessage = {
       id: messageIdForSend,
@@ -1658,15 +1658,12 @@ export function useComposerSend(input: ComposerSendInput) {
       createdAt: messageCreatedAt,
       updatedAt: messageCreatedAt,
       streaming: false,
-      ...(instant
-        ? phase === "running" || phase === "connecting" || isSendBusy
+      ...(shouldQueueBehindActiveRun ||
+      (instant && isSendBusy && turnDispatchMode === "queue" && !activeEnvironmentUnavailable)
+        ? { inputIntent: "queued_turn" as const }
+        : turnDispatchMode === "steer" && (phase === "running" || instant)
           ? { inputIntent: "steer" as const }
-          : {}
-        : shouldQueueBehindActiveRun
-          ? { inputIntent: "queued_turn" as const }
-          : phase === "running" && dispatchMode === "steer"
-            ? { inputIntent: "steer" as const }
-            : {}),
+          : {}),
     };
     const outgoing = instant ? trackOutgoingMessage(threadIdForSend, optimisticMessage) : undefined;
     // After leaving the thread during an upload, its previews were already released and the

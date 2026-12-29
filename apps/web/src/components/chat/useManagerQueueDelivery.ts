@@ -14,10 +14,6 @@ import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { isManagerUserMessage } from "./guaguaActivity.logic";
 
-type ManagerQueueDelivery =
-  | { readonly type: "steer"; readonly runId: RunId; readonly targetRunId: RunId }
-  | { readonly type: "start"; readonly runId: RunId };
-
 type Projection = Parameters<typeof deriveThreadQueueWorkflowState>[0];
 
 /**
@@ -70,45 +66,40 @@ export function queuedManagerTurnItems(
   });
 }
 
-/**
- * What a message you already sent still needs to reach the manager. The server starts a queued
- * message when the turn ahead ends, so this covers the rest: a turn that can take it now, and a
- * queue held by a restart or a failed turn, which would wait for a press the chat does not ask for.
- */
-export function nextManagerQueueDelivery(
-  projection: Projection,
-  canSteer: boolean,
-): ManagerQueueDelivery | null {
+/** Only recover a held queue. A live turn never consumes another message automatically. */
+export function nextManagerQueueDelivery(projection: Projection) {
   if (!projection.runs.some((run) => run.status === "queued")) return null;
   const workflow = deriveThreadQueueWorkflowState(projection);
-  const next = workflow.queuedRuns.find(
-    ({ run, message }) =>
-      message !== undefined &&
-      isManagerUserMessage(message) &&
-      run.steerWhenReadyRunId === undefined,
-  );
-  if (next === undefined) return null;
-  const { activeRun } = workflow;
-  if (activeRun !== null) {
-    return canSteer &&
-      activeRun.status === "running" &&
-      workflow.canPromoteToSteer &&
-      !workflow.promoteSkipsCompaction &&
-      !next.stopBlocksPromotion &&
-      !next.startsOwnTurn
-      ? { type: "steer", runId: next.run.id, targetRunId: activeRun.id }
-      : null;
-  }
-  // Stop means stop. What waited goes out with the next message instead.
+  const next = workflow.queuedRuns[0];
+  if (
+    !workflow.canSendNow ||
+    !next?.run.queueHeld ||
+    !next.message ||
+    !isManagerUserMessage(next.message) ||
+    next.run.steerWhenReadyRunId !== undefined
+  )
+    return null;
   const last = projection.runs.findLast((run) => run.status !== "queued" && run.startedAt !== null);
-  return workflow.canSendNow &&
-    next.run.queueHeld === true &&
-    !runStopRequested(projection, last?.id)
-    ? { type: "start", runId: next.run.id }
+  return runStopRequested(projection, last?.id)
+    ? null
+    : { type: "start" as const, runId: next.run.id };
+}
+
+export function managerSteerTarget(projection: Projection, runId: RunId) {
+  const workflow = deriveThreadQueueWorkflowState(projection);
+  const next = workflow.queuedRuns.find(({ run }) => run.id === runId);
+  return workflow.canPromoteToSteer &&
+    !workflow.promoteSkipsCompaction &&
+    !workflow.activeRun?.internalDelivery &&
+    next?.message &&
+    isManagerUserMessage(next.message) &&
+    !next.stopBlocksPromotion &&
+    !next.startsOwnTurn &&
+    !next.run.steerWhenReadyRunId
+    ? (workflow.activeRun?.id ?? null)
     : null;
 }
 
-/** Sends each waiting message along once per turn it could join, so a refusal is not a loop. */
 export function useManagerQueueDelivery(input: {
   readonly enabled: boolean;
   readonly environmentId: EnvironmentId;
@@ -116,28 +107,33 @@ export function useManagerQueueDelivery(input: {
   readonly projection: Projection | null;
   readonly canSteer: boolean;
 }) {
-  const { environmentId, threadId, projection } = input;
-  const promote = useAtomCommand(threadEnvironment.promoteQueuedRun, { reportFailure: false });
-  const resume = useAtomCommand(threadEnvironment.resumeThreadQueue, { reportFailure: false });
-  const tried = useRef(new Set<string>());
-  const delivery =
-    input.enabled && projection !== null
-      ? nextManagerQueueDelivery(projection, input.canSteer)
-      : null;
-  const type = delivery?.type;
-  const runId = delivery?.runId;
-  const targetRunId =
-    delivery?.type === "steer"
-      ? delivery.targetRunId
-      : projection?.runs.findLast((run) => run.status !== "queued")?.id;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- passes a sent message on when the thread's queue lets it through
+  const { environmentId, threadId, projection, enabled, canSteer } = input;
+  const promote = useAtomCommand(threadEnvironment.promoteQueuedRun);
+  const resume = useAtomCommand(threadEnvironment.resumeThreadQueue);
+  const cancel = useAtomCommand(threadEnvironment.cancelQueuedRun);
+  const tried = useRef<string | null>(null);
+  const runId = enabled && projection ? nextManagerQueueDelivery(projection)?.runId : undefined;
+  const previous = runId && projection?.runs.findLast((run) => run.status !== "queued")?.id;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resume a held queue once when the previous run ends
   useEffect(() => {
-    if (type === undefined || runId === undefined) return;
-    const attempt = JSON.stringify([type, runId, targetRunId]);
-    if (tried.current.has(attempt)) return;
-    tried.current.add(attempt);
-    if (type === "start") void resume({ environmentId, input: { threadId, runId } });
-    else if (targetRunId !== undefined)
-      void promote({ environmentId, input: { threadId, queuedRunId: runId, targetRunId } });
-  }, [environmentId, promote, resume, runId, targetRunId, threadId, type]);
+    if (!runId) return;
+    const attempt = JSON.stringify([environmentId, threadId, runId, previous]);
+    if (tried.current === attempt) return;
+    tried.current = attempt;
+    void resume({ environmentId, input: { threadId, runId } });
+  }, [environmentId, resume, runId, previous, threadId]);
+
+  if (!enabled || !projection || !projection.runs.some((run) => run.status === "queued"))
+    return undefined;
+  return (queuedRunId: RunId) => {
+    const queued = projection.runs.find((run) => run.id === queuedRunId && run.status === "queued");
+    if (!queued || queued.steerWhenReadyRunId) return null;
+    const targetRunId = canSteer ? managerSteerTarget(projection, queuedRunId) : null;
+    return {
+      steer: targetRunId
+        ? () => promote({ environmentId, input: { threadId, queuedRunId, targetRunId } })
+        : null,
+      cancel: () => cancel({ environmentId, input: { threadId, runId: queuedRunId } }),
+    };
+  };
 }

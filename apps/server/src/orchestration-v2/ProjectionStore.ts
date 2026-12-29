@@ -2877,15 +2877,44 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     // query must filter on the same status list as the index of migration 060.
     const LIVE_NODES_INDEX = sql.literal("INDEXED BY orchestration_v2_projection_nodes_live_idx");
 
-    // An ended task whose completion was acknowledged, delivered or disposed, outside an active run.
+    // ACP reports native children as idle on completion, without an app-owned delivery.
+    // Probe the full record only for idle candidates, keeping the common status scan covered.
+    const settledNativeIdle = (row: Statement.Fragment) => sql`(
+      ${row}.status = 'idle'
+      AND COALESCE(${row}.completion_delivery_state, '') NOT IN ('pending', 'claimed')
+      AND EXISTS (
+        SELECT 1 FROM orchestration_v2_projection_subagents AS idle
+        JOIN orchestration_v2_projection_runs AS owner ON owner.run_id = idle.run_id
+        WHERE idle.rowid = ${row}.rowid AND idle.origin = 'provider_native'
+          AND idle.completed_at IS NOT NULL AND json_extract(idle.payload_json, '$.parked') IS NOT 1
+          AND owner.status IN ('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back')
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs AS child
+            WHERE child.thread_id = idle.child_thread_id
+              AND child.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runtime_requests AS pending
+            LEFT JOIN orchestration_v2_projection_nodes AS node ON node.node_id = pending.node_id
+            WHERE pending.thread_id IN (idle.thread_id, idle.child_thread_id)
+              AND pending.status = 'pending'
+              AND (pending.thread_id = idle.child_thread_id
+                OR pending.node_id = idle.subagent_id OR node.parent_node_id = idle.subagent_id)
+          )
+      )
+    )`;
+
     const settledSubagent = (row: Statement.Fragment) => sql`(
-      ${row}.status IN ('completed', 'failed', 'cancelled', 'interrupted')
-      AND COALESCE(${row}.completion_delivery_state, '') IN ('acknowledged', 'delivered', 'disposed')
-      AND NOT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs AS run
-          INDEXED BY orchestration_v2_projection_runs_run_status_idx
-        WHERE run.run_id = ${row}.run_id
-          AND run.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+      ${settledNativeIdle(row)}
+      OR (
+        ${row}.status IN ('completed', 'failed', 'cancelled', 'interrupted')
+        AND COALESCE(${row}.completion_delivery_state, '') IN ('acknowledged', 'delivered', 'disposed')
+        AND NOT EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs AS run
+            INDEXED BY orchestration_v2_projection_runs_run_status_idx
+          WHERE run.run_id = ${row}.run_id
+            AND run.status IN ('preparing', 'queued', 'starting', 'running', 'waiting')
+        )
       )
     )`;
 
@@ -5852,10 +5881,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE EXISTS (
               SELECT 1 FROM orchestration_v2_projection_subagents WHERE thread_id = ${threadId}
             ) AND rowid IN (
-              -- Covering indexes let us skip the prompts of unrelated tasks.
-              SELECT rowid FROM orchestration_v2_projection_subagents
+              -- Only live idle children follow every window. A settled idle child comes back
+              -- with its own run, not with every sibling sharing a retained parent node.
+              SELECT candidate.rowid FROM orchestration_v2_projection_subagents AS candidate
               WHERE thread_id = ${threadId}
                 AND status IN ('pending','starting','running','waiting','idle')
+                AND NOT ${settledNativeIdle(sql`candidate`)}
               UNION ALL
               SELECT rowid FROM orchestration_v2_projection_subagents
               WHERE thread_id = ${threadId}
@@ -5863,6 +5894,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               UNION ALL
               SELECT rowid FROM orchestration_v2_projection_subagents
               WHERE parent_node_id IN (SELECT value FROM json_each(${cohortNodeIds}))
+                AND status <> 'idle'
             )
               -- Unary + keeps the thread check on the selected rows instead of the whole thread.
               AND +thread_id = ${threadId}
@@ -6580,6 +6612,43 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
         const orderedMessages = sortMessagesByTurnItemOrder(messages, turnItems, messageOrdinals);
         const activeTurnSummaryRow = activeTurnSummaryRows[0];
+        // A reset can fall outside both the newest window and a history anchor. Read the latest
+        // one independently of the settled-turn watermark, which stops before the first live run.
+        const [latestFreshContextBoundary] =
+          fields !== undefined || (window === undefined && !runs.some((run) => run.freshContext))
+            ? []
+            : yield* sql<{ readonly ordinal: number; readonly timestamp: string }>`
+                SELECT r.ordinal, COALESCE(
+                  json_extract(r.payload_json, '$.startedAt'),
+                  json_extract(r.payload_json, '$.requestedAt')
+                ) AS timestamp
+                FROM orchestration_v2_projection_runs AS r
+                WHERE r.thread_id = ${threadId}
+                  AND json_extract(r.payload_json, '$.freshContext') IS 1
+                  AND r.status NOT IN ('queued', 'rolled_back')
+                  AND NOT (
+                    r.status = 'cancelled'
+                    AND json_extract(r.payload_json, '$.startedAt') IS NULL
+                    AND json_extract(r.payload_json, '$.restartContinuationOfRunId') IS NULL
+                  )
+                  AND json_extract(r.payload_json, '$.userMessageId') NOT GLOB 'scheduled-task-message:*'
+                  AND COALESCE(
+                    (
+                      SELECT json_extract(item.payload_json, '$.scheduledTaskId')
+                      FROM orchestration_v2_projection_turn_items AS item
+                      WHERE item.thread_id = r.thread_id AND item.run_id = r.run_id
+                        AND item.type = 'user_message'
+                      ORDER BY item.ordinal ASC LIMIT 1
+                    ),
+                    (
+                      SELECT json_extract(msg.payload_json, '$.scheduledTaskId')
+                      FROM orchestration_v2_projection_messages AS msg
+                      WHERE msg.thread_id = r.thread_id
+                        AND msg.message_id = json_extract(r.payload_json, '$.userMessageId')
+                    )
+                  ) IS NULL
+                ORDER BY r.ordinal DESC LIMIT 1
+              `;
         const projection = {
           thread,
           runs,
@@ -6598,6 +6667,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           contextHandoffs,
           contextTransfers,
           visibleTurnItems: [],
+          ...(latestFreshContextBoundary === undefined ? {} : { latestFreshContextBoundary }),
           ...(activeTurnSummaryRow === undefined
             ? {}
             : {

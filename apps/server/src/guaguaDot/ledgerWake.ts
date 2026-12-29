@@ -8,6 +8,7 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -57,6 +58,20 @@ export function readLedgerWake(file: string) {
 }
 
 type LedgerWake = NonNullable<ReturnType<typeof readLedgerWake>>;
+
+// Notice text can include private details. Only carry a task number into the sidebar.
+export function ledgerBatchTitle(bodies: readonly string[], now: number) {
+  const task = /\bT\d+\b/u.exec(bodies.join("\n"))?.[0];
+  const label =
+    task ??
+    new Intl.DateTimeFormat("zh-CN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(now);
+  return `台账同步 · ${label} · ${bodies.length} 条`;
+}
+
 const launchLedgerBatch = Effect.fn("GuaguaDot.launchLedgerBatch")(function* (
   wake: LedgerWake,
   owner: ThreadId,
@@ -81,7 +96,7 @@ const launchLedgerBatch = Effect.fn("GuaguaDot.launchLedgerBatch")(function* (
   // An ack retry must not reset a pending approval to "running".
   if (yield* receipts.registered(thread.id, key, "background")) return;
   const messageId = MessageId.make(key);
-  const title = "台账跟进";
+  const title = ledgerBatchTitle(wake.bodies, yield* Clock.currentTimeMillis);
   // Stable command and message IDs also cover a crash between launch, publication and ack.
   const launched = yield* launcher.launch({
     commandId: CommandId.make(key),
@@ -124,7 +139,7 @@ const launchLedgerBatch = Effect.fn("GuaguaDot.launchLedgerBatch")(function* (
       requestedRunId: run.id,
       status: "running",
     },
-    title,
+    launched.projection.thread.title,
   );
   if (!(yield* receipts.registered(thread.id, key, "background")))
     return yield* Effect.fail("ledger registration not committed");

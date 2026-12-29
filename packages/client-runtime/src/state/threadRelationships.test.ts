@@ -299,6 +299,35 @@ describe("freshContext partner filtering", () => {
     ).toBeNull();
   });
 
+  it("uses a paged-out boundary while giving newer local resets and rollbacks precedence", () => {
+    const timestamp = "2026-10-01T10:00:00.000Z";
+    const latestFreshContextBoundary = { ordinal: 8, timestamp };
+    const expected = { boundaryOrdinal: 8, cutoffMs: Date.parse(timestamp) };
+    expect(resolveFreshContextCutoff({ latestFreshContextBoundary, runs: [] })).toMatchObject(
+      expected,
+    );
+    const reset = {
+      id: RunId.make("run-9"),
+      ordinal: 9,
+      status: "running" as const,
+      freshContext: true,
+      startedAt: at("2026-10-01T11:00:00.000Z"),
+    };
+    const older = { ...reset, id: RunId.make("run-3"), ordinal: 3 };
+    const cutoff = resolveFreshContextCutoff({ latestFreshContextBoundary, runs: [older] });
+    expect(cutoff).toMatchObject(expected);
+    expect(cutoff?.runOrdinalById.get(older.id)).toBe(3);
+    expect(
+      resolveFreshContextCutoff({ latestFreshContextBoundary, runs: [reset] })?.boundaryOrdinal,
+    ).toBe(9);
+    expect(
+      resolveFreshContextCutoff({
+        latestFreshContextBoundary,
+        runs: [older, { ...reset, ordinal: 8, status: "rolled_back" }],
+      })?.boundaryOrdinal,
+    ).toBe(3);
+  });
+
   it("ignores queued, rolled-back, unstarted-cancelled, and scheduled freshContext runs", () => {
     const cutoff = resolveFreshContextCutoff({
       runs: [

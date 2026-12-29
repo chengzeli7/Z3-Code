@@ -331,6 +331,7 @@ export function sameThreadStructure(
       key === "turnItems" ||
       key === "visibleTurnItems" ||
       key === "activeTurnSummary" ||
+      key === "latestFreshContextBoundary" ||
       key === "updatedAt"
     ) {
       continue;
@@ -342,6 +343,7 @@ export function sameThreadStructure(
       return false;
     }
   }
+  if (!sameData(previous.latestFreshContextBoundary, next.latestFreshContextBoundary)) return false;
   if (
     previous.activeTurnSummary !== next.activeTurnSummary &&
     (previous.activeTurnSummary?.count !== next.activeTurnSummary?.count ||

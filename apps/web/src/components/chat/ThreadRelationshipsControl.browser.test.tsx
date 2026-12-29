@@ -288,8 +288,13 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
     />,
   );
   const partners = screen.getByRole("button", { name: /Partners/ });
+  await expect.element(partners.getByText("History 1", { exact: true })).toBeVisible();
   await partners.click();
+  const history = screen.getByRole("button", { name: "Completed partners (1)" });
+  await expect.element(history).toHaveAttribute("aria-expanded", "false");
   const child = screen.getByRole("button", { name: /Idle child/ });
+  await expect.element(child).not.toBeInTheDocument();
+  await history.click();
   await expect.element(child).toBeEnabled();
   const title = screen.getByText("Idle child", { exact: true }).element();
   expect(getComputedStyle(title).fontSize).toBe("12px");
@@ -300,6 +305,7 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
   await partners.click();
   await expect.element(child).not.toBeInTheDocument();
   await partners.click();
+  await history.click();
   const panelRef = scopeThreadRef(environmentId, projection.thread.id);
   const panel = () =>
     selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, panelRef);
@@ -356,8 +362,9 @@ it("keeps focus on the list when Show more pages reveal the last rows", async ()
     />,
   );
   await screen.getByRole("button", { name: /Partners/ }).click();
+  await screen.getByRole("button", { name: "Completed partners (7)" }).click();
   await screen.getByRole("button", { name: "Show 1 more" }).click();
-  await expect.element(screen.getByRole("list", { name: "Related threads" })).toHaveFocus();
+  await expect.element(screen.getByRole("list", { name: "Completed partners" })).toHaveFocus();
 });
 
 it("shows a lineage thread's full title in its tooltip", async () => {
@@ -608,6 +615,7 @@ it("shows a remote subagent's full title in its tooltip even when its environmen
     .element(screen.getByRole("button", { name: new RegExp(longTitle) }))
     .not.toBeInTheDocument();
   await screen.getByRole("button", { name: /Partners/ }).click();
+  await screen.getByRole("button", { name: "Completed partners (1)" }).click();
   const row = screen.getByRole("button", { name: new RegExp(longTitle) });
   // A long environment label must not squeeze the title out of the row.
   const title = page.getByText(longTitle, { exact: true }).element();
@@ -692,10 +700,9 @@ it("keeps remote subagents in Partners as they finish", async () => {
   expect(partners.element().getAttribute("aria-expanded")).toBe("false");
   expect(partners.element().getAttribute("aria-description")).toBe("1 running");
   expect(row.query()).toBeNull();
-  const trailing = partners.element().lastElementChild;
-  expect(trailing?.firstElementChild?.className).toContain("bg-info");
-  expect(trailing?.children[1]?.textContent).toBe("2");
-  expect(trailing?.lastElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(partners.element().querySelector(".bg-info")).not.toBeNull();
+  expect(partners.element().textContent).toContain("1 running");
+  expect(partners.element().textContent).not.toContain("2");
 
   const partnersButton = partners.element();
   if (!(partnersButton instanceof HTMLElement)) {
@@ -705,7 +712,7 @@ it("keeps remote subagents in Partners as they finish", async () => {
   expect(row.element().textContent).toContain("12m");
   const list = row.element().closest("ul");
   expect(list?.firstElementChild?.textContent).toContain(remoteTitle);
-  expect(list?.lastElementChild?.textContent).toContain("Finished local agent");
+  expect(screen.getByText("Finished local agent").query()).toBeNull();
 
   const [agent] = runningProjection.subagents;
   state.projection = {
@@ -715,8 +722,12 @@ it("keeps remote subagents in Partners as they finish", async () => {
   await screen.rerender(panel());
   expect(partners.element().getAttribute("aria-expanded")).toBe("true");
   expect(partners.element().getAttribute("aria-description")).toBeNull();
-  expect(partners.element().lastElementChild?.children.length).toBe(1);
-  expect(partners.element().lastElementChild?.lastElementChild?.tagName.toLowerCase()).toBe("svg");
+  expect(partners.element().querySelector(".bg-info")).toBeNull();
+  expect(partners.element().textContent).toContain("History 2");
+  expect(row.query()).toBeNull();
+  const finished = screen.getByRole("button", { name: "Completed partners (2)" }).element();
+  if (!(finished instanceof HTMLElement)) throw new Error("Missing history control");
+  await act(() => finished.click());
   expect(row.query()).not.toBeNull();
 });
 
@@ -864,6 +875,54 @@ it.each([1, 18])("continues scrolling the panel past a list of %i subagents", as
   await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
 });
 
+it("separates running, pending approvals, failures and queued partners from idle history", async () => {
+  setup();
+  const projection = makeThreadProjectionFixture();
+  const timestamp = "2026-10-31T10:00:00.000Z";
+  state.projection = {
+    ...projection,
+    runs: [],
+    latestFreshContextBoundary: { ordinal: 20, timestamp },
+  };
+  state.relatedShells = ["running", "waiting", "approval", "queued", "failed", "idle", "old"].map(
+    (name) => ({
+      id: ThreadId.make(`child-${name}`),
+      title: `Task ${name}`,
+      lineage: { parentThreadId: projection.thread.id, relationshipToParent: "subagent" },
+      createdAt: DateTime.makeUnsafe(
+        name === "old" || name === "approval" ? "2026-10-31T09:00:00.000Z" : timestamp,
+      ),
+      status: name === "approval" ? "idle" : name === "old" ? "failed" : name,
+      pendingRuntimeRequest: name === "approval" ? { kind: "command" } : null,
+    }),
+  );
+  await using screen = await render(
+    <div style={{ width: 248 }}>
+      <ThreadRelationshipsPanel
+        environmentId={environmentId}
+        threadId={projection.thread.id}
+        showLineage
+        showSideChats={false}
+      />
+    </div>,
+  );
+  const partners = screen.getByRole("button", { name: /Partners/ });
+  await expect.element(partners.getByText("1 running", { exact: true })).toBeVisible();
+  await expect.element(partners.getByText("2 waiting", { exact: true })).toBeVisible();
+  await expect.element(partners.getByText("1 failed", { exact: true })).toBeVisible();
+  await expect.element(partners.getByText("1 queued", { exact: true })).toBeVisible();
+  expect(partners.element().scrollWidth).toBeLessThanOrEqual(partners.element().clientWidth);
+  await partners.click();
+  for (const name of ["running", "waiting", "approval", "queued", "failed"]) {
+    await expect.element(screen.getByText(`Task ${name}`, { exact: true })).toBeVisible();
+  }
+  await expect.element(screen.getByText("Task idle")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Task old")).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Completed partners (1)" }).click();
+  await expect.element(screen.getByText("Task idle")).toBeVisible();
+  await expect.element(screen.getByText("Task old")).not.toBeInTheDocument();
+});
+
 it("filters pre-freshContext completed and failed partners while keeping active and post-cutoff ones", async () => {
   setup();
   const projection = makeThreadProjectionFixture();
@@ -983,14 +1042,19 @@ it("filters pre-freshContext completed and failed partners while keeping active 
   );
 
   const partners = screen.getByRole("button", { name: /Partners/ });
-  // Only the 3 current/active partners count; the stale pre-clear failure is excluded.
+  // Waiting and completed partners never inflate the running count.
   expect(partners.element().textContent).not.toContain("failed");
-  expect(partners.element().textContent).toContain("3");
+  expect(partners.element().textContent).toContain("1 running");
+  expect(partners.element().textContent).toContain("1 waiting");
   await expect.element(partners).toHaveAccessibleDescription("1 running");
 
   await partners.click();
   await expect.element(screen.getByText("Still running partner", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Waiting input partner", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText("Fresh context partner", { exact: true }))
+    .not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Completed partners (1)" }).click();
   await expect.element(screen.getByText("Fresh context partner", { exact: true })).toBeVisible();
   await expect
     .element(screen.getByText("Stale failed partner", { exact: true }))
@@ -1014,7 +1078,7 @@ it("filters pre-freshContext completed and failed partners while keeping active 
     .not.toBeInTheDocument();
 });
 
-it("hides the Partners row and stale failure badge when freshContext leaves no current partners", async () => {
+it("leaves previous context accessible without a stale failure badge when no current partners remain", async () => {
   setup();
   const projection = makeThreadProjectionFixture();
   const runBefore = RunId.make("run-before-clear");
@@ -1080,14 +1144,18 @@ it("hides the Partners row and stale failure badge when freshContext leaves no c
     />,
   );
 
-  await expect.element(screen.getByRole("button", { name: /Partners/ })).not.toBeInTheDocument();
+  const partners = screen.getByRole("button", { name: /Partners/ });
+  await expect.element(partners.getByText("History 1", { exact: true })).toBeVisible();
   expect(screen.container.textContent).not.toContain("failed");
+  await partners.click();
+  await screen.getByRole("button", { name: "Show previous context (1)" }).click();
+  await expect.element(screen.getByText("Old failed task")).toBeVisible();
   await expect
     .element(screen.getByRole("button", { name: "Open subagents in panel" }))
     .toBeVisible();
 });
 
-it("keeps all historical partners and failure counts unchanged when freshContext was never used", async () => {
+it("keeps failures visible and folds completed partners when freshContext was never used", async () => {
   setup();
   const projection = makeThreadProjectionFixture();
   const run1 = RunId.make("run-1");
@@ -1175,9 +1243,13 @@ it("keeps all historical partners and failure counts unchanged when freshContext
 
   const partners = screen.getByRole("button", { name: /Partners/ });
   expect(partners.element().textContent).toContain("1 failed");
-  expect(partners.element().textContent).toContain("2");
+  expect(partners.element().textContent).not.toContain("2");
   await partners.click();
   await expect.element(screen.getByText("Earlier failed partner", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByText("Later completed partner", { exact: true }))
+    .not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Completed partners (1)" }).click();
   await expect.element(screen.getByText("Later completed partner", { exact: true })).toBeVisible();
   await expect
     .element(screen.getByRole("button", { name: /Show previous context/ }))

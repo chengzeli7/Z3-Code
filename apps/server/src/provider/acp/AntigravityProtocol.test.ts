@@ -1152,6 +1152,60 @@ describe("Antigravity prompt steer boundary", () => {
     expect(isAntigravitySubagentToolCallId(ROOT_SESSION, "trajectory:4")).toBe(false);
   });
 
+  it("does not close the first reply on a wire acknowledgement or usage before its first chunk", () => {
+    const boundary = createAntigravityPromptSteerBoundary();
+    const usage = {
+      notification: {
+        sessionId: ROOT_SESSION,
+        update: { sessionUpdate: "usage_update", used: 1000, size: 100_000 },
+      },
+      ingestsOutput: false,
+      hasPendingSteers: false,
+      hasCompletedPreSteerReply: false,
+      isKnownToolCall: false,
+    } as const;
+    expect(boundary.onSessionUpdate(usage)).toBe("none");
+    expect(
+      boundary.onSteerQueued({
+        previousPromptSettled: true,
+        hasPendingSteers: false,
+        hasAssistantReply: false,
+      }),
+    ).toBe("defer");
+    expect(boundary.onSessionUpdate({ ...usage, hasPendingSteers: true })).toBe("none");
+    const output = {
+      ...usage,
+      notification: {
+        sessionId: ROOT_SESSION,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "First reply." },
+        },
+      },
+      hasPendingSteers: true,
+      ingestsOutput: true,
+    } as const;
+    expect(boundary.onSessionUpdate(output)).toBe("none");
+    expect(boundary.onSessionUpdate({ ...usage, hasPendingSteers: true })).toBe(
+      "mark_reply_complete",
+    );
+    expect(boundary.onSessionUpdate({ ...output, hasCompletedPreSteerReply: true })).toBe(
+      "release_deferred",
+    );
+  });
+
+  it("keeps a resumed reply open while its previous text is still projected", () => {
+    const boundary = createAntigravityPromptSteerBoundary();
+    boundary.onReplyResumed?.();
+    expect(
+      boundary.onSteerQueued({
+        previousPromptSettled: true,
+        hasPendingSteers: false,
+        hasAssistantReply: true,
+      }),
+    ).toBe("defer");
+  });
+
   it("ignores background subagent tool calls and permission requests while the root agent is idle", () => {
     const boundary = createAntigravityPromptSteerBoundary();
     const usageNotification: EffectAcpSchema.SessionNotification = {

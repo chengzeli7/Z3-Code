@@ -1,7 +1,13 @@
 import { managerLedgerMarker, managerTaskTitle, parseTodoFields } from "@t3tools/shared/guaguaTodo";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { ThreadId, type EnvironmentId, type ManagerTodo } from "@t3tools/contracts";
 import {
+  isProviderNativeSubagentThread,
+  ThreadId,
+  type EnvironmentId,
+  type ManagerTodo,
+} from "@t3tools/contracts";
+import {
+  activitySummary,
   needsAttention,
   splitTodoTitle,
   workLinkLabels,
@@ -526,4 +532,106 @@ export function managerAttention(
     firstDecision:
       questionTodo ?? needs[0] ?? relay.alerts[0] ?? groups?.orphans[0] ?? groups?.decisions[0],
   };
+}
+
+/** Never infer task ownership from a thread title or a thread ID in another environment. */
+export function sidebarTaskIndex(input: Parameters<typeof projectWork>[0], outstanding: number) {
+  const groups = projectWork(input);
+  const bindings = new Map<string, { id: string; phase: WorkPhase }>();
+  for (const goal of [...groups.decisions, ...groups.active, ...groups.waiting, ...groups.memos]) {
+    for (const todo of goal.todos) {
+      if (!todo.id || !/^T\d+/.test(todo.id)) continue;
+      const targets = [
+        todo.threadId,
+        ...(todo.ledger?.facts ?? []).flatMap((fact) => (fact.kind === "thread" ? [fact.ref] : [])),
+      ];
+      for (const target of targets) {
+        if (!target) continue;
+        const key = input.environmentId + ":" + target;
+        if (!bindings.has(key)) bindings.set(key, { id: todo.id, phase: goal.phase });
+      }
+    }
+  }
+  return {
+    bindings,
+    running: groups.active.filter((goal) => goal.phase === "running").length,
+    outstanding,
+  };
+}
+
+/** The requesting run wins over the most recently linked ledger thread. */
+export function workDestination(
+  goal: WorkGoal,
+  environmentId: EnvironmentId,
+  shells: ReadonlyMap<string, EnvironmentThreadShell>,
+) {
+  const step =
+    goal.attention[0] ??
+    goal.steps.find((item) =>
+      "receipt" in item
+        ? item.receipt.status === "running" && item.receipt.childThreadId
+        : item.kind === "child-thread" && !item.completed,
+    );
+  const target = step && "receipt" in step ? step.receipt : undefined;
+  const child = step && "kind" in step && step.kind === "child-thread" ? step : undefined;
+  const orphan = goal.orphans[0];
+  const todo = goal.todos[0];
+  const fact = todo?.ledger?.facts.find(
+    (item) => item.kind === "thread" && !item.stale && item.ref,
+  );
+  const id =
+    target?.childThreadId ??
+    orphan?.threadId ??
+    child?.threadId ??
+    todo?.threadId ??
+    (fact && ThreadId.make(fact.ref)) ??
+    goal.threads[0]?.id;
+  if (!id) return null;
+  const env = target?.childThreadId
+    ? (target.environmentId ?? environmentId)
+    : (orphan?.environmentId ?? child?.environmentId ?? environmentId);
+  const lookup = (threadId: ThreadId) => shells.get(JSON.stringify([env, threadId]));
+  let shell = lookup(id);
+  if (shell?.deletedAt) return null;
+  let threadId = id;
+  const seen = new Set<ThreadId>();
+  // The provider's own subagents take no input. Their closest writable ancestor does.
+  while (shell && isProviderNativeSubagentThread(shell.source)) {
+    if (!shell.lineage.parentThreadId || seen.has(threadId)) return null;
+    seen.add(threadId);
+    threadId = shell.lineage.parentThreadId;
+    shell = lookup(threadId);
+    if (shell?.deletedAt) return null;
+  }
+  if (
+    !shell &&
+    threadId === id &&
+    step &&
+    "receipt" in step &&
+    step.row.item.type === "subagent" &&
+    step.row.item.origin === "provider_native"
+  ) {
+    threadId = step.row.item.threadId;
+  }
+  return { threadId, environmentId: env, parent: threadId !== id, title: shell?.title };
+}
+
+export function workBlocker(goal: WorkGoal) {
+  const ledger = ledgerOf(goal);
+  const task = goal.attention[0];
+  const evidence =
+    task &&
+    (task.row.item.type === "subagent"
+      ? task.row.item.progress || task.row.item.result
+      : task.evidence.split("\n").slice(1).join(" "));
+  const reason =
+    ledger?.question?.text ||
+    evidence ||
+    ledger?.waitFor ||
+    (goal.phase === "waiting" && ledger?.facts.some((fact) => !fact.stale && fact.state)
+      ? null
+      : goal.phase === "waiting" || goal.phase === "decision" || goal.phase === "queued"
+        ? ledger?.note || goal.status
+        : null);
+  return reason ? activitySummary(reason).slice(0, 120) : "";
 }

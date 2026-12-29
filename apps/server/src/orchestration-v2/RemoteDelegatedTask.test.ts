@@ -19,7 +19,16 @@ import {
   RuntimeRequestId,
   ProviderSessionId,
 } from "@t3tools/contracts";
-import { makeMessage, makeDynamicToolItem } from "../../testkit/PersistenceFixtures.ts";
+import { launchNoticeKey } from "./launchLineage.ts";
+import {
+  makeMessage,
+  makeDynamicToolItem,
+  makeRun,
+  makeThread,
+  messageUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import { PeerForwarding } from "../peer/PeerForwarding.ts";
 import { ThreadManagementService } from "./ThreadManagementService.ts";
 import { makeWorkObserver } from "../guaguaDot/service.ts";
@@ -1535,6 +1544,97 @@ it.effect.each([true, false])(
       const { messages } = yield* snapshot;
       assert.equal(messages.length, ledger ? 1 : 0);
       if (ledger) assert.equal(messages[0]?.notification?.outcome, "completed");
+    }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect(
+  "wakes the owner once before archiving a ledger batch even if its final receipt is lost",
+  () =>
+    Effect.gen(function* () {
+      const { parent, snapshot } = yield* managerFixture;
+      const threads = yield* ThreadManagementService;
+      const sink = yield* EventSink.EventSinkV2;
+      const projectId = ProjectId.make("project:remote-delegated-task");
+      const child = ThreadId.make("thread:ledger-batch");
+      const runId = RunId.make("run:ledger-batch");
+      const now = yield* DateTime.now;
+      const origin = { createdBy: "agent", creationSource: "server" } as const;
+      const key = "ledger:" + "b".repeat(64);
+      const userMessageId = MessageId.make(key);
+      const title = "台账同步 · T452 · 1 条";
+      yield* sink.write({
+        events: [
+          threadCreatedEvent(
+            "create:batch",
+            makeThread(child, now, {
+              ...origin,
+              projectId,
+              title,
+              titleRenamed: true,
+              modelSelection,
+              providerInstanceId: instanceId,
+            }),
+          ),
+          runEvent(
+            "finish:batch",
+            "run.created",
+            makeRun(child, runId, now, {
+              userMessageId,
+              modelSelection,
+              providerInstanceId: instanceId,
+            }),
+          ),
+          messageUpdatedEvent(
+            "prompt:batch",
+            makeMessage(child, userMessageId, now, {
+              ...origin,
+              role: "user",
+              runId,
+            }),
+          ),
+        ],
+      });
+      yield* threads.managerReceipts!.publish(
+        {
+          source: "background",
+          key,
+          internalDelivery: { origin: "ledger", visibility: "attention" },
+          parentThreadId: parent.threadId,
+          parentRunId: null,
+          parentProjectId: projectId,
+          childThreadId: child,
+          childProjectId: projectId,
+          requestedRunId: runId,
+          status: "running",
+        },
+        title,
+      );
+      // Lose only the last receipt write, after dispatch and archive have committed.
+      yield* reconcile.pipe(
+        Effect.provideService(ThreadManagementService, {
+          ...threads,
+          managerReceipts: { ...threads.managerReceipts!, publish: () => Effect.void },
+        }),
+      );
+      const notice =
+        "message:launch-notice:" + launchNoticeKey(parent.threadId, undefined, child, runId);
+      const notices = Effect.map(snapshot, (view) =>
+        view.messages
+          .filter((message) => message.id === notice)
+          .map((message) => message.notification?.outcome),
+      );
+      assert.deepEqual(yield* notices, ["completed"]);
+      assert.isNotNull((yield* threads.getThreadRecords(child, [])).thread.archivedAt);
+      assert.equal(
+        (yield* threads.getThreadShell(parent.threadId))?.managerReceipt?.status,
+        "running",
+      );
+      yield* reconcile;
+      assert.deepEqual(yield* notices, ["completed"]);
+      assert.equal(
+        (yield* threads.getThreadShell(parent.threadId))?.managerReceipt?.status,
+        "completed",
+      );
     }).pipe(Effect.provide(managerLayer)),
 );
 

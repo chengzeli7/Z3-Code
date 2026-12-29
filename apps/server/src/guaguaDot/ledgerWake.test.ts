@@ -5,23 +5,36 @@ import * as Path from "effect/Path";
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   RunId,
+  RuntimeRequestId,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
-import { makeMessage, makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
+import {
+  makeMessage,
+  makeRun,
+  makeThread,
+  messageUpdatedEvent,
+  runEvent,
+  threadCreatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
 import {
   makeScheduledTaskServiceLayer,
   makeStubLaunchResult,
 } from "../../testkit/ScheduledTaskHarness.ts";
 import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
+import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
+import { reconcileManagerReceipts } from "../mcp/managerReceiptWorker.ts";
 import { internalTurn } from "../orchestration-v2/managerForeground.ts";
 import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
 import * as Persistence from "../persistence/Sqlite.ts";
@@ -31,10 +44,16 @@ import {
   isDailyLedgerHome,
   readFollowResults,
   registerFollowResult,
+  ledgerBatchTitle,
 } from "./ledgerWake.ts";
 
 const owner = ThreadId.make("manager");
 const id = "1".repeat(64);
+
+it("uses the first task number or a clock time without projecting notice text", () => {
+  assert.equal(ledgerBatchTitle(["private", "任务T42、T400"], 0), "台账同步 · T42 · 2 条");
+  assert.match(ledgerBatchTitle(["secretT123-part"], 0), /^台账同步 · \d{2}:\d{2} · 1 条$/u);
+});
 
 it.effect("accepts the daily symlink and rejects other or missing server profiles", () =>
   Effect.gen(function* () {
@@ -141,6 +160,7 @@ it.effect(
               assert.equal(input.creationSource, "server");
               assert.equal(input.createdBy, "agent");
               assert.equal(input.allowFallback, false);
+              assert.equal(input.title, "台账同步 · T400 · 2 条");
               assert.include(input.initialMessage!.text, "T405");
               assert.include(input.initialMessage!.text, "T400");
               keys.push(input.commandId);
@@ -351,4 +371,225 @@ it.effect(
         assert.equal(saved[0]?.noticeSend?.messageId, message);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(Persistence.layerMemory)),
+);
+
+it.effect(
+  "archives only successful one-shot ledger batches, retaining the source and result across replay",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const layer = () =>
+        makeScheduledTaskServiceLayer({
+          sql,
+          scheduler: { register: () => Effect.void },
+        });
+      const cases = [
+        "done",
+        "failed",
+        "waiting",
+        "steered",
+        "pinned",
+        "queued",
+        "other",
+        "renamed",
+        "rejected",
+      ] as const;
+      const projectId = ProjectId.make("project:test");
+      const now = yield* DateTime.now;
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSinkV2;
+        const threads = yield* ThreadManagementService;
+        yield* sink.write({
+          events: [
+            threadCreatedEvent("manager", makeThread(owner, now, { projectId, pinnedAt: now })),
+          ],
+        });
+        for (const [index, name] of cases.entries()) {
+          const child = ThreadId.make(name);
+          const runId = RunId.make("run:" + name);
+          const key = "ledger:" + String(index).repeat(64);
+          const messageId = MessageId.make(key);
+          const origin = { createdBy: "agent", creationSource: "server" } as const;
+          yield* sink.write({
+            events: [
+              threadCreatedEvent(
+                "thread:" + name,
+                makeThread(child, now, {
+                  ...origin,
+                  projectId,
+                  title: name === "renamed" ? "My follow-up" : "台账同步 · T400 · 2 条",
+                  titleRenamed: true,
+                  pinnedAt: name === "pinned" ? now : null,
+                }),
+              ),
+              runEvent(
+                "start:" + name,
+                "run.created",
+                makeRun(child, runId, now, {
+                  userMessageId: messageId,
+                  status: name === "failed" ? "failed" : "completed",
+                  completedAt: now,
+                }),
+              ),
+              messageUpdatedEvent(
+                "prompt:" + name,
+                makeMessage(child, messageId, now, {
+                  ...origin,
+                  role: "user",
+                  runId,
+                }),
+              ),
+              messageUpdatedEvent(
+                "answer:" + name,
+                makeMessage(child, MessageId.make("answer:" + name), now, {
+                  runId,
+                  text: "finished " + name,
+                }),
+              ),
+            ],
+          });
+          if (name === "steered")
+            yield* sink.write({
+              events: [
+                messageUpdatedEvent(
+                  "steer",
+                  makeMessage(child, MessageId.make("follow-up"), now, { role: "user", runId }),
+                ),
+              ],
+            });
+          if (name === "queued")
+            yield* sink.write({
+              events: [
+                runEvent(
+                  "queue",
+                  "run.created",
+                  makeRun(child, RunId.make("next"), now, { status: "queued", ordinal: 2 }),
+                ),
+                messageUpdatedEvent(
+                  "next-message",
+                  makeMessage(child, MessageId.make("message:next"), now, {
+                    role: "user",
+                    runId: RunId.make("next"),
+                  }),
+                ),
+              ],
+            });
+          if (name === "waiting")
+            yield* sink.write({
+              events: [
+                {
+                  id: EventId.make("question"),
+                  type: "runtime-request.updated",
+                  threadId: child,
+                  runId,
+                  occurredAt: now,
+                  payload: {
+                    id: RuntimeRequestId.make("request"),
+                    nodeId: NodeId.make("node"),
+                    providerTurnId: null,
+                    nativeRequestRef: null,
+                    kind: "user_input",
+                    status: "pending",
+                    responseCapability: { type: "message" },
+                    createdAt: now,
+                    resolvedAt: null,
+                  },
+                },
+              ],
+            });
+          yield* threads.managerReceipts!.publish(
+            {
+              source: "background",
+              internalDelivery: {
+                origin: name === "other" ? "inspection" : "ledger",
+                visibility: "attention",
+              },
+              key,
+              parentThreadId: owner,
+              parentProjectId: projectId,
+              parentRunId: null,
+              childThreadId: child,
+              childProjectId: projectId,
+              requestedRunId: runId,
+              status: "running",
+            },
+            "Ledger batch",
+          );
+        }
+      }).pipe(Effect.provide(layer()));
+
+      const sweep = reconcileManagerReceipts(EnvironmentId.make("here"));
+      yield* Effect.gen(function* () {
+        const threads = yield* ThreadManagementService;
+        const receipts = threads.managerReceipts!;
+        yield* sweep.pipe(
+          Effect.provideService(ThreadManagementService, {
+            ...threads,
+            // The question appears between the unlocked status read and the archive.
+            getThreadShell: (child) =>
+              threads
+                .getThreadShell(child)
+                .pipe(
+                  Effect.map((shell) =>
+                    child === "waiting" && shell
+                      ? { ...shell, pendingRuntimeRequest: null }
+                      : shell,
+                  ),
+                ),
+            archiveLedgerBatch: (receipt) =>
+              receipt.childThreadId === "rejected"
+                ? Effect.fail(
+                    new OrchestratorDispatchError({
+                      commandId: CommandId.make("rejected"),
+                      commandType: "thread.archive",
+                      cause: "Archive denied",
+                    }),
+                  )
+                : threads.archiveLedgerBatch!(receipt),
+            managerReceipts: {
+              ...receipts,
+              // Simulate a restart between committing the archive and the final receipt.
+              publish: (receipt, detail, itemId) =>
+                receipt.childThreadId === "done"
+                  ? Effect.void
+                  : receipts.publish(receipt, detail, itemId),
+            },
+          }),
+        );
+        assert.isNotNull(
+          (yield* threads.getThreadRecords(ThreadId.make("done"), [])).thread.archivedAt,
+        );
+      }).pipe(Effect.provide(layer()));
+      yield* Effect.gen(function* () {
+        yield* sweep;
+        const threads = yield* ThreadManagementService;
+        const { turnItems } = yield* threads.getThreadRecords(owner, ["turnItems"]);
+        assert.equal(turnItems.length, cases.length);
+        for (const name of cases) {
+          const { thread } = yield* threads.getThreadRecords(ThreadId.make(name), []);
+          const item = turnItems.find(
+            (entry) =>
+              entry.type === "system_notice" &&
+              entry.managerCompletionReceipt?.childThreadId === name,
+          );
+          assert.isTrue(item?.type === "system_notice");
+          if (item?.type !== "system_notice") continue;
+          const receipt = item.managerCompletionReceipt!;
+          assert.equal(
+            receipt.status,
+            name === "waiting" ? "approval_pending" : name === "failed" ? "failed" : "completed",
+            name,
+          );
+          assert.equal(
+            receipt.internalDelivery?.origin,
+            name === "other" ? "inspection" : "ledger",
+          );
+          if (name === "done") assert.include(item.message, "finished done");
+          assert.equal(thread.archivedAt !== null, name === "done", name);
+        }
+      }).pipe(Effect.provide(layer()));
+    }).pipe(
+      Effect.provide(Persistence.layerMemory),
+      Effect.provideService(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" }),
+    ),
 );

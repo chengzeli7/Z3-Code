@@ -1,3 +1,4 @@
+import { GuaguaOpsGroup } from "./GuaguaOpsGroup";
 import {
   scopedThreadKey,
   scopeProjectRef,
@@ -36,6 +37,8 @@ import {
   type UpdateLedger,
 } from "./GuaguaLedger";
 import {
+  workBlocker,
+  workDestination,
   ledgerOf,
   managerAttention,
   movedOrder,
@@ -80,6 +83,9 @@ import { Button } from "../ui/button";
 import { ManagerStatusPill } from "./ManagerStatusPill";
 import {
   activitySummary,
+  groupOps,
+  opsState,
+  opsSource,
   needsAttention,
   splitTodoTitle,
   workLinkLabels,
@@ -376,6 +382,8 @@ function RelayItem({
 type ArchiveInput = { id: string; revision: number };
 type ArchiveTodo = (input: ArchiveInput) => Promise<void>;
 type GoalActions = Pick<WorkProps, "relay" | "open" | "onBringToChat" | "threadRef"> & {
+  shellByKey: Parameters<typeof workDestination>[2];
+  focusManager?: (() => void) | undefined;
   archiveTodo: ArchiveTodo | null;
   updateLedger: UpdateLedger;
 };
@@ -571,6 +579,8 @@ function GoalRow({
   open,
   onBringToChat,
   archiveTodo,
+  shellByKey,
+  focusManager,
   threadRef,
   updateLedger,
   relay,
@@ -701,6 +711,37 @@ function GoalRow({
           : undefined,
       )
     : label + (status && status !== label ? " · " + status : "");
+  const reason = workBlocker(goal);
+  const destination =
+    goal.phase !== "done" ? workDestination(goal, localEnvironment, shellByKey) : null;
+  const here =
+    destination?.threadId === threadRef.threadId && destination.environmentId === localEnvironment;
+  const shortcut =
+    destination &&
+    (!here || (destination.parent && focusManager)) &&
+    (destination.parent || !hasShortcut(destination.threadId, destination.environmentId)) ? (
+      <Button
+        size="micro"
+        variant="ghost-muted"
+        type="button"
+        data-work-destination={destination.threadId}
+        onClick={() => {
+          if (here) focusManager?.();
+          else if (destination.environmentId !== localEnvironment) {
+            useRightPanelStore.getState().openLinkedThread(threadRef, {
+              viaEnvironmentId: localEnvironment,
+              environmentId: destination.environmentId,
+              threadId: destination.threadId,
+              label: readEnvironment(destination.environmentId)?.label ?? destination.environmentId,
+              title: destination.title ?? title,
+            });
+          } else open(destination.threadId, destination.environmentId, "panel");
+        }}
+      >
+        {destination.parent ? gt`Direct the parent thread` : gt`View execution`}
+        <ArrowUpRightIcon />
+      </Button>
+    ) : null;
   const statusLine = (
     <span className={cn("flex min-w-0 items-start gap-1.5", !direct && "mt-0.5")}>
       <span
@@ -718,6 +759,9 @@ function GoalRow({
       />
       <span data-work-status="" className="min-w-0 whitespace-pre-line">
         {statusLabel}
+        {reason && !statusLabel.includes(reason) && !ledger?.question && (
+          <span data-work-blocker=""> · {reason}</span>
+        )}
       </span>
     </span>
   );
@@ -791,6 +835,7 @@ function GoalRow({
           ) : (
             <>
               <span className="flex min-w-0 flex-1 flex-col gap-1 text-2xs leading-4 wrap-anywhere text-muted-foreground">
+                {reason && !expanded && statusLine}
                 <span data-work-project="">{projectLabel}</span>
                 <span
                   data-work-title=""
@@ -798,12 +843,13 @@ function GoalRow({
                 >
                   {title}
                 </span>
-                {statusLine}
+                {(!reason || expanded) && statusLine}
               </span>
               {chevron}
             </>
           )}
         </button>
+        {!direct && shortcut && <div className="me-1.5 flex shrink-0">{shortcut}</div>}
         {order?.toTop && (
           <Button
             type="button"
@@ -817,13 +863,16 @@ function GoalRow({
             <ArrowUpToLineIcon />
           </Button>
         )}
-        {direct && todo && (
-          <div className="col-start-2 row-start-1 mt-2 me-1.5 flex self-start">
-            <Button
-              size="micro"
-              variant="ghost-muted"
-              onClick={() => onBringToChat(buildManagerTodoQuote(todo))}
-            >{gt`Quote`}</Button>
+        {direct && (todo || shortcut) && (
+          <div className="col-start-2 row-start-1 mt-2 me-1.5 flex flex-col items-end self-start">
+            {shortcut}
+            {todo && (
+              <Button
+                size="micro"
+                variant="ghost-muted"
+                onClick={() => onBringToChat(buildManagerTodoQuote(todo))}
+              >{gt`Quote`}</Button>
+            )}
           </div>
         )}
       </div>
@@ -1099,6 +1148,7 @@ type WorkRelay = GuaguaRelayViewModel & {
   stopping?: ReadonlySet<string>;
 };
 type WorkProps = {
+  focusManager?: (() => void) | undefined;
   tasks: readonly ManagerActivity[];
   onBringToChat: BringToChat;
   open: OpenThread;
@@ -1111,6 +1161,7 @@ type WorkProps = {
 
 function WorkPanel({
   tasks,
+  focusManager,
   open,
   onBringToChat,
   threadRef,
@@ -1203,6 +1254,29 @@ function WorkPanel({
     (goal) => (ledgerOf(goal)?.changedAt ?? "") > seenAt,
   ).length;
   const decisionCount = pending + groups.decisions.length + groups.orphans.length;
+  const request = useGuaguaRailStore((state) =>
+    state.sectionRequest?.threadKey === key ? state.sectionRequest : null,
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- consume the sidebar navigation only after the requested panel has mounted
+  useEffect(() => {
+    if (!request || !contentRef.current) return;
+    // Route entry restores the composer in a passive effect. Focus the section after that
+    // restoration, and cancel the jump if the route changes in the meantime.
+    const frame = requestAnimationFrame(() => {
+      const container = contentRef.current;
+      if (!container || useGuaguaRailStore.getState().sectionRequest !== request) return;
+      const section = container.querySelector<HTMLElement>(
+        `[data-manager-todos="${request.section}"]`,
+      );
+      if (section) {
+        section.tabIndex = -1;
+        section.focus({ preventScroll: true });
+        section.scrollIntoView({ block: "start", inline: "nearest" });
+      } else container.scrollTop = 0;
+      useGuaguaRailStore.setState({ sectionRequest: null });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [request]);
   const outcomes = groups.done.slice(0, 5);
   const past = groups.done.slice(outcomes.length);
   const archiveTodo: ArchiveTodo = async (input) => {
@@ -1292,6 +1366,10 @@ function WorkPanel({
     setWaiting(!waiting);
   };
   const actions = {
+    shellByKey: new Map(
+      shells.map((shell) => [JSON.stringify([shell.environmentId, shell.id]), shell]),
+    ),
+    focusManager,
     threadRef,
     relay,
     open,
@@ -1300,7 +1378,7 @@ function WorkPanel({
     updateLedger,
   };
   const rows = (items: WorkGoal[]) => <GoalList items={items} {...actions} />;
-  const today = new Date(useNowMinute(log) + "Z").toDateString();
+  const today = new Date(useNowMinute() + "Z").toDateString();
   const auditItems = [...relay.working, ...(relay.results ?? [])].filter((item) => {
     if (item.kind !== "child-thread") return true;
     const run = shells.find(
@@ -1314,10 +1392,40 @@ function WorkPanel({
         (receipt.resultRunId ?? receipt.requestedRunId) === run.runId,
     );
   });
+  const ops = groupOps(tasks, today, (task) => ({
+    source: opsSource(task.receipt, task.title),
+    state: opsState(task.receipt),
+    timestamp: task.updatedAt,
+    environmentId: task.receipt.environmentId ?? threadRef.environmentId,
+  }));
   const entries: WorkStep[] = log
-    ? [...tasks, ...auditItems].sort((a, b) => stepTime(b) - stepTime(a))
+    ? [...ops.pinned, ...ops.other, ...auditItems].sort((a, b) => stepTime(b) - stepTime(a))
     : [];
   const page = entries.slice(0, limit);
+  const liveBackground = groups.background.filter(
+    (goal) => goal.phase === "running" || goal.attention.length,
+  );
+  const quietBackground = groups.background.filter((goal) => !liveBackground.includes(goal));
+  // A fresh internal failure can arrive without a shell or be bound to a folded waiting goal.
+  // Keep its action visible exactly once, alongside the already visible live goals.
+  const represented = new Set(
+    [...groups.decisions, ...active, ...liveBackground].flatMap((goal) => [
+      ...goal.attention,
+      ...goal.steps.filter((step) => "receipt" in step && step.receipt.status === "running"),
+    ]),
+  );
+  const standaloneOps = ops.pinned.filter(
+    (task) =>
+      opsSource(task.receipt, task.title) !== null &&
+      !represented.has(task) &&
+      dismissed[receiptDismissKey(task)] !== String(task.updatedAt),
+  );
+
+  const receiptRow = (task: ManagerActivity) => (
+    <li key={task.id}>
+      <ActivityItem task={task} open={open} />
+    </li>
+  );
   return (
     <aside
       data-manager-activity=""
@@ -1354,6 +1462,12 @@ function WorkPanel({
           }}
           {...actions}
         />
+        {(standaloneOps.length > 0 || liveBackground.length > 0) && (
+          <section data-manager-background="">
+            {standaloneOps.length > 0 && <ul>{standaloneOps.map(receiptRow)}</ul>}
+            {liveBackground.length > 0 && rows(liveBackground)}
+          </section>
+        )}
         {query.error || query.data?.items === null ? (
           <div className="flex items-center justify-between py-2 text-2xs text-muted-foreground">
             {gt`To-do list unavailable`}
@@ -1443,17 +1557,28 @@ function WorkPanel({
             {memos && rows(groups.memos)}
           </section>
         )}
-        {groups.background.length > 0 && (
+        {(quietBackground.length > 0 || ops.groups.length > 0) && (
           <section data-manager-background="">
-            <Disclosure
-              secondary
-              label={gt`Background activity`}
-              summary={shortWorkTitle(groups.background[0]!.title) || gt`Background task`}
-              count={groups.background.length}
-              expanded={background}
-              toggle={() => setBackground(!background)}
-            />
-            {background && rows(groups.background)}
+            {ops.groups.map((group) => (
+              <GuaguaOpsGroup
+                key={JSON.stringify([group.environmentId, group.source])}
+                group={group}
+                render={receiptRow}
+              />
+            ))}
+            {quietBackground.length > 0 && (
+              <>
+                <Disclosure
+                  secondary
+                  label={gt`Background activity`}
+                  summary={shortWorkTitle(quietBackground[0]!.title) || gt`Background task`}
+                  count={quietBackground.length}
+                  expanded={background}
+                  toggle={() => setBackground(!background)}
+                />
+                {background && rows(quietBackground)}
+              </>
+            )}
           </section>
         )}
         <section data-work-results="">
@@ -1489,7 +1614,7 @@ function WorkPanel({
                 <Disclosure
                   secondary
                   label={gt`Activity log`}
-                  count={tasks.length + auditItems.length}
+                  count={ops.pinned.length + ops.other.length + auditItems.length}
                   expanded={log}
                   toggle={() => setLog(!log)}
                 />

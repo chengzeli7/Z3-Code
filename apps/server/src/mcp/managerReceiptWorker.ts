@@ -120,11 +120,23 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
           });
         }
       }
-      yield* receipts.publish(
-        { ...receipt, status: outcome, resultRunId, requestId: undefined },
-        text + " · " + threadId,
-        item.id,
-      );
+      const completed = { ...receipt, status: outcome, resultRunId, requestId: undefined };
+      // Archive first so the pending receipt can recover a crash between the two commits.
+      if (
+        outcome === "completed" &&
+        receipt.internalDelivery?.origin === "ledger" &&
+        threads.archiveLedgerBatch
+      ) {
+        const requestId = yield* threads
+          .archiveLedgerBatch(completed)
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Ledger batch archive failed", { threadId, cause }),
+            ),
+          );
+        if (requestId) return yield* progress(requestId, text);
+      }
+      yield* receipts.publish(completed, text + " · " + threadId, item.id);
     });
     if (environmentId !== undefined) {
       poll.remote = true;

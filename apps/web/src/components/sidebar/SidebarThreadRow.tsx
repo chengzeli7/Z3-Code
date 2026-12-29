@@ -1,3 +1,4 @@
+import { SidebarTaskChip } from "./SidebarManagerTasks";
 import { formatModelSlugName } from "@t3tools/shared/model";
 import { useSharedThreadPullRequestBadge } from "~/state/pullRequests";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -1555,6 +1556,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       )}
       dir={textDirection(displayTitle)}
     >
+      <SidebarTaskChip thread={thread} />
       {displayTitle}
       {isRegeneratingTitle ? (
         <ActivityShimmerOverlay className="truncate">{displayTitle}</ActivityShimmerOverlay>
@@ -2744,6 +2746,7 @@ export const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props
                     : "text-foreground",
               )}
             >
+              <SidebarTaskChip thread={thread} />
               {displayTitle}
               {isRegeneratingTitle ? (
                 <ActivityShimmerOverlay className="truncate">{displayTitle}</ActivityShimmerOverlay>

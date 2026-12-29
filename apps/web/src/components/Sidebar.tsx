@@ -285,6 +285,7 @@ import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrom
 import { isGuaguaManagerThread } from "@t3tools/shared/guaguaManagerThread";
 import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
 import { useThreadIntentNavigation } from "./sidebar/useThreadIntentPrefetch";
+import { SidebarManagerTasks } from "./sidebar/SidebarManagerTasks";
 import { SidebarGuaguaEntry } from "./sidebar/SidebarGuaguaEntry";
 import {
   guaguaShortcutLabel,
@@ -4003,7 +4004,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     shortcutLabelForCommand(keybindings, "chat.new") ??
     (canReuseCurrentProject ? shortcutLabelForCommand(keybindings, "chat.newLocal") : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
-  return (
+  const sidebar = (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
       <SidebarContent
@@ -4785,5 +4786,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       </SidebarContent>
       <SidebarChromeFooter isElectron={isElectron} />
     </SidebarFolderDrop>
+  );
+  return (
+    <SidebarManagerTasks
+      readDetail={keepManagerDetail || routeRowThreadKey === primaryGuaguaThreadKey}
+      manager={
+        primaryGuaguaThread &&
+        managerIdentityByEnvironmentId.get(primaryGuaguaThread.environmentId)?.threadId ===
+          primaryGuaguaThread.id &&
+        managerIdentityByEnvironmentId.get(primaryGuaguaThread.environmentId)?.silentReceipts ===
+          true
+          ? primaryGuaguaThread
+          : null
+      }
+    >
+      {sidebar}
+    </SidebarManagerTasks>
   );
 }

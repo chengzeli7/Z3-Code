@@ -759,6 +759,27 @@ describe("V2 session presentation", () => {
         }),
       ).toHaveLength(inputIntent === "queued_turn" ? 0 : 1);
     }
+    // Manager chats show the original bubble both before acknowledgement and when a
+    // snapshot already includes the pending item, without a second queue preview.
+    for (const pending of [false, true]) {
+      expect(
+        deriveTimelineEntriesFromVisibleTurnItems({
+          visibleTurnItems: pending
+            ? [
+                {
+                  position: 0,
+                  visibility: "local",
+                  sourceThreadId: projection.thread.id,
+                  sourceItemId: dispatchedItem.id,
+                  item: { ...dispatchedItem, inputIntent: "queued_turn", status: "pending" },
+                },
+              ]
+            : [],
+          optimisticMessages: [optimisticMessage],
+          sentMessages: [],
+        }),
+      ).toHaveLength(1);
+    }
     const promotedEntries = deriveTimelineEntriesFromVisibleTurnItems({
       visibleTurnItems: [
         {

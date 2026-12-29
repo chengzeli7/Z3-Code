@@ -1529,7 +1529,14 @@ function failureResetAt(
   );
 }
 
+type CodexAgentMessage = Extract<
+  CodexSchema.V2TurnCompletedNotification__ThreadItem,
+  { type: "agentMessage" }
+>;
+
 interface ActiveCodexTurnContext extends CodexSteerState {
+  completedAgentItemIds?: Set<string>;
+  latestFinalAnswerOrdinal?: number;
   promptPending?: boolean;
   modelOutputSinceLateInterrupt?: true;
   hookStopReason?: string;
@@ -4958,7 +4965,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               const finalAnswerItem = (yield* Ref.get(finalAnswerItemIdsByTurn))
                 .get(update.turnId)
                 ?.has(update.itemId);
-              if (finalAnswerItem && !update.discarded) {
+              if (finalAnswerItem && !update.discarded && !update.interrupted) {
                 const finalAnswerItemIds = (yield* Ref.get(finalAnswerItemIdsByTurn)).get(
                   update.turnId,
                 );
@@ -4987,8 +4994,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 text: update.text,
                 ...(update.discarded ? { discarded: true } : {}),
                 interrupted:
-                  update.completed &&
-                  (yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(update.turnId),
+                  update.interrupted === true ||
+                  (update.completed &&
+                    (yield* Ref.get(terminalizedNonCompletedNativeTurns)).has(update.turnId)),
               };
               const artifacts = yield* buildAgentMessageArtifacts(
                 context,
@@ -5013,6 +5021,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 turnItem: artifacts.turnItem,
               });
               if (finalAnswerItem && update.completed && !update.discarded) {
+                if (
+                  !message.interrupted &&
+                  !context.asyncMessageIds.has(update.itemId) &&
+                  update.text.trim().length > 0
+                ) {
+                  context.latestFinalAnswerOrdinal = Math.max(
+                    context.latestFinalAnswerOrdinal ?? 0,
+                    artifacts.turnItem.ordinal,
+                  );
+                }
                 imageTurn(update.turnId).answer = message;
                 yield* Ref.update(completedFinalAnswerTextsByTurn, (current) => {
                   const updated = new Map(current);
@@ -5924,6 +5942,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
               yield* completeProviderRetry(context, yield* DateTime.now);
+              // Preserve the order when an agentMessage delta arrives without item/started.
+              if (!context.itemPositions.has(payload.itemId)) {
+                yield* resolveItemPosition(context, payload.itemId);
+              }
             }
             yield* agentMessageDeltas.append({
               turnId: payload.turnId,
@@ -6705,6 +6727,67 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
         );
 
+        const completeAgentMessage = Effect.fnUntraced(function* (
+          context: ActiveCodexTurnContext,
+          item: CodexAgentMessage,
+        ) {
+          const turnId = context.nativeTurnId;
+          (context.completedAgentItemIds ??= new Set()).add(item.id);
+          if (item.phase != null) context.messagePhases.set(item.id, item.phase);
+          if (item.delivery === "async") context.asyncMessageIds.add(item.id);
+          const phase = context.messagePhases.get(item.id);
+          const finalAnswer = phase === undefined || phase === "final_answer";
+          if (finalAnswer) {
+            yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
+              const updated = new Map(current);
+              const itemIds = new Set(updated.get(turnId) ?? []);
+              itemIds.add(item.id);
+              updated.set(turnId, itemIds);
+              return updated;
+            });
+          }
+          const completedTextsBefore =
+            (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(turnId) ?? new Set<string>();
+          const text = yield* agentMessageDeltas.complete({
+            turnId,
+            itemId: item.id,
+            finalText: item.text,
+          });
+          yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
+            const itemIds = current.get(turnId);
+            if (itemIds === undefined || !itemIds.has(item.id)) {
+              return current;
+            }
+            const updated = new Map(current);
+            const remainingItemIds = new Set(itemIds);
+            remainingItemIds.delete(item.id);
+            if (remainingItemIds.size === 0) {
+              updated.delete(turnId);
+            } else {
+              updated.set(turnId, remainingItemIds);
+            }
+            return updated;
+          });
+          const emitted =
+            !finalAnswer ||
+            completedTextsBefore.size === 0 ||
+            (text.length > 0 && (phase !== "final_answer" || !completedTextsBefore.has(text)));
+          const retried = context.retriedFinalAnswers;
+          if (retried) {
+            retried.delete(item.id);
+            if (finalAnswer && !context.asyncMessageIds.has(item.id) && text.trim().length > 0) {
+              for (const id of retried.keys()) retried.set(id, "superseded");
+            }
+          }
+          if (emitted && context.subagent !== null && finalAnswer) {
+            yield* emitSubagentTaskUpdate({
+              subagent: context.subagent,
+              status: context.subagent.task.status,
+              result: text,
+            });
+          }
+        });
+
         yield* client.handleServerNotification("item/completed", (payload) =>
           Effect.gen(function* () {
             if (payload.item.type === "contextCompaction")
@@ -7040,61 +7123,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               return;
             }
 
-            if (payload.item.phase != null)
-              context.messagePhases.set(payload.item.id, payload.item.phase);
-            if (payload.item.delivery === "async") context.asyncMessageIds.add(payload.item.id);
-            const finalAnswer = payload.item.phase == null || payload.item.phase === "final_answer";
-            if (finalAnswer) {
-              yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
-                const updated = new Map(current);
-                const itemIds = new Set(updated.get(payload.turnId) ?? []);
-                itemIds.add(payload.item.id);
-                updated.set(payload.turnId, itemIds);
-                return updated;
-              });
-            }
-            const completedTextsBefore =
-              (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(payload.turnId) ??
-              new Set<string>();
-            const text = yield* agentMessageDeltas.complete({
-              turnId: payload.turnId,
-              itemId: payload.item.id,
-              finalText: payload.item.text,
-            });
-            yield* Ref.update(finalAnswerItemIdsByTurn, (current) => {
-              const itemIds = current.get(payload.turnId);
-              if (itemIds === undefined || !itemIds.has(payload.item.id)) {
-                return current;
-              }
-              const updated = new Map(current);
-              const remainingItemIds = new Set(itemIds);
-              remainingItemIds.delete(payload.item.id);
-              if (remainingItemIds.size === 0) {
-                updated.delete(payload.turnId);
-              } else {
-                updated.set(payload.turnId, remainingItemIds);
-              }
-              return updated;
-            });
-            const emitted =
-              !finalAnswer ||
-              completedTextsBefore.size === 0 ||
-              (text.length > 0 &&
-                (payload.item.phase !== "final_answer" || !completedTextsBefore.has(text)));
-            const retried = context.retriedFinalAnswers;
-            if (retried) {
-              retried.delete(payload.item.id);
-              if (finalAnswer && text.trim().length > 0) {
-                for (const id of retried.keys()) retried.set(id, "superseded");
-              }
-            }
-            if (emitted && context.subagent !== null && finalAnswer) {
-              yield* emitSubagentTaskUpdate({
-                subagent: context.subagent,
-                status: context.subagent.task.status,
-                result: text,
-              });
-            }
+            yield* completeAgentMessage(context, payload.item);
           }).pipe(Effect.orDie, turnTerminalizationPermit.withPermits(1)),
         );
 
@@ -8156,7 +8185,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           readonly failureMessage?: string;
           readonly failureErrorInfo?: CodexErrorInfo;
           readonly continueRun?: boolean;
-          readonly reportedAgentItemIds?: ReadonlySet<string>;
+          readonly reportedAgentMessages?: ReadonlyArray<CodexAgentMessage>;
           readonly stalledRetry?: {
             readonly state: ActiveCodexProviderRetry;
             readonly failure: NonNullable<ActiveCodexTurnContext["latestProviderFailure"]>;
@@ -8236,13 +8265,43 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                   return updated;
                 });
               }
-              const retried = input.context.retriedFinalAnswers;
-              const discardRetriedAnswer =
-                input.status === "completed" && retried?.size
-                  ? (id: string) =>
-                      retried.get(id) === "superseded" && !input.reportedAgentItemIds?.has(id)
-                  : undefined;
-              yield* agentMessageDeltas.flushTurn(input.nativeTurnId, discardRetriedAnswer);
+              // A steer can cut an answer without an item/completed or a retry error.
+              // Reconcile the authoritative text before flushing any unconfirmed drafts.
+              if (input.reportedAgentMessages !== undefined) {
+                for (const item of input.reportedAgentMessages) {
+                  if (
+                    input.context.completedAgentItemIds?.has(item.id) ||
+                    (item.delivery === "async" && item.questions?.length) ||
+                    item.text.trim().length === 0
+                  )
+                    continue;
+                  yield* completeAgentMessage(input.context, item);
+                }
+              }
+              yield* agentMessageDeltas.flushTurn(input.nativeTurnId, (id) => {
+                if (input.reportedAgentMessages === undefined) return undefined;
+                const {
+                  itemPositions,
+                  messagePhases,
+                  asyncMessageIds,
+                  retriedFinalAnswers,
+                  latestFinalAnswerOrdinal,
+                } = input.context;
+                const phase = messagePhases.get(id);
+                const ordinal = itemPositions.get(id)?.ordinal;
+                // Only a later, nonempty answer can supersede a draft. A retry may
+                // finish on an earlier item id, so keep its explicit replacement signal.
+                if (
+                  (phase === undefined || phase === "final_answer") &&
+                  !asyncMessageIds.has(id) &&
+                  (retriedFinalAnswers?.get(id) === "superseded" ||
+                    (ordinal !== undefined &&
+                      latestFinalAnswerOrdinal !== undefined &&
+                      ordinal < latestFinalAnswerOrdinal))
+                )
+                  return "discard";
+                return "interrupt";
+              });
               yield* reasoningDeltas.flushTurn(input.nativeTurnId);
               yield* planDeltas.flushTurn(input.nativeTurnId);
               for (const [key, part] of reasoningParts) {
@@ -8888,11 +8947,9 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
               nativeTurnId: payload.turn.id,
               status,
               completedAt: codexTimestamp(payload.turn.completedAt),
-              ...(context.retriedFinalAnswers?.size && {
-                reportedAgentItemIds: new Set(
-                  payload.turn.items
-                    .filter((item) => item.type === "agentMessage")
-                    .map(({ id }) => id),
+              ...(status === "completed" && {
+                reportedAgentMessages: payload.turn.items.filter(
+                  (item) => item.type === "agentMessage",
                 ),
               }),
               ...(promptDropped ? { promptDropped: true as const } : {}),

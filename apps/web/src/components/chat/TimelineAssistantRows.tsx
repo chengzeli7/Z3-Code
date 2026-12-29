@@ -133,14 +133,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               />
             </AssistantCitationSource>
           </div>
-          {!ctx.managerChat &&
-          !row.showAssistantMeta &&
-          !row.assistantMetaBelow &&
-          row.projectedItem?.item.status === "interrupted" ? (
-            <div className="mt-1.5 flex">
-              <AssistantStatusBadge status="interrupted" />
-            </div>
-          ) : null}
+          {row.projectedItem?.item.status === "interrupted" && (
+            <InterruptedReply text={text} local={row.projectedItem.visibility === "local"} />
+          )}
           {row.showAssistantMeta ? (
             <AssistantMessageMeta
               className="mt-1.5"
@@ -317,7 +312,10 @@ function AssistantMessageMeta({
             "opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100 motion-reduce:transition-none",
         )}
       >
-        {!ctx.managerChat && projectedItem && projectedItem.item.status !== "completed" ? (
+        {!ctx.managerChat &&
+        projectedItem &&
+        projectedItem.item.status !== "completed" &&
+        projectedItem.item.status !== "interrupted" ? (
           <AssistantStatusBadge status={projectedItem.item.status} />
         ) : null}
         <AssistantCopyButton
@@ -393,6 +391,43 @@ function AssistantReplyButton({ message, itemId }: { message: ChatMessage; itemI
     >
       <ReplyIcon className="size-3" />
     </SharedTooltipTrigger>
+  );
+}
+
+function InterruptedReply({ text, local }: { text: string; local: boolean }) {
+  const gt = useGT();
+  const { canOperateThread, onSendAppMessage } = use(TimelineRowCtx);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const ending = Array.from(text.trim()).slice(-160).join("");
+  return (
+    <div
+      data-interrupted-reply=""
+      className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+    >
+      <span>{gt`Reply interrupted`}</span>
+      {local && canOperateThread && onSendAppMessage && (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true);
+            setFailed(false);
+            const prompt = ending
+              ? gt`Continue the interrupted reply ending with “${{ ending }}”.`
+              : gt`Continue the interrupted reply.`;
+            void onSendAppMessage(prompt)
+              .catch(() => setFailed(true))
+              .finally(() => setBusy(false));
+          }}
+        >{gt`Continue reply`}</Button>
+      )}
+      {failed && (
+        <span role="alert" className="text-destructive">{gt`Could not send. Try again.`}</span>
+      )}
+    </div>
   );
 }
 

@@ -1,3 +1,13 @@
+import {
+  groupOps,
+  opsSource,
+  opsState,
+  type ManagerActivity,
+  type OpsSource,
+  type OpsState,
+} from "./guaguaActivity.logic";
+import { GuaguaOpsGroup } from "./GuaguaOpsGroup";
+import { useNowMinute } from "../../hooks/useNowMinute";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { isGuaguaOpsThread } from "@t3tools/shared/guaguaManagerThread";
@@ -39,6 +49,10 @@ export interface GuaguaOpsThreadItem {
   readonly title: string;
   readonly updatedAt: string;
   readonly environmentLabel?: string | null;
+  readonly source?: OpsSource | null;
+  readonly state?: OpsState | null;
+  readonly receiptId?: string;
+  readonly evidence?: string | undefined;
 }
 
 export function selectGuaguaOpsThreads(input: {
@@ -48,6 +62,11 @@ export function selectGuaguaOpsThreads(input: {
     readonly projectId: string;
     readonly title: string;
     readonly updatedAt: string;
+    readonly hasPendingApprovals?: boolean;
+    readonly hasPendingUserInput?: boolean;
+    readonly pendingSubagentRequest?: unknown;
+    readonly latestRun?: { readonly status: string } | null;
+    readonly runtime?: { readonly activeRunId?: string | null } | null;
     readonly pinnedAt?: string | null;
     readonly archivedAt?: string | null;
     readonly lineage?: { readonly relationshipToParent?: string | null } | null;
@@ -91,6 +110,18 @@ export function selectGuaguaOpsThreads(input: {
       id: thread.id,
       title: thread.title,
       updatedAt: thread.updatedAt,
+      source: opsSource(undefined, thread.title),
+      state:
+        thread.hasPendingApprovals || thread.hasPendingUserInput || thread.pendingSubagentRequest
+          ? "approval_pending"
+          : thread.latestRun?.status === "failed"
+            ? "failed"
+            : thread.runtime?.activeRunId ||
+                ["preparing", "queued", "starting", "running", "waiting"].includes(
+                  thread.latestRun?.status ?? "",
+                )
+              ? "running"
+              : null,
       environmentLabel:
         thread.environmentId !== input.primaryEnvironmentId
           ? (envLabelById.get(thread.environmentId) ?? null)
@@ -107,6 +138,7 @@ function GuaguaOpsLogPanel(props: {
   readonly primaryEnvironmentId: EnvironmentId;
   readonly primaryThreadId: ThreadId;
   readonly timestampFormat: TimestampFormat;
+  readonly tasks?: readonly ManagerActivity[] | undefined;
   readonly opsThreadsOverride?: ReadonlyArray<GuaguaOpsThreadItem>;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
   readonly onClose: () => void;
@@ -128,43 +160,112 @@ function GuaguaOpsLogPanel(props: {
           primaryThreadId: props.primaryThreadId,
         });
 
+  // A completed batch may already be archived and absent from the shell list. Its
+  // receipt remains the audit record. Match the environment as well as the thread.
+  const byThread = new Map(
+    opsThreads.map((item) => [JSON.stringify([item.environmentId, item.id]), item]),
+  );
+  const history: GuaguaOpsThreadItem[] = [];
+  for (const task of props.tasks ?? []) {
+    const { receipt } = task;
+    const source = opsSource(receipt, task.title);
+    if (!source) continue;
+    const environmentId = receipt.environmentId ?? props.primaryEnvironmentId;
+    const key = JSON.stringify([environmentId, receipt.childThreadId]);
+    const shell = byThread.get(key);
+    const state = opsState(receipt);
+    if (shell) {
+      byThread.set(key, { ...shell, source, state: shell.state ?? state });
+    } else {
+      history.push({
+        environmentId,
+        id: receipt.childThreadId ?? task.row.item.threadId,
+        receiptId: task.id,
+        title: task.title || gt`Background task`,
+        source,
+        state,
+        updatedAt: new Date(task.updatedAt).toISOString(),
+        evidence: !state || !receipt.childThreadId ? task.evidence || task.title : undefined,
+        environmentLabel:
+          environmentId !== props.primaryEnvironmentId
+            ? (environments.find((env) => env.environmentId === environmentId)?.label ?? null)
+            : null,
+      });
+    }
+  }
+  const today = new Date(useNowMinute() + "Z").toDateString();
+  const logs = groupOps([...byThread.values(), ...history], today, (item) => ({
+    source: item.source ?? opsSource(undefined, item.title),
+    state: item.state ?? null,
+    environmentId: item.environmentId,
+    timestamp: Date.parse(item.updatedAt),
+  }));
+  const labels = {
+    running: gt`In progress`,
+    failed: gt`Failed`,
+    approval_pending: gt`Needs approval or an answer`,
+  };
+  const render = (item: GuaguaOpsThreadItem) => (
+    <li key={item.receiptId ?? JSON.stringify([item.environmentId, item.id])}>
+      {item.evidence ? (
+        <details className="px-2.5 py-2 text-xs">
+          <summary className="cursor-pointer wrap-anywhere">
+            {item.state && labels[item.state] + " · "}
+            {item.title} · {formatDayAwareTimestamp(item.updatedAt, props.timestampFormat)}
+          </summary>
+          <p className="mt-1 whitespace-pre-wrap text-muted-foreground wrap-anywhere select-text">
+            {item.evidence}
+          </p>
+        </details>
+      ) : (
+        <button
+          type="button"
+          data-guagua-ops-thread={item.id}
+          onClick={() => {
+            props.onOpenThread(item.id, item.environmentId);
+            props.onClose();
+          }}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors outline-hidden hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+            {item.state && <span className="me-1 font-medium">{labels[item.state]} ·</span>}
+            {item.title}
+          </span>
+          {item.environmentLabel ? (
+            <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
+              {item.environmentLabel}
+            </span>
+          ) : null}
+          <span className="shrink-0 text-3xs text-muted-foreground tabular-nums">
+            {formatDayAwareTimestamp(item.updatedAt, props.timestampFormat)}
+          </span>
+        </button>
+      )}
+    </li>
+  );
   return (
     <div
       role="tabpanel"
       data-guagua-details-panel="ops"
       className="max-h-[min(56dvh,24rem)] overflow-y-auto overscroll-contain p-1.5"
     >
-      {opsThreads.length === 0 ? (
+      {opsThreads.length === 0 && !history.length ? (
         <p className="px-2.5 py-5 text-center text-xs text-muted-foreground">
           {gt`No background ops threads yet.`}
         </p>
       ) : (
         <ul className="flex flex-col gap-0.5">
-          {opsThreads.map((item) => (
-            <li key={`${item.environmentId}:${item.id}`}>
-              <button
-                type="button"
-                data-guagua-ops-thread={item.id}
-                onClick={() => {
-                  props.onOpenThread(item.id, item.environmentId);
-                  props.onClose();
-                }}
-                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors outline-hidden hover:bg-accent/70 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              >
-                <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                  {item.title}
-                </span>
-                {item.environmentLabel ? (
-                  <span className="shrink-0 rounded-sm bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground">
-                    {item.environmentLabel}
-                  </span>
-                ) : null}
-                <span className="shrink-0 text-3xs text-muted-foreground tabular-nums">
-                  {formatDayAwareTimestamp(item.updatedAt, props.timestampFormat)}
-                </span>
-              </button>
+          {logs.pinned.map(render)}
+          {logs.groups.map((group) => (
+            <li key={JSON.stringify([group.environmentId, group.source])}>
+              <GuaguaOpsGroup
+                group={group}
+                render={render}
+                environment={group.items[0]?.environmentLabel}
+              />
             </li>
           ))}
+          {logs.other.map(render)}
         </ul>
       )}
     </div>
@@ -177,6 +278,7 @@ export function GuaguaDetailsPopover(props: {
   readonly timestampFormat: TimestampFormat;
   readonly previewBrand?: ChatAvatarBrand | null;
   /** Optional explicit ops thread list for isolated tests. */
+  readonly tasks?: readonly ManagerActivity[] | undefined;
   readonly opsThreadsOverride?: ReadonlyArray<GuaguaOpsThreadItem>;
   readonly initialTab?: GuaguaDetailsTab;
   readonly onOpenThread: (threadId: ThreadId, environmentId?: EnvironmentId) => void;
@@ -357,6 +459,7 @@ export function GuaguaDetailsPopover(props: {
 
       {activeTab === "ops" ? (
         <GuaguaOpsLogPanel
+          tasks={props.tasks}
           primaryEnvironmentId={props.primaryEnvironmentId}
           primaryThreadId={props.primaryThreadId}
           timestampFormat={props.timestampFormat}

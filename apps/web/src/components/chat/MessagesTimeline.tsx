@@ -380,6 +380,7 @@ interface MessagesTimelineProps {
   availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
   onRevertToTurnCount: (targetTurnCount: number, messageId: MessageId) => void;
   onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
+  managerQueueActions?: TimelineRowSharedState["managerQueueActions"];
   onSendAppMessage?: (text: string) => Promise<void>;
   onRunShellCommand?: (command: string) => void;
   isRevertingCheckpoint: boolean;
@@ -508,6 +509,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   availableRevertTurnCounts,
   onRevertToTurnCount,
   onUseArtifactTemplate = NOOP_USE_ARTIFACT_TEMPLATE,
+  managerQueueActions,
   onSendAppMessage,
   onRunShellCommand,
   isRevertingCheckpoint,
@@ -1593,9 +1595,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
       if (top < previousTop - 1) return;
       const remaining = node.scrollHeight - node.clientHeight - top;
       if (remaining <= 0) return;
-      // Normalize easing across refresh rates and cap catch-up after a slow frame.
-      const elapsed = Math.max(1, Math.min(20, now - previousTime));
-      const step = Math.min(remaining, Math.ceil(remaining * (1 - Math.exp(-elapsed / 64))));
+      // Account for a missed frame at 60 Hz. Bound longer stalls so returning
+      // to the chat cannot jump the whole remaining distance in one paint.
+      const elapsed = Math.max(1, Math.min(32, now - previousTime));
+      // Settle the last few pixels together instead of dragging the tail over extra frames.
+      const eased = Math.ceil(remaining * (1 - Math.exp(-elapsed / 64)));
+      const step = remaining - eased <= 8 ? remaining : eased;
       previousTime = now;
       previousTop = top + step;
       node.scrollTop = previousTop;
@@ -1670,6 +1675,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onImageExpand,
     onFileOpen,
     onUseArtifactTemplate,
+    managerQueueActions,
     onSendAppMessage,
     onAppFullscreenChange,
     onFileDownload,

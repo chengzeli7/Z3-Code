@@ -132,6 +132,16 @@ describe("sameThreadStructure", () => {
     expect(sameThreadStructure(before, { ...before, runs: [] })).toBe(false);
   });
 
+  it("compares reset metadata by value, including removal on rollback", () => {
+    const boundary = { ordinal: 10, timestamp: "2026-12-20T10:00:00.000Z" };
+    const reset = { ...before, latestFreshContextBoundary: boundary };
+    expect(
+      sameThreadStructure(reset, { ...before, latestFreshContextBoundary: { ...boundary } }),
+    ).toBe(true);
+    expect(sameThreadStructure(reset, before)).toBe(false);
+    expect(sameThreadStructure(before, reset)).toBe(false);
+  });
+
   it("compares the active turn summary by value", () => {
     const activeTurnSummary = { count: 10, throughRunOrdinal: 12 };
     const summaryBefore = { ...before, activeTurnSummary };

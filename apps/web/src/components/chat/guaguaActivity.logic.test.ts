@@ -1,6 +1,9 @@
 import { adaptGuaguaRelayModel } from "./guaguaRelayAdapter";
 import {
   managerAttention,
+  sidebarTaskIndex,
+  workDestination,
+  workBlocker,
   movedOrder,
   projectWork,
   readCompletedGoals,
@@ -28,6 +31,9 @@ import { makeStreamingTimelineFixture } from "../../test-fixtures";
 import { deriveMessagesTimelineRows } from "./MessagesTimeline.logic";
 import {
   activitySummary,
+  groupOps,
+  opsSource,
+  opsState,
   collectManagerActivity,
   needsAttention,
   quietManagerRows,
@@ -1155,4 +1161,91 @@ it("lights the manager toolbar only for actionable decisions and unresolved fail
     managerAttention({ ...empty, counts: { ...empty.counts, unlistedOpenQuestions: 1 } }, input)
       .outstanding,
   ).toBe(1);
+});
+
+it("folds only quiet operations by source and environment and counts the current local day", () => {
+  const today = new Date(2026, 11, 29, 8).getTime();
+  const items = (
+    ["completed", "completed", "running", "failed", "approval_pending", "completed"] as const
+  ).map((status, i) => {
+    const item = step("batch" + i, status, "thread" + i, "台账跟进");
+    return {
+      ...item,
+      updatedAt: i === 0 ? today - 86400000 : today + i,
+      receipt: {
+        ...item.receipt,
+        environmentId: i === 5 ? EnvironmentId.make("other") : env,
+        internalDelivery: { origin: "ledger" as const, visibility: "attention" as const },
+      },
+    };
+  });
+  const grouped = groupOps(items, new Date(today).toDateString(), (item) => ({
+    timestamp: item.updatedAt,
+    environmentId: item.receipt.environmentId,
+    state: opsState(item.receipt),
+    source: opsSource(item.receipt, item.title),
+  }));
+  expect(grouped.pinned.map((item) => item.receipt.status)).toEqual([
+    "approval_pending",
+    "failed",
+    "running",
+  ]);
+  expect(grouped.groups.map((g) => [g.today, g.items.length])).toEqual([
+    [1, 1],
+    [1, 2],
+  ]);
+  expect(grouped.groups[1]?.items.map((i) => i.id)).toEqual(["batch1", "batch0"]);
+  expect(opsSource(undefined, "台账跟进")).toBe("ledger");
+  expect(opsSource(undefined, "定时巡检 · 上午")).toBe("inspection");
+  expect(opsSource(undefined, "修复台账跟进")).toBeNull();
+});
+
+it("counts running goals separately from queued work and indexes explicit task bindings", () => {
+  const index = sidebarTaskIndex(
+    {
+      ...base,
+      todos: [target, { ...target, id: "T13", threadId: ThreadId.make("later"), status: "queued" }],
+    },
+    2,
+  );
+  expect(index.running).toBe(1);
+  expect(index.outstanding).toBe(2);
+  expect(index.bindings.get("primary:build")).toEqual({ id: "T12", phase: "running" });
+  expect(index.bindings.get("primary:later")?.phase).toBe("queued");
+  expect(index.bindings.has("other:build")).toBe(false);
+});
+
+it("opens the requesting run and directs native agents through their writable parent", () => {
+  const child = shell("native", "run");
+  const lineage = {
+    ...child.lineage,
+    relationshipToParent: "subagent" as const,
+    parentThreadId: ThreadId.make("parent"),
+  };
+  const native = {
+    ...child,
+    lineage,
+    source: { ...child.source, lineage, creationSource: "provider" as const },
+  };
+  const goal = projectWork({
+    ...base,
+    todos: [{ ...target, group: "waiting", status: "Waiting on CI" }],
+  }).waiting[0]!;
+  expect(workBlocker(goal)).toBe("Waiting on CI");
+  expect(workDestination(goal, env, new Map())?.threadId).toBe("build");
+  const approval = step("approve", "approval_pending", "native", "Review");
+  const map = new Map([[JSON.stringify([env, child.id]), native]]);
+  expect(workDestination({ ...goal, attention: [approval] }, env, map)).toMatchObject({
+    threadId: "parent",
+    parent: true,
+  });
+  const remote = {
+    ...approval,
+    receipt: { ...approval.receipt, environmentId: EnvironmentId.make("remote") },
+  };
+  expect(workDestination({ ...goal, attention: [remote] }, env, map)).toMatchObject({
+    threadId: "native",
+    environmentId: "remote",
+    parent: false,
+  });
 });

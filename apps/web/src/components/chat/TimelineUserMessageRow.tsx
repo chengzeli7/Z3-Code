@@ -1401,6 +1401,11 @@ function UserTimelineRow({
           </div>
         ) : null}
       </div>
+      {ctx.managerChat &&
+        row.message.inputIntent === "queued_turn" &&
+        (row.projectedItem
+          ? row.projectedItem.item.status === "pending"
+          : !row.groupedWithNext) && <ManagerQueuedActions row={row} />}
       {!ctx.managerChat && <UserMessageProjectedStatus row={row} />}
       {row.delivery ? (
         // Sits in the gap below the row, or over a narrow lane's hidden actions, so appearing
@@ -1439,6 +1444,44 @@ function UserTimelineRow({
 
 const ACTIONS_REVEAL_CLASS_NAME =
   "items-center text-xs tabular-nums opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover:opacity-100";
+
+function ManagerQueuedActions({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
+  const gt = useGT();
+  const ctx = use(TimelineRowCtx);
+  const [busy, setBusy] = useState(false);
+  const runId = row.projectedItem?.item.runId;
+  const actions = runId && ctx.canOperateThread ? ctx.managerQueueActions?.(runId) : null;
+  const run = (action: () => Promise<unknown>) => {
+    setBusy(true);
+    void action().finally(() => setBusy(false));
+  };
+  return (
+    <div
+      data-manager-queued=""
+      className="flex flex-wrap items-center justify-end gap-x-1.5 text-2xs text-muted-foreground"
+    >
+      <span>{gt`Waiting for the previous reply`}</span>
+      {actions?.steer && (
+        <Button
+          type="button"
+          size="micro"
+          variant="ghost"
+          disabled={busy}
+          onClick={() => actions.steer && run(actions.steer)}
+        >{gt`Interject now`}</Button>
+      )}
+      {actions && (
+        <Button
+          type="button"
+          size="micro"
+          variant="ghost-muted"
+          disabled={busy}
+          onClick={() => run(actions.cancel)}
+        >{gt`Withdraw`}</Button>
+      )}
+    </div>
+  );
+}
 
 function UserMessageIntentMarker({
   intent,

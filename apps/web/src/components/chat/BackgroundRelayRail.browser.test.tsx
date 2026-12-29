@@ -2543,11 +2543,10 @@ it.each(["light", "dark", "reduced"])(
     });
     try {
       await using screen = await render(ui(true), { locale: "en" });
-      await act(() =>
-        screen.container
-          .querySelector<HTMLButtonElement>("[data-manager-background] > button")!
-          .click(),
-      );
+      // Live operations stay visible even when completed history is closed.
+      expect(
+        screen.container.querySelectorAll('[data-manager-background] [data-work-phase="running"]'),
+      ).toHaveLength(2);
       const [a, b] = Array.from(
         screen.container.querySelectorAll<HTMLElement>('[data-work-phase="running"]'),
       );
