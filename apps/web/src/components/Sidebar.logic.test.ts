@@ -14,6 +14,7 @@ import {
   shouldRecedeThreadListRow,
 } from "@t3tools/client-runtime/state/thread-status";
 import {
+  countSidebarWorkingThreads,
   shouldCreateNewThreadInCurrentProject,
   resolveScopedNewThreadProjectRef,
   deleteSelectedThreadEntries,
@@ -582,6 +583,26 @@ describe("Working shelf (beta)", () => {
     runtime: { ...runtime, status: "idle" as const },
     pendingBackgroundTasks: [backgroundTask],
   };
+
+  it("counts work by displayed status, independently of shelf membership", () => {
+    const working = makeThreadFixture({ runtime });
+    const waits = [
+      makeThreadFixture(waiting),
+      makeThreadFixture({ runtime, blockedOnThreadWait: true }),
+      makeThreadFixture({ runtime: { ...runtime, status: "idle" } }),
+    ];
+    expect(countSidebarWorkingThreads(waits)).toBe(0);
+    expect(countSidebarWorkingThreads([working, ...waits])).toBe(1);
+    expect(
+      countSidebarWorkingThreads([
+        working,
+        makeThreadFixture({ runtime: { ...runtime, status: "preparing" } }),
+        makeThreadFixture({ runtime, hasPendingApprovals: true }),
+        makeThreadFixture({ runtime, hasPendingUserInput: true }),
+        makeThreadFixture({ runtime: null }),
+      ]),
+    ).toBe(2);
+  });
 
   it("folds away running threads and threads waiting on background work only", () => {
     expect(isSidebarThreadWorking({ ...idle, runtime })).toBe(true);

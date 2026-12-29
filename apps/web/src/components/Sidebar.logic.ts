@@ -9,6 +9,7 @@ import { type ThreadListSection } from "@t3tools/client-runtime/state/thread-lis
 import {
   hasUnseenCompletion,
   resolveThreadListStatus,
+  type ThreadListStatus,
   type ThreadListStatusInput,
   waitsOnlyOnUserAction,
 } from "@t3tools/client-runtime/state/thread-status";
@@ -1268,6 +1269,19 @@ function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): SidebarTh
     return thread.runtime.lastErrorClass === "usage_limit" ? "limited" : "failed";
   }
   return "ready";
+}
+
+export function isSidebarWorkingStatus(status: ThreadListStatus): boolean {
+  return status === "preparing" || status === "working";
+}
+
+// The shelf also keeps waiting rows and requests visible.
+export function countSidebarWorkingThreads(threads: readonly ThreadListStatusInput[]): number {
+  let count = 0;
+  for (const thread of threads) {
+    if (isSidebarWorkingStatus(resolveThreadListStatus(thread))) count++;
+  }
+  return count;
 }
 
 export function isSidebarThreadInProgress(

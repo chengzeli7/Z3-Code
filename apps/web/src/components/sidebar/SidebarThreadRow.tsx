@@ -117,6 +117,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import {
   animateSidebarLayoutChanges,
+  isSidebarWorkingStatus,
   resolveSidebarMessageTime,
   resolveSidebarRowAccessibility,
   resolveSidebarWaitingStatusMode,
@@ -866,12 +867,7 @@ export function ThreadTopStatusLabel(props: {
   thread: Pick<SidebarThreadSummary, "environmentId" | "latestRun" | "runtime">;
 }) {
   const { topStatus, status, thread } = props;
-  const durationStart =
-    status === "preparing" || status === "working"
-      ? resolveWorkingStartedAt(thread)
-      : status === "waiting"
-        ? (thread.latestRun?.completedAt ?? null)
-        : null;
+  const durationStart = isSidebarWorkingStatus(status) ? resolveWorkingStartedAt(thread) : null;
   return (
     <span className={cn("inline-flex items-center gap-1 font-medium", topStatus.className)}>
       <TopStatusIcon icon={topStatus.icon} />
@@ -1818,18 +1814,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
             BackgroundThreadAnnouncer and the open thread's
             timeline speak status changes instead. */}
         {topStatus.label}
-        {status === "preparing" || status === "working" ? (
+        {isSidebarWorkingStatus(status) ? (
           <span aria-hidden>
             <WorkingDuration
               environmentId={thread.environmentId}
               startedAt={resolveWorkingStartedAt(thread)}
-            />
-          </span>
-        ) : status === "waiting" ? (
-          <span aria-hidden>
-            <WorkingDuration
-              environmentId={thread.environmentId}
-              startedAt={thread.latestRun?.completedAt ?? null}
             />
           </span>
         ) : null}
