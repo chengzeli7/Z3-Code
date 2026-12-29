@@ -221,6 +221,7 @@ import {
   buildBulkUnpinContextMenuItem,
   deleteSelectedThreadEntries,
   isSidebarNestedLinkClick,
+  countSidebarWorkingThreads,
   isSidebarThreadInProgress,
   isTrailingDoubleClick,
   orderItemsByPreferredIds,
@@ -4676,7 +4677,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               marker="working-header"
                               className="mt-auto"
                               label={gt({ context: "sidebar section" })`Working`}
-                              count={workingThreads.length}
+                              count={countSidebarWorkingThreads(workingThreads)}
                               toggle={{
                                 expanded: workingShelfExpanded,
                                 onToggle: toggleWorkingShelf,

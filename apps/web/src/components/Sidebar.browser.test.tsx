@@ -391,6 +391,63 @@ function threadShell(projectId: ProjectId, index: number): EnvironmentThreadShel
   });
 }
 
+it("counts only working rows and hides the work clock during long waits", async () => {
+  using stack = new DisposableStack();
+  freshDrafts(stack);
+  const previousSettings = getClientSettings();
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: true });
+  const web = project("Long waits");
+  const now = "2026-01-01T12:00:00.000Z";
+  vi.setSystemTime(now);
+  stack.defer(() => vi.useRealTimers());
+  const completedAt = "2026-01-01T00:00:00.000Z";
+  const threads = ["active", "wait-a", "wait-b", "wait-c"].map((id) => {
+    const active = id === "active";
+    const startedAt = active ? now : completedAt;
+    const runId = RunId.make(id);
+    return makeThreadFixture({
+      id: ThreadId.make(id),
+      title: id,
+      projectId: web.id,
+      environmentId: web.environmentId,
+      runtime: {
+        status: active ? "running" : "idle",
+        activeRunId: active ? runId : null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: null,
+        lastError: null,
+        updatedAt: startedAt,
+      },
+      latestRun: {
+        runId,
+        status: active ? "running" : "completed",
+        requestedAt: startedAt,
+        startedAt,
+        completedAt: active ? null : completedAt,
+        assistantMessageId: null,
+      },
+    });
+  });
+  vi.mocked(useProjects).mockReturnValue([web]);
+  vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+  await using screen = await render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+  const toggle = screen.getByTestId("sidebar-working-shelf-toggle");
+  if (toggle.element().getAttribute("aria-expanded") !== "true") await userEvent.click(toggle);
+  await expect.element(screen.getByText("wait-c", { exact: true })).toBeVisible();
+  expect.soft(toggle.element().textContent).toMatch(/Working\s*1$/);
+  const row = (id: string) => screen.container.querySelector(`[data-thread-item$=":${id}"]`);
+  expect(row("active")?.querySelector("[aria-hidden] > .tabular-nums")).toBeTruthy();
+  for (const id of ["wait-a", "wait-b", "wait-c"]) {
+    expect(row(id)?.textContent).toContain("Waiting");
+    expect.soft(row(id)?.querySelector("[aria-hidden] > .tabular-nums")).toBeNull();
+  }
+});
+
 it.each([true, false])(
   "orders live threads ahead of ended threads with the Working section %s",
   async (workingShelfEnabled) => {
