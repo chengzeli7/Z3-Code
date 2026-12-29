@@ -353,16 +353,27 @@ export function HtmlRenderDocument(props: {
   readonly className?: string;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onContentHeight?: (height: number) => void;
-  readonly onUnhandledEscape?: () => void;
-  readonly transparentBackground?: boolean;
+  readonly onUnhandledEscape?: (() => void) | undefined;
+  readonly bubbleExpanded?: boolean;
+  readonly bubbleBackground?: string | undefined;
   /** Keeps the page's scrollIntoView calls from scrolling the host, for frames inline in the chat. */
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
 }) {
   const hostTheme = useHtmlRenderTheme();
-  const theme = props.transparentBackground
-    ? { ...hostTheme, variables: { ...hostTheme.variables, "--background": "transparent" } }
+  const theme = props.bubbleBackground
+    ? {
+        ...hostTheme,
+        variables: {
+          ...hostTheme.variables,
+          "--background": props.bubbleExpanded
+            ? hostTheme.variables["--background"]!.replace(/^(#[a-f0-9]{6})[a-f0-9]{2}$/i, "$1")
+            : props.bubbleBackground,
+          "--t3-canvas": props.bubbleExpanded ? "var(--background)" : "transparent",
+          "--t3-overscroll-x": "contain",
+        },
+      }
     : hostTheme;
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;

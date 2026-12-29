@@ -27,7 +27,8 @@ import {
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
-import { injectHtmlRenderBootstrap } from "@t3tools/shared/htmlRender";
+import { getThemeSnapshot, setAppearanceMode } from "~/hooks/useTheme";
+import { HTML_RENDER_ESCAPE_SCRIPT, injectHtmlRenderBootstrap } from "@t3tools/shared/htmlRender";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
@@ -3953,21 +3954,74 @@ it.each(["manager", "ordinary"] as const)(
     const html = injectHtmlRenderBootstrap(`<!doctype html><html><head><style>
       body { height: 218px }
       @media (max-width: 399px) { body { height: 260px } }
-    </style></head><body><button style="background:var(--card)">Chart</button><script>
-      parent.postMessage({chartBackground:getComputedStyle(document.documentElement).backgroundColor,
-        cardBackground:getComputedStyle(document.querySelector("button")).backgroundColor}, "*");
+    </style></head><body>
+    <svg width="1200" height="156" style="display:block">
+      <circle cx="70" cy="72" r="58" fill="#3982dd"/>
+      <path d="M70 72V14A58 58 0 0 1 128 72Z" fill="#2cb99b" stroke="var(--background)" stroke-width="4"/>
+      <circle id="hole" cx="70" cy="72" r="32" fill="var(--background)"/>
+      <path d="M148 72H1190M380 72V130H590" stroke="currentColor" fill="none"/>
+      <rect x="177" y="57" width="72" height="30" fill="var(--background)"/>
+      <text x="190" y="77" fill="currentColor">Branch</text>
+    </svg>
+    <button style="background:var(--card)">Chart</button>
+    <span role="tooltip" style="background:color-mix(in srgb,var(--background) 80%,var(--foreground))">Details</span><script>
+      const instance = Math.random();
+      const style = selector => getComputedStyle(document.querySelector(selector));
+      function report() {
+        const scroller = document.scrollingElement;
+        scroller.scrollLeft = 9999;
+        const reach = scroller.scrollLeft;
+        scroller.scrollLeft = 0;
+        parent.postMessage({instance, reach, width:innerWidth,
+          chartBackground:style("html").backgroundColor, body:style("body").backgroundColor,
+          tooltip:style("span").backgroundColor, mask:style("#hole").fill, stroke:style("path").stroke, label:style("rect").fill,
+          cardBackground:style("button").backgroundColor}, "*");
+      }
+      addEventListener("message", report);
+      addEventListener("resize", report);
+      report();
     </script></body></html>`);
-    let colors: { chartBackground: string; cardBackground: string } | undefined;
+    let colors:
+      | {
+          instance: number;
+          reach: number;
+          width: number;
+          tooltip: string;
+          mask: string;
+          stroke: string;
+          label: string;
+          body: string;
+          chartBackground: string;
+          cardBackground: string;
+        }
+      | undefined;
+    let explicitBackground: string | undefined;
     const capture = (event: MessageEvent) => {
-      if (event.data?.chartBackground) colors = event.data;
+      if (event.data?.explicitBackground) explicitBackground = event.data.explicitBackground;
+      if (
+        event.data?.chartBackground &&
+        event.source ===
+          document.querySelector<HTMLIFrameElement>('iframe[title="Chart"]')?.contentWindow
+      )
+        colors = event.data;
     };
     window.addEventListener("message", capture);
     using _capture = { [Symbol.dispose]: () => window.removeEventListener("message", capture) };
-    using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
-      Effect.succeed({
-        relativeUrl: "data:text/html," + encodeURIComponent(html),
-        expiresAt: Number.MAX_SAFE_INTEGER,
-      }),
+    const panel = injectHtmlRenderBootstrap(`<!doctype html><html style="background:#162338"><body>
+      <div style="color:white;padding:16px">Summary</div>
+      <script>parent.postMessage({explicitBackground:getComputedStyle(document.documentElement).backgroundColor},"*")</script>
+    </body></html>`);
+    using _asset = answerRpc(
+      WS_METHODS.assetsCreateUrl,
+      ({ resource }: { resource: { attachmentId: string } }) =>
+        Effect.succeed({
+          relativeUrl:
+            "data:text/html," +
+            encodeURIComponent(
+              resource.attachmentId === "dark-panel" ? panel : html + HTML_RENDER_ESCAPE_SCRIPT,
+            ),
+          expiresAt: Number.MAX_SAFE_INTEGER,
+        }),
     );
     const send = (payload: OrchestrationV2TurnItem) =>
       act(() => emitThreadEvent(manager.id, { type: "turn-item.updated", payload }));
@@ -3981,7 +4035,18 @@ it.each(["manager", "ordinary"] as const)(
     const chart = () => document.querySelector('iframe[title="Chart"]');
     await vi.waitFor(() => expect(chart()).toBeTruthy());
     const original = chart()!;
-    await send(assistantItem(manager.id, run.id, "reply", 2, "Choose a layout."));
+    if (mode === "manager") {
+      await send({
+        ...assistantItem(manager.id, run.id, "panel", 2, ""),
+        type: "dynamic_tool",
+        toolName: "t3-code.html_render",
+        input: { title: "Panel" },
+        output: JSON.stringify({
+          htmlRender: { attachmentId: "dark-panel", title: "Panel", height: 100 },
+        }),
+      });
+    }
+    await send(assistantItem(manager.id, run.id, "reply", 3, "Choose a layout."));
     await act(() =>
       emitThreadEvent(manager.id, {
         type: "run.updated",
@@ -4006,6 +4071,7 @@ it.each(["manager", "ordinary"] as const)(
     expect(colors?.cardBackground).not.toBe(transparent);
     expect(colors?.chartBackground === transparent).toBe(mode === "manager");
     expect(getComputedStyle(original).borderRadius).toBe(mode === "ordinary" ? "0px" : "12px");
+    const instance = colors?.instance;
     const chartRow = original.closest("[data-timeline-row-id]")!;
     if (mode === "ordinary") {
       expect(document.querySelector("[data-manager-chat]")).toBeNull();
@@ -4022,13 +4088,28 @@ it.each(["manager", "ordinary"] as const)(
     expect(managerChat().querySelectorAll('[data-chat-avatar="assistant"]')).toHaveLength(1);
     const top = chartRow.querySelector("[data-manager-html]")!;
     const bottom = page.getByText("Choose a layout.").element().closest("[data-thread-find-text]")!;
+    const second = document.querySelector('iframe[title="Panel"]')!;
+    const middle = second.closest("[data-manager-html]")!;
     const checkBubble = () => {
+      expect(colors?.instance).toBe(instance);
+      expect(colors?.chartBackground).toBe(transparent);
+      expect(colors?.body).toBe(transparent);
+      expect(colors?.mask).toBe(getComputedStyle(top).backgroundColor);
+      expect(colors?.stroke).toBe(colors?.mask);
+      expect(colors?.label).toBe(colors?.mask);
+      expect(colors?.tooltip).toMatch(/^color\(srgb [^/]+\)$/);
+      expect(colors?.width).toBe(original.clientWidth);
+      expect(colors?.reach).toBeGreaterThanOrEqual(1200 - original.clientWidth);
+      expect(getComputedStyle(original).borderRadius).toBe("12px");
       expect(rectOf(original).left - rectOf(top).left).toBe(15);
       expect(rectOf(top).right - rectOf(original).right).toBe(15);
       expect(getComputedStyle(bottom).paddingTop).toBe("11px");
       expect(rectOf(top).left).toBe(rectOf(bottom).left);
       expect(rectOf(top).right).toBe(rectOf(bottom).right);
-      expect(Math.abs(rectOf(top).bottom - rectOf(bottom).top)).toBeLessThan(1);
+      expect(explicitBackground).toBe("rgb(22, 35, 56)");
+      expect(rectOf(second).top - rectOf(original).bottom).toBeCloseTo(11, 0);
+      expect(rectOf(bottom).top - rectOf(middle).bottom).toBeCloseTo(0, 0);
+      expect(getComputedStyle(second).borderRadius).toBe("12px");
       expect(getComputedStyle(top).backgroundColor).toBe(getComputedStyle(bottom).backgroundColor);
       expect(getComputedStyle(top).borderBottomLeftRadius).toBe("0px");
       expect(getComputedStyle(bottom).borderTopLeftRadius).toBe("0px");
@@ -4040,13 +4121,31 @@ it.each(["manager", "ordinary"] as const)(
     await userEvent.hover(expand);
     await userEvent.click(expand);
     await expect.element(page.getByRole("dialog")).toBeVisible();
+    await vi.waitFor(() => {
+      expect(page.getByRole("dialog").element().querySelector("iframe")).toBe(original);
+      expect(colors?.instance).toBe(instance);
+      expect(colors?.chartBackground).not.toBe(transparent);
+      expect(colors?.mask).toBe(colors?.chartBackground);
+      expect(getComputedStyle(original).borderRadius).toBe("0px");
+    });
+    const expandedWidth = original.clientWidth;
+    await page.getByRole("dialog").getByRole("button", { name: "放大", exact: true }).click();
+    await vi.waitFor(() => {
+      expect(original.clientWidth).toBeLessThan(expandedWidth);
+      expect(colors?.instance).toBe(instance);
+    });
     await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click();
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await vi.waitFor(checkBubble);
     const root = document.documentElement;
-    const dark = root.classList.contains("dark");
-    using _theme = { [Symbol.dispose]: () => root.classList.toggle("dark", dark) };
+    const previous = getThemeSnapshot();
+    using _theme = {
+      [Symbol.dispose]: () => {
+        setAppearanceMode(previous.appearanceMode);
+      },
+    };
     const background = getComputedStyle(top).backgroundColor;
-    root.classList.toggle("dark", !dark);
+    setAppearanceMode(previous.resolvedTheme === "dark" ? "light" : "dark");
     await page.viewport(390, 844);
     await vi.waitFor(() => {
       expect(chart()).toBe(original);
@@ -4055,6 +4154,29 @@ it.each(["manager", "ordinary"] as const)(
       expect(rectOf(top).left).toBeGreaterThanOrEqual(0);
       expect(rectOf(top).right).toBeLessThanOrEqual(390);
       checkBubble();
+    });
+    const narrowColor = getComputedStyle(top).backgroundColor;
+    const card = root.style.getPropertyValue("--card");
+    using _card = { [Symbol.dispose]: () => root.style.setProperty("--card", card) };
+    root.style.setProperty("--card", "#553366");
+    await vi.waitFor(() => {
+      expect(getComputedStyle(top).backgroundColor).not.toBe(narrowColor);
+      checkBubble();
+    });
+    root.style.setProperty("--card", "rgb(85 51 102 / 50%)");
+    await vi.waitFor(() => {
+      expect(colors?.mask).toMatch(/^rgb\(/);
+      expect(colors?.chartBackground).toBe(transparent);
+      expect(colors?.stroke).toBe(colors?.mask);
+    });
+    await userEvent.click(expand);
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await vi.waitFor(() => expect(colors?.chartBackground).not.toBe(transparent));
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(colors?.instance).toBe(instance);
+      expect(colors?.chartBackground).toBe(transparent);
     });
   },
 );

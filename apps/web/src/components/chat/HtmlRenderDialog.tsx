@@ -75,41 +75,51 @@ export function HtmlRenderDialog(props: {
               </div>
             </div>
           </div>
-          <div className="mt-2 flex min-w-0 items-center justify-center gap-3 text-xs text-white/80">
-            <span className="truncate" dir={textDirection(title)}>
-              {title}
-            </span>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                aria-label={gt`Zoom out`}
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 0.5}
-                onClick={() => setZoom((value) => value - 0.25)}
-              >
-                <MinusIcon />
-              </Button>
-              <Button
-                aria-label={gt`Reset zoom`}
-                size="sm"
-                variant="overlay"
-                onClick={() => setZoom(1)}
-              >
-                {Math.round(zoom * 100)}%
-              </Button>
-              <Button
-                aria-label={gt`Zoom in`}
-                size="icon-sm"
-                variant="overlay"
-                disabled={zoom === 2}
-                onClick={() => setZoom((value) => value + 0.25)}
-              >
-                <PlusIcon />
-              </Button>
-            </div>
-          </div>
+          <HtmlRenderZoom title={title} zoom={zoom} setZoom={setZoom} />
         </div>
       </DialogPopup>
     </Dialog>
+  );
+}
+
+export function HtmlRenderZoom({
+  title,
+  zoom,
+  setZoom,
+}: {
+  title: string;
+  zoom: number;
+  setZoom: (value: number) => void;
+}) {
+  const gt = useGT();
+  return (
+    <div className="mt-2 flex min-w-0 items-center justify-center gap-3 text-xs text-white/80">
+      <span className="truncate" dir={textDirection(title)}>
+        {title}
+      </span>
+      <div className="flex shrink-0 items-center gap-1">
+        <Button
+          aria-label={gt`Zoom out`}
+          size="icon-sm"
+          variant="overlay"
+          disabled={zoom === 0.5}
+          onClick={() => setZoom(zoom - 0.25)}
+        >
+          <MinusIcon />
+        </Button>
+        <Button aria-label={gt`Reset zoom`} size="sm" variant="overlay" onClick={() => setZoom(1)}>
+          {Math.round(zoom * 100)}%
+        </Button>
+        <Button
+          aria-label={gt`Zoom in`}
+          size="icon-sm"
+          variant="overlay"
+          disabled={zoom === 2}
+          onClick={() => setZoom(zoom + 0.25)}
+        >
+          <PlusIcon />
+        </Button>
+      </div>
+    </div>
   );
 }

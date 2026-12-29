@@ -1,7 +1,8 @@
 html {
   box-sizing: border-box;
   padding: 8px;
-  background: var(--background);
+  background: var(--t3-canvas, var(--background));
+  overscroll-behavior-x: var(--t3-overscroll-x, auto);
   color: var(--foreground);
   font-family: var(--font-sans);
   font-size: 14px;
