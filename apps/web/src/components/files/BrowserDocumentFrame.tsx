@@ -372,6 +372,7 @@ export function HtmlRenderDocument(props: {
             : props.bubbleBackground,
           "--t3-canvas": props.bubbleExpanded ? "var(--background)" : "transparent",
           "--t3-overscroll-x": "contain",
+          "--t3-bubble": props.bubbleExpanded ? "expanded" : "inline",
         },
       }
     : hostTheme;

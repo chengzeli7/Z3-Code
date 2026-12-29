@@ -3942,6 +3942,146 @@ it("silences ledger progress and terminal replies while surfacing a durable fail
 });
 
 it.each(["manager", "ordinary"] as const)(
+  "fits inline SVG charts according to the %s chat layout",
+  async (mode) => {
+    await using opened = await openMessenger("fit-" + mode, true, mode);
+    const { manager } = opened;
+    if (document.querySelector("[data-manager-activity]")) {
+      await page.elementLocator(document.querySelector("[data-manager-activity-toggle]")!).click();
+    }
+    const run = manager.runs[0]!;
+    const html = injectHtmlRenderBootstrap(`<!doctype html><html><body>
+      <svg viewBox="0 0 700 210" style="display:block;width:700px;height:210px">
+        <path d="M350 0V100H1V210M350 100H699V210" stroke="currentColor" fill="none"/>
+      </svg>
+      <svg viewBox="0 0 172 172" width="172" height="172" style="display:block">
+        <circle cx="86" cy="86" r="76" fill="none" stroke="currentColor" stroke-width="16"/>
+      </svg>
+      <table hidden style="width:1000px"><tr><td>A</td><td>B</td></tr></table>
+      <script>
+        const instance = Math.random();
+        const [tree, ring] = document.querySelectorAll("svg");
+        function report() {
+          const root = document.scrollingElement;
+          const box = tree.getBoundingClientRect();
+          root.scrollLeft = 9999;
+          parent.postMessage({instance, width:box.width, height:box.height,
+            ring:ring.getBoundingClientRect().width, client:root.clientWidth,
+            scroll:root.scrollWidth, reach:root.scrollLeft,
+            bar:getComputedStyle(root).scrollbarWidth, thickness:getComputedStyle(root,"::-webkit-scrollbar").height,
+            thumb:getComputedStyle(root,"::-webkit-scrollbar-thumb").backgroundColor}, "*");
+          root.scrollLeft = 0;
+        }
+        addEventListener("message", ({data}) => {
+          if (data === "table") document.querySelector("table").hidden = false;
+          report();
+        });
+        addEventListener("resize", report);
+        new ResizeObserver(report).observe(tree);
+      </script></body></html>`);
+    using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+      Effect.succeed({
+        relativeUrl: "data:text/html," + encodeURIComponent(html + HTML_RENDER_ESCAPE_SCRIPT),
+        expiresAt: Number.MAX_SAFE_INTEGER,
+      }),
+    );
+    const frame = () => document.querySelector<HTMLIFrameElement>('iframe[title="Tree"]');
+    let size:
+      | {
+          instance: number;
+          width: number;
+          height: number;
+          ring: number;
+          client: number;
+          scroll: number;
+          reach: number;
+          bar: string;
+          thickness: string;
+          thumb: string;
+        }
+      | undefined;
+    const capture = (event: MessageEvent) => {
+      if (event.data?.instance && event.source === frame()?.contentWindow) size = event.data;
+    };
+    window.addEventListener("message", capture);
+    using _capture = { [Symbol.dispose]: () => window.removeEventListener("message", capture) };
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "turn-item.updated",
+        payload: {
+          ...assistantItem(manager.id, run.id, "tree", 1, ""),
+          type: "dynamic_tool",
+          toolName: "t3-code.html_render",
+          input: { title: "Tree" },
+          output: JSON.stringify({
+            htmlRender: { attachmentId: "tree-" + mode, title: "Tree", height: 410 },
+          }),
+        },
+      }),
+    );
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "run.updated",
+        payload: { ...run, status: "completed", completedAt: SENT_AT },
+      }),
+    );
+    await vi.waitFor(() => expect(size).toBeDefined());
+    const original = frame()!;
+    const instance = size?.instance;
+    if (mode === "ordinary") {
+      expect(size?.width).toBe(700);
+      expect(size?.height).toBe(210);
+      expect(size?.bar).toBe("none");
+      return;
+    }
+    const checkFit = () => {
+      expect(frame()).toBe(original);
+      expect(size?.instance).toBe(instance);
+      expect(size?.scroll).toBe(size?.client);
+      expect(size?.width).toBe(original.clientWidth - 16);
+      expect(size?.height).toBeCloseTo(size!.width * 0.3, 1);
+      expect(size?.ring).toBe(172);
+      expect(original.clientHeight).toBe(Math.ceil(size!.height + 172 + 16));
+    };
+    await vi.waitFor(checkFit);
+    const bubble = original.closest("[data-manager-html]")!;
+    const expand = bubble.querySelector('button[aria-label="全屏打开"]')!;
+    await userEvent.hover(expand);
+    await userEvent.click(expand);
+    await vi.waitFor(() => {
+      expect(size?.width).toBe(700);
+      expect(size?.height).toBe(210);
+      expect(size?.instance).toBe(instance);
+    });
+    await userEvent.keyboard("{Escape}");
+    await vi.waitFor(checkFit);
+    await page.viewport(390, 844);
+    await vi.waitFor(() => {
+      expect(original.clientWidth).toBeLessThan(390);
+      checkFit();
+    });
+    original.contentWindow!.postMessage("table", "*");
+    await vi.waitFor(() => {
+      expect(size?.reach).toBeGreaterThanOrEqual(1000 - original.clientWidth);
+      expect(bubble.scrollWidth).toBe(bubble.clientWidth);
+      expect(size?.thickness).toBe("6px");
+      expect(size?.thumb).toMatch(/^color\(srgb .* \/ 0.28\)$/);
+    });
+    const previous = getThemeSnapshot();
+    const thumb = size?.thumb;
+    try {
+      setAppearanceMode(previous.resolvedTheme === "dark" ? "light" : "dark");
+      await vi.waitFor(() => {
+        expect(size?.thumb).not.toBe(thumb);
+        expect(size?.thumb).toMatch(/^color\(srgb .* \/ 0.28\)$/);
+      });
+    } finally {
+      setAppearanceMode(previous.appearanceMode);
+    }
+  },
+);
+
+it.each(["manager", "ordinary"] as const)(
   "lays out sandboxed inline HTML in %s chat without reloading it",
   async (mode) => {
     await using opened = await openMessenger("inline-" + mode, true, mode);
