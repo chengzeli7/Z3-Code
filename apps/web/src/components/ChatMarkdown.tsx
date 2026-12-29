@@ -1767,7 +1767,11 @@ const CHAT_MARKDOWN_COMPONENTS = {
       const link = (
         <a
           {...props}
-          className={cn(props.className, pullRequestAutolink === "commit" && "font-mono")}
+          className={cn(
+            props.className,
+            pullRequestAutolink === "commit" && "font-mono",
+            smartLink && "no-underline hover:underline",
+          )}
           data-markdown-copy={smartLink ? href : pullRequestCopy}
           data-markdown-image-link={!hasText || undefined}
           href={href}
