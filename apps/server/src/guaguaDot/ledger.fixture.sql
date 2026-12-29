@@ -117,6 +117,22 @@ CREATE TABLE IF NOT EXISTS feishu_notes (
   read_at TEXT
 ) WITHOUT ROWID;
 
+-- An instruction is never reusable, including after closure or cancellation.
+CREATE TABLE IF NOT EXISTS conditional_grants (
+  message_id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id),
+  thread_id TEXT NOT NULL,
+  quote TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  boundary TEXT NOT NULL,
+  refs TEXT NOT NULL CHECK(json_valid(refs) AND json_array_length(refs) > 0),
+  created_at TEXT NOT NULL,
+  expires_at TEXT,
+  state TEXT NOT NULL CHECK(state IN ('active', 'claimed', 'expired', 'revoked', 'closed')),
+  ended_at TEXT
+) WITHOUT ROWID;
+CREATE UNIQUE INDEX IF NOT EXISTS one_grant_per_task ON conditional_grants(task_id) WHERE state = 'active';
+
 DROP VIEW IF EXISTS rail;
 DROP VIEW IF EXISTS task_signals;
 DROP VIEW IF EXISTS linear_inbox;
@@ -134,19 +150,27 @@ SELECT
     OR (b.kind = 'build' AND f.state = 'failed'))) AS failed,
   max(f.changed_at > t.collected_at AND (
     (b.kind = 'thread' AND f.state IN ('completed', 'interrupted'))
-    OR (b.kind = 'pr' AND f.state IN ('merged', 'closed'))
+    OR (b.kind = 'pr' AND f.state = 'closed')
     OR (b.kind = 'build' AND f.state = 'success')
     OR (b.kind = 'linear' AND f.state IN ('done', 'canceled')))) AS result,
+  -- Merges are terminal. Their first local observation and the task's acknowledgement
+  -- share a clock, while GitHub's mergedAt may be rounded down or skewed.
+  max(b.kind = 'pr' AND f.state = 'merged' AND f.observed_at > t.collected_at) AS merged,
+  max(b.kind = 'pr' AND (coalesce(f.state, 'unknown') <> 'merged' OR f.error IS NOT NULL)) AS open_pr,
   -- When the oldest thing nobody has dealt with happened.
-  min(CASE WHEN f.changed_at > t.collected_at AND (
+  min(CASE WHEN b.kind = 'pr' AND f.state = 'merged' AND f.observed_at > t.collected_at THEN f.observed_at
+    WHEN f.changed_at > t.collected_at AND (
     (b.kind = 'thread' AND f.state IN ('failed', 'completed', 'interrupted'))
-    OR (b.kind = 'pr' AND f.state IN ('failing', 'conflict', 'merged', 'closed'))
+    OR (b.kind = 'pr' AND f.state IN ('failing', 'conflict', 'closed'))
     OR (b.kind = 'build' AND f.state IN ('failed', 'success'))
     OR (b.kind = 'linear' AND f.state IN ('bounced', 'done', 'canceled')))
     THEN f.changed_at END) AS owed_since,
   max((b.kind = 'pr' AND f.state IN ('draft', 'pending', 'review', 'ready'))
     OR (b.kind = 'build' AND f.state = 'running')
     OR (b.kind = 'linear' AND f.state IN ('review', 'test'))) AS external,
+  -- Linear review normally ends during manual wrap-up; QA and builds remain independent.
+  max((b.kind = 'build' AND (coalesce(f.state, 'unknown') <> 'success' OR f.error IS NOT NULL))
+    OR (b.kind = 'linear' AND f.state = 'test')) AS post_merge_wait,
   max(f.changed_at) AS changed_at
 FROM tasks t
 LEFT JOIN bindings b ON b.task_id = t.id AND b.released_at IS NULL
@@ -172,8 +196,13 @@ WITH placed AS (
       WHEN s.queued THEN 'queued'
       WHEN s.bounced THEN 'bounced'
       WHEN s.failed THEN 'failed'
-      WHEN p.id IS NOT NULL AND (s.result OR p.ready_at > t.collected_at) THEN 'reply'
+      WHEN p.id IS NOT NULL AND (s.result OR s.merged OR p.ready_at > t.collected_at) THEN 'reply'
+      WHEN s.open_pr AND EXISTS (SELECT 1 FROM conditional_grants g
+        WHERE g.task_id=t.id AND g.state='active') THEN 'waiting'
+      -- A merge can leave dependencies pending without hiding their subsequent results.
       WHEN s.result THEN 'collect'
+      WHEN s.merged AND (s.open_pr OR s.post_merge_wait OR t.wait_kind IS NOT NULL) THEN 'waiting'
+      WHEN s.merged THEN 'collect'
       WHEN p.owns_task AND p.chased_at > t.collected_at THEN 'promise'
       WHEN t.wait_kind IS NOT NULL OR s.external THEN 'waiting'
       WHEN p.owns_task AND p.asked_at > t.collected_at THEN 'asked'
@@ -197,8 +226,7 @@ SELECT
     WHEN p.phase = 'promise' AND p.chased THEN 'decision'
     WHEN p.phase = 'memo' THEN 'memo'
     WHEN p.phase = 'waiting' THEN 'waiting'
-    WHEN p.phase IN ('bounced', 'failed', 'collect')
-      AND p.owed_since <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 minutes') THEN 'decision'
+    -- Overdue work prompts the manager without requiring user action.
     ELSE 'working'
   END AS grp
 FROM placed p;

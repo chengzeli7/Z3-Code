@@ -7,7 +7,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 // A private, per-home opt-in. Never inherit it into spawned servers or expose it via settings RPC.
-const disabled = { enabled: false, workRequestsEnabled: false };
+const disabled = { enabled: false, workRequestsEnabled: false, inspections: new Set<string>() };
 const persisted = Context.Reference<typeof disabled>("t3/guaguaDot/persisted", {
   defaultValue: () => disabled,
 });
@@ -16,6 +16,7 @@ const decode = Schema.decodeUnknownEffect(
     Schema.Struct({
       enabled: Schema.Boolean,
       workRequestsEnabled: Schema.optional(Schema.Unknown),
+      internalInspectionIds: Schema.optional(Schema.Unknown),
     }),
   ),
 );
@@ -31,6 +32,11 @@ export const layer = (stateDir: string) =>
       return {
         enabled: settings.enabled,
         workRequestsEnabled: settings.workRequestsEnabled === true,
+        inspections: new Set<string>(
+          Array.isArray(settings.internalInspectionIds)
+            ? settings.internalInspectionIds.filter((id): id is string => typeof id === "string")
+            : [],
+        ),
       };
     }).pipe(Effect.orElseSucceed(() => disabled)),
   );
@@ -43,4 +49,15 @@ export const guaguaDotEnabled = Effect.gen(function* () {
 
 export const workRequestsEnabled = Effect.gen(function* () {
   return (yield* guaguaDotEnabled) && (yield* persisted).workRequestsEnabled;
+});
+
+// Only local operator configuration can opt a schedule into the quiet lane.
+// A manual run or a webhook remains an explicit delivery, even for the same task.
+export const internalInspection = Effect.fn("GuaguaDot.internalInspection")(function* (
+  id: string,
+  trigger: "scheduled" | "manual" | "webhook",
+) {
+  return (
+    trigger === "scheduled" && (yield* guaguaDotEnabled) && (yield* persisted).inspections.has(id)
+  );
 });

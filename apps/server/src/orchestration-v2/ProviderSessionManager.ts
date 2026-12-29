@@ -1412,6 +1412,7 @@ export const layerWithOptions = (
       const prepareMcpSession = (
         threadId: ThreadId,
         providerInstanceId: ProviderInstanceId,
+        returning?: LiveSessionEntry,
       ): Effect.Effect<PreparedMcpCredential> =>
         mcpPrepareLock.withLock(
           threadId,
@@ -1444,6 +1445,10 @@ export const layerWithOptions = (
               Effect.orElseSucceed(() => false),
             );
             const existing = yield* mcpSessions.read(threadId);
+            const unchanged = { mcpCredentialId: undefined, issued: false };
+            if (returning && (!existing || existing.providerInstanceId === providerInstanceId)) {
+              return unchanged;
+            }
             if (existing !== undefined) {
               // Reserve before async validation so release cannot revoke between validation and reservation.
               reserveMcpCredential(threadId, existing.providerSessionId);
@@ -1458,6 +1463,27 @@ export const layerWithOptions = (
                     ),
                   ),
                 );
+              // A live Codex process can survive an intervening provider. Only transfer
+              // ownership from a still-valid binding, never from a failed HTTP request.
+              if (returning) {
+                const live = (yield* Ref.get(sessions)).get(
+                  sessionKey(returning.runtime.providerSession.id),
+                );
+                if (
+                  live?.runtime !== returning.runtime ||
+                  !live.attachedThreadIds.has(threadId) ||
+                  !live.mcpCredentialIdByThread.has(threadId) ||
+                  resolved === undefined ||
+                  resolved.environmentId !== existing.environmentId ||
+                  resolved.thread.threadId !== threadId ||
+                  resolved.thread.providerSessionId !== existing.providerSessionId ||
+                  resolved.thread.providerInstanceId !== existing.providerInstanceId ||
+                  (resolved.thread.subagent === true) !== subagent
+                ) {
+                  dropMcpCredentialReservation(threadId, existing.providerSessionId);
+                  return unchanged;
+                }
+              }
               if (
                 resolved !== undefined &&
                 resolved.thread.threadId === threadId &&
@@ -2942,40 +2968,65 @@ export const layerWithOptions = (
               Effect.tap((runtime) => Effect.sync(() => (attachedTo = runtime))),
               Effect.uninterruptible,
             );
-            if (attached !== undefined) {
-              const prepared = yield* prepareMcpSession(input.threadId, input.providerInstanceId);
-              preparedForCleanup = prepared;
-              if (prepared.mcpCredentialId !== undefined) {
-                const mcpCredentialId = prepared.mcpCredentialId;
-                const recorded = yield* Ref.modify(sessions, (current) => {
-                  const key = sessionKey(input.providerSessionId);
-                  const entry = current.get(key);
-                  if (entry === undefined || !entry.attachedThreadIds.has(input.threadId)) {
-                    return [false, current] as const;
-                  }
-                  const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
-                  mcpCredentialIdByThread.set(input.threadId, mcpCredentialId);
-                  const updated = new Map(current);
-                  updated.set(key, { ...entry, mcpCredentialIdByThread });
-                  return [true, updated] as const;
-                });
-                // Detached while preparing: its detach found no credential to end, so this does.
-                if (!recorded && Option.isSome(mcpGateway)) {
-                  yield* mcpGateway.value.revokeCredential(mcpCredentialId);
+            const returning =
+              attached === undefined
+                ? (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId))
+                : undefined;
+            if (attached === undefined) {
+              if (
+                !returning ||
+                returning.runtime.driver !== "codex" ||
+                returning.runtime.instanceId !== input.providerInstanceId ||
+                !returning.attachedThreadIds.has(input.threadId) ||
+                !returning.mcpCredentialIdByThread.has(input.threadId)
+              )
+                return;
+              const current = yield* mcpSessions.read(input.threadId);
+              if (!current || current.providerInstanceId === input.providerInstanceId) return;
+            }
+            const prepared = yield* prepareMcpSession(
+              input.threadId,
+              input.providerInstanceId,
+              returning,
+            );
+            preparedForCleanup = prepared;
+            if (prepared.mcpCredentialId !== undefined) {
+              const mcpCredentialId = prepared.mcpCredentialId;
+              const recorded = yield* Ref.modify(sessions, (current) => {
+                const key = sessionKey(input.providerSessionId);
+                const entry = current.get(key);
+                if (
+                  entry === undefined ||
+                  !entry.attachedThreadIds.has(input.threadId) ||
+                  (returning && entry.runtime !== returning.runtime)
+                ) {
+                  return [false, current] as const;
                 }
+                const mcpCredentialIdByThread = new Map(entry.mcpCredentialIdByThread);
+                mcpCredentialIdByThread.set(input.threadId, mcpCredentialId);
+                const updated = new Map(current);
+                updated.set(key, { ...entry, mcpCredentialIdByThread });
+                return [true, updated] as const;
+              });
+              // Detached while preparing: its detach found no credential to end, so this does.
+              if (!recorded && returning && prepared.issued) {
+                yield* clearMcpSession(input.threadId, mcpCredentialId);
+              } else if (!recorded && Option.isSome(mcpGateway)) {
+                yield* mcpGateway.value.revokeCredential(mcpCredentialId);
               }
-              const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
-              if (entry !== undefined) {
-                yield* withActivityError(
-                  input.providerSessionId,
-                  writeProviderSessionEvents({
-                    runtime: entry.runtime,
-                    threadIds: [input.threadId],
-                    type: "provider-session.attached",
-                    payload: entry.runtime.providerSession,
-                  }),
-                );
-              }
+            }
+            if (returning) return;
+            const entry = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));
+            if (entry !== undefined) {
+              yield* withActivityError(
+                input.providerSessionId,
+                writeProviderSessionEvents({
+                  runtime: entry.runtime,
+                  threadIds: [input.threadId],
+                  type: "provider-session.attached",
+                  payload: entry.runtime.providerSession,
+                }),
+              );
             }
           }).pipe(
             Effect.onError(() =>
@@ -4885,7 +4936,8 @@ export const layerWithOptions = (
             }
             // Plain detaches preserve credentials held by live shared providers across workspace handoffs.
             if (input.revokeMcpCredential === true) {
-              yield* clearMcpSession(input.threadId);
+              // A terminal detach must win even if a provider transfer is issuing a replacement.
+              yield* mcpPrepareLock.withLock(input.threadId, clearMcpSession(input.threadId));
             }
             if (Option.isNone(detachResult)) {
               return;

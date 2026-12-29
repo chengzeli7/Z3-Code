@@ -94,7 +94,41 @@ export function isDirectMessage(message: OrchestrationV2ConversationMessage) {
   );
 }
 
-function launchNotice(message: OrchestrationV2ConversationMessage) {
+// Call only after the dispatcher has verified notification and delegation ownership.
+// Explicit user deliveries, including manual continuations, stay in the foreground.
+export function internalTurn(
+  input: Send,
+  runs: readonly OrchestrationV2Run[],
+): OrchestrationV2Run["internalDelivery"] {
+  if (
+    input.createdBy !== "agent" ||
+    input.creationSource !== "server" ||
+    input.scheduledTaskId ||
+    input.senderThreadId ||
+    input.linkedSender ||
+    input.manualContinuationOfRunId
+  )
+    return;
+  const preceding = input.restartContinuationOfRunId ?? input.usageLimitContinuationOfRunId;
+  if (preceding) return runs.find((run) => run.id === preceding)?.internalDelivery;
+  // A completion transport says nothing about who requested the work.
+  const parentId =
+    input.delegatedCompletion?.parentRunId ??
+    (launchNotice({ id: input.messageId, ...input }) ? input.notification?.sourceRunId : undefined);
+  if (
+    parentId &&
+    runs.some((run) => run.id === parentId && run.internalDelivery?.visibility === "attention")
+  )
+    return { origin: "continuation", visibility: "attention" };
+  return;
+}
+
+function launchNotice(
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "id" | "creationSource" | "createdBy" | "notification"
+  >,
+) {
   return (
     message.id.startsWith("message:launch-notice:") &&
     message.creationSource === "server" &&

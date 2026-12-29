@@ -321,6 +321,19 @@ export const layer = Layer.effectDiscard(
             {
               key,
               source: "background",
+              ...(notification?.sourceRunId &&
+              projection.runs.some(
+                (run) =>
+                  run.id === notification.sourceRunId &&
+                  run.internalDelivery?.visibility === "attention",
+              )
+                ? {
+                    internalDelivery: {
+                      origin: "continuation" as const,
+                      visibility: "attention" as const,
+                    },
+                  }
+                : {}),
               parentThreadId: request.threadId,
               parentProjectId: projection.thread.projectId,
               parentRunId: notification?.sourceRunId ?? null,

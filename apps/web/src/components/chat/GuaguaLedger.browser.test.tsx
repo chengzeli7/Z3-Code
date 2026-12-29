@@ -4,7 +4,13 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
 import stylesheet from "~/index.css?inline";
-import { FeishuNotes, PromiseDetails, QuestionOptions, useLedgerStatus } from "./GuaguaLedger";
+import {
+  FeishuNotes,
+  LedgerAnswers,
+  PromiseDetails,
+  QuestionOptions,
+  useLedgerStatus,
+} from "./GuaguaLedger";
 
 const promise = {
   person: "Rian",
@@ -250,4 +256,104 @@ it("lists what is good to know and clears it in one press", async () => {
     action: "notes-read",
     noteIds: ["om_1", "om_2"],
   });
+});
+
+it("reads the consequences at 260px and guards stale, uncertain and native decisions", async () => {
+  await page.viewport(320, 640);
+  const update = vi.fn(async () => ({ status: "unavailable" }));
+  const form = (id: number, scope: "standard" | "native" | "production", impact = "A delay") => (
+    <div style={{ width: 260 }}>
+      <style>{stylesheet}</style>
+      <QuestionOptions
+        update={update}
+        todo={{
+          ...todo("asked"),
+          group: "decision",
+          ledger: {
+            ...todo("asked").ledger,
+            phase: "question",
+            promise: null,
+            question: {
+              id,
+              text: "Run again?",
+              options: ["Rebuild", "Wait"],
+              recommended: "Rebuild",
+              card: {
+                scope,
+                current: "Paused",
+                impact,
+                rationale: "Narrow scope",
+                consequences: ["Build only A", "No changes"],
+              },
+            },
+          },
+        }}
+      />
+    </div>
+  );
+  await using app = await render(form(30, "standard"), { locale: "zh" });
+  const group = () => app.container.querySelector<HTMLElement>("[role=group]")!;
+  const first = () => group().querySelector("button")!;
+  for (const t of ["Paused", "A delay", "Run again?", "Narrow scope", "Build only A", "No changes"])
+    expect(group().textContent).toContain(t);
+  expect(group().scrollWidth).toBeLessThanOrEqual(group().clientWidth);
+  expect(document.getElementById(first().getAttribute("aria-describedby")!)?.textContent).toBe(
+    "Build only A",
+  );
+  first().focus();
+  await userEvent.keyboard("{Enter}");
+  await app.rerender(form(31, "standard"));
+  await act(() => first().click());
+  expect(update).not.toHaveBeenCalled();
+  await act(() => first().click());
+  expect(update).toHaveBeenCalledTimes(1);
+  expect(group().querySelector("[role=status]")?.textContent).toContain("未知");
+  expect(first().disabled).toBe(true);
+  await app.rerender(form(32, "production", ""));
+  expect(first().disabled).toBe(true);
+  await app.rerender(form(33, "native"));
+  expect(group().querySelector("button")).toBeNull();
+  await app.rerender(form(34, "standard"));
+  update.mockResolvedValue({ status: "blocked" });
+  await act(() => first().click());
+  await act(() => first().click());
+  expect(group().querySelector("[role=status]")?.textContent).toContain("未被接受");
+});
+
+it("waits for a successful ledger snapshot after the reply before reopening an unanswered decision", async () => {
+  const item: ManagerTodo = {
+    ...todo("asked"),
+    group: "decision",
+    ledger: {
+      ...todo("asked").ledger,
+      promise: null,
+      phase: "question",
+      question: { id: 30, text: "Run?", options: ["Run", "Wait"], recommended: "Run" },
+    },
+  };
+  const reply = Promise.withResolvers<{ status: string }>();
+  const update = vi.fn(() => reply.promise);
+  const form = (updatedAt: number) => (
+    <LedgerAnswers items={[item]} updatedAt={updatedAt} refresh={vi.fn()}>
+      <QuestionOptions todo={item} update={update} />
+    </LedgerAnswers>
+  );
+  await using app = await render(form(100), { locale: "zh" });
+  const choice = () =>
+    app.container.querySelector<HTMLButtonElement>("[data-ledger-action=answer]")!;
+  await act(() => choice().click());
+  await act(() => choice().click());
+  expect(update).toHaveBeenCalledTimes(1);
+  await app.rerender(form(200));
+  expect(choice().disabled).toBe(true);
+  await act(() => reply.resolve({ status: "unavailable" }));
+  expect(choice().disabled).toBe(true);
+  // A cached frame or a failed refresh cannot prove the question is still open.
+  await app.rerender(form(0));
+  await app.rerender(form(200));
+  expect(choice().disabled).toBe(true);
+  await app.rerender(form(201));
+  expect(choice().disabled).toBe(false);
+  await act(() => choice().click());
+  expect(update).toHaveBeenCalledTimes(1);
 });

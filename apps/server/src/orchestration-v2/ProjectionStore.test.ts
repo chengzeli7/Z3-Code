@@ -4700,6 +4700,7 @@ it.effect("a long turn opens with its prompt, then a gap, then its latest rows",
         id: threadId,
         projectId: ProjectId.make("project:prompt-gap"),
         title: "Prompt gap",
+        pinnedAt: at,
         providerInstanceId: instanceId,
         modelSelection,
         runtimeMode: "full-access",
@@ -4736,6 +4737,14 @@ it.effect("a long turn opens with its prompt, then a gap, then its latest rows",
           id: runId,
           threadId,
           ordinal: runOrdinal,
+          ...(runOrdinal === 1
+            ? {
+                internalDelivery: {
+                  origin: "inspection" as const,
+                  visibility: "attention" as const,
+                },
+              }
+            : {}),
           providerInstanceId: instanceId,
           modelSelection,
           providerThreadId: null,
@@ -4848,6 +4857,12 @@ it.effect("a long turn opens with its prompt, then a gap, then its latest rows",
     let cursor = bounded.historyCursor;
     while (cursor !== null) {
       const page = yield* store.getThreadHistoryPage(threadId, cursor);
+      for (const row of page.items) {
+        assert.equal(
+          row.internalDelivery?.origin,
+          row.item.runId === longRun ? undefined : "inspection",
+        );
+      }
       before.unshift(...page.items.map((row) => row.sourceItemId));
       cursor = page.hasMoreHistory ? page.nextCursor : null;
     }

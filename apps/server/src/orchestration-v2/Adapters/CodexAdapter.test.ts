@@ -1729,6 +1729,52 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
+  it.effect(
+    "MCP provider switch reloads both clients once before the next turn without replay",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "mcp-provider-switch";
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const bind = (generation: string) =>
+          sessions.set({
+            environmentId: EnvironmentId.make("environment-codex-mcp"),
+            threadId: ThreadId.make(`thread-${scenario}`),
+            providerSessionId: generation,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            endpoint: "http://127.0.0.1:43123/mcp",
+            authorizationHeader: `Bearer fixture-${generation}`,
+            browserToolsAvailable: false,
+            tools: {
+              servers: [],
+              disabledSkills: [],
+              disabledAgentMcpServers: [],
+              fingerprint: "a",
+            },
+          });
+        yield* bind("old");
+        const { controller, thread } = yield* openCodexHarness({ scenario });
+        yield* bind("new");
+        yield* thread.turn("First turn after switching back");
+        yield* thread.turn("Reuse the fresh credential");
+        const requests = controller.requests();
+        assert.deepEqual(
+          requests
+            .map((r) => r.method)
+            .filter((m) => ["thread/unsubscribe", "thread/resume", "turn/start"].includes(m)),
+          ["thread/unsubscribe", "thread/resume", "turn/start", "turn/start"],
+        );
+        const resumed = requests.find((r) => r.method === "thread/resume")!.params as {
+          config: Record<string, { http_headers: Record<string, string> }>;
+        };
+        for (const name of ["t3-code", "t3-code-direct"]) {
+          assert.isTrue(
+            resumed.config[`mcp_servers.${name}`]?.http_headers.Authorization ===
+              "Bearer fixture-new",
+          );
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
   it.effect("adds session MCP servers, stdio thread ids, user MCP servers and skill switches", () =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";

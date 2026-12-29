@@ -23,7 +23,7 @@ describe("buildCodexAdditionalContext", () => {
         conciseReplies: true,
       },
     });
-    NodeAssert.match(coordinator.t3_code_runtime!.value, /@pipeline/);
+    NodeAssert.match(coordinator.t3_code_runtime!.value, /Set title .*Start task .*@pipeline/);
     NodeAssert.ok(
       Buffer.byteLength(coordinator.t3_code_runtime!.value) <=
         CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,

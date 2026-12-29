@@ -26,7 +26,7 @@ const waits = (item: Item) =>
   item.type === "user_message" && item.inputIntent === "queued_turn" && item.status === "pending";
 
 /** One open chat: rows keep their places from one update to the next, as on screen. */
-function openChat() {
+function openChat(internal: readonly RunId[] = []) {
   const place = createManagerMessageOrder();
   return (items: readonly Item[], latestRun = running, optimisticMessages: ChatMessage[] = []) => {
     const isWorking = latestRun.status === "running" || latestRun.status === "starting";
@@ -38,7 +38,13 @@ function openChat() {
         item.type === "user_message" ? [{ id: item.messageId, createdAt: at(item.ordinal) }] : [],
       ),
     });
-    const manager = managerTimeline(entries);
+    const manager = managerTimeline(
+      entries,
+      internal.map((id) => ({
+        id,
+        internalDelivery: { origin: "ledger", visibility: "attention" },
+      })),
+    );
     const raw = deriveMessagesTimelineRows({
       timelineEntries: manager.conversation,
       isWorking,
@@ -51,7 +57,7 @@ function openChat() {
     return quietManagerRows(withManagerTasks(raw, [], manager.deliveries), {
       entries,
       queued: manager.queued,
-      ledgerRuns: manager.ledgerRuns,
+      internalRuns: manager.internalRuns,
       place: (rows, liveRunId) => place("manager", rows, liveRunId),
       latestRun,
       runningRunId: isWorking ? live : null,
@@ -93,43 +99,72 @@ describe("inline pages in manager chat", () => {
   const reminder = {
     ...(ask("[台账提醒]\n- x", 1) as Extract<Item, { type: "user_message" }>),
     createdBy: "agent",
-    creationSource: "mcp",
+    creationSource: "server",
   } satisfies Item;
 
-  it.each(["无需补登，圆桌讨论进行中", "已补登台账 T380", "已同步通知修复线程"])(
-    "hides internal receipts through streaming and replay: %s",
-    (text) => {
-      const chat = openChat();
-      expect(flow(chat([reminder, reply(text, 2, true)]))).toEqual([]);
-      expect(flow(chat([reminder, page, reply(text, 3)], done))).toEqual(["html-render"]);
-      expect(flow(rowsOf([reminder, reply(text, 3)], done))).toEqual([]);
-      expect(flow(rowsOf([ask(reminder.text, 1), reply(text, 3)], done))).toEqual([
-        reminder.text,
-        text,
-      ]);
-    },
-  );
-
-  it("keeps receipts in separate human turns even after queued reminders", () => {
-    const old = RunId.make("old-ledger");
-    const items = [
-      { ...reminder, inputIntent: "queued_turn" as const, runId: old },
-      reply("已同步通知", 2, false, old),
-      ask("处理了吗", 3),
-      reply("已同步通知用户", 4),
-    ];
-    expect(flow(rowsOf(items, done))).toEqual(["处理了吗", "已同步通知用户"]);
+  it.each([
+    [
+      "我核对 APP-19080 的取消记录和排查结论，再收掉过期提醒。",
+      "APP-19080 已取消，排查待办已收口，未改代码。",
+    ],
+    ["我核对这次审计的结论，尤其是关掉开关后仍可能影响旧版用户的路径。", "线上影响审计已完成。"],
+    ["无需补登，圆桌讨论进行中", "请你确认？失败、故障、阻塞求助"],
+  ])("keeps internal turns out of live chat and partial replay: %s", (progress, final) => {
+    const chat = openChat([live]);
+    expect(flow(chat([reminder]))).toEqual([]);
+    expect(flow(chat([reminder, reply(progress, 2, true)]))).toEqual([]);
+    expect(flow(chat([reminder, reply(progress, 2), page, reply(final, 4, true)]))).toEqual([]);
+    expect(flow(chat([reminder, reply(progress, 2), page, reply(final, 4)], done))).toEqual([]);
+    expect(flow(openChat([live])([reply(progress, 2), reply(final, 4)], done))).toEqual([]);
+    expect(flow(openChat([live])([reply(progress, 2, true)]))).toEqual([]);
   });
 
-  it("keeps alerts and human takeovers in a ledger run", () => {
-    const items = [
-      reminder,
-      reply("已核对台账，无需登记", 2),
-      reply("插报一个故障：构建失败", 3),
-      steer("接下来呢", 4, "read"),
-      reply("已同步通知", 6),
+  it("does not let an MCP sender or pasted text assign visibility", () => {
+    const text = "无需补登，圆桌讨论进行中";
+    expect(flow(rowsOf([ask(reminder.text, 1), reply(text, 2)], done))).toEqual([
+      reminder.text,
+      text,
+    ]);
+    expect(flow(rowsOf([{ ...reminder, creationSource: "mcp" }, reply(text, 2)], done))).toContain(
+      text,
+    );
+    expect(flow(rowsOf([reminder, reply(text, 2)], done))).toContain(text);
+  });
+
+  it("keeps a partial history page quiet without a loaded run or trigger", () => {
+    const visibleTurnItems = visibleItems([
+      reply("old progress", 2),
+      page,
+      reply("old result", 4),
+    ]).map((row) => ({
+      ...row,
+      internalDelivery: { origin: "inspection" as const, visibility: "attention" as const },
+    }));
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems,
+      optimisticMessages: [],
+    });
+    expect(managerTimeline(entries, []).conversation).toEqual([]);
+    expect(managerTimeline(entries.slice(1, 2), []).conversation).toEqual([]);
+  });
+
+  it("keeps independent human replies during a late background result", () => {
+    const old = RunId.make("old-ledger");
+    const chat = openChat([old]);
+    const messages = [
+      { ...reminder, inputIntent: "queued_turn" as const, runId: old },
+      ask("处理了吗", 3),
+      reply("已同步通知", 4, false, old),
+      reply("已同步通知用户", 5),
     ];
-    expect(flow(rowsOf(items, done))).toEqual(["插报一个故障：构建失败", "接下来呢", "已同步通知"]);
+    expect(flow(chat(messages, done))).toEqual(["处理了吗", "已同步通知用户"]);
+    expect(flow(openChat([old])(messages.slice(1), done))).toEqual(["处理了吗", "已同步通知用户"]);
+  });
+
+  it("keeps a human steer without opening up an internal reply", () => {
+    expect(
+      flow(openChat([live])([reminder, steer("接下来呢", 4, "read"), reply("后台结果", 6)], done)),
+    ).toEqual(["接下来呢 read"]);
   });
 
   it("keeps a published page between the question and reply as the turn completes", () => {
@@ -415,6 +450,22 @@ describe("unfinished manager turns", () => {
     type: "run_interrupt_result",
     status: "interrupted",
     message: "Stopped by user",
+  });
+
+  it("retains an internal error without a prompt at its historical position exactly once", () => {
+    const old = RunId.make("earlier-check");
+    const rows = openChat([old])(
+      [
+        failure("offline", 1, false, old),
+        failure("retry", 2, false, old),
+        ask("next", 3),
+        reply("okay", 4),
+      ],
+      settled("completed"),
+    );
+    expect(flow(rows)).toEqual(["manager-unfinished", "next", "okay"]);
+    expect(rows[0]).toMatchObject({ reason: "Connection reset" });
+    expect(flow(openChat([live])([], settled("failed")))).toEqual(["manager-unfinished"]);
   });
 
   it("notes a failure or stop below its own message, even after later turns", () => {

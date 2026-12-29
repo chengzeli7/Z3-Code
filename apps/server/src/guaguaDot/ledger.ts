@@ -16,11 +16,12 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProcessRunner from "../processRunner.ts";
+import type { PullRequestMergeEvent } from "../pullRequest/PullRequestService.ts";
 import { guaguaDotEnabled } from "./enabled.ts";
 
 // The panel ships before the ledger is upgraded, so it reads both.
 const PROMISES_SCHEMA = 2;
-const SUPPORTED_SCHEMAS: ReadonlySet<unknown> = new Set([1, PROMISES_SCHEMA]);
+const SUPPORTED_SCHEMAS: ReadonlySet<unknown> = new Set([1, PROMISES_SCHEMA, 3]);
 const RELEASE_REST = "11 seconds";
 
 export class LedgerUnreadableError extends Schema.TaggedError<LedgerUnreadableError>()(
@@ -53,7 +54,8 @@ const rail = (promise: string) => `
       'waitFor', r.wait_for,
       'changedAt', r.fact_changed_at,
       'question', json((
-        SELECT json_object('id', id, 'text', question, 'options', json(options_json), 'recommended', recommended)
+        SELECT json_object('id', id, 'text', question, 'options', json(options_json), 'recommended', recommended,
+          'card', json((SELECT value FROM meta WHERE key='card:'||r.question_id)))
         FROM questions WHERE id = r.question_id)),
       'promise', ${promise},
       'facts', json((
@@ -93,9 +95,9 @@ export function readLedger(file: string) {
         .map((row) => JSON.parse(String(row.item)) as unknown);
     const revision = db.prepare("SELECT value FROM meta WHERE key = 'order_revision'").get();
     return {
-      items: decodeItems(items(rail(version === PROMISES_SCHEMA ? PROMISE : "NULL"))),
+      items: decodeItems(items(rail(version !== 1 ? PROMISE : "NULL"))),
       linear: decodeLinear(items(LINEAR)),
-      feishuNotes: version === PROMISES_SCHEMA ? decodeNotes(items(NOTES)) : [],
+      feishuNotes: version !== 1 ? decodeNotes(items(NOTES)) : [],
       orderRevision: Number(revision?.value ?? 0),
     };
   } finally {
@@ -130,7 +132,7 @@ export const ledgerPaths = Effect.gen(function* () {
   };
 });
 
-const makeLedgerCommand = Effect.gen(function* () {
+export const makeLedgerCommand = Effect.gen(function* () {
   const processes = yield* ProcessRunner.ProcessRunner;
   const { script } = yield* ledgerPaths;
   return (...args: ReadonlyArray<string>) =>
@@ -198,5 +200,38 @@ export const watchBoundThreads = Effect.fn("GuaguaDot.watchBoundThreads")(functi
     ),
     Stream.debounce("750 millis"),
     Stream.runForEach(() => command("sync-local").pipe(Effect.ignore)),
+  );
+});
+
+/** Confirmed host events cover PR-only tasks too. Keep the thread watcher as a fallback. */
+export const watchLedgerMerges = Effect.fn("GuaguaDot.watchLedgerMerges")(function* (
+  events: Stream.Stream<PullRequestMergeEvent>,
+) {
+  if (!(yield* guaguaDotEnabled)) return;
+  const fs = yield* FileSystem.FileSystem;
+  const { file } = yield* ledgerPaths;
+  const command = yield* makeLedgerCommand;
+  yield* Stream.runForEach(events, ({ host, repository, number, mergedAt }) =>
+    Effect.gen(function* () {
+      if (
+        host?.toLowerCase() !== "github.com" ||
+        !/^[\w.-]+\/[\w.-]+$/.test(repository) ||
+        !Number.isSafeInteger(number) ||
+        number < 1 ||
+        !Number.isFinite(Date.parse(mergedAt)) ||
+        !(yield* fs.exists(file))
+      ) {
+        return;
+      }
+      const url = `https://github.com/${repository}/pull/${number}`;
+      const result = yield* command("pr-merged", url, mergedAt);
+      if (result.code !== 0) {
+        yield* Effect.logWarning("manager ledger merge update failed", { url, code: result.code });
+      }
+    }).pipe(
+      Effect.catchCause((cause) =>
+        Effect.logWarning("manager ledger merge event failed", { cause }),
+      ),
+    ),
   );
 });

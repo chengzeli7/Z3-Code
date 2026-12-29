@@ -2552,13 +2552,25 @@ export default function ChatView(props: ChatViewProps) {
         detailsCardInlineOpen: threadPanelInlineOpen,
       }).detailsCardMode,
   );
+  const { eligible: projectedSubagents, rolledBackOnlyChildThreadIds } =
+    partitionProjectionSubagents(serverProjection);
+  const subagentsOwnerRef = isServerThread && !embedded ? activeThreadRef : null;
+  const rawChildSubagentShells = useDescendantSubagentShells(subagentsOwnerRef);
+  const childSubagentShells = filterNonRolledBackSubagentShells(
+    rawChildSubagentShells,
+    rolledBackOnlyChildThreadIds,
+  );
   // Other manager installations keep their existing conversation and relay layout.
   const receiptTasks =
     isIdentifiedManager && activeThread
-      ? collectManagerActivity(serverVisibleTurnItems, {
-          threadId: activeThread.id,
-          projectId: activeThread.projectId,
-        })
+      ? collectManagerActivity(
+          serverVisibleTurnItems,
+          {
+            threadId: activeThread.id,
+            projectId: activeThread.projectId,
+          },
+          childSubagentShells,
+        )
       : undefined;
   const managerTasks = managerMode ? receiptTasks : undefined;
   const threadPanelPresentation = managerTasks ? "popover" : measuredThreadPanelPresentation;
@@ -2579,16 +2591,8 @@ export default function ChatView(props: ChatViewProps) {
   const linkedItemsSurfaceAvailable =
     pullRequestsSurfaceAvailable ||
     (isServerThread && !hideBackgroundRelayTurns && (activeThreadShell?.issues?.length ?? 0) > 0);
-  const { eligible: projectedSubagents, rolledBackOnlyChildThreadIds } =
-    partitionProjectionSubagents(serverProjection);
   const pendingSubagentTasks = (activeThreadShell?.pendingBackgroundTasks ?? []).flatMap((task) =>
     task.kind === "subagent" ? [task] : [],
-  );
-  const subagentsOwnerRef = isServerThread && !embedded ? activeThreadRef : null;
-  const rawChildSubagentShells = useDescendantSubagentShells(subagentsOwnerRef);
-  const childSubagentShells = filterNonRolledBackSubagentShells(
-    rawChildSubagentShells,
-    rolledBackOnlyChildThreadIds,
   );
   const reopenedRemoteTasks = useReopenedRemoteTasks(subagentsOwnerRef);
   const hasActiveSubagents = hasActiveFamilySubagents({

@@ -560,7 +560,7 @@ const managerFixture = Effect.gen(function* () {
     );
     assert.equal((yield* Ref.get(yield* Offers)).length, 0);
   });
-  return { engine, parent, rotate, stream, snapshot, verify, beginB };
+  return { engine, parent, rotate, stream, snapshot, verify, beginB, root };
 });
 
 it.effect("receives A once during streaming B even after manager rotation and replay", () =>
@@ -1408,6 +1408,7 @@ it.effect("replays a launch dispatch without duplicating it if the receipt write
     );
     assert.equal((yield* snapshot).messages.length, 1);
     assert.equal((yield* snapshot).runs.length, 2);
+    assert.isUndefined((yield* snapshot).runs.at(-1)?.internalDelivery);
   }).pipe(Effect.provide(managerLayer)),
 );
 
@@ -2334,6 +2335,37 @@ const pipeline = (
     creationSource: "mcp",
   }) as const;
 
+it.effect.each([
+  { title: "Android Master 排队文案", expected: "Android Master 排队文案" },
+  { title: "T3 Code 侧栏标题", expected: "T3 Code 侧栏标题" },
+  { title: "T403", expected: "后台任务" },
+  { title: undefined, expected: "后台任务" },
+  { title: "@pipeline implement,verify", expected: "后台任务" },
+])("keeps the manager task title separate from the pipeline ($title)", ({ title, expected }) =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    const { title: _defaultTitle, ...request } = pipeline(parent, "implement,verify");
+    yield* engine.dispatch({ ...request, ...(title === undefined ? {} : { title }) });
+    const view = yield* snapshot;
+    const task = view.subagents[0]!;
+    const item = view.turnItems.find((row) => row.type === "subagent")!;
+    assert.equal(task.prompt, request.task);
+    assert.equal(item.title, expected);
+    assert.equal(task.title, expected);
+    const child = yield* engine.getThreadProjection(task.childThreadId!);
+    assert.equal(child.thread.title, expected);
+    assert.include(child.messages.at(-1)!.text, "Background stage: implement (1/2)");
+    yield* endChild(task.childThreadId!, "completed", "DONE");
+    yield* engine.recoverDelegatedTasks;
+    const next = yield* engine.getThreadProjection(task.childThreadId!);
+    assert.include(next.messages.at(-1)!.text, "Background stage: verify (2/2)");
+    assert.equal(
+      (yield* snapshot).turnItems.find((row) => row.type === "subagent")?.title,
+      expected,
+    );
+  }).pipe(Effect.provide(managerLayer)),
+);
+
 it.effect("observes classified manager delegates on the durable receipt without gating work", () =>
   Effect.gen(function* () {
     const { parent, engine, snapshot } = yield* managerFixture;
@@ -3237,7 +3269,7 @@ function managerQuestion(threadId: ThreadId, text: string) {
   } as const;
 }
 
-const heldManagerLayer = (fake: ReturnType<typeof makeCapturingCodexAdapter>) =>
+const heldManagerLayer = (fake: ProviderAdapter.ProviderAdapter["Service"]) =>
   Layer.mergeAll(
     ProviderReplayHarness.layerWithRegistry(
       { name: "manager-latency" },
@@ -3247,6 +3279,217 @@ const heldManagerLayer = (fake: ReturnType<typeof makeCapturingCodexAdapter>) =>
     ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
     NodeServices.layer,
   ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" })));
+
+const askManager = Effect.fn(function* (
+  engine: Effect.Success<typeof managerFixture>["engine"],
+  snapshot: Effect.Success<typeof managerFixture>["snapshot"],
+  threadId: ThreadId,
+  text: string,
+  freshContext = false,
+  creationSource: "web" | "mobile" | "mcp" = "web",
+) {
+  const send = engine.dispatch({
+    ...managerQuestion(threadId, text),
+    freshContext,
+    creationSource,
+    createdBy: creationSource === "mcp" ? "agent" : "user",
+    dispatchMode: { type: "start_immediately" },
+  });
+  yield* send;
+  yield* send;
+  const run = (yield* snapshot).runs.at(-1)!;
+  yield* engine
+    .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "run.updated" })
+    .pipe(
+      Stream.filter(
+        ({ event }) =>
+          event.type === "run.updated" &&
+          event.runId === run.id &&
+          event.payload.status === "completed",
+      ),
+      Stream.runHead,
+      Effect.timeout("5 seconds"),
+    );
+  yield* (yield* EffectOutbox.EffectOutboxV2)
+    .awaitSettled(`effect:checkpoint.capture:${run.id}`)
+    .pipe(Effect.timeout("5 seconds"));
+  return (yield* snapshot).runs.at(-1)!;
+});
+
+const stageHandoff = (
+  root: string,
+  threadId: ThreadId,
+  runId: RunId,
+  ordinal: number,
+  mode = "daytime",
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(root + "/memory", { recursive: true });
+    yield* fs.writeFileString(root + "/memory/PROFILE.md", "before-dream");
+    yield* fs.writeFileString(root + "/memory/TODOS.md", "current-todos");
+    yield* fs.writeFileString(
+      root + "/state/scheduled_handoff.json",
+      JSON.stringify({
+        version: 2,
+        mode,
+        threadId,
+        anchor: { runId, ordinal },
+        snapshot: "snapshot-marker",
+      }),
+    );
+  });
+
+it.effect("keeps provider switches independent of a silent manager handoff", () =>
+  Effect.gen(function* () {
+    const { engine, parent, snapshot, root } = yield* managerFixture;
+    yield* finishForeground(parent.threadId);
+    yield* stageHandoff(root, parent.threadId, parent.runId, 1);
+    yield* engine.dispatch({
+      ...managerQuestion(parent.threadId, "switch provider"),
+      modelSelection: { ...modelSelection, instanceId: ProviderInstanceId.make("other") },
+    });
+    const view = yield* snapshot;
+    assert.equal(view.runs.at(-1)?.providerInstanceId, "other");
+    assert.isUndefined(view.runs.at(-1)?.freshContext);
+    assert.notInclude(JSON.stringify(view.contextHandoffs), "snapshot-marker");
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "manager-switch" },
+          ProviderAdapterRegistry.layerFromAdapters([
+            adapter,
+            { ...adapter, instanceId: ProviderInstanceId.make("other") },
+          ]),
+          { databaseLayer: layerDatabase, runEffectWorker: false },
+        ),
+        ProjectStore.layer.pipe(Layer.provide(layerDatabase)),
+        NodeServices.layer,
+      ).pipe(Layer.provide(Layer.succeed(HostProcess.Environment, { Z3_GUAGUA_DOT: "1" }))),
+    ),
+  ),
+);
+
+it.live("keeps the real send when native work starts during a silent manager handoff", () =>
+  Effect.gen(function* () {
+    const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const fake = makeCapturingCodexAdapter(turns, { modelSelection, response: "reply" });
+    const capabilities = {
+      ...CodexProviderCapabilities,
+      sessions: {
+        ...CodexProviderCapabilities.sessions,
+        supportsMultipleProviderThreadsPerSession: false,
+      },
+    };
+    let probes = 0;
+    let armed = false;
+    const single = {
+      ...fake,
+      getCapabilities: () => Effect.succeed(capabilities),
+      openSession: (input: Parameters<typeof fake.openSession>[0]) =>
+        fake.openSession(input).pipe(
+          Effect.map((session) => ({
+            ...session,
+            providerSession: { ...session.providerSession, capabilities },
+            hasPendingBackgroundWork: Effect.sync(() => armed && ++probes >= 2),
+          })),
+        ),
+    };
+    yield* Effect.gen(function* () {
+      const { engine, parent, snapshot, root } = yield* managerFixture;
+      yield* finishForeground(parent.threadId);
+      const before = yield* askManager(engine, snapshot, parent.threadId, "old");
+      yield* stageHandoff(root, parent.threadId, before.id, before.ordinal);
+      armed = true;
+      const next = yield* askManager(engine, snapshot, parent.threadId, "keep working");
+      assert.isAtLeast(probes, 2);
+      assert.isUndefined(next.freshContext);
+      assert.equal(next.providerThreadId, before.providerThreadId);
+      assert.deepEqual(
+        (yield* Ref.get(turns)).map((t) => t.text),
+        ["old", "keep working"],
+      );
+    }).pipe(Effect.provide(heldManagerLayer(single)));
+  }),
+);
+
+it.live("consumes a silent manager handoff exactly once without posting it", () =>
+  Effect.gen(function* () {
+    const captured = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+    const fake = makeCapturingCodexAdapter(captured, { modelSelection, response: "reply" });
+    yield* Effect.gen(function* () {
+      const { engine, parent, snapshot, root } = yield* managerFixture;
+      const threadId = parent.threadId;
+      yield* finishForeground(threadId);
+      const ask = (text: string, fresh = false, source: "web" | "mobile" | "mcp" = "web") =>
+        askManager(engine, snapshot, threadId, text, fresh, source);
+      const before = yield* ask("old text");
+      const history = yield* snapshot;
+      yield* stageHandoff(root, threadId, before.id, before.ordinal);
+      assert.deepEqual((yield* snapshot).turnItems, history.turnItems);
+      assert.lengthOf(yield* Ref.get(captured), 1);
+      const first = yield* ask("real question");
+      assert.isTrue(first.freshContext);
+      assert.notEqual(first.providerThreadId, before.providerThreadId);
+      const next = yield* ask("next question");
+      assert.equal(next.providerThreadId, first.providerThreadId);
+      yield* stageHandoff(root, threadId, next.id, next.ordinal, "nightly");
+      yield* (yield* FileSystem.FileSystem).writeFileString(
+        root + "/memory/PROFILE.md",
+        "after-dream",
+      );
+      const nightly = yield* ask("from mobile", false, "mobile");
+      assert.isTrue(nightly.freshContext);
+      assert.notEqual(nightly.providerThreadId, next.providerThreadId);
+      yield* stageHandoff(root, threadId, nightly.id, nightly.ordinal);
+      const background = yield* ask("background receipt", false, "mcp");
+      assert.isUndefined(background.freshContext);
+      const stale = yield* ask("after receipt");
+      assert.isUndefined(stale.freshContext);
+      yield* stageHandoff(root, threadId, stale.id, stale.ordinal);
+      const manual = yield* ask("manual reset", true);
+      assert.isTrue(manual.freshContext);
+      assert.notEqual(manual.providerThreadId, stale.providerThreadId);
+      const turns = yield* Ref.get(captured);
+      assert.lengthOf(turns, 7);
+      assert.equal(turns[0]?.text, "old text");
+      assert.include(turns[1]!.text, "snapshot-marker");
+      assert.include(turns[1]!.text, "before-dream");
+      assert.include(turns[1]!.text, "current-todos");
+      assert.include(turns[1]!.text, "real question");
+      assert.notInclude(turns[1]!.text, "old text");
+      assert.equal(turns[2]?.text, "next question");
+      assert.include(turns[3]!.text, "snapshot-marker");
+      assert.include(turns[3]!.text, "from mobile");
+      assert.include(turns[3]!.text, "after-dream");
+      assert.notInclude(turns[3]!.text, "before-dream");
+      assert.notInclude(turns[4]!.text, "snapshot-marker");
+      assert.equal(turns[5]?.text, "after receipt");
+      assert.equal(turns[6]?.text, "manual reset");
+      const view = yield* snapshot;
+      assert.deepEqual(
+        view.messages.filter((m) => m.role === "user").map((m) => m.text),
+        [
+          "old text",
+          "real question",
+          "next question",
+          "from mobile",
+          "background receipt",
+          "after receipt",
+          "manual reset",
+        ],
+      );
+      assert.notInclude(JSON.stringify(view.turnItems), "snapshot-marker");
+      assert.deepEqual(
+        view.turnItems
+          .filter((i) => i.type === "user_message" && i.freshContext)
+          .map((i) => i.runId),
+        [manual.id],
+      );
+    }).pipe(Effect.provide(heldManagerLayer(fake)));
+  }),
+);
 
 const waitingTodo = {
   version: 1,
@@ -3665,4 +3908,119 @@ it.effect(
         );
       }).pipe(Effect.provide(receiptBoot(sql)), Effect.scoped);
     }).pipe(Effect.provide(layerDatabase)),
+);
+
+it.effect("applies a ledger decision once to its exact paused run across recovery", () =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    yield* engine.dispatch(pipeline(parent));
+    const task = (yield* snapshot).subagents[0]!;
+    const child = task.childThreadId!;
+    const paused = yield* endChild(child, "completed", "Choose scope\nAPPROVAL_PENDING");
+    yield* engine.recoverDelegatedTasks;
+    const decision = {
+      parent: parent.threadId,
+      child,
+      delegate: task.id,
+      run: paused,
+      questionId: 30,
+      taskId: "T353",
+      question: "Which file?",
+      choice: "Only A",
+    };
+    const apply = (input: typeof decision) =>
+      engine.acceptLedgerDecision!(input, Effect.succeed(true));
+    assert.equal(yield* engine.acceptLedgerDecision!(decision, Effect.succeed(false)), "stale");
+    assert.equal(yield* apply({ ...decision, run: RunId.make("old") }), "stale");
+    assert.equal(yield* apply({ ...decision, child: parent.threadId }), "stale");
+    assert.equal(
+      (yield* snapshot).subagents[0]!.managerCompletionReceipt?.status,
+      "approval_pending",
+    );
+    const now = yield* DateTime.now;
+    const sink = yield* EventSink.EventSinkV2;
+    const original = (yield* engine.getThreadProjection(child)).runs[0]!;
+    const approval = (state: "pending" | "resolved") =>
+      sink.write({
+        events: [
+          {
+            id: EventId.make("approval:" + state),
+            type: "runtime-request.updated",
+            threadId: child,
+            runId: paused,
+            occurredAt: now,
+            payload: {
+              id: RuntimeRequestId.make("decision"),
+              nodeId: original.rootNodeId!,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status: state,
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("child"),
+              },
+              createdAt: now,
+              resolvedAt: state === "pending" ? null : now,
+            },
+          },
+        ],
+      });
+    yield* approval("pending");
+    assert.equal(yield* apply(decision), "retry");
+    assert.equal((yield* engine.getThreadShell(child))?.pendingRuntimeRequest?.id, "decision");
+    assert.equal((yield* engine.getThreadProjection(child)).runs.length, 1);
+    yield* approval("resolved");
+    assert.deepEqual(yield* Effect.all([apply(decision), apply(decision)], { concurrency: 2 }), [
+      "delivered",
+      "delivered",
+    ]);
+    yield* engine.recoverDelegatedTasks;
+    const resumed = yield* snapshot;
+    assert.equal(resumed.subagents[0]!.managerCompletionReceipt?.status, "running");
+    assert.equal(
+      resumed.turnItems.find((i) => i.type === "subagent")?.managerCompletionReceipt?.status,
+      "running",
+    );
+    assert.equal((yield* engine.getThreadProjection(child)).runs.length, 2);
+    yield* endChild(child, "completed", "New question\nAPPROVAL_PENDING");
+    yield* engine.recoverDelegatedTasks;
+    yield* apply(decision);
+    assert.equal(
+      (yield* snapshot).subagents[0]!.managerCompletionReceipt?.status,
+      "approval_pending",
+    );
+    assert.equal((yield* engine.getThreadProjection(child)).runs.length, 2);
+  }).pipe(Effect.provide(managerLayer)),
+);
+
+it.effect("retires the exact ledger delivery after the original child has moved on", () =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    yield* engine.dispatch(pipeline(parent));
+    const task = (yield* snapshot).subagents[0]!;
+    const child = task.childThreadId!;
+    const run = yield* endChild(child, "completed", "Choose scope\nAPPROVAL_PENDING");
+    yield* engine.recoverDelegatedTasks;
+    yield* engine.dispatch({
+      type: "thread.stop",
+      threadId: parent.threadId,
+      commandId: CommandId.make("stop-pause"),
+    });
+    const outcome = yield* engine.acceptLedgerDecision!(
+      {
+        parent: parent.threadId,
+        child,
+        delegate: task.id,
+        run,
+        taskId: "T353",
+        questionId: 30,
+        question: "Which file?",
+        choice: "Only A",
+      },
+      Effect.succeed(true),
+    );
+    assert.equal(outcome, "stale");
+    assert.equal((yield* engine.getThreadProjection(child)).runs.length, 1);
+  }).pipe(Effect.provide(managerLayer)),
 );

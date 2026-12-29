@@ -7,6 +7,7 @@ import {
   pendingGuestMessageCount,
   ProviderRequestKind,
   ManagerCompletionReceipt,
+  ManagerInternalDelivery,
 } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
@@ -1871,6 +1872,7 @@ const encodeForkRunIds = Schema.encodeEffect(forkRunIdsJson);
 const decodeThreadPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
 );
+const decodeDelivery = Schema.decodeUnknownSync(Schema.fromJsonString(ManagerInternalDelivery));
 const decodeRunPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2RunJsonSchema),
 );
@@ -10888,6 +10890,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           FROM orchestration_v2_projection_turn_items item JOIN json_each(${sources}) wanted
           ON item.thread_id = json_extract(wanted.value, '$.threadId')
             AND item.turn_item_id = json_extract(wanted.value, '$.id')`;
+              // Read each local run once per batch. The extra field counts toward the page
+              // byte budget and survives an older-page merge without growing projection.runs.
+              const deliveryByRun = new Map<
+                string,
+                NonNullable<OrchestrationV2Run["internalDelivery"]>
+              >();
+              if ((local ?? full)?.records.thread.pinnedAt != null) {
+                const ids = new Set(
+                  rows.flatMap((row) =>
+                    row.sourceThreadId === threadId && row.item.runId ? [row.item.runId] : [],
+                  ),
+                );
+                if (ids.size) {
+                  const markers = yield* sql<{ run_id: string; delivery: string }>`
+                    SELECT run_id, json_extract(payload_json, '$.internalDelivery') AS delivery
+                    FROM orchestration_v2_projection_runs
+                    WHERE run_id IN (SELECT value FROM json_each(${encodeIdList([...ids])}))
+                    AND +thread_id = ${threadId} AND json_type(payload_json, '$.internalDelivery')='object'`;
+                  for (const marker of markers)
+                    deliveryByRun.set(marker.run_id, decodeDelivery(marker.delivery));
+                }
+              }
               const byIdentity = new Map(
                 payloads.map((row) => [`${row.thread_id}:${row.turn_item_id}`, row.payload_json]),
               );
@@ -10900,7 +10924,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     if (row.synthetic === undefined && payload === undefined)
                       throw new ProjectionStoreReadError({ threadId });
                     const item = row.synthetic ?? decodeTurnItemPayloadSync(payload);
+                    const internalDelivery =
+                      row.sourceThreadId === threadId && item.runId
+                        ? deliveryByRun.get(item.runId)
+                        : undefined;
                     return {
+                      ...(internalDelivery ? { internalDelivery } : {}),
                       position: row.canonicalPosition,
                       visibility: row.visibility,
                       sourceThreadId: row.sourceThreadId,

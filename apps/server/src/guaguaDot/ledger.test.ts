@@ -2,7 +2,7 @@ import * as NodeSqlite from "node:sqlite";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
+import { ProjectId, ThreadId, type OrchestrationV2DomainEvent } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -12,7 +12,13 @@ import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 
 import * as ProcessRunner from "../processRunner.ts";
-import { makeUpdateManagerLedger, readLedger, watchBoundThreads } from "./ledger.ts";
+import {
+  makeUpdateManagerLedger,
+  readLedger,
+  watchBoundThreads,
+  watchLedgerMerges,
+} from "./ledger.ts";
+import { readLedgerDecisions } from "./ledgerWake.ts";
 import { makeManagerTodos } from "./todos.ts";
 
 const AT = "2026-12-25T01:00:00.000Z";
@@ -92,6 +98,7 @@ it.live("places tasks from the ledger's own view and carries questions and live 
              "change":{"kind":"bounced","detail":"In Test → In Progress","at":"${AT}"}}', '${AT}', '${AT}'),
            ('linear', 'APP-2', 'todo', 'Quiet', '{"status":"Todo","priority":0,"mine":true,"change":null}',
              '${AT}', '${AT}');
+         INSERT INTO meta VALUES ('card:1','{"scope":"production","current":"Paused","impact":"Delay","rationale":"A","consequences":["Ship","Wait"]}');
          INSERT INTO meta VALUES ('order_revision', '4');`);
     const { items, linear, orderRevision } = readLedger(file);
     assert.deepEqual(
@@ -106,6 +113,7 @@ it.live("places tasks from the ledger's own view and carries questions and live 
     assert.equal(items[2]?.threadId, ThreadId.make("mcp:a"));
     assert.equal(items[0]?.title, "【Z3】Task T3");
     assert.isTrue(items[0]?.ledger?.facts[0]?.stale);
+    assert.equal(items[3]?.ledger?.question?.card?.impact, "Delay");
     assert.deepEqual(items[3]?.ledger?.question?.options, ["Yes", "No"]);
     assert.deepEqual(
       linear.map((issue) => [issue.key, issue.kind, issue.urgent]),
@@ -217,5 +225,69 @@ it.live("syncs once per burst, and only for threads a task is bound to", () =>
     assert.equal(yield* Queue.size(calls), 0);
     yield* watch(event("mcp:a"), event("mcp:a"), event("mcp:other"), event("mcp:a", "run.created"));
     assert.deepEqual(yield* Queue.takeAll(calls), ["sync-local"]);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("forwards confirmed GitHub merges for PR-only tasks, without a thread binding", () =>
+  Effect.gen(function* () {
+    const { create, sql, task, run, file } = yield* setup;
+    const { calls, layer, cli } = yield* makeCli;
+    const event = {
+      projectId: ProjectId.make("p"),
+      host: "github.com",
+      repository: "FlowGPT/emochi-android",
+      number: 2385,
+      mergedAt: AT,
+    };
+    const watch = (enabled = "1") =>
+      run(
+        watchLedgerMerges(
+          Stream.fromIterable([
+            { ...event, host: "gitlab.com" },
+            { ...event, repository: "../wrong/repo" },
+            { ...event, number: -1 },
+            event,
+          ]),
+        ),
+        enabled,
+      ).pipe(Effect.provide(layer));
+    yield* watch();
+    create();
+    task("T1", 1);
+    sql("PRAGMA user_version = 3;");
+    assert.equal(readLedger(file).items.length, 1);
+    yield* watch("0");
+    assert.equal(yield* Queue.size(calls), 0);
+    cli.reply = "{}";
+    yield* watch();
+    assert.equal(yield* Queue.size(calls), 1);
+    assert.equal(
+      yield* Queue.take(calls),
+      "pr-merged https://github.com/FlowGPT/emochi-android/pull/2385 " + AT,
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("replays only accepted answers for the original bound task, question and pause", () =>
+  Effect.gen(function* () {
+    const { file, create, sql, task } = yield* setup;
+    create();
+    task("T353", 1);
+    const pause = { parent: "manager", child: "child", run: "run:1", delegate: "agent:1" };
+    const decision = { ...pause, questionId: 30, taskId: "T353", question: "Where?", choice: "A" };
+    sql(`INSERT INTO bindings VALUES ('T353','thread','child','manual','${AT}',NULL);
+      INSERT INTO questions (id,task_id,question,options_json,recommended,asked_at,status,answer,answered_by)
+        VALUES (30,'T353','Where?','["A","B"]','A','${AT}','answered','A','chat');
+      INSERT INTO meta VALUES ('unrelated','plain text'),('resume:30','${JSON.stringify(decision)}'),
+        ('pause:30','${JSON.stringify(pause)}'),('accepted:run:1','30');`);
+    assert.deepEqual(readLedgerDecisions(file), [decision]);
+    sql("UPDATE questions SET answer='B'");
+    assert.deepEqual(readLedgerDecisions(file), []);
+    sql("UPDATE questions SET answer='A';UPDATE bindings SET released_at='later'");
+    assert.deepEqual(readLedgerDecisions(file), []);
+    sql(`UPDATE bindings SET released_at=NULL;
+         INSERT INTO questions (task_id,question,options_json,recommended,asked_at)
+         VALUES ('T353','Next?','["A","B"]','A','${AT}');`);
+    assert.deepEqual(readLedgerDecisions(file), []);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

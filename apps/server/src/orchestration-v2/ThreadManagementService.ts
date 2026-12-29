@@ -447,6 +447,7 @@ export type ThreadManagementError = typeof ThreadManagementError.Type;
 type ThreadManagementFailure = ThreadManagementError | Orchestrator.OrchestratorV2Error;
 
 export interface ThreadManagementServiceShape {
+  readonly acceptLedgerDecision?: Orchestrator.OrchestratorV2Shape["acceptLedgerDecision"];
   readonly managerReceipts?: Orchestrator.OrchestratorV2Shape["managerReceipts"];
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
@@ -2515,6 +2516,7 @@ const make = Effect.gen(function* () {
       },
     ),
     managerReceipts: orchestrator.managerReceipts,
+    acceptLedgerDecision: orchestrator.acceptLedgerDecision,
     getWorkspaceMoveBlocker: orchestrator.getWorkspaceMoveBlocker,
     hasUnsettledCheckpointCapture: orchestrator.hasUnsettledCheckpointCapture,
     hasUnreadSteer: orchestrator.hasUnreadSteer,

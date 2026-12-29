@@ -61,7 +61,9 @@ export function buildManagerTodoQuote(item: ManagerTodo): GuaguaBringToChatInput
   const summary = heading.replace(/[：:]$/, "") || heading;
   return {
     runId: "manager-todo",
-    questionName: fnv1aHex(item.id ?? JSON.stringify(item)),
+    questionName: item.ledger?.question
+      ? fnv1aHex(JSON.stringify([item.id, item.ledger.question.id, item.revision]))
+      : fnv1aHex(item.id ?? JSON.stringify(item)),
     code: item.id ?? "todo",
     title: [project, summary].filter(Boolean).join(" · "),
     todo: { ...item, project, title: heading + detail },

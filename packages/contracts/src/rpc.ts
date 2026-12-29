@@ -2680,6 +2680,17 @@ const ManagerTaskLedger = Schema.Struct({
       text: Schema.String,
       options: Schema.Array(Schema.String),
       recommended: Schema.String,
+      card: Schema.optional(
+        Schema.NullOr(
+          Schema.Struct({
+            scope: Schema.Literals(["standard", "production", "native"]),
+            current: Schema.String,
+            impact: Schema.String,
+            rationale: Schema.String,
+            consequences: Schema.Array(Schema.String),
+          }),
+        ),
+      ),
     }),
   ),
   facts: Schema.Array(ManagerTaskFact),

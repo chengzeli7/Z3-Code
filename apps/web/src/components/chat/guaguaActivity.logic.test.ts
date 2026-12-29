@@ -102,6 +102,78 @@ function task(
   };
 }
 
+it("uses named delegates or renamed local children without promoting stage text or prompts", () => {
+  const row = task("running", "delegate");
+  if (row.item.type !== "subagent") throw new Error("expected delegate");
+  const child = ThreadId.make("pipeline-child");
+  const original = row.item;
+  const prompt = "@pipeline implement,verify@1\n" + "仅修改指定文件。".repeat(20);
+  const project = (title: string | null, body = prompt, renamed?: string) => {
+    const item = {
+      ...original,
+      title,
+      prompt: body,
+      progress: "验证中 · 2/2",
+      result: null,
+      managerCompletionReceipt: { ...original.managerCompletionReceipt!, childThreadId: child },
+    };
+    return collectManagerActivity(
+      [{ ...row, item }],
+      owner,
+      renamed ? [{ id: child, title: renamed }] : [],
+    )[0]!;
+  };
+  const name = "Android Master 排队文案";
+  for (const title of [
+    null,
+    "",
+    "T403",
+    "【T403】",
+    "thread:delegated-task:command%3Amcp",
+    prompt,
+    prompt.slice(0, 69) + "...",
+  ]) {
+    expect(project(title).title).toBe("");
+    expect(project(title, prompt, name).title).toBe(name);
+  }
+  expect(project("后台任务", prompt, name).title).toBe(name);
+  expect(project(name, prompt, "旧名称").title).toBe(name);
+  expect(project(null, "@pipeline implement,verify\n标题：排队提示\n仅改文案").title).toBe(
+    "排队提示",
+  );
+  const long = "Please make the following edits to the source code. ".repeat(5);
+  expect(project(long.slice(0, 69) + "...", long).title).toBe("");
+  for (const title of ["T3 Code 侧栏标题", "T1000 设置", "T3-Pro 标题"]) {
+    const task = project(title, title);
+    expect(task.title).toBe(title);
+    expect(task.ledgerId).toBeUndefined();
+    expect(shortWorkTitle(title)).toBe(title);
+    expect(project(prompt, prompt, title).title).toBe(title);
+    expect(projectWork({ ...base, todos: [], tasks: [task] }).background).toHaveLength(1);
+  }
+  for (const marker of ["T403 · ", "[T403] ", "【T403】", "T403：", "T403 - ", "T403-R2 · "]) {
+    const tagged = marker + "T3 Code 侧栏标题";
+    expect(project(tagged)).toMatchObject({ title: "T3 Code 侧栏标题", ledgerId: "T403" });
+    expect(shortWorkTitle(tagged)).toBe("T3 Code 侧栏标题");
+    expect(shortWorkTitle("【Web】" + tagged + "：保留详情")).toBe("T3 Code 侧栏标题");
+  }
+  const entry = project("T403 · 排队提示");
+  expect(entry.title).toBe("排队提示");
+  expect(entry.ledgerId).toBe("T403");
+  expect(entry.evidence).toBe("验证中 · 2/2");
+  expect(entry.row.item).toMatchObject({ prompt });
+});
+
+it("filters protocol and internal names from waiting headings and launch notices", () => {
+  const row = task("running");
+  if (row.item.type !== "system_notice") throw new Error("expected notice");
+  for (const raw of ["@pipeline implement,verify", "T403", "thread:delegated-task:command%3Amcp"]) {
+    expect(shortWorkTitle(raw)).toBe("");
+    const item = { ...row.item, message: "[进行中] " + raw };
+    expect(collectManagerActivity([{ ...row, item }], owner)[0]?.title).toBe("");
+  }
+});
+
 it("keeps one result per subscription through replay, including when the request changes", () => {
   const done = task("completed", "launch", 3);
   const tasks = collectManagerActivity(
@@ -894,4 +966,30 @@ it("ignores only the current stuck snapshot and never consumes a pending approva
   expect(groups.decisions[0]?.orphans).toEqual([]);
   const newer = { ...stuck, updatedAt: "2026-12-26T00:00:00Z" };
   expect(projectWork({ ...input, orphans: [newer] }).decisions[0]?.orphans).toEqual([newer]);
+});
+
+it("keeps internal receipts on the rail, surfacing each failure or approval once", () => {
+  for (const status of ["running", "completed", "approval_pending", "failed", "updated"] as const) {
+    const row = task(status, "background");
+    if (row.item.type !== "system_notice" || !row.item.managerCompletionReceipt)
+      throw new Error("missing receipt");
+    const marked = {
+      ...row,
+      item: {
+        ...row.item,
+        managerCompletionReceipt: {
+          ...row.item.managerCompletionReceipt,
+          internalDelivery: { origin: "ledger" as const, visibility: "attention" as const },
+        },
+      },
+    };
+    const activity = collectManagerActivity([marked, marked], owner);
+    expect(activity).toHaveLength(1);
+    expect(withManagerTasks([], activity)).toHaveLength(
+      status === "failed" || status === "approval_pending" ? 1 : 0,
+    );
+    expect(
+      withManagerTasks([], collectManagerActivity([task(status, "scheduled")], owner)),
+    ).toHaveLength(1);
+  }
 });

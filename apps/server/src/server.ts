@@ -46,7 +46,8 @@ import * as LaunchCompletionNoticeTracker from "./mcp/LaunchCompletionNoticeTrac
 import { startManagerReceipts } from "./mcp/managerReceiptWorker.ts";
 import * as GuaguaDotConfig from "./guaguaDot/enabled.ts";
 import * as GuaguaDot from "./guaguaDot/service.ts";
-import { watchBoundThreads } from "./guaguaDot/ledger.ts";
+import { watchLedgerWakes } from "./guaguaDot/ledgerWake.ts";
+import { watchBoundThreads, watchLedgerMerges } from "./guaguaDot/ledger.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { withRootRequestSpans, withUntracedRequests } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -774,6 +775,14 @@ const layerManagerLedgerWorker = Layer.effectDiscard(
     ),
   ),
 ).pipe(Layer.provide(ProcessRunner.layer));
+const layerLedgerMergeWorker = Layer.effectDiscard(
+  Effect.gen(function* () {
+    if (!(yield* GuaguaDotConfig.guaguaDotEnabled)) return;
+    const pulls = yield* PullRequestService.PullRequestService;
+    const merges = yield* pulls.subscribeMerges;
+    yield* ServerActivation.forkParked(watchLedgerMerges(merges));
+  }),
+).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProcessRunner.layer));
 const layerThreadPullRequestWorker = Layer.effectDiscard(
   ThreadPullRequestService.make.pipe(Effect.flatMap((service) => service.start())),
 ).pipe(Layer.provide(layerPullRequestService));
@@ -838,6 +847,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(layerServerRestart),
   ),
   layerThreadPullRequestWorker,
+  layerLedgerMergeWorker,
   KeepAwake.layer,
   DelegatedTaskAnalytics.layer,
   Layer.effectDiscard(
@@ -1509,6 +1519,9 @@ const layerMakeServer = Layer.unwrap(
       // Discard unused forks before runtime shutdown closes the provider connections.
       layerBackgroundCompactionWorker,
       layerManagerLedgerWorker,
+      Layer.effectDiscard(Effect.forkScoped(watchLedgerWakes)).pipe(
+        Layer.provide(ProcessRunner.layer),
+      ),
       Layer.effectDiscard(Effect.forkScoped(GuaguaDot.serve)).pipe(
         Layer.provide(
           Layer.mergeAll(

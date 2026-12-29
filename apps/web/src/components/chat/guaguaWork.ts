@@ -1,4 +1,4 @@
-import { parseTodoFields } from "@t3tools/shared/guaguaTodo";
+import { managerLedgerMarker, managerTaskTitle, parseTodoFields } from "@t3tools/shared/guaguaTodo";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { ThreadId, type EnvironmentId, type ManagerTodo } from "@t3tools/contracts";
 import {
@@ -60,11 +60,9 @@ export function readCompletedGoals(text: string): ManagerTodo[] {
 
 export function shortWorkTitle(raw: string) {
   // The ledger keeps the brief after a colon and prompts after the first line.
-  const heading = splitTodoTitle(workLinkLabels(raw))
-    .heading.split("\n")[0]!
-    .replace(/^[【[]?T\d+[】\]]?[ ·:：-]+/i, "")
-    .replace(/[：:]$/, "")
-    .trim();
+  const { heading: label } = splitTodoTitle(workLinkLabels(raw));
+  const heading = managerTaskTitle(label.replace(/[：:]$/, ""));
+  if (!heading) return "";
   const characters = Array.from(heading);
   if (characters.length <= 48) return heading;
   const prefix = characters.slice(0, 47).join("");
@@ -274,11 +272,11 @@ export function projectWork(input: {
   const markerOf = (task: ManagerActivity) => {
     if (task.receipt.environmentId && task.receipt.environmentId !== input.environmentId)
       return null;
-    const pattern = /^(?:【|\[)?(T\d+)(?=[】\]\s:：·])/;
     const item = task.row.item;
     return (
-      (item.type === "subagent" && pattern.exec(item.prompt)?.[1]) ||
-      pattern.exec(task.title)?.[1] ||
+      (item.type === "subagent" && managerLedgerMarker(item.prompt)?.id) ||
+      task.ledgerId ||
+      managerLedgerMarker(task.title)?.id ||
       null
     );
   };

@@ -2293,7 +2293,16 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       title: mode === "ordinary" ? "Coding" : "总管",
       pinned: true as const,
     };
-    using _environment = installFakeEnvironment([thread], {
+    // A missing, non-pipeline child expires its approval as soon as shells are available.
+    const review = {
+      ...threadWithHistory("child-review", 1),
+      pendingRuntimeRequest: {
+        id: RuntimeRequestId.make("pending-review"),
+        kind: "permission" as const,
+        createdAt: DateTime.makeUnsafe("2026-03-17T19:12:28.000Z"),
+      },
+    };
+    using _environment = installFakeEnvironment([thread, review], {
       extraProjects: [{ id: projectId, title: "Z3 Dot" }],
       guaguaManagerIdentity: {
         projectId,
@@ -2967,6 +2976,99 @@ it("restores the manager rail and follows a quoted todo send from history", asyn
   });
 });
 
+it("shows human titles on replayed pipeline receipts without losing stage details", async () => {
+  await page.viewport(1440, 900);
+  const projectId = ProjectId.make("dot-title");
+  const thread = {
+    ...threadWithHistory("title-manager", 2),
+    projectId,
+    title: "总管",
+    pinned: true as const,
+  };
+  const renamed = {
+    ...threadWithHistory("renamed-child", 1),
+    providerSubagentOf: thread.id,
+    projectId,
+    title: "更新排队提示",
+  };
+  using _environment = installFakeEnvironment([thread, renamed], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: { projectId, threadId: thread.id, silentReceipts: true },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  const runId = thread.runs.at(-1)!.id;
+  const unknown = ThreadId.make("pipeline-child");
+  const pipelinePrompt = "@pipeline implement,verify\n" + "仅改排队文案，保留其他行为。".repeat(10);
+  const updateStage = async (progress: string, title: string | null, childThreadId = unknown) => {
+    const key = "pipeline-" + childThreadId;
+    const status = "running" as const;
+    const payload = {
+      ...assistantItem(thread.id, runId, key, childThreadId === unknown ? 4 : 5, ""),
+      type: "subagent" as const,
+      status,
+      title,
+      subagentId: NodeId.make(key),
+      origin: "app_owned" as const,
+      driver: ProviderDriverKind.make("codex"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      childThreadId,
+      prompt: pipelinePrompt,
+      progress,
+      result: null,
+      managerCompletionReceipt: {
+        source: "delegate" as const,
+        parentThreadId: thread.id,
+        parentProjectId: projectId,
+        parentRunId: runId,
+        childThreadId,
+        key,
+        status,
+        followUpOwnership: {
+          index: 1,
+          round: 1,
+          fixing: progress === "修复中",
+          runtimeMode: "approval-required" as const,
+          interactionMode: "default" as const,
+        },
+      },
+    };
+    await act(() => emitThreadEvent(thread.id, { type: "turn-item.updated", payload }));
+  };
+  const receipt = () => document.querySelector('[data-manager-receipt="running"]');
+  await updateStage("编码中", pipelinePrompt.slice(0, 69) + "...");
+  await vi.waitFor(() => expect(receipt()?.textContent).toContain("进行中 · 后台任务"));
+  const row = receipt()!;
+  await updateStage("验证中", null);
+  await vi.waitFor(() => expect(receipt()?.textContent).toContain("进行中 · 后台任务"));
+  await updateStage("验证中", "T403");
+  await vi.waitFor(() => expect(receipt()?.textContent).toContain("进行中 · 后台任务"));
+  await updateStage("验证中", "T3 Code 侧栏标题");
+  await vi.waitFor(() => expect(receipt()?.textContent).toContain("进行中 · T3 Code 侧栏标题"));
+  await updateStage("复审中", "Android Master 排队文案");
+  await vi.waitFor(() =>
+    expect(receipt()?.textContent).toContain("进行中 · Android Master 排队文案"),
+  );
+  expect(receipt()).toBe(row);
+  await act(() => row.querySelector("button")!.click());
+  await vi.waitFor(() => expect(row.textContent).toContain("复审中"));
+  await updateStage("编码中", pipelinePrompt, renamed.id);
+  await vi.waitFor(() =>
+    expect(
+      [...document.querySelectorAll('[data-manager-receipt="running"]')].some((entry) =>
+        entry.textContent?.includes("进行中 · 更新排队提示"),
+      ),
+    ).toBe(true),
+  );
+});
+
 it("keeps chat focus and goal order across two background tasks and replayed outcomes", async () => {
   await page.viewport(1440, 900);
   const projectId = ProjectId.make("dot-concurrent");
@@ -3197,10 +3299,10 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
     "【Z3 Code】验证后台回执去重",
     `【${longProject}】${longTitle}`,
     "【Bot】恢复权限",
-    "【Z3 Code】联验消息交接",
+    "【Z3 Code】T3 Code 侧栏标题",
     "【Android】确认测试包",
     "【Android】审核体验修复",
-    "【Bot】恢复服务",
+    "【Bot】@pipeline implement,verify\n恢复服务",
   ];
   const items = titles.map((title, index) => ({
     group: index < 5 ? ("working" as const) : ("waiting" as const),
@@ -3269,6 +3371,13 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   await act(() => wait().click());
   await act(() => recent().click());
   expect(rail().querySelectorAll('[data-work-phase="waiting"]')).toHaveLength(6);
+  const waitingTitles = [
+    ...rail().querySelectorAll('[data-work-phase="waiting"] [data-work-title]'),
+  ].map((node) => node.textContent);
+  expect(waitingTitles).toContain("后台任务");
+  expect(waitingTitles).toContain("确认测试包");
+  expect(waitingTitles).toContain("T3 Code 侧栏标题");
+  expect(rail().textContent).not.toContain("@pipeline");
   expect(rail().querySelectorAll('[data-work-phase="done"]')).toHaveLength(1);
   expect(recent().lastElementChild?.textContent).toBe("1");
   for (const goal of rail().querySelectorAll("[data-work-phase]")) {
@@ -3774,11 +3883,13 @@ const sentItem = (
   ...fields,
 });
 
-it("silences ledger receipts without hiding a subsequent manager alert", async () => {
+it("silences ledger progress and terminal replies while surfacing a durable failure once", async () => {
   await using opened = await openMessenger("ledger", false);
   const { manager } = opened;
   const reminder = { messageId: MessageId.make("ledger-trigger"), text: "[台账提醒]\n- x" };
-  const run = runningRun(manager.id, "ledger-run", 2, reminder.messageId);
+  const internalDelivery = { origin: "ledger", visibility: "attention" } as const;
+  const run = { ...runningRun(manager.id, "ledger-run", 2, reminder.messageId), internalDelivery };
+  const before = shownInChat();
   await act(() => emitThreadEvent(manager.id, { type: "run.updated", payload: run }));
   const send = (payload: OrchestrationV2TurnItem) =>
     act(() => emitThreadEvent(manager.id, { type: "turn-item.updated", payload }));
@@ -3786,13 +3897,37 @@ it("silences ledger receipts without hiding a subsequent manager alert", async (
     sentItem(manager.id, reminder, run.id, 10, {
       inputIntent: "turn_start",
       createdBy: "agent",
-      creationSource: "mcp",
+      creationSource: "server",
     }),
   );
-  await send(assistantItem(manager.id, run.id, "receipt", 11, "无需补登，圆桌讨论进行中"));
-  await send(assistantItem(manager.id, run.id, "alert", 12, "构建失败，请查看日志"));
-  await expect.element(page.getByText("构建失败，请查看日志")).toBeVisible();
-  expect(managerChat().textContent).not.toMatch(/台账提醒|无需补登/);
+  const progress = assistantItem(manager.id, run.id, "progress", 11, "我核对 APP-19080 的取消记录");
+  await send({ ...progress, streaming: true, status: "running" });
+  expect(shownInChat()).toEqual(before);
+  await send(progress);
+  await send(assistantItem(manager.id, run.id, "receipt", 12, "APP-19080 已取消"));
+  expect(shownInChat()).toEqual(before);
+  const failure = {
+    ...assistantItem(manager.id, run.id, "alert", 13, ""),
+    type: "system_notice" as const,
+    status: "failed" as const,
+    level: "warning" as const,
+    message: "[失败] 构建失败，请查看日志",
+    managerCompletionReceipt: {
+      source: "background" as const,
+      internalDelivery,
+      parentThreadId: manager.id,
+      parentProjectId: manager.projectId,
+      parentRunId: null,
+      key: "test",
+      status: "failed" as const,
+    },
+  };
+  await send(failure);
+  await send(failure);
+  await vi.waitFor(() =>
+    expect(managerChat().querySelectorAll('[data-manager-receipt="failed"]')).toHaveLength(1),
+  );
+  expect(managerChat().textContent).not.toMatch(/台账提醒|APP-19080/);
   expect(managerChat().textContent).toContain("ledger: question 0");
 });
 
@@ -4177,4 +4312,164 @@ it("shows one actionable card for a stuck thread with a ledger binding and a rep
   );
   await userEvent.click(buttons("去处理")[0]!);
   await vi.waitFor(() => expect(hasThreadSubscriber(child.id)).toBe(true));
+});
+
+it("shares a ledger decision between chat and the rail and clears both on reconnect", async () => {
+  await page.viewport(1280, 800);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const projectId = ProjectId.make("decision-dot");
+  const manager = {
+    ...threadWithHistory("decision-manager", 1),
+    projectId,
+    title: "总管",
+    pinned: true as const,
+  };
+  using _environment = installFakeEnvironment([manager], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+  });
+  const question = {
+    id: 30,
+    text: "只重打 A 包吗？",
+    options: ["重打 A 包", "等明天"],
+    recommended: "重打 A 包",
+    card: {
+      scope: "standard",
+      current: "构建暂停",
+      impact: "测试推迟",
+      rationale: "只改了 A",
+      consequences: ["更新 A", "保留旧包"],
+    },
+  };
+  const task = {
+    id: "T353",
+    revision: 7,
+    group: "decision",
+    title: "重打包",
+    threadId: null,
+    status: null,
+    ledger: {
+      phase: "question",
+      overdue: false,
+      note: null,
+      waitKind: null,
+      waitFor: null,
+      changedAt: null,
+      question,
+      facts: [],
+    },
+  };
+  let answered = false;
+  const response = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<void>();
+  const calls: Array<Record<string, unknown>> = [];
+  using _update = answerRpc(WS_METHODS.managerUpdateLedger, (input: Record<string, unknown>) => {
+    calls.push(input);
+    if (calls.length === 1)
+      return Effect.promise(async () => {
+        await response.promise;
+        return { status: "unavailable" };
+      });
+    if (calls.length === 2) return Effect.succeed({ status: "blocked" });
+    return Effect.promise(async () => {
+      await pending.promise;
+      answered = true;
+      return { status: "ok" };
+    });
+  });
+  using _todos = answerRpc(WS_METHODS.managerTodos, () =>
+    Stream.make({
+      items: answered ? [] : [task],
+      orderRevision: 1,
+    }).pipe(Stream.concat(Stream.never)),
+  );
+  using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+    Stream.make({ runs: [], workflows: [], questions: [] }).pipe(Stream.concat(Stream.never)),
+  );
+  const reconnect = () =>
+    appAtomRegistry.refresh(
+      serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+    );
+  reconnect();
+  appAtomRegistry.refresh(
+    serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  const toggle = () =>
+    page.elementLocator(document.querySelector("[data-manager-activity-toggle]")!).click();
+  const card = () => document.querySelector("[data-ledger-question='30']");
+  await vi.waitFor(() => expect(card()?.textContent).toContain("测试推迟"));
+  if (!card()?.closest("[data-manager-activity]")) await toggle();
+  await vi.waitFor(() => expect(card()?.closest("[data-manager-activity]")).toBeTruthy());
+  await page.screenshot({ path: "__screenshots__/decision-rail.png" });
+  await toggle();
+  await vi.waitFor(() => expect(card()?.closest("[data-manager-question]")).toBeTruthy());
+  expect(card()?.textContent).toContain("保留旧包");
+  const button = () => card()!.querySelector<HTMLButtonElement>("[data-ledger-action=answer]")!;
+  const text = () => card()?.querySelector("[role=status]")?.textContent;
+  const confirm = async () => {
+    await act(() => button().click());
+    await act(() => button().click());
+  };
+  const verifyOpen = async () => {
+    const refresh = card()!.querySelector<HTMLButtonElement>("[data-ledger-recheck]")!;
+    expect(refresh).toBeTruthy();
+    await act(() => refresh.click());
+    await vi.waitFor(() => expect(button().disabled).toBe(false));
+  };
+  const choice = button();
+  expect(card()?.closest("[data-manager-question]")?.textContent).toContain("T353 · 重打包");
+  expect(choice.disabled).toBe(false);
+  await page.screenshot({ path: "__screenshots__/decision-chat.png" });
+  await act(() => choice.click());
+  expect(calls).toHaveLength(0);
+  await act(() => choice.click());
+  await vi.waitFor(() =>
+    expect(calls).toEqual([
+      { action: "answer", id: "T353", revision: 7, questionId: 30, choice: "重打 A 包" },
+    ]),
+  );
+  await toggle();
+  await vi.waitFor(() => expect(text()).toContain("正在提交"));
+  expect(button().disabled).toBe(true);
+  await act(() => response.resolve());
+  await vi.waitFor(() => expect(text()).toContain("结果未知"));
+  await toggle();
+  await vi.waitFor(() => expect(text()).toContain("结果未知"));
+  expect(button().disabled).toBe(true);
+  expect(calls).toHaveLength(1);
+  await verifyOpen();
+  await toggle();
+  await vi.waitFor(() => expect(card()?.closest("[data-manager-activity]")).toBeTruthy());
+  await confirm();
+  await vi.waitFor(() => expect(text()).toContain("未被接受"));
+  expect(document.body.textContent).not.toContain("请先答复未答问题");
+  expect(button().disabled).toBe(true);
+  await verifyOpen();
+  await confirm();
+  await vi.waitFor(() => expect(calls).toHaveLength(3));
+  await act(() => pending.resolve());
+  await vi.waitFor(() => expect(text()).toContain("答复已收到"));
+  await toggle();
+  await vi.waitFor(() => expect(text()).toContain("答复已收到"));
+  expect(button().disabled).toBe(true);
+  await act(() => {
+    reconnect();
+  });
+  await vi.waitFor(() => expect(card()).toBeNull());
+  expect(document.querySelector("[data-manager-pending]")).toBeNull();
+  await toggle();
+  await vi.waitFor(() => expect(document.querySelector("[data-manager-activity]")).toBeTruthy());
+  expect(card()).toBeNull();
 });

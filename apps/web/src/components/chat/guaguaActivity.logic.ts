@@ -1,3 +1,8 @@
+import {
+  managerBriefTitle,
+  managerLedgerMarker,
+  managerTaskTitle,
+} from "@t3tools/shared/guaguaTodo";
 import type { ThreadStructureVisibleTurnItem } from "@t3tools/client-runtime/state/shell";
 import { isCompleteTurnItemRow } from "@t3tools/client-runtime/state/threads";
 import {
@@ -6,6 +11,7 @@ import {
   MessageId,
   type ManagerCompletionReceipt,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2Run,
   type ProjectId,
   type RunId,
   type ThreadId,
@@ -29,6 +35,7 @@ export interface ManagerActivity {
   receipt: ManagerCompletionReceipt;
   row: OrchestrationV2ProjectedTurnItem;
   title: string;
+  ledgerId?: string;
   evidence: string;
   updatedAt: number;
 }
@@ -48,7 +55,9 @@ function receiptId(receipt: ManagerCompletionReceipt) {
 export function collectManagerActivity(
   rows: readonly ThreadStructureVisibleTurnItem[],
   owner: { threadId: ThreadId; projectId: ProjectId },
+  children: readonly { id: ThreadId; title: string }[] = [],
 ): ManagerActivity[] {
+  const childTitles = new Map(children.map((child) => [child.id, child.title]));
   const tasks = new Map<string, ManagerActivity>();
   for (const row of rows) {
     if (!isCompleteTurnItemRow(row)) continue;
@@ -103,21 +112,32 @@ export function collectManagerActivity(
           item.progress ||
           item.title ||
           "";
-    const summary =
-      item.type === "system_notice"
-        ? evidence
+    const child = receipt.childThreadId;
+    const knownTitle = child && !receipt.environmentId ? childTitles.get(child) : undefined;
+    const sourceTitle =
+      item.type === "subagent"
+        ? item.title
+        : evidence
             .replace(/^\[(进行中|等待审批或答复|已完成|失败|已取消|有更新)\]\s*/, "")
             .replace(/^等待审批或答复 · /, "")
-        : evidence;
-    const title = (item.type === "subagent" ? item.title || summary || item.prompt : summary)
-      .split("\n")[0]!
-      .split(receipt.childThreadId ? " · " + receipt.childThreadId : "\n")[0]!
-      .trim();
+            .split(child ? " · " + child : "\n")[0];
+    const ledgerId = managerLedgerMarker(sourceTitle)?.id;
+    const prompt = item.type === "subagent" ? item.prompt : "";
+    const explicit =
+      sourceTitle === child || sourceTitle === receipt.key
+        ? undefined
+        : managerTaskTitle(sourceTitle, prompt);
+    const title =
+      item.type === "subagent" && (!explicit || explicit === "后台任务")
+        ? (managerTaskTitle(knownTitle ?? item.remoteChild?.title, item.prompt) ??
+          managerBriefTitle(item.prompt))
+        : explicit;
     tasks.set(id, {
       id,
       receipt,
       row: position === row.position ? row : { ...row, position },
-      title,
+      ...(ledgerId ? { ledgerId } : {}),
+      title: title ?? "",
       evidence,
       updatedAt,
     });
@@ -147,55 +167,42 @@ export function dotDeliveryText({ item }: OrchestrationV2ProjectedTurnItem): str
   return null;
 }
 
-// A ledger run can also carry a real alert. Only suppress bookkeeping acknowledgements.
-function ledgerReceipt(text: string) {
-  const body = text.trim().replace(/\*\*/g, "");
-  if (/[?？]|故障|请你|请承泽|失败|阻塞求助/.test(body)) return false;
-  if (/^(?:这条)?(?:暂时|当前|现在)?还?不需要你拍板/.test(body)) return true;
-  if (/需要你/.test(body)) return false;
-  return (
-    /^(?:无需(?:补登|登记|更新)|不(?:用|必|需要)补登|已(?:补登|同步通知|核对台账|登记台账|更新台账))/.test(
-      body,
-    ) ||
-    /^已确认.{0,64}(?:无需登记|未到需拍板|无需补登)/.test(body) ||
-    /^(?:已更新|已将)?\s*T\d+.{0,40}(?:台账|收进备忘|登记|已更新)/.test(body)
-  );
-}
-
-// Extract deliveries before background routing and turn folding can swallow them.
-// Retain user-role relay markers until routing has removed their associated replies.
-export function managerTimeline(entries: readonly TimelineEntry[]) {
+// The run projection is durable even when the initiating item is outside the loaded page.
+// Never infer ownership from assistant prose, an MCP prefix or the latest active run.
+export function managerTimeline(
+  entries: readonly TimelineEntry[],
+  runs: readonly Pick<OrchestrationV2Run, "id" | "internalDelivery">[] = [],
+) {
   const conversation: TimelineEntry[] = [];
   // Sent, but waiting for a turn of their own. They have no part in any turn's folding yet.
   const queued: MessageRow[] = [];
   const deliveries: EventRow[] = [];
   const sentMessageIds = new Set<string>();
-  const ledgerRuns = new Set<RunId>();
+  const internalRuns = new Set(
+    runs.filter((run) => run.internalDelivery?.visibility === "attention").map((run) => run.id),
+  );
   for (const entry of entries) {
-    if (entry.kind === "message" && entry.message.runId) {
-      const { role, runId, text, createdBy, inputIntent, streaming } = entry.message;
-      if (role === "user") {
-        if (createdBy === "agent" && /^\s*\[台账提醒\]/.test(text)) {
-          if (inputIntent !== "steer") ledgerRuns.add(runId);
-          continue;
-        }
-        if (ledgerRuns.has(runId) && isManagerUserMessage(entry.message)) ledgerRuns.delete(runId);
-      } else if (
-        role === "assistant" &&
-        ledgerRuns.has(runId) &&
-        (streaming || ledgerReceipt(text))
-      ) {
+    if (entry.internalRunId) internalRuns.add(entry.internalRunId);
+  }
+  for (const entry of entries) {
+    if (entry.kind === "message") {
+      const message = entry.message;
+      if (
+        message.runId &&
+        internalRuns.has(message.runId) &&
+        (message.role === "assistant" ||
+          (message.role === "user" &&
+            message.createdBy === "agent" &&
+            message.creationSource === "server" &&
+            !message.id.startsWith("dot:voice:")))
+      )
         continue;
-      }
-    }
-    if (
-      entry.kind === "sent-message" &&
+    } else if (
+      (entry.kind === "sent-message" || entry.kind === "html-render") &&
       entry.runId &&
-      ledgerRuns.has(entry.runId) &&
-      ledgerReceipt(entry.text)
-    ) {
+      internalRuns.has(entry.runId)
+    )
       continue;
-    }
     const projectedItem =
       entry.kind === "work"
         ? entry.entry.projectedItem
@@ -249,7 +256,7 @@ export function managerTimeline(entries: readonly TimelineEntry[]) {
       });
     }
   }
-  return { conversation, deliveries, queued, ledgerRuns };
+  return { conversation, deliveries, queued, internalRuns };
 }
 
 // Keep the original projection position, even when a late result updates an older turn.
@@ -259,13 +266,15 @@ export function withManagerTasks(
   deliveries: readonly EventRow[] = [],
 ) {
   if (!tasks.length && !deliveries.length) return rows;
-  const events: EventRow[] = tasks.map((task) => ({
-    kind: "event",
-    id: task.id,
-    projectedItem: task.row,
-    createdAt: DateTime.formatIso(task.row.item.startedAt ?? task.row.item.updatedAt),
-    managerActivity: task,
-  }));
+  const events: EventRow[] = tasks
+    .filter((task) => !task.receipt.internalDelivery || needsAttention(task.receipt))
+    .map((task) => ({
+      kind: "event",
+      id: task.id,
+      projectedItem: task.row,
+      createdAt: DateTime.formatIso(task.row.item.startedAt ?? task.row.item.updatedAt),
+      managerActivity: task,
+    }));
   events.push(...deliveries);
   events.sort((a, b) => a.projectedItem.position - b.projectedItem.position);
   const result: MessagesTimelineRow[] = [];
@@ -314,7 +323,7 @@ type UnfinishedRow = Extract<MessagesTimelineRow, { kind: "manager-unfinished" }
 interface ManagerTurnState {
   readonly entries: readonly TimelineEntry[];
   readonly queued?: readonly MessagesTimelineRow[];
-  readonly ledgerRuns?: ReadonlySet<RunId>;
+  readonly internalRuns?: ReadonlySet<RunId>;
   /** Puts the visible messages in the order they appeared. */
   readonly place: (
     rows: readonly MessagesTimelineRow[],
@@ -501,8 +510,29 @@ export function quietManagerRows(rows: MessagesTimelineRow[], turn?: ManagerTurn
   const unread = turn?.isWorking ? deriveUnreadSteerIds(turn.entries, active) : new Set<string>();
   let visible = rows.concat(turn?.queued ?? []).filter(isManagerConversationRow);
   if (turn) {
+    const unfinished = unfinishedTurns(turn, active);
+    // A failed background run may have only an error event, or just a terminal run.
+    // Place its single alert by server time, including when paging back through older errors.
+    for (const [runId, failure] of unfinished) {
+      if (!turn.internalRuns?.has(runId) || failure.outcome === "interrupted") continue;
+      const failed = turn.entries.findLast(
+        (entry) => timelineEntryFailedItem(entry)?.runId === runId,
+      );
+      const message = turn.entries.find(
+        (entry) => entry.kind === "message" && entry.message.runId === runId,
+      );
+      const latest = turn.latestRun?.runId === runId ? turn.latestRun : null;
+      visible.push({
+        kind: "manager-unfinished",
+        id: "manager-unfinished:" + runId,
+        createdAt:
+          failed?.createdAt ?? latest?.completedAt ?? message?.createdAt ?? latest?.startedAt ?? "",
+        ...failure,
+      });
+      unfinished.delete(runId);
+    }
     visible = turn.place(visible, turn.latestRun?.runId ?? null);
-    visible = withUnfinishedTurns(visible, unfinishedTurns(turn, active));
+    visible = withUnfinishedTurns(visible, unfinished);
   }
   // Rebuild a single inert wait. No group, label, disclosure or tool payload.
   // It is always last, below everything you sent, until a reply streams there instead.
@@ -512,7 +542,7 @@ export function quietManagerRows(rows: MessagesTimelineRow[], turn?: ManagerTurn
   const working =
     wait !== undefined ||
     (turn?.isWorking === true && (turn.isCompacting === true || visible.some(streaming)));
-  if (working && !(active && turn?.ledgerRuns?.has(active)) && !streaming(visible.at(-1))) {
+  if (working && !(active && turn?.internalRuns?.has(active)) && !streaming(visible.at(-1))) {
     visible.push({
       kind: "thinking",
       id: wait?.id ?? LIVE_ACTIVITY_ROW_ID,
@@ -534,11 +564,14 @@ export function activitySummary(text: string) {
 }
 
 export function splitTodoTitle(title: string) {
-  const prefix = /^【([^【】]+)】\s*(?=\S)/.exec(title);
+  const prefix = managerLedgerMarker(title) ? null : /^【([^【】]+)】\s*(?=\S)/.exec(title);
   const project = prefix?.[1]?.trim() || null;
   const body = project && prefix ? title.slice(prefix[0].length) : title;
   // Keep the delimiter with the title and leave URLs, times and port numbers intact.
-  const split = body.search(/：|:\s/);
-  if (split <= 0) return { project, heading: body, detail: "" };
+  // A colon belonging to a ledger marker precedes the actual heading.
+  const offset = managerLedgerMarker(body)?.length ?? 0;
+  const boundary = body.slice(offset).search(/：|:\s/);
+  if (boundary <= 0) return { project, heading: body, detail: "" };
+  const split = offset + boundary;
   return { project, heading: body.slice(0, split + 1), detail: body.slice(split + 1) };
 }

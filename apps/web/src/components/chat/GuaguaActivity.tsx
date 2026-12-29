@@ -28,6 +28,7 @@ import { guaguaOrphanKey, useGuaguaRailStore } from "../../backgroundRelayStore"
 import {
   FeishuNotes,
   LedgerActions,
+  LedgerAnswers,
   LinearRow,
   PromiseDetails,
   QuestionOptions,
@@ -47,6 +48,7 @@ import {
 } from "./guaguaWork";
 import type { ManagerCompletionReceipt, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { useGT } from "gt-react";
+import { managerTaskTitle } from "@t3tools/shared/guaguaTodo";
 import {
   ChevronRightIcon,
   CheckIcon,
@@ -222,21 +224,22 @@ export function ManagerReceipt({
   const label = useStatusLabel(status);
   const [expanded, setExpanded] = useState(false);
   const decision = needsAttention(task.receipt);
-  const title = activitySummary(task.title);
+  const gt = useGT();
+  const title = activitySummary(task.title) || gt`Background task`;
   return (
     <ManagerStatusPill
       data-manager-receipt={status}
       tone={
         decision ? "warning" : status === "completed" || status === "running" ? "success" : "muted"
       }
-      summary={!decision && title ? label + " · " + title : label}
+      summary={decision ? label : label + " · " + title}
       expanded={expanded}
       onToggle={async () => {
         if (expanded) setExpanded(false);
         else if (!(await openReceiptPanel(panelRef, task))) setExpanded(true);
       }}
     >
-      {decision && <p className="leading-relaxed wrap-anywhere">{title || task.evidence}</p>}
+      {decision && <p className="leading-relaxed wrap-anywhere">{title}</p>}
       {expanded && <Evidence task={task} />}
       {(decision || expanded) && <OpenTask task={task} open={open} />}
     </ManagerStatusPill>
@@ -256,6 +259,7 @@ function ActivityItem({
 }) {
   const gt = useGT();
   const label = useStatusLabel(task.receipt.status);
+  const title = activitySummary(task.title) || gt`Background task`;
   const [expanded, setExpanded] = useState(false);
   const attention = needsAttention(task.receipt);
   const running = task.receipt.status === "running";
@@ -275,7 +279,7 @@ function ActivityItem({
         <button
           className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-md text-muted-foreground hover:bg-foreground/12"
           type="button"
-          aria-label={gt`Open thread` + " · " + task.title}
+          aria-label={gt`Open thread` + " · " + title}
           onClick={() => open(childThreadId, task.receipt.environmentId)}
         >
           <Icon className="size-4" />
@@ -288,9 +292,7 @@ function ActivityItem({
       <div className="min-w-0 flex-1">
         <details onToggle={(event) => setExpanded(event.currentTarget.open)}>
           <summary className="cursor-pointer list-none rounded-md hover:underline focus-visible:outline-ring">
-            <span className="block truncate text-xs leading-4.5 font-medium">
-              {activitySummary(task.title) || gt`Background task`}
-            </span>
+            <span className="block truncate text-xs leading-4.5 font-medium">{title}</span>
             <span className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground wrap-anywhere">
               <span
                 className={cn(
@@ -299,7 +301,10 @@ function ActivityItem({
               >
                 {label}
               </span>
-              {task.row.item.type === "subagent" && task.evidence && task.title !== task.evidence
+              {task.row.item.type === "subagent" &&
+              task.evidence &&
+              task.evidence !== task.row.item.title &&
+              task.title !== task.evidence
                 ? " · " + activitySummary(task.evidence.slice(0, 240))
                 : ""}
             </span>
@@ -336,7 +341,7 @@ function RelayItem({
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-xs leading-4.5 font-medium">
-          {workLinkLabels(item.title ?? "") || gt`Background task`}
+          {workLinkLabels(managerTaskTitle(item.title) ?? "") || gt`Background task`}
         </span>
         <span className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground wrap-anywhere">
           {completed ? (
@@ -823,7 +828,6 @@ function GoalRow({
         )}
       </div>
       {direct &&
-        updateLedger &&
         goal.todos.map(
           (entry) =>
             entry.ledger?.question && (
@@ -1228,7 +1232,10 @@ function WorkPanel({
   const writeLedger = async (input: Parameters<NonNullable<UpdateLedger>>[0]) => {
     const result = await ledgerCommand({ environmentId: threadRef.environmentId, input });
     const status = result._tag === "Success" ? result.value.status : "unavailable";
-    if (status !== "ok") {
+    // Answer feedback and retry live with the question on both surfaces.
+    if (input.action === "answer") {
+      if (status === "stale") query.refresh();
+    } else if (status !== "ok") {
       toastManager.add({
         type: "error",
         title:
@@ -1441,7 +1448,7 @@ function WorkPanel({
             <Disclosure
               secondary
               label={gt`Background activity`}
-              summary={shortWorkTitle(groups.background[0]!.title)}
+              summary={shortWorkTitle(groups.background[0]!.title) || gt`Background task`}
               count={groups.background.length}
               expanded={background}
               toggle={() => setBackground(!background)}
@@ -1543,6 +1550,18 @@ export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
   const todos = useEnvironmentQuery(
     serverEnvironment.managerTodos({ environmentId: props.threadRef.environmentId, input: {} }),
   );
+  const canAnswer = useAtomValue(
+    serverEnvironment.updateManagerLedger.permissionAtom(props.threadRef.environmentId),
+  );
+  const answer = useAtomCommand(serverEnvironment.updateManagerLedger, { reportFailure: false });
+  const update: UpdateLedger =
+    canAnswer && !todos.error && todos.data?.orderRevision !== undefined
+      ? async (input) => {
+          const result = await answer({ environmentId: props.threadRef.environmentId, input });
+          if (result._tag === "Success" && result.value.status === "stale") todos.refresh();
+          return result._tag === "Success" ? result.value : null;
+        }
+      : null;
   const shells = useQuietThreadShells({ enabled: !shown });
   const dismissed = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
   const hidden = shown
@@ -1558,9 +1577,19 @@ export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
         orphans: relay.needs.filter((item) => item.kind === "orphan-child"),
       });
   const outstanding = pending + (hidden?.decisions.length ?? 0) + (hidden?.orphans.length ?? 0);
-  const firstDecision = needs[0] ?? relay.alerts[0] ?? hidden?.orphans[0] ?? hidden?.decisions[0];
+  const questionTodo = hidden?.decisions
+    .flatMap((goal) => goal.todos)
+    .find((entry) => entry.ledger?.question);
+  const firstDecision =
+    questionTodo ?? needs[0] ?? relay.alerts[0] ?? hidden?.orphans[0] ?? hidden?.decisions[0];
   return (
-    <>
+    <LedgerAnswers
+      key={props.threadRef.environmentId}
+      items={todos.data?.items ?? undefined}
+      // Live streams stay pending even after a successful emission.
+      updatedAt={todos.isSuccess ? todos.dataUpdatedAt : 0}
+      refresh={todos.refresh}
+    >
       {!shown && outstanding > 0 && (
         <button
           type="button"
@@ -1578,6 +1607,17 @@ export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
           <span className="shrink-0">{gt`Review request`}</span>
         </button>
       )}
+      {!shown && questionTodo && (
+        <div
+          data-manager-question=""
+          className="order-first mx-auto mb-2 max-h-[40dvh] w-[calc(100%-1.5rem)] max-w-(--chat-content-max-width) shrink-0 overflow-y-auto rounded-xl border border-border bg-card"
+        >
+          <p className="mx-2.5 pt-2 text-xs font-medium wrap-anywhere">
+            {questionTodo.id} · {questionTodo.title}
+          </p>
+          <QuestionOptions standalone todo={questionTodo} update={update} />
+        </div>
+      )}
       {shown && (
         <button
           type="button"
@@ -1589,6 +1629,6 @@ export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
         />
       )}
       {shown && <WorkPanel key={scopedThreadKey(props.threadRef)} {...props} pending={pending} />}
-    </>
+    </LedgerAnswers>
   );
 }

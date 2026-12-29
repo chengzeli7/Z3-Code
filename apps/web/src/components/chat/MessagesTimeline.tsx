@@ -816,7 +816,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // Silent receipts depend on the server launch environment. Chat presentation follows identity.
   const managerChat = hideBackgroundRelayTurns || managerTasks !== undefined;
   const [placeManagerMessages] = useState(createManagerMessageOrder);
-  const manager = managerChat ? managerTimeline(timelineEntries) : null;
+  const manager = managerChat ? managerTimeline(timelineEntries, runsProp) : null;
   const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries: manager?.conversation ?? timelineEntries,
     pendingApprovalRequestIds,
@@ -850,7 +850,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     ? quietManagerRows(withManagerTasks(rawRows, managerTasks ?? [], manager.deliveries), {
         entries: timelineEntries,
         queued: manager.queued,
-        ledgerRuns: manager.ledgerRuns,
+        internalRuns: manager.internalRuns,
         place: (messages, liveRunId) => placeManagerMessages(listIdentityKey, messages, liveRunId),
         latestRun,
         runningRunId,

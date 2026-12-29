@@ -5024,6 +5024,7 @@ const make = Effect.gen(function* () {
       if (confirmed?.state === "merged") {
         yield* PubSub.publish(mergedPullRequests, {
           projectId: input.projectId,
+          host: project.host,
           repository,
           number: input.number,
           mergedAt: confirmed.mergedAt ?? DateTime.formatIso(yield* DateTime.now),

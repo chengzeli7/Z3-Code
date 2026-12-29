@@ -161,12 +161,14 @@ export const makeManagerReceipts = Effect.gen(function* () {
   const registered = Effect.fn("ManagerReceipts.registered")(function* (
     threadId: ThreadId,
     key: string,
+    source: "launch" | "background" = "launch",
   ) {
-    const itemId = receiptItemId({ parentThreadId: threadId, key, source: "launch" });
+    const itemId = receiptItemId({ parentThreadId: threadId, key, source });
     const item = yield* projections.getTurnItem({ threadId, itemId });
     return (
       item?.type === "system_notice" &&
       item.managerCompletionReceipt?.parentThreadId === threadId &&
+      item.managerCompletionReceipt.source === source &&
       item.managerCompletionReceipt.key === key
     );
   });
@@ -214,6 +216,15 @@ export const makeManagerReceipts = Effect.gen(function* () {
             : undefined;
         // Serialize upgrades with reconciliation. A stale worker must re-read the
         // new delivery preference before it can close the pending item.
+        // A transport alarm has no child. Only recovery of that very batch can close it.
+        const recovered =
+          old?.status === "failed" &&
+          old.source === "background" &&
+          old.internalDelivery?.origin === "ledger" &&
+          old.childThreadId === undefined &&
+          old.key.startsWith("ledger-failure:") &&
+          receipt.status === "completed" &&
+          receipt.internalDelivery?.origin === "ledger";
         const registration = existingItemId === undefined && receipt.source === "launch";
         const upgrade =
           registration &&
@@ -237,7 +248,10 @@ export const makeManagerReceipts = Effect.gen(function* () {
             old.childThreadId !== receipt.childThreadId ||
             old.requestedRunId !== receipt.requestedRunId ||
             old.environmentId !== receipt.environmentId ||
-            (!reopen && old.status !== "running" && old.status !== "approval_pending") ||
+            (!recovered &&
+              !reopen &&
+              old.status !== "running" &&
+              old.status !== "approval_pending") ||
             (!upgrade &&
               (registration ||
                 old.noticeSend?.messageId !== receipt.noticeSend?.messageId ||

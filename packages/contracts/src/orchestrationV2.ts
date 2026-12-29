@@ -965,7 +965,14 @@ export const AutomaticModelFallback = Schema.Struct({
 });
 export type AutomaticModelFallback = typeof AutomaticModelFallback.Type;
 
+// Emitted only by the server on runs and receipts, never accepted on send commands.
+export const ManagerInternalDelivery = Schema.Struct({
+  origin: Schema.Literals(["ledger", "inspection", "handoff", "continuation"]),
+  visibility: Schema.Literal("attention"),
+});
+
 export const OrchestrationV2Run = Schema.Struct({
+  internalDelivery: Schema.optional(ManagerInternalDelivery),
   allowFallback: Schema.optional(Schema.Boolean),
   modelSelectionExplicit: Schema.optional(Schema.Boolean),
   id: RunId,
@@ -1200,6 +1207,7 @@ export const ManagerResourceObservation = Schema.Struct({
 
 // A receipt belongs to the thread which requested the work, even after a manager rotation.
 export const ManagerCompletionReceipt = Schema.Struct({
+  internalDelivery: Schema.optional(ManagerInternalDelivery),
   // Observation only; no permission or admission is derived from these values.
   resourceClass: Schema.optional(ManagerBackgroundResourceClass),
   resourceObservation: Schema.optional(ManagerResourceObservation),
@@ -2557,6 +2565,8 @@ const projectedTurnItemArray = <Row extends Schema.Top, Item extends Schema.Top>
   );
 
 export const OrchestrationV2ProjectedTurnItem = Schema.Struct({
+  // A historical page can arrive without its owning run or the initial message.
+  internalDelivery: Schema.optional(ManagerInternalDelivery),
   position: NonNegativeInt,
   visibility: Schema.Literals(["local", "inherited", "synthetic"]),
   sourceThreadId: ThreadId,

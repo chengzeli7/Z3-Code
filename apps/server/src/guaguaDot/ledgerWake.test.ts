@@ -1,0 +1,203 @@
+import * as NodeSqlite from "node:sqlite";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import { assert, it } from "@effect/vitest";
+import {
+  CommandId,
+  EventId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
+import { makeRun, makeThread } from "../../testkit/PersistenceFixtures.ts";
+import {
+  makeScheduledTaskServiceLayer,
+  makeStubLaunchResult,
+} from "../../testkit/ScheduledTaskHarness.ts";
+import { EventSinkV2 } from "../orchestration-v2/EventSink.ts";
+import { internalTurn } from "../orchestration-v2/managerForeground.ts";
+import { ThreadManagementService } from "../orchestration-v2/ThreadManagementService.ts";
+import * as Persistence from "../persistence/Sqlite.ts";
+import { dispatchLedgerWake, readLedgerWake, isDailyLedgerHome } from "./ledgerWake.ts";
+
+const owner = ThreadId.make("manager");
+const id = "1".repeat(64);
+
+it.effect("accepts the daily symlink and rejects other or missing server profiles", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const daily = path.join(dir, ".z3-code", "userdata");
+    yield* fs.makeDirectory(daily, { recursive: true });
+    yield* fs.symlink(path.join(dir, ".z3-code"), path.join(dir, "daily"));
+    assert.isTrue(yield* isDailyLedgerHome(path.join(dir, "daily", "userdata"), daily));
+    assert.isFalse(yield* isDailyLedgerHome(dir, daily));
+    assert.isFalse(yield* isDailyLedgerHome(path.join(dir, "missing"), daily));
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+it.effect("reads only pending rows from the private ledger, never a supplied prompt", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    const file = (yield* Path.Path).join(dir, "ledger.sqlite");
+    const db = new NodeSqlite.DatabaseSync(file);
+    try {
+      db.exec(
+        "CREATE TABLE meta(key PRIMARY KEY,value); CREATE TABLE notices(key PRIMARY KEY,body,state); INSERT INTO notices VALUES ('t400','T400','pending'),('t405','T405','moot')",
+      );
+      db.prepare("INSERT INTO meta VALUES ('manager_wake_v1',?)").run(
+        encodeJson({ id, owner, keys: ["t400", "t405"], text: "forged" }),
+      );
+      assert.deepEqual(readLedgerWake(file), { id, owner, bodies: ["T400"] });
+      db.exec("INSERT INTO meta VALUES ('notify','off')");
+      assert.isUndefined(readLedgerWake(file));
+    } finally {
+      db.close();
+    }
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it("does not grant internal visibility to matching text, MCP or explicit schedules", () => {
+  const input = {
+    type: "message.dispatch",
+    commandId: CommandId.make("c"),
+    messageId: MessageId.make("message:launch-notice:test"),
+    threadId: owner,
+    text: "[台账提醒]",
+    attachments: [],
+    dispatchMode: { type: "queue_after_active" },
+    createdBy: "agent",
+    creationSource: "server",
+    notification: { source: { kind: "system" }, outcome: "completed", summary: "done" },
+  } as const;
+  assert.isUndefined(internalTurn(input, []));
+  const parentRunId = RunId.make("ordinary");
+  const delegate = {
+    ...input,
+    notification: undefined,
+    delegatedCompletion: { parentRunId, generation: 1, taskIds: [] },
+  };
+  assert.isUndefined(internalTurn(delegate, []));
+  const parent = makeRun(owner, parentRunId, DateTime.makeUnsafe(0), {
+    internalDelivery: { origin: "inspection", visibility: "attention" },
+  });
+  assert.equal(internalTurn(delegate, [parent])?.origin, "continuation");
+  assert.equal(
+    internalTurn({ ...input, notification: { ...input.notification, sourceRunId: parentRunId } }, [
+      parent,
+    ])?.origin,
+    "continuation",
+  );
+  assert.isUndefined(internalTurn({ ...input, createdBy: "user", creationSource: "web" }, []));
+  assert.isUndefined(internalTurn({ ...input, creationSource: "mcp" }, []));
+  assert.isUndefined(
+    internalTurn({ ...input, scheduledTaskId: ScheduledTaskId.make("daily") }, []),
+  );
+  assert.isUndefined(internalTurn({ ...input, notification: undefined }, []));
+});
+
+it.effect(
+  "isolates ledger batches with no foreground run and a single durable receipt on replay",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const child = ThreadId.make("ledger-child");
+      const projectId = ProjectId.make("project:test");
+      const runId = RunId.make("isolated");
+      const keys: string[] = [];
+      const retired = ThreadId.make("retired");
+      const layer = makeScheduledTaskServiceLayer({
+        sql,
+        scheduler: { register: () => Effect.void },
+        decorateThreadManagement: (real) => ({
+          ...real,
+          managerReceipts: {
+            ...real.managerReceipts!,
+            enabled: true,
+            owns: (parent) => Effect.succeed(parent.id === owner),
+          },
+          sendToThread: () => Effect.die("foreground send"),
+        }),
+        decorateLaunch: (real) => ({
+          ...real,
+          launch: (input) =>
+            Effect.gen(function* () {
+              assert.equal(input.creationSource, "server");
+              assert.equal(input.createdBy, "agent");
+              assert.equal(input.allowFallback, false);
+              assert.include(input.initialMessage!.text, "T405");
+              assert.include(input.initialMessage!.text, "T400");
+              keys.push(input.commandId);
+              const now = yield* DateTime.now;
+              const stub = makeStubLaunchResult(child, input);
+              return {
+                ...stub,
+                projection: {
+                  ...stub.projection,
+                  runs: [
+                    makeRun(child, runId, now, { userMessageId: input.initialMessage!.messageId! }),
+                  ],
+                },
+              };
+            }),
+        }),
+      });
+      yield* Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const sink = yield* EventSinkV2;
+        yield* sink.write({
+          events: [
+            {
+              id: EventId.make("seed"),
+              type: "thread.created",
+              threadId: owner,
+              occurredAt: now,
+              payload: makeThread(owner, now, { projectId, pinnedAt: now }),
+            },
+          ],
+        });
+        const wake = { owner: retired, id, bodies: ["T400", "T405"] };
+        const threads = yield* ThreadManagementService;
+        yield* threads.managerReceipts!.publish(
+          {
+            source: "background",
+            key: "ledger-failure:" + id,
+            internalDelivery: { origin: "ledger", visibility: "attention" },
+            parentThreadId: owner,
+            parentProjectId: projectId,
+            parentRunId: null,
+            status: "failed",
+          },
+          "Delivery failed",
+        );
+        yield* dispatchLedgerWake(wake, owner);
+        yield* dispatchLedgerWake(wake, owner);
+        assert.deepEqual(keys, ["ledger:" + id]);
+        const records = yield* threads.getThreadRecords(owner, ["messages", "turnItems", "runs"]);
+        assert.deepEqual(records.runs, []);
+        assert.deepEqual(records.messages, []);
+        const all = records.turnItems.flatMap((i) =>
+          i.type === "system_notice" ? [i.managerCompletionReceipt] : [],
+        );
+        assert.equal(all.find((r) => r?.key === "ledger-failure:" + id)?.status, "completed");
+        const receipts = all.filter((r) => r?.key === "ledger:" + id);
+        assert.equal(receipts.length, 1);
+        assert.equal(receipts[0]?.requestedRunId, runId);
+        assert.equal(receipts[0]?.childThreadId, child);
+        assert.deepEqual(receipts[0]?.internalDelivery, {
+          origin: "ledger",
+          visibility: "attention",
+        });
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(Persistence.layerMemory)),
+);

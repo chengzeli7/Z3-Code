@@ -2205,6 +2205,91 @@ it.effect(
 );
 
 it.effect(
+  "MCP provider switch restores only a live attachment and never revives a revoked token",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      yield* Effect.gen(function* () {
+        const sink = yield* EventSink.EventSinkV2;
+        const allocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        const threadId = ThreadId.make("thread-provider-switch");
+        const providerSessionId = yield* allocator.allocate.providerSession({
+          threadId,
+          providerInstanceId: modelSelection.instanceId,
+        });
+        const now = yield* DateTime.now;
+        yield* sink.write({
+          events: [yield* makeThreadCreatedEvent({ idAllocator: allocator, threadId, now })],
+        });
+        const open = () =>
+          manager.open({ threadId, providerSessionId, modelSelection, runtimePolicy });
+        yield* open();
+        const initial = (yield* sessions.read(threadId))!;
+        yield* registry.revokeThread(threadId);
+        const other = yield* registry.issue({
+          threadId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+        });
+        yield* sessions.set({ ...initial, ...other.config });
+        yield* open();
+        const restored = (yield* sessions.read(threadId))!;
+        assert.equal(restored.providerInstanceId, modelSelection.instanceId);
+        assert.notEqual(restored.providerSessionId, initial.providerSessionId);
+        const resolve = (config: typeof initial) =>
+          registry.resolve(config.authorizationHeader.slice(7));
+        assert.isUndefined(yield* resolve(initial));
+        assert.isUndefined(yield* resolve({ ...initial, ...other.config }));
+        assert.equal((yield* resolve(restored))?.thread.threadId, threadId);
+        assert.isFalse((yield* resolve(restored))!.capabilities.has("preview"));
+        yield* open();
+        assert.equal(
+          (yield* sessions.read(threadId))?.providerSessionId,
+          restored.providerSessionId,
+        );
+        yield* registry.revokeThread(threadId);
+        yield* open();
+        assert.isUndefined(yield* resolve(restored));
+        assert.equal(
+          (yield* sessions.read(threadId))?.providerSessionId,
+          restored.providerSessionId,
+        );
+        yield* sessions.set({ ...initial, ...other.config });
+        yield* open();
+        assert.equal(
+          (yield* sessions.read(threadId))?.providerSessionId,
+          other.config.providerSessionId,
+        );
+        assert.isUndefined(yield* resolve({ ...initial, ...other.config }));
+        const foreign = yield* registry.issue({
+          threadId: ThreadId.make("unrelated-thread"),
+          providerInstanceId: other.config.providerInstanceId,
+        });
+        yield* sessions.set({ ...foreign.config, threadId });
+        yield* open();
+        assert.equal(
+          (yield* sessions.read(threadId))?.providerSessionId,
+          foreign.config.providerSessionId,
+        );
+        assert.equal((yield* resolve(foreign.config))?.thread.threadId, foreign.config.threadId);
+        yield* manager.close(providerSessionId);
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1_000,
+            serverSettingsLayer: ServerSettings.layerTest({ enableAgentBrowserAccess: false }).pipe(
+              Layer.orDie,
+            ),
+          }),
+        ),
+      );
+    }),
+);
+
+it.effect(
   "ProviderSessionManagerV2 issues MCP credentials before opening and revokes them on close",
   () =>
     Effect.gen(function* () {

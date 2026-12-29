@@ -55,6 +55,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
+import { internalInspection } from "../guaguaDot/enabled.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as Metrics from "../observability/Metrics.ts";
@@ -1650,6 +1651,14 @@ export const layer = Layer.effect(
                     .publish(
                       {
                         source: "scheduled",
+                        ...((yield* internalInspection(active.id, trigger))
+                          ? {
+                              internalDelivery: {
+                                origin: "inspection" as const,
+                                visibility: "attention" as const,
+                              },
+                            }
+                          : {}),
                         key: fireKey,
                         parentThreadId: manager.id,
                         parentProjectId: manager.projectId,

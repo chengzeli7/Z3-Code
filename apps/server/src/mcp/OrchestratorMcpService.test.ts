@@ -3074,6 +3074,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
         yield* Effect.gen(function* () {
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           const input = {
+            title: "核对排队文案",
             task: "@pipeline research,review\nInspect A only.",
             mode: "wait",
             resourceClass: "heavy",
@@ -3098,6 +3099,8 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           assert.equal(commands.length, 1);
           assert.deepInclude(commands[0], {
             type: "delegated_task.request",
+            title: input.title,
+            task: input.task,
             allowFallback: false,
             completionWake: "always",
             resourceClass: "heavy",

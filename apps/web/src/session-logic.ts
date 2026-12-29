@@ -166,6 +166,7 @@ export type TimelineEntry = (
       readonly projectedItem: OrchestrationV2ProjectedTurnItem;
     }
 ) & {
+  readonly internalRunId?: RunId;
   readonly attempt?: TimelineAttempt;
   readonly historyOrdinal?: number;
 };
@@ -698,7 +699,14 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         : undefined;
     const createdAt = sent ? DateTime.formatIso(sent.createdAt) : projectedItemCreatedAt(row);
     const attempt = resolveAttempt(item);
-    const attemptMetadata = attempt === undefined ? {} : { attempt };
+    const attemptMetadata = {
+      ...(attempt === undefined ? {} : { attempt }),
+      ...(row.internalDelivery?.visibility === "attention" &&
+      item.runId &&
+      row.sourceThreadId === item.threadId
+        ? { internalRunId: item.runId }
+        : {}),
+    };
     if (item.type === "notification") {
       entries.push({
         id: item.id,

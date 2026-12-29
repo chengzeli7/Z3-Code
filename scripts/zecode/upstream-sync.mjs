@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
 
@@ -35,6 +36,16 @@ const worktree = NodePath.resolve(
 if (NodeFS.existsSync(worktree)) {
   console.error(`${worktree} already exists; reuse it or pass --worktree.`);
   process.exit(1);
+}
+
+// Check the local manager before making any changes to upstream refs or worktrees.
+const dotScripts = NodePath.join(NodeOS.homedir(), ".z3-code-dot", "scripts");
+if (NodeFS.existsSync(NodePath.join(dotScripts, "global_rules_guard.py"))) {
+  NodeChildProcess.execFileSync(
+    "python3",
+    ["-B", NodePath.join(dotScripts, "self_evolution_regression.py"), "--check-only"],
+    { cwd: repo, timeout: 60_000, stdio: ["ignore", "inherit", "inherit"] },
+  );
 }
 
 run("git", ["fetch", "--quiet", "--no-tags", "upstream", `+refs/tags/${tag}:refs/tags/${tag}`]);

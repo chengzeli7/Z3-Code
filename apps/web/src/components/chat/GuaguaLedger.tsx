@@ -7,10 +7,11 @@ import type {
 } from "@t3tools/contracts";
 import { useGT, useLocale, useMessages } from "gt-react";
 import { ArrowUpRightIcon, CheckIcon, CopyIcon } from "lucide-react";
-import { useState } from "react";
+import { createContext, useContext, useId, useState, type ReactNode } from "react";
 
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import type { GuaguaBringToChatInput } from "./guaguaCardQuote";
@@ -166,6 +167,7 @@ function ArmedButton({
   title?: string;
   variant?: "ghost-muted" | "outline" | "decision" | "decision-recommended";
   "data-ledger-action"?: string;
+  "aria-describedby"?: string | undefined;
 }) {
   const gt = useGT();
   const recommended = variant === "decision-recommended";
@@ -211,35 +213,202 @@ function ArmedButton({
   );
 }
 
-export function QuestionOptions({
-  todo,
-  update,
+type AnswerState = "pending" | "accepted" | "stale" | "failed" | "unknown";
+type Answers = ReadonlyMap<string, { state: AnswerState; snapshotAtReply: number }>;
+const AnswerContext = createContext<{
+  entries: Answers;
+  record: (key: string, state: AnswerState) => void;
+  refresh: () => void;
+} | null>(null);
+
+const answerKey = (todo: ManagerTodo) =>
+  JSON.stringify([todo.id, todo.ledger?.question?.id, todo.revision]);
+
+// A successful refresh can unlock a rejected or uncertain answer only after
+// the reply. Pending and accepted answers stay locked while the question exists.
+function visibleAnswers(
+  saved: Answers,
+  items: readonly ManagerTodo[] | undefined,
+  updatedAt: number,
+): Answers {
+  if (!items || !updatedAt || !saved.size) return saved;
+  const open = new Set(items.filter((item) => item.ledger?.question).map(answerKey));
+  const visible = new Map(saved);
+  for (const [key, { state, snapshotAtReply }] of saved) {
+    if (
+      !open.has(key) ||
+      ((state === "unknown" || state === "failed") && updatedAt > snapshotAtReply)
+    ) {
+      visible.delete(key);
+    }
+  }
+  return visible.size === saved.size ? saved : visible;
+}
+
+// Mounted once per environment above both surfaces. Never unlock on a cached
+// snapshot, a failed refetch or a panel toggle. Only the server can clear success.
+export function LedgerAnswers({
+  items,
+  updatedAt,
+  refresh,
+  children,
 }: {
-  todo: ManagerTodo;
-  update: NonNullable<UpdateLedger>;
+  items: readonly ManagerTodo[] | undefined;
+  updatedAt: number;
+  refresh: () => void;
+  children: ReactNode;
 }) {
+  const [saved, setSaved] = useState<Answers>(() => new Map());
+  const entries = visibleAnswers(saved, items, updatedAt);
+  // A response can outlive the form and span several subscription updates.
+  // Read the latest committed snapshot when the response arrives.
+  const record = useStableCallback((key: string, state: AnswerState) => {
+    setSaved((previous) => {
+      const current = visibleAnswers(previous, items, updatedAt);
+      const prior = current.get(key);
+      if (state !== "pending" && prior?.state !== "pending") return current;
+      const snapshotAtReply = Math.max(updatedAt, prior?.snapshotAtReply ?? 0);
+      return new Map(current).set(key, { state, snapshotAtReply });
+    });
+  });
+  return (
+    <AnswerContext.Provider value={{ entries, record, refresh }}>{children}</AnswerContext.Provider>
+  );
+}
+
+type QuestionProps = { todo: ManagerTodo; update: UpdateLedger; standalone?: boolean };
+export function QuestionOptions(props: QuestionProps) {
+  return props.todo.ledger?.question ? (
+    <DecisionForm key={answerKey(props.todo)} {...props} />
+  ) : null;
+}
+
+function DecisionForm({ todo, update, standalone }: QuestionProps) {
   const gt = useGT();
+  const heading = useId();
+  const answers = useContext(AnswerContext);
+  const [local, setLocal] = useState<AnswerState | "idle">("idle");
+  const key = answerKey(todo);
+  const state = answers ? (answers.entries.get(key)?.state ?? "idle") : local;
+  const setState = (next: AnswerState) => (answers ? answers.record(key, next) : setLocal(next));
   const question = todo.ledger?.question;
   const { id, revision } = todo;
   if (!question || !id || revision === undefined) return null;
+  const card = question.card;
+  const native = card?.scope === "native";
+  const incomplete =
+    card?.scope === "production" &&
+    (!card.current.trim() ||
+      !card.impact.trim() ||
+      !card.rationale.trim() ||
+      card.consequences.length !== question.options.length ||
+      card.consequences.some((value) => !value.trim()));
+  const submit = async (choice: string) => {
+    if (!update || native || incomplete || state !== "idle") return;
+    setState("pending");
+    try {
+      const result = await update({
+        action: "answer",
+        id,
+        revision,
+        questionId: question.id,
+        choice,
+      });
+      const status =
+        result && typeof result === "object" && "status" in result ? result.status : null;
+      setState(
+        status === "ok"
+          ? "accepted"
+          : status === "blocked"
+            ? "failed"
+            : status === "stale"
+              ? "stale"
+              : "unknown",
+      );
+    } catch {
+      setState("unknown");
+    }
+  };
+  const feedback = native
+    ? gt`Use the original permission request`
+    : incomplete
+      ? gt`Production decision locked until impacts and rationale are complete`
+      : state === "accepted"
+        ? gt`Answer received`
+        : state === "pending"
+          ? gt`Submitting answer`
+          : state === "stale"
+            ? gt`Already answered or changed. Check the latest question.`
+            : state === "unknown"
+              ? gt`Result unknown. Refresh before answering again.`
+              : state === "failed"
+                ? gt`Answer rejected. Check the request.`
+                : !update
+                  ? gt`Answers unavailable`
+                  : null;
   return (
     <div
+      role="group"
+      aria-labelledby={heading}
       data-ledger-question={question.id}
-      className="mx-2.5 min-w-0 space-y-2 border-t border-border/70 pt-2 pb-2.5"
+      className={cn(
+        "mx-2.5 min-w-0 space-y-2 pt-2 pb-2.5 text-xs leading-4.5 wrap-anywhere",
+        !standalone && "border-t border-border/70",
+      )}
     >
-      <p className="text-xs leading-4.5 wrap-anywhere text-foreground/85">{question.text}</p>
-      <div className="flex min-w-0 flex-col gap-1.5">
-        {question.options.map((choice) => (
-          <ArmedButton
-            key={choice}
-            data-ledger-action="answer"
-            label={choice}
-            confirm={gt`Confirm: ${{ choice }}`}
-            variant={choice === question.recommended ? "decision-recommended" : "decision"}
-            run={() => update({ action: "answer", id, revision, questionId: question.id, choice })}
-          />
-        ))}
-      </div>
+      {card?.current && (
+        <p>
+          <strong>{gt`Current situation`}</strong> {card.current}
+        </p>
+      )}
+      {card?.impact && (
+        <p>
+          <strong>{gt`If deferred`}</strong> {card.impact}
+        </p>
+      )}
+      <p id={heading} className="font-medium text-foreground">
+        {question.text}
+      </p>
+      {card?.rationale && (
+        <p>
+          <strong>{gt`Why recommended`}</strong> {card.rationale}
+        </p>
+      )}
+      {!native &&
+        question.options.map((choice, index) => {
+          const effect = card?.consequences[index];
+          const description = heading + "-" + index;
+          return (
+            <div key={choice} className="flex min-w-0 flex-col gap-1">
+              <ArmedButton
+                data-ledger-action="answer"
+                aria-describedby={effect ? description : undefined}
+                disabled={!update || incomplete || state !== "idle"}
+                label={choice}
+                confirm={gt`Confirm: ${{ choice }}`}
+                variant={choice === question.recommended ? "decision-recommended" : "decision"}
+                run={() => submit(choice)}
+              />
+              {effect && (
+                <p id={description} className="text-muted-foreground">
+                  {effect}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      {feedback && <p role="status">{feedback}</p>}
+      {answers && (state === "failed" || state === "unknown") && (
+        <Button
+          type="button"
+          size="xs"
+          variant="outline"
+          data-ledger-recheck=""
+          onClick={answers.refresh}
+        >
+          {gt`Refresh`}
+        </Button>
+      )}
     </div>
   );
 }

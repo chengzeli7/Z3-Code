@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
-import { guaguaDotEnabled, layer, workRequestsEnabled } from "./enabled.ts";
+import { guaguaDotEnabled, internalInspection, layer, workRequestsEnabled } from "./enabled.ts";
 import { makeManagerTodos } from "./todos.ts";
 
 it.effect("loads the local opt-in once per home and respects explicit overrides", () =>
@@ -39,6 +39,16 @@ it.effect("loads the local opt-in once per home and respects explicit overrides"
     yield* fs.writeFileString(config, '{"enabled":true,"workRequestsEnabled":true}');
     assert.isTrue(yield* work());
     assert.isFalse(yield* work({ Z3_GUAGUA_DOT: "0" }));
+    yield* fs.writeFileString(config, '{"enabled":true,"internalInspectionIds":["trusted-check"]}');
+    const inspection = (id: string, trigger: "scheduled" | "manual" | "webhook") =>
+      internalInspection(id, trigger).pipe(
+        Effect.provideService(HostProcess.Environment, {}),
+        Effect.provide(layer(home)),
+      );
+    assert.isTrue(yield* inspection("trusted-check", "scheduled"));
+    assert.isFalse(yield* inspection("daily-brief", "scheduled"));
+    assert.isFalse(yield* inspection("trusted-check", "manual"));
+    assert.isFalse(yield* inspection("trusted-check", "webhook"));
     const dir = path.join(home, ".z3-code-dot", "memory");
     yield* fs.makeDirectory(dir, { recursive: true });
     yield* fs.writeFileString(path.join(dir, "TODOS.md"), "## Working\n- [ ] Build");

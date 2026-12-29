@@ -70,6 +70,7 @@ export function createManagerMessageOrder() {
       else if (
         item === undefined &&
         row.kind !== "html-render" &&
+        row.kind !== "manager-unfinished" &&
         (openedAt !== null || !stored(row))
       )
         arrived.push(row);
