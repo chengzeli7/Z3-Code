@@ -444,8 +444,8 @@ function annotateManagerRows(
     if (row.kind === "thinking") {
       return avatarRuns.has(active) ? row : { ...row, showAssistantAvatar: true };
     }
-    if (row.kind !== "message") return row;
-    if (row.message.role === "user") {
+    if (row.kind !== "message" && row.kind !== "html-render") return row;
+    if (row.kind === "message" && row.message.role === "user") {
       avatarRuns.clear();
       const previous = userMessage(rows[index - 1]);
       return {
@@ -457,10 +457,22 @@ function annotateManagerRows(
         ...(row === lastMessage ? { delivery: messageDelivery(row, unread, turn) } : {}),
       };
     }
-    const { runId } = row.message;
+    // Keep pages mounted while their caption streams in. Join only adjacent rows of a known run.
+    const runId = row.kind === "message" ? row.message.runId : row.runId;
     const showAssistantAvatar = !avatarRuns.has(runId);
     avatarRuns.add(runId);
-    return { ...row, showAssistantAvatar };
+    const previous = rows[index - 1];
+    const groupedWithPrevious =
+      runId !== null && previous?.kind === "html-render" && previous.runId === runId;
+    if (row.kind === "message") return { ...row, showAssistantAvatar, groupedWithPrevious };
+    const next = rows[index + 1];
+    const groupedWithNext =
+      runId !== null &&
+      ((next?.kind === "html-render" && next.runId === runId) ||
+        (next?.kind === "message" &&
+          next.message.role === "assistant" &&
+          next.message.runId === runId));
+    return { ...row, showAssistantAvatar, groupedWithPrevious, groupedWithNext };
   });
 
   let latest = true;

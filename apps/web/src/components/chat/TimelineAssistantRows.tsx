@@ -39,6 +39,21 @@ import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./time
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+function ReplyAvatar({ row }: { row: Extract<TimelineRow, { kind: "message" | "html-render" }> }) {
+  const ctx = use(TimelineRowCtx);
+  return ctx.chatAvatars && row.showAssistantAvatar ? (
+    <AssistantTurnAvatar
+      environmentId={ctx.activeThreadEnvironmentId}
+      guaguaAvatarSrc={row.guaguaAvatarSrc}
+      runId={row.kind === "message" ? row.message.runId : row.runId}
+      runs={ctx.runs}
+      isGuaguaManager={ctx.isGuaguaManager === true}
+      avatarShape={ctx.chatAvatars.shape}
+      className={ctx.managerChat ? MANAGER_AVATAR_CLASS_NAME : undefined}
+    />
+  ) : null;
+}
+
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
@@ -57,22 +72,13 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
 
   return (
     <>
-      <div className="relative min-w-0 px-1 py-0.5">
-        {ctx.chatAvatars && row.showAssistantAvatar ? (
-          <AssistantTurnAvatar
-            environmentId={ctx.activeThreadEnvironmentId}
-            guaguaAvatarSrc={row.guaguaAvatarSrc}
-            runId={row.message.runId}
-            runs={ctx.runs}
-            isGuaguaManager={ctx.isGuaguaManager === true}
-            avatarShape={ctx.chatAvatars.shape}
-            className={ctx.managerChat ? MANAGER_AVATAR_CLASS_NAME : undefined}
-          />
-        ) : null}
+      <div className={cn("relative min-w-0 px-1", row.groupedWithPrevious ? "pb-0.5" : "py-0.5")}>
+        <ReplyAvatar row={row} />
         <div className="min-w-0 overflow-x-clip">
           <MessageAuthorHeading>{guaguaDisplayName ?? APP_BASE_NAME}</MessageAuthorHeading>
           <div
             data-thread-find-text="true"
+            data-follows-html={row.groupedWithPrevious || undefined}
             ref={readAloudHighlightRoot(readAloudId)}
             onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
             onMouseLeave={() => clearReadAloudHover(readAloudId)}
@@ -456,15 +462,26 @@ export function HtmlRenderTimelineRow({
   if (ctx.renderHtmlRender) {
     return <div className="min-w-0 px-1">{ctx.renderHtmlRender(row)}</div>;
   }
+  const frame = (
+    <HtmlRenderFrame
+      key={row.htmlRender.attachmentId}
+      environmentId={ctx.activeThreadEnvironmentId}
+      htmlRender={row.htmlRender}
+      threadRef={ctx.threadRef ?? undefined}
+      onFullscreenChange={onFullscreenChange}
+    />
+  );
+  if (!ctx.managerChat) return <div className="html-preview-lane min-w-0 px-1">{frame}</div>;
   return (
-    <div className="html-preview-lane min-w-0 px-1">
-      <HtmlRenderFrame
-        key={row.htmlRender.attachmentId}
-        environmentId={ctx.activeThreadEnvironmentId}
-        htmlRender={row.htmlRender}
-        threadRef={ctx.threadRef ?? undefined}
-        onFullscreenChange={onFullscreenChange}
-      />
+    <div className={cn("relative min-w-0 px-1", !row.groupedWithPrevious && "pt-0.5")}>
+      <ReplyAvatar row={row} />
+      <div
+        data-manager-html=""
+        data-follows-html={row.groupedWithPrevious || undefined}
+        data-continues-html={row.groupedWithNext || undefined}
+      >
+        {frame}
+      </div>
     </div>
   );
 }

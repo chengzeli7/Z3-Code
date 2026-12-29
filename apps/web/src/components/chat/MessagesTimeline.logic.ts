@@ -741,7 +741,7 @@ type MessagesTimelineRowContent =
       revertTurnCount?: number | undefined;
       /** Another of your messages follows directly, so the two sit closer together. */
       groupedWithNext?: boolean;
-      /** Another of your messages sits directly above, so the joined corners tighten. */
+      /** The bubble continues a preceding user message or a manager HTML page. */
       groupedWithPrevious?: boolean;
       /** Set when the message above is a steer too, so the label shows once. */
       continuesSteer?: boolean;
@@ -790,6 +790,11 @@ type MessagesTimelineRowContent =
       kind: "html-render";
       id: string;
       createdAt: string;
+      runId: RunId | null;
+      showAssistantAvatar?: boolean;
+      guaguaAvatarSrc?: string;
+      groupedWithPrevious?: boolean;
+      groupedWithNext?: boolean;
       htmlRender: HtmlRenderReference;
     }
   | {
@@ -3189,6 +3194,7 @@ export function deriveMessagesTimelineRows(
         id: timelineEntry.id,
         historyEndOrdinal: timelineEntry.historyOrdinal,
         createdAt: timelineEntry.createdAt,
+        runId: timelineEntry.runId,
         htmlRender: timelineEntry.htmlRender,
       });
       continue;
@@ -4014,7 +4020,15 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "html-render": {
       // Tool updates rebuild entries; preserve frames for unchanged pages.
       const bh = b as typeof a;
-      return a.createdAt === bh.createdAt && htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender);
+      return (
+        a.createdAt === bh.createdAt &&
+        a.runId === bh.runId &&
+        a.showAssistantAvatar === bh.showAssistantAvatar &&
+        a.guaguaAvatarSrc === bh.guaguaAvatarSrc &&
+        a.groupedWithPrevious === bh.groupedWithPrevious &&
+        a.groupedWithNext === bh.groupedWithNext &&
+        htmlRenderReferencesEqual(a.htmlRender, bh.htmlRender)
+      );
     }
 
     case "sent-message": {
