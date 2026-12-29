@@ -176,6 +176,50 @@ describe("inline pages in manager chat", () => {
     expect(flow(rowsOf(turn, done))).toEqual(["question", "html-render", "answer"]);
   });
 
+  it("anchors one avatar to the first page through streaming, completion and replay", () => {
+    const chat = openChat();
+    const pages = [ask("question", 1), page, { ...page, ...base("second", 3) }];
+    const pending = chat(pages);
+    expect(
+      pending.filter((row) => "showAssistantAvatar" in row && row.showAssistantAvatar),
+    ).toMatchObject([{ kind: "html-render", groupedWithNext: true }]);
+    expect(pending[2]).toMatchObject({ groupedWithPrevious: true, groupedWithNext: false });
+    const complete = [...pages, reply("answer", 4)];
+    for (const rows of [
+      chat([...pages, reply("answer", 4, true)]),
+      chat(complete, done),
+      rowsOf(complete, done),
+    ]) {
+      expect(rows.slice(1)).toMatchObject([
+        { kind: "html-render", showAssistantAvatar: true, groupedWithNext: true },
+        {
+          kind: "html-render",
+          showAssistantAvatar: false,
+          groupedWithPrevious: true,
+          groupedWithNext: true,
+        },
+        { kind: "message", showAssistantAvatar: false, groupedWithPrevious: true },
+      ]);
+    }
+  });
+
+  it("keeps a page separate across runs and intervening questions", () => {
+    const other = reply("other", 3, false, RunId.make("other"));
+    for (const tail of [[other], [steer("question", 3, "read"), reply("after", 4)]]) {
+      const rows = rowsOf([page, ...tail], done);
+      expect(rows[0]).toMatchObject({
+        kind: "html-render",
+        showAssistantAvatar: true,
+        groupedWithNext: false,
+      });
+      expect(rows.at(-1)).toMatchObject({
+        kind: "message",
+        showAssistantAvatar: true,
+        groupedWithPrevious: false,
+      });
+    }
+  });
+
   it("places a page fetched with older history next to its own reply", () => {
     const chat = openChat();
     const old = RunId.make("old");

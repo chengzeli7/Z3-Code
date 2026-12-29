@@ -2479,7 +2479,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
   return (
     <div
       className={cn(
-        isWorkLogRow || isWorkLogEvent
+        isWorkLogRow || isWorkLogEvent || (row.kind === "html-render" && row.groupedWithNext)
           ? undefined
           : row.kind === "turn-fold" || row.kind === "working"
             ? "pb-1.5"

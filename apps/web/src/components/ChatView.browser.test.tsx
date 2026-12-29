@@ -3784,7 +3784,11 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
 const rectOf = (element: Element) => element.getBoundingClientRect();
 const SENT_AT = DateTime.makeUnsafe("2026-03-17T20:44:00.000Z");
 
-async function openMessenger(name: string, running: boolean) {
+async function openMessenger(
+  name: string,
+  running: boolean,
+  mode: "manager" | "ordinary" = "manager",
+) {
   await page.viewport(1280, 900);
   const style = document.createElement("style");
   style.textContent = stylesheet;
@@ -3794,7 +3798,7 @@ async function openMessenger(name: string, running: boolean) {
   const manager = {
     ...history,
     projectId,
-    title: "小米粥",
+    title: mode === "manager" ? "小米粥" : "Coding",
     pinned: true as const,
     runs: running ? [runningRun(history.id, `${name}-run-0`, 1, `${name}-user-0`)] : history.runs,
     items: running ? history.items.slice(0, 1) : history.items,
@@ -3803,7 +3807,11 @@ async function openMessenger(name: string, running: boolean) {
   const environment = installFakeEnvironment([manager, other], {
     acceptCommands: true,
     extraProjects: [{ id: projectId, title: "Z3 Dot" }],
-    guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+    guaguaManagerIdentity: {
+      projectId,
+      threadId: mode === "manager" ? manager.id : other.id,
+      silentReceipts: true,
+    },
   });
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -3931,48 +3939,111 @@ it("silences ledger progress and terminal replies while surfacing a durable fail
   expect(managerChat().textContent).toContain("ledger: question 0");
 });
 
-it("shows the manager's inline HTML in a sandbox above the reply", async () => {
-  await using opened = await openMessenger("inline", true);
-  const { manager } = opened;
-  const run = manager.runs[0]!;
-  const htmlRender = { attachmentId: "inline-chart-html", title: "Chart", height: 180 };
-  const html = `<button>Chart</button><script>
-    parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height:234}}, "*");
+it.each(["manager", "ordinary"] as const)(
+  "lays out sandboxed inline HTML in %s chat without reloading it",
+  async (mode) => {
+    await using opened = await openMessenger("inline-" + mode, true, mode);
+    const { manager } = opened;
+    if (document.querySelector("[data-manager-activity]")) {
+      await page.elementLocator(document.querySelector("[data-manager-activity-toggle]")!).click();
+    }
+    const run = manager.runs[0]!;
+    const htmlRender = { attachmentId: "inline-chart-" + mode, title: "Chart", height: 180 };
+    const html = `<button>Chart</button><script>
+    function resize() {
+      const height = innerWidth < 400 ? 276 : 234;
+      parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height}}, "*");
+    }
+    addEventListener("resize", resize);
+    resize();
   </script>`;
-  using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
-    Effect.succeed({
-      relativeUrl: "data:text/html," + encodeURIComponent(html),
-      expiresAt: Number.MAX_SAFE_INTEGER,
-    }),
-  );
-  const send = (payload: OrchestrationV2TurnItem) =>
-    act(() => emitThreadEvent(manager.id, { type: "turn-item.updated", payload }));
-  await send({
-    ...assistantItem(manager.id, run.id, "page", 1, ""),
-    type: "dynamic_tool",
-    toolName: "t3-code.html_render",
-    input: { title: htmlRender.title },
-    output: JSON.stringify({ htmlRender }),
-  });
-  await send(assistantItem(manager.id, run.id, "reply", 2, "Choose a layout."));
-  await act(() =>
-    emitThreadEvent(manager.id, {
-      type: "run.updated",
-      payload: { ...run, status: "completed", completedAt: SENT_AT },
-    }),
-  );
-  await expect.element(page.getByText("Choose a layout.")).toBeVisible();
-  await vi.waitFor(() => {
-    const frames = managerChat().querySelectorAll('iframe[title="Chart"]');
-    expect(frames).toHaveLength(1);
-    const frame = frames[0]!;
-    expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
-    expect(rectOf(frame).height).toBe(234);
-    expect(rectOf(frame).bottom).toBeLessThanOrEqual(
-      rectOf(page.getByText("Choose a layout.").element()).top,
+    using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
+      Effect.succeed({
+        relativeUrl: "data:text/html," + encodeURIComponent(html),
+        expiresAt: Number.MAX_SAFE_INTEGER,
+      }),
     );
-  });
-});
+    const send = (payload: OrchestrationV2TurnItem) =>
+      act(() => emitThreadEvent(manager.id, { type: "turn-item.updated", payload }));
+    await send({
+      ...assistantItem(manager.id, run.id, "page", 1, ""),
+      type: "dynamic_tool",
+      toolName: "t3-code.html_render",
+      input: { title: htmlRender.title },
+      output: JSON.stringify({ htmlRender }),
+    });
+    const chart = () => document.querySelector('iframe[title="Chart"]');
+    await vi.waitFor(() => expect(chart()).toBeTruthy());
+    const original = chart()!;
+    await send(assistantItem(manager.id, run.id, "reply", 2, "Choose a layout."));
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "run.updated",
+        payload: { ...run, status: "completed", completedAt: SENT_AT },
+      }),
+    );
+    await expect.element(page.getByText("Choose a layout.")).toBeVisible();
+    await vi.waitFor(() => {
+      const frames = document.querySelectorAll('iframe[title="Chart"]');
+      expect(frames).toHaveLength(1);
+      const frame = frames[0]!;
+      expect(frame.getAttribute("sandbox")).toBe("allow-scripts allow-forms");
+      expect(rectOf(frame).height).toBe(234);
+      expect(rectOf(frame).bottom).toBeLessThanOrEqual(
+        rectOf(page.getByText("Choose a layout.").element()).top,
+      );
+    });
+
+    expect(chart()).toBe(original);
+    const chartRow = original.closest("[data-timeline-row-id]")!;
+    if (mode === "ordinary") {
+      expect(document.querySelector("[data-manager-chat]")).toBeNull();
+      expect(chartRow.querySelector("[data-manager-html], [data-chat-avatar]")).toBeNull();
+      const lane = chartRow.querySelector(".html-preview-lane")!;
+      expect(getComputedStyle(lane).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+      expect(rectOf(original).width).toBeCloseTo(rectOf(lane).width - 8, 0);
+      expect(rectOf(lane).width).toBeGreaterThanOrEqual(rectOf(chartRow).width);
+      return;
+    }
+    const avatar = chartRow.querySelector('[data-chat-avatar="assistant"]')!;
+    await vi.waitFor(() => expect(avatar.checkVisibility()).toBe(true));
+    expect(rectOf(avatar).top).toBeLessThan(rectOf(original).top);
+    expect(managerChat().querySelectorAll('[data-chat-avatar="assistant"]')).toHaveLength(1);
+    const top = chartRow.querySelector("[data-manager-html]")!;
+    const bottom = page.getByText("Choose a layout.").element().closest("[data-thread-find-text]")!;
+    const checkBubble = () => {
+      expect(rectOf(top).left).toBe(rectOf(bottom).left);
+      expect(rectOf(top).right).toBe(rectOf(bottom).right);
+      expect(Math.abs(rectOf(top).bottom - rectOf(bottom).top)).toBeLessThan(1);
+      expect(getComputedStyle(top).backgroundColor).toBe(getComputedStyle(bottom).backgroundColor);
+      expect(getComputedStyle(top).borderBottomLeftRadius).toBe("0px");
+      expect(getComputedStyle(bottom).borderTopLeftRadius).toBe("0px");
+      expect(top.scrollWidth).toBe(top.clientWidth);
+      expect(top.scrollHeight).toBe(top.clientHeight);
+    };
+    await vi.waitFor(checkBubble);
+    const expand = chartRow.querySelector('button[aria-label="全屏打开"]')!;
+    await userEvent.hover(expand);
+    await userEvent.click(expand);
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("dialog").getByRole("button", { name: "关闭", exact: true }).click();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    const root = document.documentElement;
+    const dark = root.classList.contains("dark");
+    using _theme = { [Symbol.dispose]: () => root.classList.toggle("dark", dark) };
+    const background = getComputedStyle(top).backgroundColor;
+    root.classList.toggle("dark", !dark);
+    await page.viewport(390, 844);
+    await vi.waitFor(() => {
+      expect(chart()).toBe(original);
+      expect(rectOf(original).height).toBe(276);
+      expect(getComputedStyle(top).backgroundColor).not.toBe(background);
+      expect(rectOf(top).left).toBeGreaterThanOrEqual(0);
+      expect(rectOf(top).right).toBeLessThanOrEqual(390);
+      checkBubble();
+    });
+  },
+);
 
 it("puts five quick messages on screen at once and sends them in order", async () => {
   await using opened = await openMessenger("burst", false);

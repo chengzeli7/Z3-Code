@@ -3697,6 +3697,7 @@ code {
   }
 }
 
+[data-manager-chat] [data-manager-html],
 [data-manager-chat] [data-message-role="assistant"] [data-thread-find-text],
 [data-manager-chat] [data-timeline-row-kind="sent-message"] > div {
   width: fit-content;
@@ -3712,6 +3713,25 @@ code {
   [data-thread-find-text]:has(.chat-markdown-codeblock),
 [data-manager-chat] [data-timeline-row-kind="sent-message"] > div:has(.chat-markdown-codeblock) {
   width: 100%;
+}
+
+/* Separate virtual rows share a single bubble without moving the interactive frame. */
+[data-manager-chat] [data-manager-html],
+[data-manager-chat] [data-message-role="assistant"] [data-follows-html] {
+  width: 100%;
+  max-width: 100%;
+}
+
+[data-manager-chat] [data-manager-html][data-continues-html] {
+  padding-bottom: 0;
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+[data-manager-chat] [data-manager-html][data-follows-html],
+[data-manager-chat] [data-message-role="assistant"] [data-follows-html] {
+  border-top-right-radius: 0;
+  border-top-left-radius: 0;
 }
 
 /* Chinese wraps between any two characters, so a table's minimum column is one glyph wide and

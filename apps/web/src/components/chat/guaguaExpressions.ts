@@ -92,27 +92,31 @@ export function useGuaguaExpressions(
   let answered = false;
   for (let index = rows.length - 1; index >= 0; index--) {
     const row = rows[index]!;
-    if (row.kind !== "message") continue;
-    if (row.message.role === "user") {
+    if (row.kind !== "message" && row.kind !== "html-render") continue;
+    if (row.kind === "message" && row.message.role === "user") {
       answered = true;
       last = undefined;
       continue;
     }
-    if (row.message.role !== "assistant") continue;
-    if (!last || last.message.runId !== row.message.runId) last = row;
+    const runId = row.kind === "message" ? row.message.runId : row.runId;
+    if (last?.message.runId !== runId) last = undefined;
+    if (row.kind === "message") {
+      if (row.message.role !== "assistant") continue;
+      last ??= row;
+    }
     if (!row.showAssistantAvatar) continue;
-    const latest = current && (!latestRun || latestRun.runId === row.message.runId);
+    const latest = current && (!latestRun || latestRun.runId === runId);
     // A message sent while the reply streams lands below it. The reply stays live until it ends,
     // then its own outcome shows even though the turn works on.
-    const live = latest && (!answered || last.message.streaming);
+    const live = latest && (!answered || last?.message.streaming === true);
     const saved = latest ? undefined : previous.get(row.id);
-    const status = (live ? latestRun?.status : undefined) ?? last.projectedItem?.item.status;
+    const status = (live ? latestRun?.status : undefined) ?? last?.projectedItem?.item.status;
     const avatar =
       saved ??
       src(
         live && approval
           ? "arms"
-          : replyExpression(last.message.text, status, live && last.message.streaming),
+          : replyExpression(last?.message.text ?? "", status, live && last?.message.streaming),
       );
     if (previous.get(row.id) !== avatar) {
       if (!changed) changed = new Map(previous);
