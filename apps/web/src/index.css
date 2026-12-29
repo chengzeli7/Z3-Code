@@ -3783,6 +3783,14 @@ code {
   text-underline-offset: 0.2em;
 }
 
+[data-manager-chat] [data-message-role] .chat-markdown a:has([data-smart-link]) {
+  text-decoration: none;
+}
+
+[data-manager-chat] [data-message-role] .chat-markdown a:has([data-smart-link]):hover {
+  text-decoration: underline;
+}
+
 /* A message the server takes right away never says it is sending. */
 [data-manager-delivery] {
   animation: manager-fade-in 200ms ease-out both;
