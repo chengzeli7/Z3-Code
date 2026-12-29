@@ -6,8 +6,16 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { createRoot } from "react-dom/client";
 import { resolveTitle, SmartLinkLabel } from "./SmartLink";
 
-type Match = SmartLink & { from: number; to: number; url: string };
+type Match = SmartLink & { from: number; to: number; url: string; expanded?: boolean };
 const key = new PluginKey<Match[]>("composer-smart-links");
+
+function editing(link: Match, selection: { from: number; to: number }) {
+  return (
+    link.expanded ||
+    (selection.from > link.from && selection.from < link.to) ||
+    (selection.to > link.from && selection.to < link.to)
+  );
+}
 
 function findLinks(doc: Node) {
   const links: Match[] = [];
@@ -39,7 +47,25 @@ export const ComposerSmartLinks = Extension.create({
         key,
         state: {
           init: (_, state) => findLinks(state.doc),
-          apply: (tr, links) => (tr.docChanged ? findLinks(tr.doc) : links),
+          apply(tr, links, previous) {
+            const reveal = tr.getMeta(key);
+            if (typeof reveal === "number") {
+              return links.map((link) =>
+                link.from === reveal ? { ...link, expanded: true } : link,
+              );
+            }
+            if (!tr.docChanged) return links;
+            // Track the edited occurrence across parameter edits, even for duplicate URLs.
+            const expanded = new Map<number, string>();
+            for (const link of links) {
+              if (!editing(link, previous.selection)) continue;
+              const start = tr.mapping.mapResult(link.from, 1);
+              if (!start.deleted) expanded.set(start.pos, link.key);
+            }
+            return findLinks(tr.doc).map((link) =>
+              expanded.get(link.from) === link.key ? { ...link, expanded: true } : link,
+            );
+          },
         },
         view(view) {
           function refresh() {
@@ -67,22 +93,25 @@ export const ComposerSmartLinks = Extension.create({
         props: {
           decorations(state) {
             const items: Decoration[] = [];
-            for (const { from, to, url, kind } of key.getState(state) ?? []) {
+            for (const item of key.getState(state) ?? []) {
+              if (editing(item, state.selection)) continue;
+              const { from, to, url, kind } = item;
               const title = titles.get(url);
               if (!title) continue;
               items.push(Decoration.inline(from, to, { style: "display:none" }));
               items.push(
                 Decoration.widget(
                   from,
-                  (view) => {
+                  (view, getPos) => {
                     const el = view.dom.ownerDocument.createElement("span");
                     el.title = url;
                     el.className = "cursor-pointer";
                     el.onmousedown = (event) => event.preventDefault();
                     el.onclick = () => {
-                      titles.set(url, null);
+                      const position = getPos();
+                      if (position === undefined) return;
                       view.dispatch(
-                        view.state.tr.setMeta(key, true).setMeta("addToHistory", false),
+                        view.state.tr.setMeta(key, position).setMeta("addToHistory", false),
                       );
                       view.focus();
                     };
@@ -115,7 +144,10 @@ export const ComposerSmartLinks = Extension.create({
             const link = key
               .getState(view.state)
               ?.find(
-                (item) => titles.get(item.url) && (back ? item.to : item.from) === selection.head,
+                (item) =>
+                  !editing(item, selection) &&
+                  titles.get(item.url) &&
+                  (back ? item.to : item.from) === selection.head,
               );
             if (!link) return false;
             const next = back ? link.from : link.to;

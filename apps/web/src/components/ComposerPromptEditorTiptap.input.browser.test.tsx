@@ -1260,6 +1260,11 @@ it("keeps a smart link sendable before resolution and copies, deletes and restor
   await vi.waitFor(() => expect(label()).toBeTruthy());
   await act(async () => label()!.click());
   expect(editor.view.dom.innerText).toContain(url);
+  await focusAt(editor, url.length + 1);
+  await userEvent.keyboard("{Backspace}");
+  await userEvent.keyboard("{Backspace}");
+  expect(serializeEditorDoc(editor.state.doc).value).toBe(url.slice(0, -2));
+  expect(editor.view.dom.innerText).toContain(url.slice(0, -2));
 });
 
 it("preserves typing around multiple smart links and leaves a denied link visible", async () => {
@@ -1281,4 +1286,20 @@ it("preserves typing around multiple smart links and leaves a denied link visibl
   await userEvent.keyboard(" now");
   expect(serializeEditorDoc(editor.state.doc).value).toBe("See " + sheet + " now and " + denied);
   expect(editor.view.dom.innerText).toContain("Budget now");
+});
+
+it("keeps the caret visible when a smart link resolves during editing", async () => {
+  const { __setPrimaryHttpRunnerForTests } = await import("../lib/runtime");
+  const response = Promise.withResolvers<{ title: string }>();
+  __setPrimaryHttpRunnerForTests(() => response.promise as Promise<never>);
+  using _reset = { [Symbol.dispose]: () => __setPrimaryHttpRunnerForTests() };
+  const url = "https://kaonai.feishu.cn/docx/Inside123?from=copy";
+  await using screen = await mountEditor(url + " " + url);
+  const { editor } = screen;
+  await focusAt(editor, url.length - 1);
+  response.resolve({ title: "Notes" });
+  await vi.waitFor(() => expect(editor.view.dom.innerText).toContain("Notes"));
+  expect(editor.view.dom.innerText).toContain(url);
+  await userEvent.keyboard("X");
+  expect(editor.view.dom.innerText).toContain("from=coXpy");
 });
