@@ -48,6 +48,16 @@ export function isManagerDelegateWake(task: OrchestrationV2Subagent): boolean {
   );
 }
 
+// Terminal delegates cannot resume a paused stage or own a runtime request.
+export function closeManagerRequest(receipt: Receipt): Receipt {
+  const cursor = receipt.followUpOwnership;
+  return {
+    ...receipt,
+    requestId: undefined,
+    ...(cursor?.pausedRunId ? { followUpOwnership: { ...cursor, pausedRunId: undefined } } : {}),
+  };
+}
+
 // Commit the result with the task and its existing timeline item. Never infer a parent outcome.
 export function finishManagerTask(
   parent: Parent,
@@ -73,7 +83,7 @@ export function finishManagerTask(
   return {
     ...task,
     managerCompletionReceipt: {
-      ...receipt,
+      ...closeManagerRequest(receipt),
       status: status === "completed" && !task.result?.trim() ? "updated" : status,
       resultRunId: resultRunId ?? task.remoteChild?.runId ?? receipt.resultRunId,
     },
@@ -226,6 +236,12 @@ export const makeManagerReceipts = Effect.gen(function* () {
           upgrade &&
           old?.launchNoticeLink === undefined &&
           (old?.status === "completed" || old?.status === "failed");
+        // A dormant coordinator is still subscribed to real requests. Never reopen a final item.
+        const dormant =
+          item?.type === "subagent" &&
+          item.status === "waiting" &&
+          old?.status === "updated" &&
+          old.followUpOwnership?.pausedRunId !== undefined;
         if (
           item &&
           (!old ||
@@ -237,7 +253,10 @@ export const makeManagerReceipts = Effect.gen(function* () {
             old.childThreadId !== receipt.childThreadId ||
             old.requestedRunId !== receipt.requestedRunId ||
             old.environmentId !== receipt.environmentId ||
-            (!reopen && old.status !== "running" && old.status !== "approval_pending") ||
+            (!reopen &&
+              !dormant &&
+              old.status !== "running" &&
+              old.status !== "approval_pending") ||
             (!upgrade &&
               (registration ||
                 old.noticeSend?.messageId !== receipt.noticeSend?.messageId ||

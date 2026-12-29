@@ -2602,7 +2602,7 @@ it.effect.each([
 );
 
 it.effect.each([
-  { answers: ["DONE", "needs input\nAPPROVAL_PENDING"], status: "approval_pending" },
+  { answers: ["DONE", "needs input\nAPPROVAL_PENDING"], status: "updated" },
   { answers: ["DONE", "missing checkout\nBLOCKED"], status: "failed" },
   { answers: ["DONE", "DONE"], status: "failed" },
   {
@@ -2928,6 +2928,77 @@ it.effect("ordinary coding threads keep normal delegation even with a pipeline h
   }).pipe(Effect.provide(managerLayer)),
 );
 
+it.effect("reconciles an old coordinator pause without authorizing another stage", () =>
+  Effect.gen(function* () {
+    const { parent, engine, snapshot } = yield* managerFixture;
+    yield* engine.dispatch(pipeline(parent));
+    const child = (yield* snapshot).subagents[0]!.childThreadId!;
+    const pausedRunId = yield* endChild(child, "completed", "Choose scope\nAPPROVAL_PENDING");
+    yield* engine.recoverDelegatedTasks;
+    const view = yield* snapshot;
+    const task = view.subagents[0]!;
+    const item = view.turnItems.find((i) => i.type === "subagent")!;
+    const sink = yield* EventSink.EventSinkV2;
+    const now = yield* DateTime.now;
+    yield* sink.write({
+      events: [
+        {
+          id: EventId.make("legacy-pause"),
+          type: "turn-item.updated",
+          threadId: parent.threadId,
+          occurredAt: now,
+          payload: { ...item, managerCompletionReceipt: task.managerCompletionReceipt },
+        },
+      ],
+    });
+    yield* reconcile;
+    const read = engine
+      .getThreadShell(parent.threadId)
+      .pipe(Effect.map((shell) => shell?.managerReceipt));
+    assert.equal((yield* read)?.status, "updated");
+    assert.equal(
+      (yield* snapshot).subagents[0]?.managerCompletionReceipt?.followUpOwnership?.pausedRunId,
+      pausedRunId,
+    );
+    const request = (status: "pending" | "resolved") =>
+      sink.write({
+        events: [
+          {
+            id: EventId.make("pause:" + status),
+            type: "runtime-request.updated",
+            threadId: child,
+            runId: pausedRunId,
+            occurredAt: now,
+            payload: {
+              id: RuntimeRequestId.make("live"),
+              nodeId: task.id,
+              providerTurnId: null,
+              nativeRequestRef: null,
+              kind: "command",
+              status,
+              responseCapability: {
+                type: "live",
+                providerSessionId: ProviderSessionId.make("child"),
+              },
+              createdAt: now,
+              resolvedAt: status === "pending" ? null : now,
+            },
+          },
+        ],
+      });
+    yield* request("pending");
+    yield* reconcile;
+    assert.equal((yield* read)?.status, "approval_pending");
+    assert.equal((yield* read)?.requestId, "live");
+    yield* request("resolved");
+    yield* reconcile;
+    yield* reconcile;
+    assert.equal((yield* read)?.status, "updated");
+    assert.isUndefined((yield* read)?.requestId);
+    assert.equal((yield* engine.getThreadProjection(child)).runs.length, 1);
+  }).pipe(Effect.provide(managerLayer)),
+);
+
 it.effect("parent Stop immediately settles a coordinator paused between stages", () =>
   Effect.gen(function* () {
     const { parent, engine, snapshot } = yield* managerFixture;
@@ -2942,6 +3013,9 @@ it.effect("parent Stop immediately settles a coordinator paused between stages",
     });
     assert.equal((yield* snapshot).subagents[0]!.managerCompletionReceipt?.status, "cancelled");
     const stopped = yield* snapshot;
+    assert.isUndefined(
+      stopped.subagents[0]?.managerCompletionReceipt?.followUpOwnership?.pausedRunId,
+    );
     assert.equal(
       stopped.turnItems.find((item) => item.type === "subagent")?.result,
       "Cancelled while awaiting a decision.",

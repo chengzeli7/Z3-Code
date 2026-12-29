@@ -112,6 +112,8 @@ it.live("places tasks from the ledger's own view and carries questions and live 
       [["APP-1", "bounced", true]],
     );
     assert.equal(orderRevision, 4);
+    sql("PRAGMA user_version = 3;");
+    assert.deepEqual(readLedger(file).items, items);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 

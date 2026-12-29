@@ -36,6 +36,7 @@ import {
 } from "./GuaguaLedger";
 import {
   ledgerOf,
+  managerAttention,
   movedOrder,
   projectWork,
   receiptDismissKey,
@@ -83,11 +84,7 @@ import {
   type ManagerActivity,
 } from "./guaguaActivity.logic";
 import { buildManagerTodoQuote, type GuaguaBringToChatInput } from "./guaguaCardQuote";
-import {
-  isRadarOnly,
-  type GuaguaRelayViewModel,
-  type GuaguaWorkingItem,
-} from "./guaguaRelayAdapter";
+import type { GuaguaRelayViewModel, GuaguaWorkingItem } from "./guaguaRelayAdapter";
 import type { TimelineRowSharedState } from "./timelineRowContext";
 
 type BringToChat = (card: GuaguaBringToChatInput) => void;
@@ -1500,35 +1497,16 @@ function WorkPanel({
   );
 }
 
-export function GuaguaActivity(props: WorkProps & { visible: boolean }) {
+export function GuaguaActivity(
+  props: WorkProps &
+    (
+      | { visible: true; attention?: never }
+      | { visible: boolean; attention: ReturnType<typeof managerAttention> }
+    ),
+) {
   const gt = useGT();
   const { relay, toggle, visible: shown } = props;
-  // Ordinary Feishu messages have their own section and count.
-  const needs = relay.needs.filter((item) => !isRadarOnly(item) && item.kind !== "orphan-child");
-  const pending = Math.max(
-    needs.length + relay.alerts.length,
-    relay.counts.unlistedOpenQuestions - relay.needs.filter(isRadarOnly).length,
-  );
-  // The same subscription the panel uses. A question must stay visible while the panel is closed.
-  const todos = useEnvironmentQuery(
-    serverEnvironment.managerTodos({ environmentId: props.threadRef.environmentId, input: {} }),
-  );
-  const shells = useQuietThreadShells({ enabled: !shown });
-  const dismissed = useGuaguaRailStore((state) => state.dismissedOrphansByKey);
-  const hidden = shown
-    ? null
-    : projectWork({
-        environmentId: props.threadRef.environmentId,
-        todos: todos.data?.items ?? [],
-        archive: [],
-        tasks: props.tasks,
-        working: [],
-        shells,
-        dismissed,
-        orphans: relay.needs.filter((item) => item.kind === "orphan-child"),
-      });
-  const outstanding = pending + (hidden?.decisions.length ?? 0) + (hidden?.orphans.length ?? 0);
-  const firstDecision = needs[0] ?? relay.alerts[0] ?? hidden?.orphans[0] ?? hidden?.decisions[0];
+  const { pending, outstanding, firstDecision } = props.attention ?? managerAttention(relay);
   return (
     <>
       {!shown && outstanding > 0 && (

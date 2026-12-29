@@ -20,6 +20,7 @@ import {
 import { advanceCoordinator, coordinatorStage, managerPlan } from "./managerCoordinator.ts";
 import { observeManagerResources } from "./managerResourceObservation.ts";
 import {
+  closeManagerRequest,
   makeManagerReceipts,
   finishManagerTask,
   isManagerDelegateWake,
@@ -976,9 +977,8 @@ function cancelledAppOwnedTask(
     ...(task.managerCompletionReceipt
       ? {
           managerCompletionReceipt: {
-            ...task.managerCompletionReceipt,
+            ...closeManagerRequest(task.managerCompletionReceipt),
             status: "cancelled" as const,
-            requestId: undefined,
           },
           progress: undefined,
         }
@@ -18568,7 +18568,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           yield* makeSystemEvent({
             ...scope,
             type: "turn-item.updated",
-            payload: { ...parentTurnItem, ...update },
+            // Keep the decision gate on the task for ledger binding and authorized resumption.
+            // Only a runtime request can turn the activity receipt into an approval.
+            payload: {
+              ...parentTurnItem,
+              ...update,
+              ...(paused
+                ? {
+                    managerCompletionReceipt: {
+                      ...managerCompletionReceipt,
+                      status: "updated" as const,
+                    },
+                  }
+                : {}),
+            },
           }),
         ],
         effects: yield* Ref.get(effects),

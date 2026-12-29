@@ -54,7 +54,6 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
         ? item.managerCompletionReceipt
         : undefined;
     if (!receipt || receipt.parentThreadId !== item.threadId || !receipt.childThreadId) return;
-    if (receipt.followUpOwnership?.pausedRunId) return;
     if (!receipts.enabled) {
       if (receipt.source !== "launch" || receipt.launchNoticeLink === undefined) return;
       poll.keepAwake = true;
@@ -201,7 +200,10 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
             nested.title + " · " + task.childThreadId,
           );
       }
-      if (receipt.status === "approval_pending") {
+      // Pausing between stages is a workflow gate. Ledger questions have their own feed.
+      // Repair legacy notices and withdraw resolved requests without advancing the coordinator.
+      const paused = receipt.followUpOwnership.pausedRunId !== undefined;
+      if (receipt.status === "approval_pending" || (paused && receipt.status !== "updated")) {
         const { subagents: parentTasks } = yield* threads.getThreadRecords(
           item.threadId,
           ["subagents"],
@@ -209,8 +211,16 @@ export const reconcileManagerReceipts = Effect.fn("ManagerReceipts.reconcile")(f
             subagentIds: [item.subagentId],
           },
         );
-        return yield* progress(undefined, parentTasks[0]?.progress ?? child.title);
+        const detail = parentTasks[0]?.progress ?? child.title;
+        return paused
+          ? yield* receipts.publish(
+              { ...receipt, status: "updated", requestId: undefined },
+              detail,
+              item.id,
+            )
+          : yield* progress(undefined, detail);
       }
+      if (paused) return;
     }
     // Delegated terminal results are written atomically by the orchestrator.
     if (receipt.source === "delegate" || !runId || child.projectId !== receipt.childProjectId)

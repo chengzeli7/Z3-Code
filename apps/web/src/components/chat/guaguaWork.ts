@@ -7,7 +7,12 @@ import {
   workLinkLabels,
   type ManagerActivity,
 } from "./guaguaActivity.logic";
-import type { GuaguaOrphanChildItem, GuaguaWorkingItem } from "./guaguaRelayAdapter";
+import {
+  isRadarOnly,
+  type GuaguaRelayViewModel,
+  type GuaguaOrphanChildItem,
+  type GuaguaWorkingItem,
+} from "./guaguaRelayAdapter";
 
 type WorkPhase = "decision" | "running" | "queued" | "waiting" | "memo" | "done";
 export type WorkStep = ManagerActivity | GuaguaWorkingItem;
@@ -101,6 +106,61 @@ function newGoal(key: string, title: string, phase: WorkPhase, status: string | 
   };
 }
 
+function settled(shell: EnvironmentThreadShell) {
+  return (
+    shell.archivedAt != null ||
+    shell.settledOverride === "settled" ||
+    (shell.settledAt != null && shell.settledOverride !== "active")
+  );
+}
+
+function hasRequest(shell: EnvironmentThreadShell) {
+  return (
+    shell.hasPendingApprovals || shell.hasPendingUserInput || shell.pendingSubagentRequest != null
+  );
+}
+
+// A workflow pause is not a request. A live child or nested reviewer takes priority
+// even if a settle event or the parent's receipt arrived out of order.
+function currentApproval(
+  task: Pick<ManagerActivity, "receipt" | "updatedAt">,
+  shell: EnvironmentThreadShell | undefined,
+) {
+  const { receipt, updatedAt } = task;
+  if (shell && hasRequest(shell)) return true;
+  if (
+    receipt.followUpOwnership &&
+    !receipt.requestId &&
+    (receipt.followUpOwnership.pausedRunId || shell?.latestRun?.status === "completed")
+  )
+    return false;
+  if (!shell) return true;
+  if (settled(shell)) return false;
+  // A request can arrive before its shell update.
+  return Date.parse(shell.updatedAt) < updatedAt;
+}
+
+export function reconcileManagerActivity(
+  tasks: readonly ManagerActivity[],
+  environmentId: EnvironmentId,
+  shells: readonly EnvironmentThreadShell[],
+): ManagerActivity[] {
+  const local = new Map(
+    shells.filter((s) => s.environmentId === environmentId).map((s) => [s.id, s]),
+  );
+  return tasks.map((task) => {
+    const { receipt } = task;
+    if (
+      receipt.status !== "approval_pending" ||
+      !receipt.childThreadId ||
+      (receipt.environmentId && receipt.environmentId !== environmentId) ||
+      currentApproval(task, local.get(receipt.childThreadId))
+    )
+      return task;
+    return { ...task, receipt: { ...receipt, status: "updated", requestId: undefined } };
+  });
+}
+
 // The ledger owns goal identity. A subscription is a step, never proof of goal completion.
 export function projectWork(input: {
   environmentId: EnvironmentId;
@@ -135,7 +195,33 @@ export function projectWork(input: {
   const destinations = new Map<string, WorkGoal>();
   const destination = (id: ThreadId, env = input.environmentId) => JSON.stringify([env, id]);
   const decisionKeys = new Map<ThreadId, string>();
-  for (const todo of input.todos) {
+  const shells = new Map(
+    input.shells.filter((s) => s.environmentId === input.environmentId).map((s) => [s.id, s]),
+  );
+  // Thread facts can lag the live shell until the next ledger sync. Only correct an
+  // approval when every requesting binding has a newer, completed snapshot.
+  function currentTodo(todo: ManagerTodo): ManagerTodo {
+    const { ledger } = todo;
+    if (ledger?.phase !== "approval" || ledger.question) return todo;
+    const approvals = ledger.facts.filter((f) => f.kind === "thread" && f.state === "approval");
+    if (
+      !approvals.length ||
+      !approvals.every((fact) => {
+        const shell = shells.get(ThreadId.make(fact.ref));
+        return (
+          shell &&
+          !hasRequest(shell) &&
+          shell.latestRun?.status === "completed" &&
+          fact.observedAt &&
+          Date.parse(shell.updatedAt) > Date.parse(fact.observedAt)
+        );
+      })
+    )
+      return todo;
+    return { ...todo, group: "working", ledger: { ...ledger, phase: "collect" } };
+  }
+  for (const row of input.todos) {
+    const todo = currentTodo(row);
     const review = todo.group === "decision" && todo.threadId;
     const key = (review && decisionKeys.get(review)) || keyFor(todo);
     if (review) decisionKeys.set(review, key);
@@ -185,9 +271,6 @@ export function projectWork(input: {
     if (entry.threadId) bind(entry.threadId, parent);
   }
 
-  const shells = new Map(
-    input.shells.filter((s) => s.environmentId === input.environmentId).map((s) => [s.id, s]),
-  );
   // Only follow explicit delegation edges. A fork, a common manager or a shared title is insufficient.
   function owner(id: ThreadId) {
     const seen = new Set<ThreadId>();
@@ -208,27 +291,11 @@ export function projectWork(input: {
     if (!child) return approval;
     if (receipt.environmentId && receipt.environmentId !== input.environmentId) return false;
     const shell = shells.get(child);
-    // Reconnect snapshots can omit an idle pipeline child paused for a decision.
-    if (!shell) return shells.size > 0 && !(approval && receipt.followUpOwnership);
-    if (
-      shell.archivedAt != null ||
-      shell.settledOverride === "settled" ||
-      (shell.settledAt != null && shell.settledOverride !== "active")
-    ) {
-      return true;
-    }
     if (approval) {
-      // A coordinator may be idle while a nested reviewer is waiting on the user.
-      if (
-        shell.hasPendingApprovals ||
-        shell.hasPendingUserInput ||
-        shell.pendingSubagentRequest ||
-        receipt.followUpOwnership
-      )
-        return false;
-      // Do not discard a fresh receipt while the shell subscription catches up.
-      return Date.parse(shell.updatedAt) >= updatedAt;
+      return !currentApproval({ receipt, updatedAt }, shell);
     }
+    if (!shell) return shells.size > 0;
+    if (settled(shell)) return true;
     const failedRun = receipt.resultRunId ?? receipt.requestedRunId;
     const run = shell.latestRun;
     if (!run) return false;
@@ -427,4 +494,33 @@ export function movedOrder(ids: readonly string[], id: string, to: number) {
   const next = ids.filter((other) => other !== id);
   next.splice(target, 0, id);
   return next;
+}
+
+// Share the same actionable groups between the toolbar and the collapsed panel.
+// Ordinary Feishu messages belong in the radar section and do not light the icon.
+export function managerAttention(
+  relay: GuaguaRelayViewModel,
+  input?: Pick<
+    Parameters<typeof projectWork>[0],
+    "environmentId" | "todos" | "tasks" | "shells" | "dismissed"
+  >,
+) {
+  const needs = relay.needs.filter((item) => !isRadarOnly(item) && item.kind !== "orphan-child");
+  const pending = Math.max(
+    needs.length + relay.alerts.length,
+    relay.counts.unlistedOpenQuestions - relay.needs.filter(isRadarOnly).length,
+  );
+  const groups =
+    input &&
+    projectWork({
+      ...input,
+      archive: [],
+      working: [],
+      orphans: relay.needs.filter((item) => item.kind === "orphan-child"),
+    });
+  return {
+    pending,
+    outstanding: pending + (groups?.decisions.length ?? 0) + (groups?.orphans.length ?? 0),
+    firstDecision: needs[0] ?? relay.alerts[0] ?? groups?.orphans[0] ?? groups?.decisions[0],
+  };
 }

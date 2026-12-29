@@ -1,4 +1,6 @@
+import { adaptGuaguaRelayModel } from "./guaguaRelayAdapter";
 import {
+  managerAttention,
   movedOrder,
   projectWork,
   readCompletedGoals,
@@ -710,7 +712,12 @@ it("retires invalid approvals while preserving live, nested, unloaded and remote
       interactionMode: "default",
     },
   };
-  expect(project([ended], pipeline)).toHaveLength(1);
+  expect(project([ended], pipeline)).toEqual([]);
+  expect(project([{ ...ended, updatedAt: "1970-01-01T00:00:00Z" }], pipeline)).toEqual([]);
+  expect(
+    project([{ ...ended, updatedAt: "1970-01-01T00:00:00Z" }], { ...pipeline, requestId: "new" }),
+  ).toHaveLength(1);
+  expect(project([{ ...ended, pendingSubagentRequest: "approval" }], pipeline)).toHaveLength(1);
   // A reconnect can include the manager but omit its paused, idle pipeline child.
   expect(project([shell("manager", "other")], pipeline)).toHaveLength(1);
   expect(project([{ ...ended, archivedAt: ended.updatedAt }], pipeline)).toEqual([]);
@@ -823,6 +830,96 @@ const stuck = {
   errorDetail: null,
 };
 
+it("does not turn a coordinator pause into a request after the ledger closes", () => {
+  const entry = step("pause", "approval_pending", "build", "T12 · Build");
+  const pausedRunId = RunId.make("pause");
+  const paused = {
+    ...entry,
+    updatedAt: Date.parse("2026-12-25T00:00:01Z"),
+    receipt: {
+      ...entry.receipt,
+      source: "delegate" as const,
+      followUpOwnership: {
+        index: 1,
+        round: 0,
+        fixing: false,
+        runtimeMode: "full-access" as const,
+        interactionMode: "default" as const,
+        pausedRunId,
+      },
+    },
+  };
+  const input = { ...base, todos: [], tasks: [paused], archive: [target] };
+  const replay = (status: "updated" | "approval_pending", time: number) => {
+    const row = task(status, "delegate", time, "waiting");
+    if (row.item.type !== "subagent") throw new Error("Expected a delegate");
+    return {
+      ...row,
+      item: { ...row.item, managerCompletionReceipt: { ...paused.receipt, status } },
+    };
+  };
+  const dormant = replay("updated", 1);
+  const liveRequest = replay("approval_pending", 2);
+  for (const rows of [
+    [dormant, liveRequest],
+    [liveRequest, dormant],
+  ]) {
+    expect(collectManagerActivity(rows, owner)[0]?.receipt.status).toBe("approval_pending");
+  }
+  for (const run of [pausedRunId, "later"]) {
+    const ended = shell("build", run, "completed");
+    expect(projectWork({ ...input, shells: [ended] }).decisions).toEqual([]);
+    for (const pending of [
+      { hasPendingApprovals: true },
+      { hasPendingUserInput: true },
+      { pendingSubagentRequest: "approval" as const },
+    ]) {
+      const live = { ...ended, ...pending, settledOverride: "settled" as const };
+      expect(projectWork({ ...input, shells: [live] }).decisions[0]?.attention).toEqual([paused]);
+    }
+  }
+  expect(projectWork({ ...input, shells: [shell("manager", "other")] }).decisions).toEqual([]);
+  const question = {
+    ...approvalTodo,
+    ledger: {
+      ...ledger,
+      phase: "question" as const,
+      question: { id: 1, text: "Ship?", options: ["Yes", "No"], recommended: "No" },
+    },
+  };
+  const groups = projectWork({
+    ...input,
+    todos: [question],
+    shells: [shell("build", "pause", "completed")],
+  });
+  expect(groups.decisions.map((g) => g.todos)).toEqual([[question]]);
+  expect(groups.decisions[0]?.attention).toEqual([]);
+});
+
+it("withdraws only confirmed stale ledger approvals and checks every requesting binding", () => {
+  const fact = {
+    kind: "thread" as const,
+    ref: "build",
+    state: "approval",
+    title: null,
+    url: null,
+    observedAt: "2026-12-24T23:59:59Z",
+    stale: false,
+  };
+  const todo = {
+    ...approvalTodo,
+    ledger: { ...approvalTodo.ledger, facts: [fact, { ...fact, ref: "review" }] },
+  };
+  const build = shell("build", "first", "completed");
+  const review = shell("review", "second", "completed");
+  const project = (...shells: Shell[]) => projectWork({ ...base, todos: [todo], shells });
+  expect(project(build).decisions).toHaveLength(1);
+  expect(project(build, { ...review, hasPendingApprovals: true }).decisions).toHaveLength(1);
+  expect(project(build, { ...review, updatedAt: fact.observedAt }).decisions).toHaveLength(1);
+  expect(project(build, review).decisions).toEqual([]);
+  expect(project(build, review).active[0]?.todos[0]?.id).toBe("T12");
+});
+
 it("joins the live approval destination even when its subscription started on an earlier run", () => {
   const request = step("review", "approval_pending", "build", "Build");
   const input = {
@@ -894,4 +991,34 @@ it("ignores only the current stuck snapshot and never consumes a pending approva
   expect(groups.decisions[0]?.orphans).toEqual([]);
   const newer = { ...stuck, updatedAt: "2026-12-26T00:00:00Z" };
   expect(projectWork({ ...input, orphans: [newer] }).decisions[0]?.orphans).toEqual([newer]);
+});
+
+it("lights the manager toolbar only for actionable decisions and unresolved failures", () => {
+  const empty = adaptGuaguaRelayModel({ snapshot: null });
+  const failed = failure("stale", "build", "before");
+  const ended = shell("build", "after", "completed");
+  const input = { ...base, todos: [], tasks: [failed], shells: [ended] };
+  expect(managerAttention(empty, input).outstanding).toBe(0);
+  const blocked = { ...input, shells: [shell("build", "before", "failed")] };
+  expect(managerAttention(empty, blocked).outstanding).toBe(1);
+  expect(
+    managerAttention(empty, {
+      ...blocked,
+      dismissed: { [receiptDismissKey(failed)]: String(failed.updatedAt) },
+    }).outstanding,
+  ).toBe(0);
+  const question = {
+    ...approvalTodo,
+    ledger: {
+      ...ledger,
+      phase: "question" as const,
+      question: { id: 2, text: "Ship?", options: ["Yes", "No"], recommended: "No" },
+    },
+  };
+  expect(managerAttention(empty, { ...input, todos: [question] }).outstanding).toBe(1);
+  expect(managerAttention({ ...empty, needs: [stuck] }, input).outstanding).toBe(1);
+  expect(
+    managerAttention({ ...empty, counts: { ...empty.counts, unlistedOpenQuestions: 1 } }, input)
+      .outstanding,
+  ).toBe(1);
 });

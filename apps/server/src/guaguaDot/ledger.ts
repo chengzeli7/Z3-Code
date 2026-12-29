@@ -18,9 +18,8 @@ import * as Stream from "effect/Stream";
 import * as ProcessRunner from "../processRunner.ts";
 import { guaguaDotEnabled } from "./enabled.ts";
 
-// The panel ships before the ledger is upgraded, so it reads both.
-const PROMISES_SCHEMA = 2;
-const SUPPORTED_SCHEMAS: ReadonlySet<unknown> = new Set([1, PROMISES_SCHEMA]);
+// Version 3 changes placement inside the rail view, keeping the version 2 columns.
+const SUPPORTED_SCHEMAS: ReadonlySet<unknown> = new Set([1, 2, 3]);
 const RELEASE_REST = "11 seconds";
 
 export class LedgerUnreadableError extends Schema.TaggedError<LedgerUnreadableError>()(
@@ -93,9 +92,9 @@ export function readLedger(file: string) {
         .map((row) => JSON.parse(String(row.item)) as unknown);
     const revision = db.prepare("SELECT value FROM meta WHERE key = 'order_revision'").get();
     return {
-      items: decodeItems(items(rail(version === PROMISES_SCHEMA ? PROMISE : "NULL"))),
+      items: decodeItems(items(rail(version !== 1 ? PROMISE : "NULL"))),
       linear: decodeLinear(items(LINEAR)),
-      feishuNotes: version === PROMISES_SCHEMA ? decodeNotes(items(NOTES)) : [],
+      feishuNotes: version !== 1 ? decodeNotes(items(NOTES)) : [],
       orderRevision: Number(revision?.value ?? 0),
     };
   } finally {
