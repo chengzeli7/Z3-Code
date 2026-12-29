@@ -33,3 +33,46 @@ it.effect("exits when shutdown after launcher loss outlasts the grace period", (
     yield* Fiber.await(fiber);
   }),
 );
+
+it.effect("bounds stuck cleanup when runMain interrupts before the parent poll", () =>
+  Effect.gen(function* () {
+    let exits = 0;
+    const cleaning = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const run = Effect.never.pipe(
+      Effect.onInterrupt(() =>
+        Deferred.succeed(cleaning, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      ),
+    );
+    const fiber = yield* Effect.forkChild(
+      stopOnLauncherLoss(run, {
+        launcherPid,
+        getParentPid: () => launcherPid,
+        exit: () => void exits++,
+      }).pipe(Effect.provideService(HostProcess.Platform, "darwin")),
+    );
+    yield* Effect.yieldNow;
+    fiber.interruptUnsafe();
+    yield* Deferred.await(cleaning);
+    yield* TestClock.adjust("4 seconds");
+    assert.strictEqual(exits, 0);
+    fiber.interruptUnsafe();
+    yield* TestClock.adjust("1 second");
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.await(fiber);
+    assert.strictEqual(exits, 1);
+  }),
+);
+
+it.effect("disarms the deadline after a clean launcher shutdown", () =>
+  Effect.gen(function* () {
+    let exits = 0;
+    yield* stopOnLauncherLoss(Effect.never, {
+      launcherPid,
+      getParentPid: () => 1,
+      exit: () => void exits++,
+    }).pipe(Effect.provideService(HostProcess.Platform, "darwin"), Effect.exit);
+    yield* TestClock.adjust("10 seconds");
+    assert.strictEqual(exits, 0);
+  }),
+);

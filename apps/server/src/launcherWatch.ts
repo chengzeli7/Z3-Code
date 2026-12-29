@@ -51,18 +51,18 @@ export const stopOnLauncherLoss = <A, E, R>(
     readonly exit?: () => void;
   },
 ) =>
-  Effect.raceFirst(
-    run,
-    awaitLauncherLoss(options).pipe(
-      Effect.andThen(
-        Effect.forkDetach(
-          Effect.sleep(options?.shutdownGrace ?? DEFAULT_SHUTDOWN_GRACE).pipe(
-            Effect.andThen(Effect.logWarning("backend shutdown timed out after launcher loss")),
-            Effect.andThen(Effect.sync(options?.exit ?? (() => process.exit(1)))),
-          ),
-        ),
+  Effect.scopedWith((shutdownScope) => {
+    const deadline = Effect.sleep(options?.shutdownGrace ?? DEFAULT_SHUTDOWN_GRACE).pipe(
+      Effect.andThen(Effect.logWarning("desktop backend shutdown timed out")),
+      Effect.andThen(Effect.sync(options?.exit ?? (() => process.exit(1)))),
+    );
+    return Effect.raceFirst(
+      run,
+      awaitLauncherLoss(options).pipe(
+        // SIGTERM can interrupt both racers before the next parent poll. Arm on either
+        // watcher exit, outside both racers, until the server's finalizers have returned.
+        Effect.ensuring(Effect.forkIn(deadline, shutdownScope)),
+        Effect.andThen(Effect.interrupt),
       ),
-      // End like SIGTERM does (interrupt-only exit, so the runtime forces process exit).
-      Effect.andThen(Effect.interrupt),
-    ),
-  );
+    );
+  });
