@@ -2563,6 +2563,7 @@ export default function ChatView(props: ChatViewProps) {
     rolledBackOnlyChildThreadIds,
   );
   // Other manager installations keep their existing conversation and relay layout.
+  const managerShells = useQuietThreadShells({ enabled: isIdentifiedManager });
   const receipts =
     isIdentifiedManager && activeThread
       ? collectManagerActivity(
@@ -2572,10 +2573,10 @@ export default function ChatView(props: ChatViewProps) {
             projectId: activeThread.projectId,
           },
           childSubagentShells,
+          { environmentId, shells: managerShells },
         )
       : undefined;
   const hasApproval = receipts?.some((task) => task.receipt.status === "approval_pending") ?? false;
-  const managerShells = useQuietThreadShells({ enabled: managerMode || hasApproval });
   const receiptTasks =
     receipts && hasApproval
       ? reconcileManagerActivity(receipts, environmentId, managerShells)

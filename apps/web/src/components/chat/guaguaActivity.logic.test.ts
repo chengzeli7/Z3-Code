@@ -166,6 +166,39 @@ it("uses named delegates or renamed local children without promoting stage text 
   expect(entry.row.item).toMatchObject({ prompt });
 });
 
+it.each(["running", "completed"] as const)("titles a %s thread send from its target", (status) => {
+  const row = task(status);
+  if (row.item.type !== "system_notice") throw new Error("expected notice");
+  const notice = row.item;
+  const child = ThreadId.make("existing");
+  const local = EnvironmentId.make("local");
+  const remote = EnvironmentId.make("remote");
+  const project = (detail: string, link?: string, environmentId = local) => {
+    const item = {
+      ...notice,
+      message: (status === "running" ? "[进行中] " : "[已完成] ") + detail,
+      managerCompletionReceipt: {
+        ...notice.managerCompletionReceipt!,
+        childThreadId: child,
+        launchNoticeLink: link,
+        environmentId: environmentId === local ? undefined : environmentId,
+      },
+    };
+    const [entry] = collectManagerActivity([{ ...row, item }], owner, [], {
+      environmentId: local,
+      shells: [
+        { id: child, environmentId: remote, title: "Remote work" },
+        { id: child, environmentId: local, title: "Fix layout" },
+      ],
+    });
+    return activitySummary(entry!.title);
+  };
+  expect(project("https://example.org/threads/local/existing")).toBe("Fix layout");
+  expect(project(child, undefined, remote)).toBe("Remote work");
+  expect(project(child, "[Review](t3-thread://v2/local/existing)")).toBe("Review");
+  expect(project(child, undefined, EnvironmentId.make("unknown"))).toBe("");
+});
+
 it("filters protocol and internal names from waiting headings and launch notices", () => {
   const row = task("running");
   if (row.item.type !== "system_notice") throw new Error("expected notice");

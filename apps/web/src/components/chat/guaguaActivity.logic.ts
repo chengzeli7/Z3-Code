@@ -9,6 +9,7 @@ import {
   isCompactionCommandMessage,
   isThreadMoveMessage,
   MessageId,
+  type EnvironmentId,
   type ManagerCompletionReceipt,
   type OrchestrationV2ProjectedTurnItem,
   type OrchestrationV2Run,
@@ -60,7 +61,12 @@ export function collectManagerActivity(
   rows: readonly ThreadStructureVisibleTurnItem[],
   owner: { threadId: ThreadId; projectId: ProjectId },
   children: readonly { id: ThreadId; title: string }[] = [],
+  directory?: {
+    environmentId: EnvironmentId;
+    shells: readonly { id: ThreadId; environmentId: EnvironmentId; title: string }[];
+  },
 ): ManagerActivity[] {
+  let shellTitles: Map<string, string> | undefined;
   const childTitles = new Map(children.map((child) => [child.id, child.title]));
   const tasks = new Map<string, ManagerActivity>();
   for (const row of rows) {
@@ -131,11 +137,31 @@ export function collectManagerActivity(
       sourceTitle === child || sourceTitle === receipt.key
         ? undefined
         : managerTaskTitle(sourceTitle, prompt);
-    const title =
+    let title =
       item.type === "subagent" && (!explicit || explicit === "后台任务")
         ? (managerTaskTitle(knownTitle ?? item.remoteChild?.title, item.prompt) ??
           managerBriefTitle(item.prompt))
         : explicit;
+    // Hosted sends can carry only a URL, which disappears in the pill summary.
+    if (
+      item.type === "system_notice" &&
+      child &&
+      (!activitySummary(title ?? "") || title === "后台任务")
+    ) {
+      const link = receipt.launchNoticeLink;
+      title = link && link.startsWith("[") ? managerTaskTitle(workLinkLabels(link)) : undefined;
+      if (!title && directory) {
+        shellTitles ??= new Map(
+          directory.shells.map((shell) => [
+            JSON.stringify([shell.environmentId, shell.id]),
+            shell.title,
+          ]),
+        );
+        const key = JSON.stringify([receipt.environmentId ?? directory.environmentId, child]);
+        title = managerTaskTitle(shellTitles.get(key));
+      }
+      title ??= managerTaskTitle(knownTitle);
+    }
     tasks.set(id, {
       id,
       receipt,
