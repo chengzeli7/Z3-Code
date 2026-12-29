@@ -4209,6 +4209,125 @@ it("shows a message the server queued as sent, and passes it on without a press"
   expectNoQueue();
 });
 
+it("withdraws a replayed coordinator card as soon as the child finishes without a request", async () => {
+  await page.viewport(1440, 900);
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
+  const projectId = ProjectId.make("paused-dot");
+  const history = threadWithHistory("paused-manager", 1);
+  const child = threadWithHistory("paused-child", 1);
+  const run = history.runs[0]!.id;
+  const pausedRunId = child.runs[0]!.id;
+  const key = "paused-task";
+  const manager = {
+    ...history,
+    projectId,
+    pinned: true as const,
+    items: [
+      ...history.items,
+      {
+        ...assistantItem(history.id, run, key, 2, ""),
+        type: "subagent" as const,
+        status: "waiting" as const,
+        title: "T415 · Release",
+        subagentId: NodeId.make(key),
+        origin: "app_owned" as const,
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        childThreadId: child.id,
+        prompt: "T415 · Release",
+        result: null,
+        managerCompletionReceipt: {
+          source: "delegate" as const,
+          parentThreadId: history.id,
+          parentProjectId: projectId,
+          parentRunId: run,
+          key,
+          status: "approval_pending" as const,
+          childThreadId: child.id,
+          followUpOwnership: {
+            index: 1,
+            round: 0,
+            fixing: false,
+            runtimeMode: "full-access" as const,
+            interactionMode: "default" as const,
+            pausedRunId,
+          },
+        },
+      },
+    ],
+  };
+  using _environment = installFakeEnvironment([manager, child], {
+    extraProjects: [{ id: projectId, title: "Z3 Dot" }],
+    guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+  });
+  using _todos = answerRpc(WS_METHODS.managerTodos, () =>
+    Stream.make({ items: [] }).pipe(Stream.concat(Stream.never)),
+  );
+  using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+    Stream.make({ runs: [], workflows: [], questions: [] }).pipe(Stream.concat(Stream.never)),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  appAtomRegistry.refresh(
+    serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+  );
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+  );
+  await router.load();
+  await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+  const toggle = () =>
+    page.elementLocator(document.querySelector("[data-manager-activity-toggle]")!).click();
+  const decisions = () =>
+    document.querySelectorAll("[data-manager-activity] [data-work-phase=decision]");
+  await vi.waitFor(() => expect(document.querySelector("[data-manager-activity]")).toBeTruthy());
+  expect(decisions()).toHaveLength(0);
+  const icon = () => document.querySelector<SVGElement>("[data-manager-activity-toggle] svg")!;
+  const lit = () => icon().classList.contains("text-warning-foreground");
+  expect(lit()).toBe(false);
+  const normalColor = getComputedStyle(icon()).color;
+  const waiting = {
+    ...child,
+    shellRun: { status: "waiting" as const, activeRunId: pausedRunId, latestRunCompletedAt: null },
+    pendingRuntimeRequest: {
+      id: RuntimeRequestId.make("review"),
+      kind: "permission" as const,
+      createdAt: SENT_AT,
+    },
+  };
+  await act(() => emitThreadShell(waiting));
+  await vi.waitFor(() => expect(decisions()).toHaveLength(1));
+  expect(decisions()[0]?.textContent).toContain("去处理");
+  expect(lit()).toBe(true);
+  expect(getComputedStyle(icon()).color).not.toBe(normalColor);
+  await act(() => emitThreadShell(child));
+  await vi.waitFor(() => expect(decisions()).toHaveLength(0));
+  expect(document.querySelector("[data-manager-receipt=approval_pending]")).toBeNull();
+  expect(lit()).toBe(false);
+  expect(getComputedStyle(icon()).color).toBe(normalColor);
+  await toggle();
+  await act(() => emitThreadShell(waiting));
+  await vi.waitFor(() =>
+    expect(document.querySelector("[data-manager-pending]")?.textContent).toContain("Release"),
+  );
+  expect(lit()).toBe(true);
+  await act(() => emitThreadShell(child));
+  await vi.waitFor(() => expect(document.querySelector("[data-manager-pending]")).toBeNull());
+  expect(lit()).toBe(false);
+  expect(getComputedStyle(icon()).color).toBe(normalColor);
+  await toggle();
+  await vi.waitFor(() => expect(document.querySelector("[data-manager-activity]")).toBeTruthy());
+  expect(decisions()).toHaveLength(0);
+});
+
 it("shows one actionable card for a stuck thread with a ledger binding and a replayed approval", async () => {
   await page.viewport(1440, 900);
   const style = document.createElement("style");

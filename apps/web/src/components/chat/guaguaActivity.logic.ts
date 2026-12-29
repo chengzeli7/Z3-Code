@@ -45,7 +45,11 @@ export function needsAttention({ status }: ManagerCompletionReceipt) {
 }
 
 function isPending(receipt: ManagerCompletionReceipt) {
-  return receipt.status === "running" || receipt.status === "approval_pending";
+  return (
+    receipt.status === "running" ||
+    receipt.status === "approval_pending" ||
+    (receipt.status === "updated" && receipt.followUpOwnership?.pausedRunId !== undefined)
+  );
 }
 
 function receiptId(receipt: ManagerCompletionReceipt) {

@@ -365,6 +365,7 @@ import {
   useThreadHistory,
   useDescendantSubagentShells,
   useQuietThreadShell,
+  useQuietThreadShells,
   useQuietThreadShellSelector,
   useReopenedRemoteTasks,
   useThreadCheckpointSummaries,
@@ -392,13 +393,14 @@ import {
   type GuaguaBringToChatInput,
 } from "./chat/BackgroundRelayRail";
 import { GuaguaActivity } from "./chat/GuaguaActivity";
-import { collectManagerActivity, needsAttention } from "./chat/guaguaActivity.logic";
+import { managerAttention, reconcileManagerActivity } from "./chat/guaguaWork";
+import { collectManagerActivity } from "./chat/guaguaActivity.logic";
 import { GuaguaDetailsPopover } from "./chat/GuaguaDetailsPopover";
 import { resolveModelAvatarBrand } from "./chat/chatAvatar.logic";
 import { dismissQuotedGuaguaCardAfterSend } from "./chat/guaguaCardQuote";
 import { guaguaCardQuoteBannerItem } from "./chat/GuaguaCardQuotePreview";
 import { isBackgroundRelayEnabledForThread } from "./chat/backgroundRelay.logic";
-import { summarizeGuaguaRelaySnapshot } from "./chat/guaguaRelayAdapter";
+import { adaptGuaguaRelayModel, summarizeGuaguaRelaySnapshot } from "./chat/guaguaRelayAdapter";
 import {
   BranchRestoreConfirmHost,
   openBranchRestoreConfirm,
@@ -2561,7 +2563,7 @@ export default function ChatView(props: ChatViewProps) {
     rolledBackOnlyChildThreadIds,
   );
   // Other manager installations keep their existing conversation and relay layout.
-  const receiptTasks =
+  const receipts =
     isIdentifiedManager && activeThread
       ? collectManagerActivity(
           serverVisibleTurnItems,
@@ -2572,6 +2574,12 @@ export default function ChatView(props: ChatViewProps) {
           childSubagentShells,
         )
       : undefined;
+  const hasApproval = receipts?.some((task) => task.receipt.status === "approval_pending") ?? false;
+  const managerShells = useQuietThreadShells({ enabled: managerMode || hasApproval });
+  const receiptTasks =
+    receipts && hasApproval
+      ? reconcileManagerActivity(receipts, environmentId, managerShells)
+      : receipts;
   const managerTasks = managerMode ? receiptTasks : undefined;
   const threadPanelPresentation = managerTasks ? "popover" : measuredThreadPanelPresentation;
   const threadPanelOpen = useRightPanelStore((state) =>
@@ -2819,6 +2827,37 @@ export default function ChatView(props: ChatViewProps) {
   const guaguaSnapshotSummary = hideBackgroundRelayTurns
     ? summarizeGuaguaRelaySnapshot(guaguaWorkflowsLive.data)
     : null;
+  const managerTodos = useEnvironmentQuery(
+    managerTasks ? serverEnvironment.managerTodos({ environmentId, input: {} }) : null,
+  );
+  const dismissed = useGuaguaRailStore((state) =>
+    managerTasks ? state.dismissedOrphansByKey : undefined,
+  );
+  const submissions = useGuaguaRailStore((state) =>
+    managerTasks ? state.pendingByEnv[environmentId] : undefined,
+  );
+  const managerRelay =
+    managerTasks &&
+    adaptGuaguaRelayModel({
+      snapshot: guaguaWorkflowsLive.data,
+      snapshotSummary: guaguaSnapshotSummary,
+      environmentId,
+      activeThreadId: threadId,
+      threads: managerShells,
+      dismissedOrphans: dismissed,
+      pendingSubmissions: submissions ?? [],
+      resolve: messages,
+    });
+  const attention =
+    managerTasks &&
+    managerRelay &&
+    managerAttention(managerRelay, {
+      environmentId,
+      todos: managerTodos.data?.items ?? [],
+      tasks: managerTasks,
+      shells: managerShells,
+      dismissed: dismissed ?? {},
+    });
   const coveredBackgroundSenderCutoffs = guaguaSnapshotSummary?.coveredHandoffCutoffByThreadId;
   const guaguaAvatarPreviewBrand = hideBackgroundRelayTurns
     ? resolveModelAvatarBrand({
@@ -4549,13 +4588,11 @@ export default function ChatView(props: ChatViewProps) {
     />
   ) : null;
   const panelToggleControlProps = {
-    ...(managerTasks
+    ...(attention
       ? {
           managerActivity: {
             open: activityOpen,
-            attention:
-              managerTasks.some((task) => needsAttention(task.receipt)) ||
-              (guaguaSnapshotSummary?.pendingDecisionCount ?? 0) > 0,
+            attention: attention.outstanding > 0,
             toggle: toggleBackgroundRelayInlineCollapsedStable,
           },
         }
@@ -4701,12 +4738,14 @@ export default function ChatView(props: ChatViewProps) {
       snapshotSummary={guaguaSnapshotSummary}
       timestampFormat={timestampFormat}
       focus="inbox"
-      {...(managerTasks
+      {...(managerTasks && managerRelay && attention
         ? {
+            model: managerRelay,
             renderActivity: (inbox, relay, radar) => (
               <GuaguaActivity
                 key={activeThreadKey}
                 tasks={managerTasks}
+                attention={attention}
                 visible={activityOpen}
                 onBringToChat={bringGuaguaCardToChatStable}
                 open={onOpenRelatedThreadStable}

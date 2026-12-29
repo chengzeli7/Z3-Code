@@ -19,9 +19,8 @@ import * as ProcessRunner from "../processRunner.ts";
 import type { PullRequestMergeEvent } from "../pullRequest/PullRequestService.ts";
 import { guaguaDotEnabled } from "./enabled.ts";
 
-// The panel ships before the ledger is upgraded, so it reads both.
-const PROMISES_SCHEMA = 2;
-const SUPPORTED_SCHEMAS: ReadonlySet<unknown> = new Set([1, PROMISES_SCHEMA, 3]);
+// Version 3 changes placement inside the rail view, keeping the version 2 columns.
+const SUPPORTED_SCHEMAS: ReadonlySet<unknown> = new Set([1, 2, 3]);
 const RELEASE_REST = "11 seconds";
 
 export class LedgerUnreadableError extends Schema.TaggedError<LedgerUnreadableError>()(

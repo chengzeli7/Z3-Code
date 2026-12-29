@@ -21,6 +21,7 @@ import { managerBriefTitle, managerTaskTitle } from "@t3tools/shared/guaguaTodo"
 import { advanceCoordinator, coordinatorStage, managerPlan } from "./managerCoordinator.ts";
 import { observeManagerResources } from "./managerResourceObservation.ts";
 import {
+  closeManagerRequest,
   makeManagerReceipts,
   finishManagerTask,
   isManagerDelegateWake,
@@ -1008,9 +1009,8 @@ function cancelledAppOwnedTask(
     ...(task.managerCompletionReceipt
       ? {
           managerCompletionReceipt: {
-            ...task.managerCompletionReceipt,
+            ...closeManagerRequest(task.managerCompletionReceipt),
             status: "cancelled" as const,
-            requestId: undefined,
           },
           progress: undefined,
         }
@@ -18712,7 +18712,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           yield* makeSystemEvent({
             ...scope,
             type: "turn-item.updated",
-            payload: { ...parentTurnItem, ...update },
+            // Keep the decision gate on the task for ledger binding and authorized resumption.
+            // Only a runtime request can turn the activity receipt into an approval.
+            payload: {
+              ...parentTurnItem,
+              ...update,
+              ...(paused
+                ? {
+                    managerCompletionReceipt: {
+                      ...managerCompletionReceipt,
+                      status: "updated" as const,
+                    },
+                  }
+                : {}),
+            },
           }),
         ],
         effects: yield* Ref.get(effects),
@@ -18775,12 +18788,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           receipt.status !== "approval_pending" ||
           receipt.requestId ||
           cursor.pausedRunId !== input.run ||
-          item.managerCompletionReceipt.status !== "approval_pending" ||
-          item.managerCompletionReceipt.requestId ||
+          // The activity projection uses "updated" for pauses. Older snapshots used "approval_pending".
+          (item.managerCompletionReceipt.status !== "updated" &&
+            item.managerCompletionReceipt.status !== "approval_pending") ||
           item.managerCompletionReceipt.followUpOwnership?.pausedRunId !== input.run ||
           !(yield* managerReceipts.owns(parent.thread))
         )
           return "stale" as const;
+        // Keep the answer queued while a live request blocks this stage.
+        if (item.managerCompletionReceipt.requestId) return "retry" as const;
         const plan = managerPlan(task.prompt);
         if (!plan || !plan.stages[cursor.index]) return "stale" as const;
         return yield* threadDispatch.withLock(
