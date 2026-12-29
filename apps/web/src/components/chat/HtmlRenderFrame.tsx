@@ -37,6 +37,7 @@ function rememberContentHeight(attachmentId: string, height: number) {
 
 export function HtmlRenderFrame(props: {
   readonly environmentId: EnvironmentId;
+  readonly inBubble: boolean;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
@@ -92,7 +93,8 @@ export function HtmlRenderFrame(props: {
             src={src}
             title={title}
             threadRef={props.threadRef}
-            className="block size-full"
+            transparentBackground={props.inBubble}
+            className={props.inBubble ? "block size-full rounded-xl" : "block size-full"}
             containScroll
             onContentHeight={(height) => {
               rememberContentHeight(attachmentId, height);

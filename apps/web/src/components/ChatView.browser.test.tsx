@@ -27,6 +27,7 @@ import {
   type OrchestrationV2ThreadLaunchInput,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { injectHtmlRenderBootstrap } from "@t3tools/shared/htmlRender";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import type * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
@@ -3949,14 +3950,19 @@ it.each(["manager", "ordinary"] as const)(
     }
     const run = manager.runs[0]!;
     const htmlRender = { attachmentId: "inline-chart-" + mode, title: "Chart", height: 180 };
-    const html = `<button>Chart</button><script>
-    function resize() {
-      const height = innerWidth < 400 ? 276 : 234;
-      parent.postMessage({jsonrpc:"2.0",method:"ui/notifications/size-changed",params:{height}}, "*");
-    }
-    addEventListener("resize", resize);
-    resize();
-  </script>`;
+    const html = injectHtmlRenderBootstrap(`<!doctype html><html><head><style>
+      body { height: 218px }
+      @media (max-width: 399px) { body { height: 260px } }
+    </style></head><body><button style="background:var(--card)">Chart</button><script>
+      parent.postMessage({chartBackground:getComputedStyle(document.documentElement).backgroundColor,
+        cardBackground:getComputedStyle(document.querySelector("button")).backgroundColor}, "*");
+    </script></body></html>`);
+    let colors: { chartBackground: string; cardBackground: string } | undefined;
+    const capture = (event: MessageEvent) => {
+      if (event.data?.chartBackground) colors = event.data;
+    };
+    window.addEventListener("message", capture);
+    using _capture = { [Symbol.dispose]: () => window.removeEventListener("message", capture) };
     using _asset = answerRpc(WS_METHODS.assetsCreateUrl, () =>
       Effect.succeed({
         relativeUrl: "data:text/html," + encodeURIComponent(html),
@@ -3995,6 +4001,11 @@ it.each(["manager", "ordinary"] as const)(
     });
 
     expect(chart()).toBe(original);
+    await vi.waitFor(() => expect(colors).toBeDefined());
+    const transparent = "rgba(0, 0, 0, 0)";
+    expect(colors?.cardBackground).not.toBe(transparent);
+    expect(colors?.chartBackground === transparent).toBe(mode === "manager");
+    expect(getComputedStyle(original).borderRadius).toBe(mode === "ordinary" ? "0px" : "12px");
     const chartRow = original.closest("[data-timeline-row-id]")!;
     if (mode === "ordinary") {
       expect(document.querySelector("[data-manager-chat]")).toBeNull();
@@ -4012,6 +4023,9 @@ it.each(["manager", "ordinary"] as const)(
     const top = chartRow.querySelector("[data-manager-html]")!;
     const bottom = page.getByText("Choose a layout.").element().closest("[data-thread-find-text]")!;
     const checkBubble = () => {
+      expect(rectOf(original).left - rectOf(top).left).toBe(15);
+      expect(rectOf(top).right - rectOf(original).right).toBe(15);
+      expect(getComputedStyle(bottom).paddingTop).toBe("11px");
       expect(rectOf(top).left).toBe(rectOf(bottom).left);
       expect(rectOf(top).right).toBe(rectOf(bottom).right);
       expect(Math.abs(rectOf(top).bottom - rectOf(bottom).top)).toBeLessThan(1);

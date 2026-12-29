@@ -471,6 +471,7 @@ export function HtmlRenderTimelineRow({
       key={row.htmlRender.attachmentId}
       environmentId={ctx.activeThreadEnvironmentId}
       htmlRender={row.htmlRender}
+      inBubble={ctx.managerChat === true}
       threadRef={ctx.threadRef ?? undefined}
       onFullscreenChange={onFullscreenChange}
     />
