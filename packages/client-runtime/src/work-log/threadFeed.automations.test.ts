@@ -378,4 +378,170 @@ describe("buildThreadFeed automation metadata boundaries", () => {
     expect(closedPreview).not.toContain("display_automation");
     expect(closedPreview).not.toContain("Automation_7497aa");
   });
+
+  it("isolates earlier completed message metadata from later same-run updates while a second message streams", () => {
+    const weeklyMarker =
+      '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_weekly_1"}}\uE201';
+    const activeRun = {
+      runId: run1,
+      status: "running" as const,
+      startedAt: "2026-12-30T11:30:00.000Z",
+      completedAt: null,
+      turnEnded: false,
+    };
+
+    const sameRunFeed = buildThreadFeed([
+      projected(
+        {
+          id: TurnItemId.make("tool-create-mon"),
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: "create",
+          startedAt: t0,
+          completedAt: t0,
+          updatedAt: t0,
+          type: "dynamic_tool",
+          toolName: "codex_apps.automations.create",
+          input: {},
+          output: {
+            structuredContent: {
+              success: true,
+              automation_id: "Automation_weekly_1",
+              automation: {
+                id: "Automation_weekly_1",
+                title: "周一晨报",
+                schedule:
+                  "BEGIN:VEVENT\nDTSTART;TZID=America/Los_Angeles:20261228T090000\nRRULE:FREQ=WEEKLY;BYDAY=MO\nEND:VEVENT",
+                default_timezone: "America/Los_Angeles",
+                is_enabled: true,
+                schedule_status: "active",
+              },
+            },
+          },
+        },
+        0,
+      ),
+      projected(
+        {
+          id: TurnItemId.make("assistant-msg-1"),
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: null,
+          startedAt: t0,
+          completedAt: t0,
+          updatedAt: t0,
+          type: "assistant_message",
+          phase: "commentary",
+          messageId: MessageId.make("msg-mon-created"),
+          text: `周一任务已创建：\n\n${weeklyMarker}`,
+          streaming: false,
+        },
+        1,
+      ),
+      projected(
+        {
+          id: TurnItemId.make("tool-update-fri"),
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 3,
+          status: "completed",
+          title: "update",
+          startedAt: t1,
+          completedAt: t1,
+          updatedAt: t1,
+          type: "dynamic_tool",
+          toolName: "codex_apps.automations.update",
+          input: {},
+          output: {
+            structuredContent: {
+              success: true,
+              automation_id: "Automation_weekly_1",
+              automation: {
+                id: "Automation_weekly_1",
+                title: "周五晚报",
+                schedule:
+                  "BEGIN:VEVENT\nDTSTART;TZID=America/Los_Angeles:20261225T200000\nRRULE:FREQ=WEEKLY;BYDAY=FR\nEND:VEVENT",
+                default_timezone: "America/Los_Angeles",
+                is_enabled: false,
+                schedule_status: "paused",
+              },
+            },
+          },
+        },
+        2,
+      ),
+      projected(
+        {
+          id: TurnItemId.make("assistant-msg-2"),
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 4,
+          status: "running",
+          title: null,
+          startedAt: t1,
+          completedAt: null,
+          updatedAt: t1,
+          type: "assistant_message",
+          phase: "commentary",
+          messageId: MessageId.make("msg-fri-streaming"),
+          text: '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_weekly',
+          streaming: true,
+        },
+        3,
+      ),
+    ]);
+
+    const zen = deriveThreadFeedPresentation(
+      sameRunFeed,
+      activeRun,
+      new Set(),
+      new Set(),
+      activeRun.startedAt,
+      false,
+      undefined,
+      {
+        toolCallVisibility: "zen",
+        revealedMessageId: null,
+      },
+    );
+    const thinking = zen.find((entry) => entry.type === "thinking");
+    expect(thinking?.type).toBe("thinking");
+    if (thinking?.type === "thinking") {
+      // Fallback preview MUST reflect msg 1 (Monday Active), NOT msg 2's later Friday Paused update.
+      expect(thinking.label).toContain("周一晨报");
+      expect(thinking.label).toContain("Mon");
+      expect(thinking.label).toContain("Active");
+      expect(thinking.label).not.toContain("周五晚报");
+      expect(thinking.label).not.toContain("Paused");
+      expect(thinking.labelSourceAutomations?.Automation_weekly_1?.title).toBe("周一晨报");
+      expect(thinking.labelSourceAutomations?.Automation_weekly_1?.scheduleStatus).toBe("active");
+      // Streaming source automations still reflect msg 2's own updated metadata for live deltas.
+      expect(thinking.automations?.Automation_weekly_1?.title).toBe("周五晚报");
+      expect(thinking.automations?.Automation_weekly_1?.scheduleStatus).toBe("paused");
+    }
+  });
 });

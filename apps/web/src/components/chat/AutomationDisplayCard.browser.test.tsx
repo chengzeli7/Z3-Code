@@ -5,6 +5,7 @@ import {
 } from "@t3tools/shared/codexGenUiAutomations";
 import { chatMarkdownClipboardPayload } from "@t3tools/shared/markdownClipboard";
 import { readAloudSpeech } from "@t3tools/shared/read-aloud";
+import { compactDynamicToolOutput } from "@t3tools/shared/toolOutput";
 import {
   MessageId,
   NodeId,
@@ -290,21 +291,32 @@ describe("AutomationDisplayCard in ChatMarkdown", () => {
           type: "dynamic_tool",
           toolName: "codex_apps.automations.create",
           input: {},
-          output: {
-            structuredContent: {
-              success: true,
-              automation_id: "Automation_7497aa75ebe481918c0504650c7c60a8",
-              automation: {
-                id: "Automation_7497aa75ebe481918c0504650c7c60a8",
-                title: "核验 Compose 聊天交付",
-                schedule: "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
-                is_enabled: true,
-                schedule_status: "active",
-                default_timezone: "Asia/Shanghai",
-                next_run_time: "2026-12-31T08:00:00+08:00",
-              },
-            },
-          },
+          output: compactDynamicToolOutput(
+            JSON.stringify({
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    structuredContent: {
+                      success: true,
+                      automation_id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+                      automation: {
+                        id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+                        title: "核验 Compose 聊天交付",
+                        schedule:
+                          "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
+                        is_enabled: true,
+                        schedule_status: "active",
+                        default_timezone: "Asia/Shanghai",
+                        next_run_time: "2026-12-31T08:00:00+08:00",
+                      },
+                    },
+                  }),
+                },
+              ],
+            }),
+            "codex_apps.automations.create",
+          ),
         },
       },
       {

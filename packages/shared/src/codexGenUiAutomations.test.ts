@@ -437,7 +437,8 @@ describe("codexGenUiAutomations", () => {
       extractAutomationsFromToolOutput(overBudgetArray, "codex_apps.automations.peek"),
     ).toEqual([]);
 
-    // Legitimate serialized nested structuredContent success payload remains compatible.
+    // Legitimate serialized nested structuredContent success payload remains compatible both
+    // directly AND after compactDynamicToolOutput wire compaction.
     const serializedNestedSuccess = JSON.stringify({
       content: [
         {
@@ -454,6 +455,89 @@ describe("codexGenUiAutomations", () => {
     expect(
       extractAutomationsFromToolOutput(serializedNestedSuccess, "codex_apps.automations.peek"),
     ).toHaveLength(1);
+    expect(
+      compactDynamicToolOutput(serializedNestedSuccess, "codex_apps.automations.peek")?.automations,
+    ).toHaveLength(1);
+
+    // Content-array block having BOTH successful structuredContent AND failing/over-budget content fails closed.
+    const sameBlockContentError = [
+      {
+        structuredContent: {
+          success: true,
+          automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+        },
+        content: [{ type: "text", text: JSON.stringify({ error: "partial failure" }) }],
+      },
+    ];
+    expect(
+      extractAutomationsFromToolOutput(sameBlockContentError, "codex_apps.automations.peek"),
+    ).toEqual([]);
+    const sameBlockOverBudgetContent = [
+      {
+        structuredContent: {
+          success: true,
+          automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+        },
+        content: Array.from({ length: 33 }, (_, i) => ({ type: "text", text: `note ${i}` })),
+      },
+    ];
+    expect(
+      extractAutomationsFromToolOutput(sameBlockOverBudgetContent, "codex_apps.automations.peek"),
+    ).toEqual([]);
+
+    // 3rd-layer nested JSON string fails closed (only up to 2 JSON string layers are accepted).
+    const thirdLayerString = JSON.stringify({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+                }),
+              },
+            ],
+          }),
+        },
+      ],
+    });
+    expect(
+      extractAutomationsFromToolOutput(thirdLayerString, "codex_apps.automations.peek"),
+    ).toEqual([]);
+
+    // Cumulative depth budget is preserved into per-item sanitization (no budget reset).
+    let deepItemMeta: unknown = {
+      id: "Automation_budget_overflow",
+      title: "Over Depth",
+      is_enabled: true,
+      structuredContent: { structuredContent: { structuredContent: { ok: true } } },
+    };
+    let nearLimitContainer: unknown = {
+      automations: [
+        deepItemMeta,
+        {
+          id: "Automation_valid_sibling_shallow",
+          title: "早报",
+          is_enabled: true,
+          schedule_status: "active",
+        },
+      ],
+    };
+    for (let i = 0; i < 7; i += 1) {
+      nearLimitContainer = { structuredContent: nearLimitContainer };
+    }
+    expect(
+      extractAutomationsFromToolOutput(nearLimitContainer, "codex_apps.automations.list"),
+    ).toEqual([
+      {
+        id: "Automation_valid_sibling_shallow",
+        title: "早报",
+        isEnabled: true,
+        scheduleStatus: "active",
+      },
+    ]);
 
     // Pathologically deep wrappers fail closed instead of returning empty/skipping errors.
     let deepWrapped: unknown = { automation: REAL_CREATE_OUTPUT.structuredContent.automation };

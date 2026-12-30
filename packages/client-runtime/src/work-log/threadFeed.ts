@@ -342,6 +342,9 @@ type ThreadFeedEntryContent =
        * streaming settles while `label` stays safely sanitized for generic consumers.
        */
       readonly labelSourceMarkdown?: string | undefined;
+      readonly labelSourceAutomations?:
+        | import("@t3tools/contracts").OrchestrationV2MessageAutomations
+        | undefined;
     };
 
 export interface ThreadFeedLatestRun {
@@ -2265,6 +2268,9 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
   readonly streamingSource?: ThreadFeedStreamingTextSource;
   readonly automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations | undefined;
   readonly labelSourceMarkdown?: string | undefined;
+  readonly labelSourceAutomations?:
+    | import("@t3tools/contracts").OrchestrationV2MessageAutomations
+    | undefined;
 } | null {
   let pendingStreamingSource: ThreadFeedStreamingTextSource | undefined;
   let pendingAutomations:
@@ -2301,15 +2307,20 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
         continue;
       }
       const effectiveSource = pendingStreamingSource ?? streamingSource;
-      const effectiveAutomations =
-        pendingAutomations && entry.message.automations
-          ? { ...entry.message.automations, ...pendingAutomations }
-          : (pendingAutomations ?? entry.message.automations);
+      // Keep live streaming metadata (for the active streaming message) separate from fallback
+      // label metadata (for this earlier completed message) so a later update never overwrites
+      // the previous message's preview while the new message is still unclosed.
+      const streamingAutomations =
+        pendingStreamingSource !== undefined ? pendingAutomations : entry.message.automations;
+      const fallbackAutomations = entry.message.automations;
       return {
         line,
         ...(effectiveSource === undefined ? {} : { streamingSource: effectiveSource }),
-        ...(effectiveAutomations === undefined ? {} : { automations: effectiveAutomations }),
+        ...(streamingAutomations === undefined ? {} : { automations: streamingAutomations }),
         ...(hasAutomation ? { labelSourceMarkdown: entry.message.text } : {}),
+        ...(hasAutomation && fallbackAutomations !== undefined
+          ? { labelSourceAutomations: fallbackAutomations }
+          : {}),
       };
     }
     if (entry.type !== "activity-group") continue;
@@ -2841,6 +2852,7 @@ export function deriveThreadFeedPresentation(
           zenPreview?.streamingSource,
           zenPreview?.automations,
           waitingOn > 0 ? undefined : zenPreview?.labelSourceMarkdown,
+          waitingOn > 0 ? undefined : zenPreview?.labelSourceAutomations,
         ),
       );
     }
@@ -2983,6 +2995,7 @@ function thinkingRow(
   streamingSource?: ThreadFeedStreamingTextSource,
   automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations,
   labelSourceMarkdown?: string,
+  labelSourceAutomations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations,
 ) {
   if (
     cachedThinkingRow?.createdAt !== createdAt ||
@@ -2993,7 +3006,8 @@ function thinkingRow(
     cachedThinkingRow.streamingSource?.type !== streamingSource?.type ||
     cachedThinkingRow.streamingSource?.itemId !== streamingSource?.itemId ||
     cachedThinkingRow.automations !== automations ||
-    cachedThinkingRow.labelSourceMarkdown !== labelSourceMarkdown
+    cachedThinkingRow.labelSourceMarkdown !== labelSourceMarkdown ||
+    cachedThinkingRow.labelSourceAutomations !== labelSourceAutomations
   ) {
     cachedThinkingRow = {
       type: "thinking",
@@ -3008,6 +3022,7 @@ function thinkingRow(
       ...(streamingSource === undefined ? {} : { streamingSource }),
       ...(automations === undefined ? {} : { automations }),
       ...(labelSourceMarkdown === undefined ? {} : { labelSourceMarkdown }),
+      ...(labelSourceAutomations === undefined ? {} : { labelSourceAutomations }),
     };
   }
   return cachedThinkingRow;

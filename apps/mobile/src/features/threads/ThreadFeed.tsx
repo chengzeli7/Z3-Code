@@ -2494,6 +2494,7 @@ function renderFeedEntry(
         streamingSource={entry.streamingSource}
         automations={entry.automations}
         labelSourceMarkdown={entry.labelSourceMarkdown}
+        labelSourceAutomations={entry.labelSourceAutomations}
       />
     );
   }

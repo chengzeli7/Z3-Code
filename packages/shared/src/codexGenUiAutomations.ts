@@ -11,7 +11,7 @@ const MAX_MARKER_LENGTH = 8_192;
 const MAX_AUTOMATIONS_PER_TOOL_OUTPUT = 24;
 const MAX_AUTOMATION_IDS_PER_MESSAGE = 16;
 const MAX_UNWRAP_DEPTH = 8;
-const MAX_JSON_STRING_UNWRAP_DEPTH = 3;
+const MAX_JSON_STRING_UNWRAP_DEPTH = 2;
 const MAX_CONTENT_ARRAY_ITEMS = 32;
 const MAX_JSON_STRING_LENGTH = 65_536;
 const MAX_ID_LENGTH = 256;
@@ -159,18 +159,23 @@ export function isCodexAutomationToolName(toolName: string | null | undefined): 
   return AUTOMATION_TOOL_NAME.test(toolName.trim());
 }
 
-export function sanitizeAutomationDisplayMetadata(
+function sanitizeAutomationDisplayMetadataWithBudget(
   raw: unknown,
-  fallbackId?: string,
+  fallbackId: string | undefined,
+  depth: number,
+  stringDepth: number,
 ): AutomationDisplayMetadata | null {
-  if (!isPlainRecord(raw) || isErrorEnvelope(raw)) return null;
+  if (depth > MAX_UNWRAP_DEPTH || !isPlainRecord(raw) || isErrorEnvelope(raw)) return null;
   if (
     raw.structuredContent !== undefined &&
-    unwrapAutomationPayload(raw.structuredContent).kind === "error"
+    unwrapAutomationPayload(raw.structuredContent, depth + 1, stringDepth).kind === "error"
   ) {
     return null;
   }
-  if (raw.content !== undefined && unwrapAutomationPayload(raw.content).kind === "error") {
+  if (
+    raw.content !== undefined &&
+    unwrapAutomationPayload(raw.content, depth + 1, stringDepth).kind === "error"
+  ) {
     return null;
   }
   const id =
@@ -220,6 +225,13 @@ export function sanitizeAutomationDisplayMetadata(
   };
 }
 
+export function sanitizeAutomationDisplayMetadata(
+  raw: unknown,
+  fallbackId?: string,
+): AutomationDisplayMetadata | null {
+  return sanitizeAutomationDisplayMetadataWithBudget(raw, fallbackId, 0, 0);
+}
+
 function hasAnyDisplayFields(metadata: AutomationDisplayMetadata): boolean {
   return (
     metadata.title !== undefined ||
@@ -254,8 +266,14 @@ function isErrorEnvelope(value: Record<string, unknown>): boolean {
   return false;
 }
 
+interface UnwrappedRecord {
+  readonly data: Record<string, unknown>;
+  readonly depth: number;
+  readonly stringDepth: number;
+}
+
 type UnwrapPayloadResult =
-  | { readonly kind: "ok"; readonly records: ReadonlyArray<Record<string, unknown>> }
+  | { readonly kind: "ok"; readonly records: ReadonlyArray<UnwrappedRecord> }
   | { readonly kind: "error" }
   | { readonly kind: "empty" };
 
@@ -279,7 +297,7 @@ function unwrapAutomationPayload(value: unknown, depth = 0, stringDepth = 0): Un
 
   if (Array.isArray(value)) {
     if (value.length > MAX_CONTENT_ARRAY_ITEMS) return { kind: "error" };
-    const records: Array<Record<string, unknown>> = [];
+    const records: Array<UnwrappedRecord> = [];
     for (const entry of value) {
       if (typeof entry === "string") {
         const nested = unwrapAutomationPayload(entry, depth + 1, stringDepth);
@@ -294,14 +312,23 @@ function unwrapAutomationPayload(value: unknown, depth = 0, stringDepth = 0): Un
         if (structured.kind === "error") return { kind: "error" };
         if (structured.kind === "ok") records.push(...structured.records);
       }
+      if (entry.content !== undefined) {
+        const contentCheck = unwrapAutomationPayload(entry.content, depth + 1, stringDepth);
+        if (contentCheck.kind === "error") return { kind: "error" };
+        if (contentCheck.kind === "ok") records.push(...contentCheck.records);
+      }
       if (typeof entry.text === "string") {
         const nested = unwrapAutomationPayload(entry.text, depth + 1, stringDepth);
         if (nested.kind === "error") return { kind: "error" };
         if (nested.kind === "ok") records.push(...nested.records);
-      } else if (entry.structuredContent === undefined) {
-        const nested = unwrapAutomationPayload(entry, depth + 1, stringDepth);
-        if (nested.kind === "error") return { kind: "error" };
-        if (nested.kind === "ok") records.push(...nested.records);
+      }
+      if (
+        entry.automation !== undefined ||
+        entry.automations !== undefined ||
+        entry.automation_id !== undefined
+      ) {
+        if (depth + 1 > MAX_UNWRAP_DEPTH) return { kind: "error" };
+        records.push({ data: entry, depth: depth + 1, stringDepth });
       }
     }
     return records.length === 0 ? { kind: "empty" } : { kind: "ok", records };
@@ -330,7 +357,7 @@ function unwrapAutomationPayload(value: unknown, depth = 0, stringDepth = 0): Un
       const contentCheck = unwrapAutomationPayload(value.content, depth + 1, stringDepth);
       if (contentCheck.kind === "error") return { kind: "error" };
     }
-    return { kind: "ok", records: [value] };
+    return { kind: "ok", records: [{ data: value, depth, stringDepth }] };
   }
 
   if (value.content !== undefined) {
@@ -351,24 +378,34 @@ export function extractAutomationsFromToolOutput(
   if (unwrapped.kind !== "ok") return [];
 
   const byId = new Map<string, AutomationDisplayMetadata>();
-  const add = (raw: unknown, fallbackId?: string) => {
+  const add = (
+    raw: unknown,
+    fallbackId: string | undefined,
+    itemDepth: number,
+    itemStringDepth: number,
+  ) => {
     if (byId.size >= MAX_AUTOMATIONS_PER_TOOL_OUTPUT) return;
-    const sanitized = sanitizeAutomationDisplayMetadata(raw, fallbackId);
+    const sanitized = sanitizeAutomationDisplayMetadataWithBudget(
+      raw,
+      fallbackId,
+      itemDepth,
+      itemStringDepth,
+    );
     if (sanitized !== null && hasAnyDisplayFields(sanitized)) {
       byId.set(sanitized.id, sanitized);
     }
   };
 
-  for (const data of unwrapped.records) {
+  for (const { data, depth, stringDepth } of unwrapped.records) {
     if (Array.isArray(data.automations)) {
       for (const entry of data.automations) {
-        add(entry);
+        add(entry, undefined, depth + 1, stringDepth);
         if (byId.size >= MAX_AUTOMATIONS_PER_TOOL_OUTPUT) break;
       }
     }
     if (data.automation !== undefined) {
       const fallbackId = boundedString(data.automation_id, MAX_ID_LENGTH);
-      add(data.automation, fallbackId);
+      add(data.automation, fallbackId, depth + 1, stringDepth);
     }
     if (byId.size >= MAX_AUTOMATIONS_PER_TOOL_OUTPUT) break;
   }

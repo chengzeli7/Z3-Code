@@ -1846,6 +1846,9 @@ export function ThreadThinkingRow(props: {
   readonly streamingSource?: ThreadFeedStreamingTextSource | undefined;
   readonly automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations | undefined;
   readonly labelSourceMarkdown?: string | undefined;
+  readonly labelSourceAutomations?:
+    | import("@t3tools/contracts").OrchestrationV2MessageAutomations
+    | undefined;
 }) {
   const gt = useGT();
   const automationCopyLabels = useMobileAutomationCopyLabels();
@@ -1864,6 +1867,7 @@ export function ThreadThinkingRow(props: {
     liveText,
     fallbackLabel: props.label,
     labelSourceMarkdown: props.labelSourceMarkdown,
+    labelSourceAutomations: props.labelSourceAutomations,
     defaultThinkingLabel: gt`Thinking`,
     automations: props.automations,
     labels: automationCopyLabels,

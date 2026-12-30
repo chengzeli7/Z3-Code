@@ -241,5 +241,47 @@ describe("mobile automation display, copy, sent-message, and read-aloud formatti
     expect(weeklyCompletedEn).toContain("Weekly (Mon)");
     expect(weeklyCompletedEn).toContain("Active");
     expect(weeklyCompletedEn).not.toContain("Automation_weekly_monday");
+
+    // Same-run two-message isolation: while msg 2 has an unclosed marker with updated Friday/Paused
+    // metadata, fallback preview MUST stay msg 1's Monday/Active metadata until msg 2 emits visible text.
+    const fridayPaused: Readonly<Record<string, AutomationDisplayMetadata>> = {
+      Automation_weekly_monday: {
+        id: "Automation_weekly_monday",
+        title: "周五晚报",
+        schedule:
+          "BEGIN:VEVENT\nDTSTART;TZID=America/Los_Angeles:20261225T200000\nRRULE:FREQ=WEEKLY;BYDAY=FR\nEND:VEVENT",
+        defaultTimezone: "America/Los_Angeles",
+        isEnabled: false,
+        scheduleStatus: "paused",
+      },
+    };
+    const isolatedWhileMsg2Unclosed = resolveMobileThinkingRowLabel({
+      liveText: '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_weekly',
+      fallbackLabel: "周一任务已创建： 每周一晨报 (Weekly (Mon) (America/Los_Angeles) · Active)",
+      labelSourceMarkdown: `周一任务已创建：\n\n${WEEKLY_MARKER}`,
+      labelSourceAutomations: AUTOMATIONS,
+      automations: fridayPaused,
+      defaultThinkingLabel: "Thinking",
+      labels: zhLabels,
+    });
+    expect(isolatedWhileMsg2Unclosed).toContain("每周一晨报");
+    expect(isolatedWhileMsg2Unclosed).toContain("每周（周一）");
+    expect(isolatedWhileMsg2Unclosed).toContain("已启用");
+    expect(isolatedWhileMsg2Unclosed).not.toContain("周五晚报");
+    expect(isolatedWhileMsg2Unclosed).not.toContain("已暂停");
+
+    // Once msg 2 completes its own marker, liveLabel uses msg 2's Friday/Paused metadata.
+    const switchedWhenMsg2Closed = resolveMobileThinkingRowLabel({
+      liveText: `已暂停并改期：\n\n${WEEKLY_MARKER}`,
+      fallbackLabel: "周一任务已创建： 每周一晨报 (Weekly (Mon) (America/Los_Angeles) · Active)",
+      labelSourceMarkdown: `周一任务已创建：\n\n${WEEKLY_MARKER}`,
+      labelSourceAutomations: AUTOMATIONS,
+      automations: fridayPaused,
+      defaultThinkingLabel: "Thinking",
+      labels: zhLabels,
+    });
+    expect(switchedWhenMsg2Closed).toContain("周五晚报");
+    expect(switchedWhenMsg2Closed).toContain("每周（周五）");
+    expect(switchedWhenMsg2Closed).toContain("已暂停");
   });
 });

@@ -213,12 +213,6 @@ export function compactDynamicToolOutput(
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
     const mcpApp = readMcpAppReference(data[MCP_APP_OUTPUT_KEY]);
     if (mcpApp !== undefined) output[MCP_APP_OUTPUT_KEY] = mcpApp;
-    if (!result.failed && isAutomationTool) {
-      const automations = extractAutomationsFromToolOutput(value, toolName);
-      if (automations.length > 0) {
-        output.automations = [...automations];
-      }
-    }
     const thread = Predicate.isObject(data.thread) ? data.thread : undefined;
     const nestedThreadId = boundedId(thread?.threadId);
     if (nestedThreadId !== undefined) {
@@ -259,6 +253,14 @@ export function compactDynamicToolOutput(
         delete output.threadId;
         delete output.status;
       }
+    }
+  }
+  // Extract automation metadata even when generic envelope parsing stops early on valid nested
+  // JSON-stringified tool outputs, without relaxing generic limits for unrelated tools.
+  if (!result.failed && isAutomationTool) {
+    const automations = extractAutomationsFromToolOutput(value, toolName);
+    if (automations.length > 0) {
+      output.automations = [...automations];
     }
   }
   if (Object.keys(output).length === 0) return undefined;

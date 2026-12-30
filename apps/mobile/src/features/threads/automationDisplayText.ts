@@ -235,26 +235,31 @@ export function resolveMobileThinkingRowLabel(options: {
   readonly liveText: string | null;
   readonly fallbackLabel?: string | undefined;
   readonly labelSourceMarkdown?: string | undefined;
+  readonly labelSourceAutomations?: Readonly<Record<string, AutomationDisplayMetadata>> | undefined;
   readonly defaultThinkingLabel: string;
   readonly automations?: Readonly<Record<string, AutomationDisplayMetadata>> | undefined;
   readonly labels: AutomationCopyFormatLabels;
 }): string {
-  const previewOptions = {
+  const livePreviewOptions = {
     automations: options.automations,
+    labels: options.labels,
+  };
+  const fallbackPreviewOptions = {
+    automations: options.labelSourceAutomations ?? options.automations,
     labels: options.labels,
   };
   const liveLabel =
     options.liveText !== null
-      ? formatLiveThoughtPreview(options.liveText, previewOptions) || undefined
+      ? formatLiveThoughtPreview(options.liveText, livePreviewOptions) || undefined
       : undefined;
   const sourceFallback =
     options.labelSourceMarkdown !== undefined
-      ? formatLiveThoughtPreview(options.labelSourceMarkdown, previewOptions) || undefined
+      ? formatLiveThoughtPreview(options.labelSourceMarkdown, fallbackPreviewOptions) || undefined
       : undefined;
   const sanitizedFallback =
     options.fallbackLabel !== undefined
       ? hasCodexGenUiAutomationCandidate(options.fallbackLabel)
-        ? formatLiveThoughtPreview(options.fallbackLabel, previewOptions) || undefined
+        ? formatLiveThoughtPreview(options.fallbackLabel, fallbackPreviewOptions) || undefined
         : options.fallbackLabel
       : undefined;
   return (

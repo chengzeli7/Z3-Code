@@ -17,8 +17,10 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import { automationsFromToolItem } from "@t3tools/shared/toolOutput";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { projectTurnItemForWire } from "./WireProjection.ts";
 import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
 import {
   makeRun,
@@ -480,6 +482,63 @@ it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (
             inheritedRun2.item.automations?.[AUTOMATION_ID]?.title,
             "核验 Compose 聊天交付",
           );
+        }
+
+        // End-to-end WireProjection: double-serialized valid nested structuredContent receipt
+        // survives projectTurnItemForWire compaction and yields trusted automations downstream.
+        const doubleSerializedOutput = JSON.stringify({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                structuredContent: {
+                  success: true,
+                  automation_id: AUTOMATION_ID,
+                  automation: {
+                    id: AUTOMATION_ID,
+                    title: "核验 Compose 聊天交付",
+                    schedule:
+                      "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
+                    is_enabled: true,
+                    schedule_status: "active",
+                    default_timezone: "Asia/Shanghai",
+                    next_run_time: "2026-12-31T08:00:00+08:00",
+                    prompt: "SECRET INTERNAL PROMPT",
+                  },
+                },
+              }),
+            },
+          ],
+        });
+        const projectedTool = projectTurnItemForWire(
+          {
+            id: TurnItemId.make("item-wire-double-serialized"),
+            threadId: threadA,
+            runId: runA1,
+            nodeId: NodeId.make("node-a-1"),
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 99,
+            status: "completed",
+            title: "peek",
+            startedAt: t0,
+            completedAt: t0,
+            updatedAt: t0,
+            type: "dynamic_tool",
+            toolName: "codex_apps.automations.peek",
+            input: {},
+            output: doubleSerializedOutput,
+          },
+          { compactItemBodies: true },
+        );
+        assert.equal(projectedTool.type, "dynamic_tool");
+        if (projectedTool.type === "dynamic_tool") {
+          const downstream = automationsFromToolItem(projectedTool);
+          assert.equal(downstream.length, 1);
+          assert.equal(downstream[0]?.title, "核验 Compose 聊天交付");
+          assert.isFalse(JSON.stringify(projectedTool).includes("SECRET INTERNAL PROMPT"));
         }
       }),
   );
