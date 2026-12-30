@@ -51,6 +51,7 @@ interface ComposerPrimaryActionsProps {
   canInterrupt: boolean;
   runId?: string | null;
   followUpBehavior?: "queue" | "steer";
+  managerDraft?: boolean;
   canSteer?: boolean;
   alternateShortcutLabel?: string | null;
   stopShortcutLabel?: string | null;
@@ -277,6 +278,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   canInterrupt,
   runId = null,
   followUpBehavior = "steer",
+  managerDraft = false,
   canSteer = true,
   alternateShortcutLabel = null,
   stopShortcutLabel = null,
@@ -445,7 +447,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         : isQueuing
           ? gt`Queue message`
           : isRunning
-            ? gt`Steer message`
+            ? managerDraft
+              ? gt`Steer immediately`
+              : gt`Steer message`
             : gt`Submit message`;
   const submitStatus = isEnvironmentUnavailable
     ? gt`Environment disconnected`
@@ -460,8 +464,11 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               : gt`Submitting message`
             : null));
   const modifier = isMacPlatform(navigator.platform) ? "⌘" : "Ctrl";
-  const dispatchTooltip =
-    alternateAction === "queue"
+  const dispatchTooltip = managerDraft
+    ? alternateShortcutLabel
+      ? gt`Click to steer immediately. ${{ modifier }}-click or press ${{ shortcut: alternateShortcutLabel }} to queue.`
+      : gt`Click to steer immediately. ${{ modifier }}-click to queue.`
+    : alternateAction === "queue"
       ? alternateShortcutLabel
         ? gt`Click to steer, ${{ modifier }}-click or ${{ shortcut: alternateShortcutLabel }} to queue`
         : gt`Click to steer, ${{ modifier }}-click to queue`

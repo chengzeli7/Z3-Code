@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  ChatAttachmentId,
+  ChatFileAttachment,
   EnvironmentId,
   ProviderInstanceId,
   RuntimeRequestId,
@@ -12,6 +14,66 @@ import * as DateTime from "effect/DateTime";
 
 describe("Spec: Steering & Completion Races", () => {
   const story = Story.make({ name: "steering-completion" });
+  const inPlace = { deliveryIntent: "steer", steerInPlace: true } as const;
+
+  it.effect("queues only the in-place steer that would restart for an attachment", () => {
+    const t = Thread.ref("text-only");
+    const file = ChatFileAttachment.make({
+      type: "file",
+      id: ChatAttachmentId.make("notes-12345678-1234-1234-1234-123456789abc"),
+      name: "notes.txt",
+      mimeType: "text/plain",
+      sizeBytes: 1,
+    });
+    return Story.make({
+      name: "text-only",
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: { turns: { activeSteeringAcceptsAttachments: false } },
+        },
+      },
+    })(
+      Story.runningTurn(t, "working"),
+      Story.when(Thread.send(t, "text", inPlace)),
+      Story.call(Provider.steerTurn, { threadId: t, text: "text" }),
+      Story.succeed(Provider.steerTurn),
+      Story.projection(t, (projection) => {
+        const text = projection.turnItems.find(
+          (item) => item.type === "user_message" && item.text === "text",
+        );
+        assert.equal(text?.status, "completed");
+        assert.equal(text?.runId, projection.runs[0]?.id);
+      }),
+      Story.when(Thread.send(t, "with file", { ...inPlace, attachments: [file] })),
+      Story.runs(t, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "with file"),
+      Story.runs(t, ["completed", "running"]),
+    );
+  });
+
+  it.effect("queues an in-place steer when the provider would restart the active turn", () => {
+    const t = Thread.ref("no-restart");
+    return Story.make({
+      name: "no-restart",
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: {
+            turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: true },
+          },
+        },
+      },
+    })(
+      Story.runningTurn(t, "working"),
+      Story.when(Thread.send(t, "follow-up", inPlace)),
+      Story.runs(t, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "follow-up"),
+      Story.runs(t, ["completed", "running"]),
+    );
+  });
 
   it.effect(
     "promotes a steering message to the next run when completion wins during delivery",
@@ -21,7 +83,7 @@ describe("Spec: Steering & Completion Races", () => {
         Story.runningTurn(t1, "first"),
 
         // User steers while turn 1 is running; steerTurn suspends at the provider boundary.
-        Story.when(Thread.steer(t1, "follow-up")),
+        Story.when(Thread.send(t1, "follow-up", inPlace)),
         Story.call(Provider.steerTurn, { threadId: t1, text: "follow-up" }),
 
         // Before steerTurn responds, turn 1 finishes and the provider rejects the late steer.
@@ -31,6 +93,10 @@ describe("Spec: Steering & Completion Races", () => {
         // Server automatically starts a fresh run for the steering message.
         Story.turnStarts(t1, "follow-up"),
         Story.runs(t1, ["completed", "running"]),
+        Story.emit(Provider.turnCompleted(t1)),
+        Story.when(Thread.send(t1, "already idle", inPlace)),
+        Story.turnStarts(t1, "already idle"),
+        Story.runs(t1, ["completed", "completed", "running"]),
       );
     },
   );

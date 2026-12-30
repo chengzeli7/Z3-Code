@@ -190,6 +190,7 @@ import { CheckpointServiceV2 } from "./CheckpointService.ts";
 import {
   CanRememberProjectApproval,
   CommandPolicyV2,
+  canSteerInPlace,
   followUpOwnerRun,
   goalCommandStopsActiveRun,
   isActiveRun,
@@ -9383,12 +9384,27 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (projection.runs.some((run) => run.id === target && run.internalDelivery))
         dispatchMode = { type: "queue_after_active" };
     }
+    // A default composer steer must never take the interrupt-and-restart fallback.
+    // Recheck under the thread lock: uploads and reconnection can outlive the original turn.
+    const steerInPlace = command.steerInPlace === true && command.deliveryIntent === "steer";
+    if (
+      steerInPlace &&
+      dispatchMode.type === "steer_active" &&
+      !canSteerInPlace(
+        projection,
+        dispatchMode.targetRunId,
+        modelSelection,
+        command.attachments.length > 0,
+      )
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
     // Stop leaves the run reading as running until its provider stops. A plain
     // send in that window queues behind the stopped queue instead of steering
     // text the agent never receives, and like any user send it releases the
     // hold; an explicit steer still fails below.
     if (
-      command.deliveryIntent === "auto" &&
+      (command.deliveryIntent === "auto" || steerInPlace) &&
       (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") &&
       (yield* stopReachedRun(command, command.threadId, dispatchMode.targetRunId))
     ) {
@@ -9519,6 +9535,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         if (
           !unattended &&
+          !steerInPlace &&
           isLiveRun(target) &&
           goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
           (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&

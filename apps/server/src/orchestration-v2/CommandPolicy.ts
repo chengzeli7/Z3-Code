@@ -231,6 +231,22 @@ export function unattendedSteerAllowed(
   modelSelection: ModelSelection,
   hasAttachments: boolean,
 ): boolean {
+  return (
+    !projection.runtimeRequests.some((request) => request.status === "pending") &&
+    !projection.runs.some((run) => run.status === "queued" && run.queueHeld === true) &&
+    canSteerInPlace(projection, targetRunId, modelSelection, hasAttachments)
+  );
+}
+
+export function canSteerInPlace(
+  projection: Pick<
+    OrchestrationV2ThreadProjection,
+    "runs" | "messages" | "providerTurns" | "providerThreads" | "providerSessions"
+  >,
+  targetRunId: RunId,
+  modelSelection: ModelSelection,
+  hasAttachments: boolean,
+): boolean {
   const target = projection.runs.find((run) => run.id === targetRunId);
   if (target?.status !== "running") return false;
   const targetMessage = projection.messages.find((message) => message.id === target.userMessageId);
@@ -241,8 +257,6 @@ export function unattendedSteerAllowed(
     projection.providerTurns.some(
       (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
     ) &&
-    !projection.runtimeRequests.some((request) => request.status === "pending") &&
-    !projection.runs.some((run) => run.status === "queued" && run.queueHeld === true) &&
     turns?.supportsActiveSteering === true &&
     turns.activeSteeringInterruptsTools !== true &&
     !(hasAttachments && turns.activeSteeringAcceptsAttachments === false) &&

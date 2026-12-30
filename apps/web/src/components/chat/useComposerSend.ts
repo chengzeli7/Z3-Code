@@ -290,6 +290,7 @@ interface ComposerSendInput {
   readonly sendQueuesBehindSetup: boolean;
   /** Messages show as sent at once and never wait for you: a manager chat reads like a messenger. */
   readonly sendsInstantly: boolean;
+  readonly steerInPlace: boolean;
   readonly isDraftHeroState: boolean;
   readonly panelAnimationsActive: boolean;
   readonly panelAnimationDurationMs: number;
@@ -395,6 +396,7 @@ export function useComposerSend(input: ComposerSendInput) {
     isSendBusy,
     sendQueuesBehindSetup,
     sendsInstantly,
+    steerInPlace,
     isDraftHeroState,
     panelAnimationsActive,
     panelAnimationDurationMs,
@@ -1859,6 +1861,12 @@ export function useComposerSend(input: ComposerSendInput) {
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
           ...(instant ? { resendUntilAnswered: true } : {}),
+          ...(instant &&
+          steerInPlace &&
+          turnDispatchMode === "steer" &&
+          !sendCtx?.shownPendingApprovalIds.length
+            ? { steerInPlace: true }
+            : {}),
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,

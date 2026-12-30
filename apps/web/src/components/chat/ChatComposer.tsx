@@ -85,7 +85,11 @@ import {
   pastedSecretReferenceFiles,
 } from "@t3tools/client-runtime/secret-request";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { isTriggerAtPromptStart, serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+import {
+  isSlashCommand,
+  isTriggerAtPromptStart,
+  serializeComposerFileLink,
+} from "@t3tools/shared/composerTrigger";
 import {
   canFallbackLocalFileToPath,
   type FolderDropTarget,
@@ -530,6 +534,7 @@ export interface ChatComposerProps {
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
   isGuaguaManager?: boolean;
+  managerSteering?: "queue" | "text" | "all" | null;
   hasGuaguaCardQuote?: boolean;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
@@ -757,7 +762,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     isRevertingCheckpoint = false,
     sendDisabledReason: externalSendDisabledReason,
     isPreparingWorktree,
-    canSteer,
+    canSteer: threadCanSteer,
     environmentUnavailable,
     activePendingApproval: incomingPendingApproval,
     pendingApprovals,
@@ -1571,13 +1576,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const isComposerApprovalState = activePendingApproval !== null;
   // A send declines the approvals shown here to redirect the agent, so it steers the waiting
   // turn instead of queueing behind it. Approvals the typing guard holds stay unseen and pending.
-  const followUpBehavior = pendingApprovals.some(
+  const redirectsApproval = pendingApprovals.some(
     (approval) => !heldRequestIds.has(approval.requestId),
-  )
-    ? "steer"
-    : props.isGuaguaManager
-      ? "queue"
-      : settings.followUpBehavior;
+  );
+  const managerDraft =
+    props.managerSteering != null && !isEditingQueuedMessage && !redirectsApproval;
+  const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
+  const hasAttachments =
+    composerImages.length + composerFiles.length + composerDraft.persistedAttachments.length > 0;
+  const canSteer =
+    threadCanSteer &&
+    (!managerDraft ||
+      (props.managerSteering !== "queue" &&
+        !(props.managerSteering === "text" && hasAttachments) &&
+        !freshSessionArmed &&
+        (hasAttachments || !isSlashCommand({ text: prompt, attachments: [] }))));
+  const followUpBehavior =
+    redirectsApproval || managerDraft
+      ? "steer"
+      : props.isGuaguaManager
+        ? "queue"
+        : settings.followUpBehavior;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
   const isChoiceOnlyPendingQuestion =
     activePendingProgress?.activeQuestion?.allowCustomAnswer === false;
@@ -2847,7 +2866,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   };
 
   // An open subscription can start a model request even when the hint is hidden.
-  const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   const canSuggest =
     phase !== "running" &&
     !isSendBusy &&
@@ -5333,6 +5351,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     canInterrupt={canInterrupt}
                     runId={activeThread?.runtime?.activeRunId ?? null}
                     followUpBehavior={followUpBehavior}
+                    managerDraft={managerDraft}
                     canSteer={canSteer}
                     alternateShortcutLabel={alternateSendShortcutLabel}
                     stopShortcutLabel={stopShortcutLabel}

@@ -3999,6 +3999,7 @@ async function openMessenger(
   name: string,
   running: boolean,
   mode: "manager" | "ordinary" = "manager",
+  sendShortcut = DEFAULT_CLIENT_SETTINGS.sendShortcut,
 ) {
   await page.viewport(1280, 900);
   const style = document.createElement("style");
@@ -4027,6 +4028,8 @@ async function openMessenger(
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    sendShortcut,
+    followUpBehavior: "queue",
   });
   const route = `/${ENVIRONMENT_ID}/${manager.id}`;
   const router = getRouter(createMemoryHistory({ initialEntries: [route] }));
@@ -4146,6 +4149,7 @@ it("silences ledger progress and terminal replies while surfacing a durable fail
   await vi.waitFor(() =>
     expect(managerChat().querySelectorAll('[data-manager-receipt="failed"]')).toHaveLength(1),
   );
+  expect(sentMessages()).toHaveLength(0);
   expect(managerChat().textContent).not.toMatch(/台账提醒|APP-19080/);
   expect(managerChat().textContent).toContain("ledger: question 0");
   for (const [i, status] of (["completed", "completed", "running"] as const).entries()) {
@@ -4567,7 +4571,100 @@ it.each(["manager", "ordinary"] as const)(
   },
 );
 
-it("finishes a streaming manager answer before a normal follow-up and offers to continue a cut-off answer", async () => {
+it("steers manager drafts with Enter and the send button without interrupting", async () => {
+  await using _opened = await openMessenger("direct", true);
+  const editor = page.getByTestId("composer-editor");
+  await userEvent.click(editor);
+  await sendText("第一条");
+  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+  expect(sentMessages()[0]).toMatchObject({
+    text: "第一条",
+    dispatchMode: { type: "start_immediately" },
+    deliveryIntent: "steer",
+  });
+  await cdp().send("Input.insertText", { text: "第二条" });
+  const send = page.getByRole("button", { name: "立即插话", exact: true });
+  await expect.element(send).toBeVisible();
+  await userEvent.hover(send);
+  const mac = isMacPlatform(navigator.platform);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe(
+      mac ? "点击立即插话，⌘+点击或按 ⌘Enter 排队" : "点击立即插话，Ctrl+点击或按 Ctrl+Enter 排队",
+    ),
+  );
+  await userEvent.click(send);
+  await vi.waitFor(() => expect(sentMessages()).toHaveLength(2));
+  expect(sentMessages()[1]).toMatchObject({
+    text: "第二条",
+    dispatchMode: { type: "start_immediately" },
+    deliveryIntent: "steer",
+  });
+  expect(sentMessages().map((message) => message.steerInPlace)).toEqual([true, true]);
+  expect(new Set(sentMessages().map((message) => message.messageId)).size).toBe(2);
+  expect(dispatchedCommands().map(({ type }) => type)).not.toContain("run.interrupt");
+  expect(dispatchedCommands().map(({ type }) => type)).not.toContain("provider-session.detach");
+  expect(document.querySelector("[data-manager-queued]")).toBeNull();
+});
+
+it("moves the queue shortcut when the manager requires a modifier to send", async () => {
+  await using _opened = await openMessenger("modifier", true, "manager", "mod-enter");
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await cdp().send("Input.insertText", { text: "直接" });
+  const send = page.getByRole("button", { name: "立即插话", exact: true });
+  await userEvent.hover(send);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toContain(
+      isMacPlatform(navigator.platform) ? "⇧⌘Enter 排队" : "Ctrl+Shift+Enter 排队",
+    ),
+  );
+  await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+  await vi.waitFor(() => expect(sentMessages()[0]?.deliveryIntent).toBe("steer"));
+  await cdp().send("Input.insertText", { text: "排在后面" });
+  await userEvent.keyboard("{ControlOrMeta>}{Shift>}{Enter}{/Shift}{/ControlOrMeta}");
+  await vi.waitFor(() =>
+    expect(sentMessages()).toMatchObject([
+      { text: "直接", deliveryIntent: "steer" },
+      { text: "排在后面", dispatchMode: { type: "queue_after_active" } },
+    ]),
+  );
+});
+
+it("shows the queue action for a starting manager turn and sends the draft once", async () => {
+  await using opened = await openMessenger("starting-manager", true);
+  const { manager } = opened;
+  await act(() =>
+    emitThreadEvent(manager.id, {
+      type: "run.updated",
+      payload: { ...manager.runs[0]!, status: "starting" },
+    }),
+  );
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await cdp().send("Input.insertText", { text: "启动时发的" });
+  const queue = page.getByRole("button", { name: "加入队列", exact: true });
+  await expect.element(queue).toBeVisible();
+  await userEvent.hover(queue);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe("加入队列"),
+  );
+  await userEvent.click(queue);
+  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+  expect(sentMessages()[0]?.dispatchMode).toEqual({ type: "queue_after_active" });
+  expect(sentMessages()[0]?.deliveryIntent).toBeUndefined();
+  await expect.element(page.getByText("排队中")).toBeVisible();
+});
+
+it("keeps an ordinary thread on its own queue setting", async () => {
+  await using _opened = await openMessenger("ordinary-queue", true, "ordinary");
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await cdp().send("Input.insertText", { text: "下一轮" });
+  await expect.element(page.getByRole("button", { name: "加入队列" })).toBeVisible();
+  await userEvent.keyboard("{Enter}");
+  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+  expect(sentMessages()[0]?.dispatchMode).toEqual({ type: "queue_after_active" });
+  expect(sentMessages()[0]?.steerInPlace).toBeUndefined();
+});
+
+it("finishes a streaming manager answer before an explicitly queued follow-up and offers to continue a cut-off answer", async () => {
   await using opened = await openMessenger("follow-up", true);
   if (document.querySelector("[data-manager-activity]")) {
     await page.elementLocator(document.querySelector("[data-manager-activity-toggle]")!).click();
@@ -4578,7 +4675,14 @@ it("finishes a streaming manager answer before a normal follow-up and offers to 
   await act(() => emitThreadEvent(manager.id, { type: "turn-item.updated", payload: draft }));
   await expect.element(page.getByText(/圆桌已排队/)).toBeVisible();
   await userEvent.click(page.getByTestId("composer-editor"));
-  await sendText("第二条");
+  await cdp().send("Input.insertText", { text: "第二条" });
+  await userEvent.keyboard("{ControlOrMeta>}");
+  const queue = page.getByRole("button", { name: "加入队列", exact: true });
+  await expect.element(queue).toBeVisible();
+  await userEvent.click(queue, {
+    modifiers: [isMacPlatform(navigator.platform) ? "Meta" : "Control"],
+  });
+  await userEvent.keyboard("{/ControlOrMeta}");
   await vi.waitFor(() =>
     expect(sentMessages()).toMatchObject([{ dispatchMode: { type: "queue_after_active" } }]),
   );
@@ -4606,7 +4710,20 @@ it("puts five quick messages on screen at once and sends them in order", async (
   await userEvent.click(page.getByTestId("composer-editor"));
   const texts = ["一", "二", "三", "四", "五"];
   for (const [index, text] of texts.entries()) {
-    await sendText(text);
+    if (index === 0) {
+      await cdp().send("Input.insertText", { text });
+      const send = page.getByRole("button", { name: "发送消息", exact: true });
+      await expect.element(send).toBeVisible();
+      await userEvent.hover(send);
+      await vi.waitFor(() =>
+        expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe("发送消息"),
+      );
+      await userEvent.click(send);
+      await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+      expect(sentMessages()[0]?.deliveryIntent).toBeUndefined();
+    } else {
+      await sendText(text);
+    }
     // On screen before the server has answered anything, and the composer is ready again.
     await vi.waitFor(() =>
       expect(shownInChat().slice(-index - 2)).toEqual([...texts.slice(0, index + 1), "…"]),
@@ -4643,7 +4760,7 @@ it("puts five quick messages on screen at once and sends them in order", async (
 });
 
 it("lets a photo leave before the text typed right after it", async () => {
-  await using _opened = await openMessenger("photo", false);
+  await using _opened = await openMessenger("photo", true);
   using _uploads = acceptAttachmentUploads();
   let finishUpload = () => {};
   using _slow = vi.spyOn(XMLHttpRequest.prototype, "send").mockImplementation(function (
@@ -4679,6 +4796,7 @@ it("lets a photo leave before the text typed right after it", async () => {
       ["你觉得呢", 0],
     ]),
   );
+  expect(sentMessages().map((command) => command.deliveryIntent)).toEqual(["steer", "steer"]);
 });
 
 it("shows messages sent while offline and delivers them once connected", async () => {
@@ -4717,7 +4835,8 @@ it.each(["resume", "steer", "withdraw"] as const)(
     const { manager } = opened;
     await vi.waitFor(() => expect(shownInChat().at(-1)).toBe("…"));
     await userEvent.click(page.getByTestId("composer-editor"));
-    await sendText("压缩时发的");
+    await cdp().send("Input.insertText", { text: "压缩时发的" });
+    await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
     await vi.waitFor(() => expect(shownInChat().slice(-2)).toEqual(["压缩时发的", "…"]));
     const sent = await vi.waitFor(() => {
       expect(sentMessages()).toHaveLength(1);

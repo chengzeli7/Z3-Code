@@ -1950,6 +1950,30 @@ export default function ChatView(props: ChatViewProps) {
     compactionRunning,
     activeRunId: activeRuntime?.activeRunId,
   });
+  // Only the company manager defaults to an in-place steer. Ordinary steers can restart a turn.
+  const managerRun = managerMode
+    ? serverProjection?.runs.find((run) => run.id === activeRuntime?.activeRunId)
+    : undefined;
+  const managerProvider = managerRun
+    ? serverProjection?.providerThreads.find((thread) => thread.id === managerRun.providerThreadId)
+    : undefined;
+  const managerTurns = managerProvider
+    ? serverProjection?.providerSessions.find(
+        (session) => session.id === managerProvider.providerSessionId,
+      )?.capabilities.turns
+    : undefined;
+  const managerSteering = !managerMode
+    ? null
+    : activeEnvironmentUnavailable ||
+        managerRun?.status !== "running" ||
+        managerRun.internalDelivery ||
+        activeActivityRun?.turnEnded ||
+        managerTurns?.supportsActiveSteering === false ||
+        managerTurns?.activeSteeringInterruptsTools
+      ? "queue"
+      : managerTurns?.activeSteeringAcceptsAttachments === false
+        ? "text"
+        : "all";
   const managerQueueActions = useManagerQueueDelivery({
     enabled: hideBackgroundRelayTurns && canOperateThread && !activeEnvironmentUnavailable,
     environmentId,
@@ -4170,6 +4194,7 @@ export default function ChatView(props: ChatViewProps) {
     isSendBusy,
     sendQueuesBehindSetup,
     sendsInstantly: hideBackgroundRelayTurns,
+    steerInPlace: managerMode,
     isDraftHeroState,
     panelAnimationsActive,
     panelAnimationDurationMs,
@@ -5211,6 +5236,7 @@ export default function ChatView(props: ChatViewProps) {
                                     : composerBannerItems
                                 }
                                 isGuaguaManager={hideBackgroundRelayTurns}
+                                managerSteering={managerSteering}
                                 hasGuaguaCardQuote={quotedGuaguaCard !== null}
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
