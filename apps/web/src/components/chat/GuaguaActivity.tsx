@@ -1577,7 +1577,6 @@ function WorkPanel({
           <Disclosure
             secondary
             label={gt`Completed`}
-            summary={gt`This week · Resets Monday`}
             labelClassName="text-(--manager-outcomes-foreground)"
             count={groups.done.length}
             expanded={recent}
