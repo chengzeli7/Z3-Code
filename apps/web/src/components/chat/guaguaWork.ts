@@ -624,14 +624,14 @@ export function workBlocker(goal: WorkGoal) {
     (task.row.item.type === "subagent"
       ? task.row.item.progress || task.row.item.result
       : task.evidence.split("\n").slice(1).join(" "));
+  // Only the ledger status renders waitFor, which can outlive the waiting phase.
+  const waitingStatus =
+    goal.phase === "waiting" &&
+    (ledger?.waitFor || ledger?.facts.some((fact) => !fact.stale && fact.state));
+  const showNote =
+    !waitingStatus &&
+    (goal.phase === "waiting" || goal.phase === "decision" || goal.phase === "queued");
   const reason =
-    ledger?.question?.text ||
-    evidence ||
-    ledger?.waitFor ||
-    (goal.phase === "waiting" && ledger?.facts.some((fact) => !fact.stale && fact.state)
-      ? null
-      : goal.phase === "waiting" || goal.phase === "decision" || goal.phase === "queued"
-        ? ledger?.note || goal.status
-        : null);
-  return reason ? activitySummary(reason).slice(0, 120) : "";
+    ledger?.question?.text || evidence || (showNote ? ledger?.note || goal.status : null);
+  return reason ? activitySummary(reason) : "";
 }

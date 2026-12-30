@@ -3491,16 +3491,21 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   expect(project.textContent).toBe(longProject);
   expect(title.textContent).toBe(longTitle);
   expect(status.textContent).toContain(longStatus);
-  expect(title.getBoundingClientRect().top - project.getBoundingClientRect().bottom).toBe(4);
-  // Waiting reasons lead the folded row, retaining all three lines at narrow widths.
-  expect(project.getBoundingClientRect().top - status.getBoundingClientRect().bottom).toBe(4);
-  for (const line of [project, title, status]) {
-    const style = getComputedStyle(line);
-    expect(style.textOverflow).not.toBe("ellipsis");
-    expect(style.webkitLineClamp).toBe("none");
-    expect(line.clientHeight).toBeGreaterThan(parseFloat(style.lineHeight));
+  expect(title.getBoundingClientRect().top).toBe(project.getBoundingClientRect().top);
+  expect(status.getBoundingClientRect().top - title.getBoundingClientRect().bottom).toBe(4);
+  await userEvent.hover(project);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe(longProject),
+  );
+  expect(getComputedStyle(project).textOverflow).toBe("ellipsis");
+  expect(project.scrollWidth).toBeGreaterThan(project.clientWidth);
+  expect(title.clientHeight).toBeGreaterThan(parseFloat(getComputedStyle(title).lineHeight));
+  expect(title.scrollHeight).toBeLessThanOrEqual(title.clientHeight);
+  expect(getComputedStyle(status).webkitLineClamp).toBe("2");
+  expect(status.clientHeight).toBe(2 * parseFloat(getComputedStyle(status).lineHeight));
+  expect(status.scrollHeight).toBeGreaterThan(status.clientHeight);
+  for (const line of [title, status]) {
     expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
-    expect(line.scrollHeight).toBeLessThanOrEqual(line.clientHeight);
   }
   await act(() =>
     rail().querySelector<HTMLButtonElement>('[data-work-phase="running"] button')!.click(),
@@ -3549,6 +3554,8 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
     threadId: null,
     ledger: { ...ledger, ...more },
   });
+  const waitFor = "等待明早首次真实双消息投递验收。".repeat(9);
+  const checked = new Date(2026, 0, 1, 11, 31);
   const frame = (order: string[], orderRevision: number) => ({
     orderRevision,
     items: [
@@ -3564,11 +3571,26 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
       ...order.map((id) =>
         task(id, "working", {
           phase: id === "T3" ? "collect" : id === "T1" ? "running" : "dispatch",
+          ...(id === "T1" && {
+            waitFor,
+            facts: [
+              {
+                kind: "thread",
+                ref: "ledger-running",
+                state: "running",
+                observedAt: checked.toISOString(),
+                stale: false,
+                title: null,
+                url: null,
+              },
+            ],
+          }),
         }),
       ),
       task("T342", "waiting", {
         phase: "waiting",
         note: "CI 运行中",
+        waitFor,
         changedAt: "2026-12-25T11:18:22.808Z",
         facts: [
           {
@@ -3719,14 +3741,47 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   await press(find('[data-linear-item="APP-2"]'), "linear-start");
   await press(find('[data-linear-item="APP-1"]'), "linear-ignore");
 
-  // Live state leads. The typed note is one level down.
+  // Keep the live state and check time ahead of long waits, with notes in the details.
   const waiting = find('[data-manager-todos="waiting"]');
   expect(waiting.querySelector("button")!.textContent).toBe("等待中1 项 · 1 项有变化");
   await act(() => waiting.querySelector("button")!.click());
   await vi.waitFor(() => expect(waiting.querySelector("button")!.textContent).toBe("等待中1"));
   const ledgerStatus = (id: string) =>
     row(id).querySelector("[data-work-status]")!.textContent?.replaceAll("\u00a0", " ");
-  expect(ledgerStatus("T342")).toMatch(/^等待中 · PR #2318 待审查 · 上次核对 .*\d\d:\d\d$/);
+  const checkHierarchy = (id: string) => {
+    const card = row(id);
+    const title = card.querySelector<HTMLElement>("[data-work-title]")!.getBoundingClientRect();
+    const project = card.querySelector<HTMLElement>("[data-work-project]")!.getBoundingClientRect();
+    const status = card.querySelector<HTMLElement>("[data-work-status]")!.getBoundingClientRect();
+    expect(title.bottom).toBeLessThanOrEqual(status.top);
+    expect(project.bottom).toBeLessThanOrEqual(status.top);
+    expect(project.left).toBeGreaterThanOrEqual(title.right);
+    expect(card.scrollWidth).toBeLessThanOrEqual(card.clientWidth);
+  };
+  checkHierarchy("T1");
+  checkHierarchy("T339");
+  checkHierarchy("T342");
+  expect(ledgerStatus("T1")).toMatch(/^正在执行 · 上次核对 .*11:31$/);
+  expect(row("T1").textContent).not.toContain("等待明早");
+  const runningBox = row("T1")
+    .querySelector<HTMLElement>("[data-work-status]")!
+    .getBoundingClientRect();
+  const view = row("T1")
+    .querySelector<HTMLElement>("[data-work-destination]")!
+    .getBoundingClientRect();
+  expect(view.left).toBeGreaterThanOrEqual(runningBox.right);
+  expect(view.top + view.height / 2).toBeCloseTo(runningBox.top + runningBox.height / 2, 0);
+  const detail = row("T342").querySelector<HTMLElement>("[data-work-status]")!;
+  expect(ledgerStatus("T342")).toMatch(/^等待中 · PR #2318 待审查 · 上次核对 .*\d\d:\d\d · /);
+  expect(detail.textContent?.endsWith(waitFor)).toBe(true);
+  await userEvent.hover(detail);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-slot="tooltip-popup"]')?.textContent).toBe(
+      detail.textContent,
+    ),
+  );
+  expect(detail.scrollHeight).toBeGreaterThan(detail.clientHeight);
+  expect(detail.clientHeight).toBe(2 * parseFloat(getComputedStyle(detail).lineHeight));
   await act(() => row("T342").querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
   expect(row("T342").textContent).toContain("CI 运行中");
   expect(ledgerStatus("T3")).toBe("结果已回，待收口 · 上次核对 --:--");
@@ -3748,10 +3803,10 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   const quote = [...card.querySelectorAll("button")].find(
     (button) => button.textContent === "引用",
   )!;
-  expect(quote.getBoundingClientRect().bottom).toBeLessThanOrEqual(title.top);
-  expect(project.top).toBeCloseTo(quote.getBoundingClientRect().top, 0);
+  expect(quote.getBoundingClientRect().top).toBeGreaterThanOrEqual(title.bottom);
+  expect(project.top).toBeCloseTo(title.top, 0);
   expect(title.left).toBeCloseTo(option.getBoundingClientRect().left, 0);
-  expect(title.right).toBeCloseTo(option.getBoundingClientRect().right, 0);
+  expect(project.right).toBeLessThanOrEqual(option.getBoundingClientRect().right);
   expect(option.getAttribute("aria-label")).toBe(`${choice}（推荐）`);
   expect(option.textContent).toBe(`推荐${choice}`);
   checkOption();
@@ -3771,6 +3826,7 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   await press(row("T3"), "done");
   await press(row("T3"), "done");
   await act(() => find('[data-manager-todos="memo"] > button').click());
+  checkHierarchy("T344");
   await act(() => row("T344").querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
   await press(row("T344"), "start");
   await vi.waitFor(() => expect(calls).toHaveLength(5));

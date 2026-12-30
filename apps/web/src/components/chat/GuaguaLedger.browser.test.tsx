@@ -101,6 +101,19 @@ it("summarizes all builds before truncating facts and leaves closed PRs out of a
   expect(text()).toContain("PR #1 已关闭");
 });
 
+it("shows a wait reason after the check time only while waiting", async () => {
+  const base = todo("asked");
+  const waitFor = "Wait for tomorrow's delivery";
+  const show = (phase: "running" | "waiting") => (
+    <Status item={{ ...base, ledger: { ...base.ledger, phase, promise: null, waitFor } }} />
+  );
+  await using app = await render(show("waiting"), { locale: "zh" });
+  const text = () => query("output")!.textContent?.replaceAll("\u00a0", " ");
+  expect(text()).toBe("等待中 · 上次核对 --:-- · " + waitFor);
+  await app.rerender(show("running"));
+  expect(text()).toBe("正在执行 · 上次核对 --:--");
+});
+
 it("distinguishes long recommended answers in both themes and confirms only on a second press", async () => {
   const choice = "修格式、推送并重打 dev 包后话题 @刘亚龙";
   const base = todo("asked");

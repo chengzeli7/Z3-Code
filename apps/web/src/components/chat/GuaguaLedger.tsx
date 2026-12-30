@@ -160,10 +160,10 @@ export function useLedgerStatus() {
       : "--:--";
     return [
       liveStatus ?? phase,
-      item.phase === "waiting" ? item.waitFor : null,
       ...facts.slice(0, 2),
       visible.some((fact) => fact.stale) && Number.isFinite(oldest) ? gt`Outdated` : null,
       gt`Last checked ${{ seen }}`,
+      item.phase === "waiting" ? item.waitFor : null,
     ]
       .filter(Boolean)
       .join(" · ");
