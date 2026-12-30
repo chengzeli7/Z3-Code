@@ -4583,7 +4583,7 @@ it("finishes a streaming manager answer before a normal follow-up and offers to 
     expect(sentMessages()).toMatchObject([{ dispatchMode: { type: "queue_after_active" } }]),
   );
   expect(sentMessages()[0]?.deliveryIntent).toBeUndefined();
-  await expect.element(page.getByText("等待上一条回复")).toBeVisible();
+  await expect.element(page.getByText("排队中")).toBeVisible();
   await act(() =>
     emitThreadEvent(manager.id, {
       type: "turn-item.updated",
@@ -4725,7 +4725,7 @@ it.each(["resume", "steer", "withdraw"] as const)(
     });
     expect(sent.dispatchMode).toEqual({ type: "queue_after_active" });
     expect(sent.deliveryIntent).toBeUndefined();
-    await expect.element(page.getByText("等待上一条回复")).toBeVisible();
+    await expect.element(page.getByText("排队中")).toBeVisible();
     const queued: OrchestrationV2Run = {
       ...runningRun(manager.id, "queued-next", 2, sent.messageId),
       status: "queued",
@@ -4760,18 +4760,33 @@ it.each(["resume", "steer", "withdraw"] as const)(
     await vi.waitFor(() => expect(receipts()).toEqual(["已送达"]));
     expect(shownInChat().slice(-2)).toEqual(["压缩时发的", "…"]);
     expectNoQueue();
-    await expect.element(page.getByText("等待上一条回复")).toBeVisible();
+    await expect.element(page.getByText("排队中")).toBeVisible();
+    const withdrawButton = page.getByRole("button", { name: "撤回" });
+    await expect.element(withdrawButton).toBeVisible();
+    const queuedRow = document.querySelector<HTMLElement>("[data-manager-queued]");
+    expect(queuedRow).not.toBeNull();
+    expect(queuedRow?.textContent).not.toMatch(/等待上一条回复|立即插话/);
+    expect(getComputedStyle(queuedRow!).opacity).toBe("1");
+    expect(getComputedStyle(withdrawButton.element()).opacity).toBe("1");
+    expect(withdrawButton.element().checkVisibility()).toBe(true);
     const promotions = () =>
       dispatchedCommands().filter(({ type }) => type === "queued-message.promote-to-steer");
     expect(promotions()).toEqual([]);
     if (action === "withdraw") {
-      await userEvent.click(page.getByRole("button", { name: "撤回" }));
+      await userEvent.click(withdrawButton);
       await vi.waitFor(() =>
         expect(
           dispatchedCommands().filter((command) => command.type === "queued-run.cancel"),
         ).toMatchObject([{ runId: queued.id }]),
       );
       expect(promotions()).toEqual([]);
+      await act(() =>
+        emitThreadEvent(manager.id, {
+          type: "run.updated",
+          payload: { ...queued, status: "cancelled", queuePosition: null, completedAt: SENT_AT },
+        }),
+      );
+      await vi.waitFor(() => expect(document.querySelector("[data-manager-queued]")).toBeNull());
       return;
     }
     if (action === "steer") {
@@ -4781,12 +4796,35 @@ it.each(["resume", "steer", "withdraw"] as const)(
           payload: { ...manager.runs[0]!, status: "starting" },
         }),
       );
-      await userEvent.click(page.getByRole("button", { name: "立即插话" }));
+      const steerButton = page.getByRole("button", { name: "优先发送" });
+      await expect.element(page.getByText("排队中")).toBeVisible();
+      await expect.element(steerButton).toBeVisible();
+      await expect.element(withdrawButton).toBeVisible();
+      expect(getComputedStyle(withdrawButton.element()).opacity).toBe("1");
+      expect(withdrawButton.element().checkVisibility()).toBe(true);
+      await userEvent.click(steerButton);
       await vi.waitFor(() =>
         expect(promotions()).toMatchObject([
           { queuedRunId: queued.id, targetRunId: manager.runs[0]!.id },
         ]),
       );
+      await act(async () => {
+        await emitThreadEvent(manager.id, {
+          type: "run.updated",
+          payload: { ...queued, status: "cancelled", queuePosition: null, completedAt: SENT_AT },
+        });
+        await emitThreadEvent(manager.id, {
+          type: "turn-item.updated",
+          payload: sentItem(manager.id, sent, manager.runs[0]!.id, 21, {
+            inputIntent: "promoted_queued_to_steer",
+            status: "pending",
+            startedAt: SENT_AT,
+            completedAt: null,
+          }),
+        });
+      });
+      await vi.waitFor(() => expect(document.querySelector("[data-manager-queued]")).toBeNull());
+      expect(shownInChat()).toContain("压缩时发的");
       return;
     }
     // The turn ahead ends with the queue still held, as after a restart.
@@ -4801,7 +4839,18 @@ it.each(["resume", "steer", "withdraw"] as const)(
         { runId: queued.id },
       ]),
     );
-    expect(shownInChat().at(-1)).toBe("压缩时发的");
+    await act(async () => {
+      await emitThreadEvent(manager.id, {
+        type: "run.updated",
+        payload: { ...queued, status: "running", queueHeld: false, startedAt: SENT_AT },
+      });
+      await emitThreadEvent(manager.id, {
+        type: "turn-item.updated",
+        payload: { ...item, status: "completed", startedAt: SENT_AT, completedAt: SENT_AT },
+      });
+    });
+    await vi.waitFor(() => expect(document.querySelector("[data-manager-queued]")).toBeNull());
+    expect(shownInChat().at(-2)).toBe("压缩时发的");
     expectNoQueue();
   },
 );
