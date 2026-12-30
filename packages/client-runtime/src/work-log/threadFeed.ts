@@ -2263,6 +2263,8 @@ function zenAnswerMessageIds(
   );
 }
 
+const EMPTY_AUTOMATIONS: Readonly<Record<string, AutomationDisplayMetadata>> = Object.freeze({});
+
 function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
   readonly line: string | null;
   readonly streamingSource?: ThreadFeedStreamingTextSource;
@@ -2317,9 +2319,11 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
         line,
         ...(effectiveSource === undefined ? {} : { streamingSource: effectiveSource }),
         ...(streamingAutomations === undefined ? {} : { automations: streamingAutomations }),
-        ...(hasAutomation ? { labelSourceMarkdown: entry.message.text } : {}),
-        ...(hasAutomation && fallbackAutomations !== undefined
-          ? { labelSourceAutomations: fallbackAutomations }
+        ...(hasAutomation
+          ? {
+              labelSourceMarkdown: entry.message.text,
+              labelSourceAutomations: fallbackAutomations ?? EMPTY_AUTOMATIONS,
+            }
           : {}),
       };
     }

@@ -543,5 +543,117 @@ describe("buildThreadFeed automation metadata boundaries", () => {
       expect(thinking.automations?.Automation_weekly_1?.title).toBe("周五晚报");
       expect(thinking.automations?.Automation_weekly_1?.scheduleStatus).toBe("paused");
     }
+
+    // Blocker regression: msg 1 has NO trusted receipt, msg 2 HAS receipt for the same ID with
+    // unclosed marker -> thinking.labelSourceAutomations must be explicitly empty ({}), NEVER
+    // undefined/borrowing msg 2's metadata.
+    const missingFirstFeed = buildThreadFeed([
+      projected(
+        {
+          id: TurnItemId.make("assistant-no-receipt-1"),
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: t0,
+          completedAt: t0,
+          updatedAt: t0,
+          type: "assistant_message",
+          phase: "commentary",
+          messageId: MessageId.make("msg-no-receipt-1"),
+          text: `准备创建\n\n${weeklyMarker}`,
+          streaming: false,
+        },
+        0,
+      ),
+      projected(
+        {
+          id: TurnItemId.make("tool-update-fri-2"),
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: "update",
+          startedAt: t1,
+          completedAt: t1,
+          updatedAt: t1,
+          type: "dynamic_tool",
+          toolName: "codex_apps.automations.update",
+          input: {},
+          output: {
+            structuredContent: {
+              success: true,
+              automation_id: "Automation_weekly_1",
+              automation: {
+                id: "Automation_weekly_1",
+                title: "周五晚报",
+                schedule:
+                  "BEGIN:VEVENT\nDTSTART;TZID=America/Los_Angeles:20261225T200000\nRRULE:FREQ=WEEKLY;BYDAY=FR\nEND:VEVENT",
+                default_timezone: "America/Los_Angeles",
+                is_enabled: false,
+                schedule_status: "paused",
+              },
+            },
+          },
+        },
+        1,
+      ),
+      projected(
+        {
+          id: TurnItemId.make("assistant-streaming-2"),
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 3,
+          status: "running",
+          title: null,
+          startedAt: t1,
+          completedAt: null,
+          updatedAt: t1,
+          type: "assistant_message",
+          phase: "commentary",
+          messageId: MessageId.make("msg-streaming-2"),
+          text: '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_weekly',
+          streaming: true,
+        },
+        2,
+      ),
+    ]);
+    const missingFirstZen = deriveThreadFeedPresentation(
+      missingFirstFeed,
+      activeRun,
+      new Set(),
+      new Set(),
+      activeRun.startedAt,
+      false,
+      undefined,
+      {
+        toolCallVisibility: "zen",
+        revealedMessageId: null,
+      },
+    );
+    const missingFirstThinking = missingFirstZen.find((entry) => entry.type === "thinking");
+    expect(missingFirstThinking?.type).toBe("thinking");
+    if (missingFirstThinking?.type === "thinking") {
+      expect(missingFirstThinking.label).toContain("details unavailable");
+      expect(missingFirstThinking.label).not.toContain("周五晚报");
+      expect(missingFirstThinking.labelSourceAutomations).toEqual({});
+      expect(missingFirstThinking.automations?.Automation_weekly_1?.title).toBe("周五晚报");
+    }
   });
 });

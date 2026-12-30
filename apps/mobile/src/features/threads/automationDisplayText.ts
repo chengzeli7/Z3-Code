@@ -244,8 +244,17 @@ export function resolveMobileThinkingRowLabel(options: {
     automations: options.automations,
     labels: options.labels,
   };
+  // Explicitly respect `labelSourceAutomations` (including `{}` when the earlier message had no
+  // trusted receipt). Only borrow `options.automations` for legacy single-message callers where
+  // `liveText === null` (never across messages while a newer message is streaming).
+  const fallbackAutomations =
+    options.labelSourceAutomations !== undefined
+      ? options.labelSourceAutomations
+      : options.liveText === null
+        ? options.automations
+        : undefined;
   const fallbackPreviewOptions = {
-    automations: options.labelSourceAutomations ?? options.automations,
+    automations: fallbackAutomations,
     labels: options.labels,
   };
   const liveLabel =
