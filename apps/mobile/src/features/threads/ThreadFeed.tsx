@@ -137,11 +137,13 @@ import {
   viewedImageMarkdownSource,
 } from "@t3tools/client-runtime/work-log/presentation";
 import {
-  renderCodexDirectivesForCopy,
   renderCodexInlineDirectivesAsMarkdown,
   splitCodexArtifactTemplateMarkdown,
 } from "@t3tools/shared/codexMarkdownDirectives";
-import { hasCodexGenUiAutomationCandidate } from "@t3tools/shared/codexGenUiAutomations";
+import {
+  formatMobileAssistantAutomationTexts,
+  useMobileAutomationCopyLabels,
+} from "./automationDisplayText";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import { imageMimeType } from "@t3tools/shared/image";
 import { videoMimeType } from "@t3tools/shared/video";
@@ -2148,6 +2150,7 @@ type AssistantMessageRowProps = {
  */
 const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMessageRowProps) {
   const m = useMessages();
+  const automationCopyLabels = useMobileAutomationCopyLabels();
   const parentGallery = useContext(FilePreviewGallery);
   const { message, detailRef, attachments, showAssistantMeta, failedRun, iconSubtleColor } = props;
   const itemId = message.projectedItem?.item.id;
@@ -2157,15 +2160,18 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       : EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM,
   );
   const renderedText = liveText ?? message.text;
-  const copyAndReadText = hasCodexGenUiAutomationCandidate(renderedText)
-    ? renderCodexDirectivesForCopy(renderedText, { automations: message.automations })
-    : renderedText;
+  const { displayMarkdown, copyText } = formatMobileAssistantAutomationTexts(
+    renderedText,
+    message.automations,
+    automationCopyLabels,
+    { isStreaming: message.streaming },
+  );
   if (renderedText.trim().length === 0 && attachments.length === 0) {
     return null;
   }
 
   // Android does not reposition children after maxWidth clamps bubbles; definite width prevents wide-block overlap.
-  const hasWideBlock = hasWideMarkdownBlock(renderedText, WIDE_MARKDOWN_BLOCK_OPTIONS);
+  const hasWideBlock = hasWideMarkdownBlock(displayMarkdown, WIDE_MARKDOWN_BLOCK_OPTIONS);
   const readAloudId = `${props.environmentId}:${props.threadId}:${message.id}`;
   const enterAnimated = isFreshTimestamp(message.createdAt);
   const content = (
@@ -2176,10 +2182,10 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       )}
       {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
     >
-      {renderedText.trim().length > 0 ? (
+      {displayMarkdown.trim().length > 0 ? (
         <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
           <AssistantMarkdownContent
-            markdown={renderedText}
+            markdown={displayMarkdown}
             environmentId={props.environmentId}
             citationSource={{ threadId: props.threadId, messageId: message.id }}
             onCiteAssistantText={props.onCiteAssistantText}
@@ -2204,14 +2210,14 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
         <View className="mt-1 flex-row items-center gap-1">
           <CopyTextButton
             accessibilityLabel={m(msg("Copy message"))}
-            text={copyAndReadText}
+            text={copyText}
             onBeforeCopy={props.onCancelPendingWorkRowCopy}
             tintColor={iconSubtleColor}
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
           />
           <AssistantShareButton
-            text={copyAndReadText}
+            text={copyText}
             iconColor={iconSubtleColor}
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
@@ -2228,7 +2234,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
           ) : null}
           <ReadAloudButton
             id={readAloudId}
-            text={copyAndReadText}
+            text={displayMarkdown}
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
           />
@@ -2253,6 +2259,62 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       : parentGallery;
 
   return <FilePreviewGallery value={gallery}>{content}</FilePreviewGallery>;
+});
+
+const MobileSentMessageRow = memo(function MobileSentMessageRow(props: {
+  readonly entry: Extract<ThreadFeedEntry, { type: "sent-message" }>;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly markdownContentWidth: number;
+  readonly markdownStyles: MarkdownStyleSet;
+  readonly markdownLinkHandlers: MarkdownLinkHandlers;
+  readonly onCiteAssistantText?: ((citation: AssistantCitation) => void) | undefined;
+  readonly onUseArtifactTemplate?: ((template: CodexArtifactTemplate) => void) | undefined;
+  readonly renderMarkdownImage: MarkdownImageRenderer;
+  readonly skills?: ReadonlyArray<SelectableMarkdownSkill> | undefined;
+  readonly onCancelPendingWorkRowCopy: () => void;
+  readonly iconSubtleColor: ColorValue;
+  readonly replyActionSize: { readonly button: number; readonly icon: number };
+}) {
+  const m = useMessages();
+  const automationCopyLabels = useMobileAutomationCopyLabels();
+  const { displayMarkdown, copyText } = formatMobileAssistantAutomationTexts(
+    props.entry.text,
+    props.entry.automations,
+    automationCopyLabels,
+  );
+  return (
+    <View className="mb-1 px-1">
+      <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
+        <AssistantMarkdownContent
+          markdown={displayMarkdown}
+          environmentId={props.environmentId}
+          citationSource={{
+            threadId: props.threadId,
+            messageId: MessageId.make(props.entry.itemId),
+          }}
+          onCiteAssistantText={props.onCiteAssistantText}
+          markdownStyles={props.markdownStyles}
+          linkHandlers={props.markdownLinkHandlers}
+          onUseArtifactTemplate={props.onUseArtifactTemplate}
+          renderImage={props.renderMarkdownImage}
+          skills={props.skills}
+        />
+      </MarkdownImageAvailableWidthContext>
+      {copyText.trim().length > 0 ? (
+        <View className="mt-1 flex-row items-center gap-1">
+          <CopyTextButton
+            accessibilityLabel={m(msg("Copy message"))}
+            text={copyText}
+            onBeforeCopy={props.onCancelPendingWorkRowCopy}
+            tintColor={props.iconSubtleColor}
+            buttonSize={props.replyActionSize.button}
+            iconSize={props.replyActionSize.icon}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
 });
 
 function renderFeedEntry(
@@ -2450,33 +2512,21 @@ function renderFeedEntry(
 
   if (entry.type === "sent-message") {
     return (
-      <View className="mb-1 px-1">
-        <MarkdownImageAvailableWidthContext value={props.markdownContentWidth}>
-          <AssistantMarkdownContent
-            markdown={entry.text}
-            environmentId={props.environmentId}
-            citationSource={{ threadId: props.threadId, messageId: MessageId.make(entry.itemId) }}
-            onCiteAssistantText={props.onCiteAssistantText}
-            markdownStyles={markdownStyles.assistant}
-            linkHandlers={props.markdownLinkHandlers}
-            onUseArtifactTemplate={props.onUseArtifactTemplate}
-            renderImage={props.renderMarkdownImage}
-            skills={props.skills}
-          />
-        </MarkdownImageAvailableWidthContext>
-        {entry.text.trim().length > 0 ? (
-          <View className="mt-1 flex-row items-center gap-1">
-            <CopyTextButton
-              accessibilityLabel={m(msg("Copy message"))}
-              text={entry.text}
-              onBeforeCopy={props.onCancelPendingWorkRowCopy}
-              tintColor={iconSubtleColor}
-              buttonSize={props.replyActionSize.button}
-              iconSize={props.replyActionSize.icon}
-            />
-          </View>
-        ) : null}
-      </View>
+      <MobileSentMessageRow
+        entry={entry}
+        environmentId={props.environmentId}
+        threadId={props.threadId}
+        markdownContentWidth={props.markdownContentWidth}
+        markdownStyles={markdownStyles.assistant}
+        markdownLinkHandlers={props.markdownLinkHandlers}
+        onCiteAssistantText={props.onCiteAssistantText}
+        onUseArtifactTemplate={props.onUseArtifactTemplate}
+        renderMarkdownImage={props.renderMarkdownImage}
+        skills={props.skills}
+        onCancelPendingWorkRowCopy={props.onCancelPendingWorkRowCopy}
+        iconSubtleColor={iconSubtleColor}
+        replyActionSize={props.replyActionSize}
+      />
     );
   }
 

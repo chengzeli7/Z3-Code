@@ -1,0 +1,157 @@
+import type { AutomationDisplayMetadata } from "@t3tools/shared/codexGenUiAutomations";
+import { readAloudSpeech } from "@t3tools/shared/read-aloud";
+import { mSource } from "gt-react-native";
+import { describe, expect, it } from "vite-plus/test";
+
+import zhCatalog from "../../i18n/translations/zh.json";
+import {
+  buildMobileAutomationCopyLabels,
+  formatMobileAssistantAutomationTexts,
+} from "./automationDisplayText";
+
+const REAL_MARKER =
+  '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497aa75ebe481918c0504650c7c60a8"}}\uE201';
+const WEEKLY_MARKER =
+  '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_weekly_monday"}}\uE201';
+const EVERY_TWO_DAYS_MARKER =
+  '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_2d"}}\uE201';
+
+const AUTOMATIONS: Readonly<Record<string, AutomationDisplayMetadata>> = {
+  Automation_7497aa75ebe481918c0504650c7c60a8: {
+    id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+    title: "核验 Compose 聊天交付",
+    schedule: "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
+    defaultTimezone: "Asia/Shanghai",
+    nextRunTime: "2026-12-31T08:00:00+08:00",
+    isEnabled: true,
+    scheduleStatus: "active",
+  },
+  Automation_weekly_monday: {
+    id: "Automation_weekly_monday",
+    title: "每周一晨报",
+    schedule:
+      "BEGIN:VEVENT\nDTSTART;TZID=America/Los_Angeles:20261228T090000\nRRULE:FREQ=WEEKLY;BYDAY=MO\nEND:VEVENT",
+    defaultTimezone: "America/Los_Angeles",
+    isEnabled: true,
+    scheduleStatus: "active",
+  },
+  Automation_2d: {
+    id: "Automation_2d",
+    title: "双日巡检",
+    schedule:
+      "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nRRULE:FREQ=DAILY;INTERVAL=2\nEND:VEVENT",
+    defaultTimezone: "Asia/Shanghai",
+    isEnabled: true,
+    scheduleStatus: "active",
+  },
+};
+
+// Test resolver translating gt-react-native's `mSource` English output into zh-CN for unit tests
+// (in app builds, `useMessages()` resolves the compiled `zh.json` catalog directly).
+function makeZhResolver() {
+  return ((encoded: Parameters<typeof mSource>[0]) => {
+    const english = String(mSource(encoded) ?? "");
+    const table: Record<string, string> = {
+      Automation: "自动化",
+      "details unavailable": "详情暂不可用",
+      Active: "已启用",
+      Paused: "已暂停",
+      Completed: "已完成",
+      Disabled: "已停用",
+      Daily: "每天",
+      Weekly: "每周",
+      Monthly: "每月",
+      Yearly: "每年",
+      "Every hour": "每小时",
+    };
+    if (english in table) return table[english]!;
+    return english
+      .replace(/^Every (\d+) days?$/, "每 $1 天")
+      .replace(/^Weekly \((.+)\)$/, "每周（$1）")
+      .replace(/^Next: (.+)$/, "下次执行：$1")
+      .replace(/^Last run: (.+)$/, "上次执行：$1");
+  }) as unknown as Parameters<typeof buildMobileAutomationCopyLabels>[0];
+}
+
+describe("mobile automation display, copy, sent-message, and read-aloud formatting", () => {
+  it("sanitizes visible markdown, selection read-aloud, and copy text consistently without leaking markers or IDs", () => {
+    const zhLabels = buildMobileAutomationCopyLabels(makeZhResolver(), "zh-CN");
+    const raw = `明早我会核对交付结果。\n\n${REAL_MARKER}\n\n随后汇报结果。`;
+    const result = formatMobileAssistantAutomationTexts(raw, AUTOMATIONS, zhLabels);
+
+    // Visible markdown, selectable text, and selection read-aloud all consume displayMarkdown.
+    for (const output of [result.displayMarkdown, result.copyText]) {
+      expect(output).toContain("核验 Compose 聊天交付");
+      expect(output).toContain("Asia/Shanghai");
+      expect(output).toContain("已启用");
+      expect(output).not.toContain("\uE200");
+      expect(output).not.toContain("\uE202");
+      expect(output).not.toContain("genui");
+      expect(output).not.toContain("display_automation");
+      expect(output).not.toContain("Automation_7497aa75ebe481918c0504650c7c60a8");
+    }
+
+    // Speech extraction on displayMarkdown contains readable task text and zero raw IDs.
+    const speech = readAloudSpeech(result.displayMarkdown, false);
+    expect(speech.text).toContain("核验 Compose 聊天交付");
+    expect(speech.text).toContain("随后汇报结果");
+    expect(speech.text).not.toContain("Automation_7497aa");
+  });
+
+  it("localizes recurring schedules in Chinese, keeps Monday accurate under UTC pinning, and handles streaming and sent-message fallback", () => {
+    const zhLabels = buildMobileAutomationCopyLabels(makeZhResolver(), "zh-CN");
+    const enLabels = buildMobileAutomationCopyLabels(mSource, "en-US");
+
+    // Verify compiled zh.json mobile catalog contains the localized status and interval entries.
+    const zhValues = JSON.stringify(zhCatalog);
+    expect(zhValues).toContain("详情暂不可用");
+    expect(zhValues).toContain("已启用");
+    expect(zhValues).toContain("每 ");
+    expect(zhValues).toContain("下次执行：");
+
+    const zhEveryTwoDays = formatMobileAssistantAutomationTexts(
+      EVERY_TWO_DAYS_MARKER,
+      AUTOMATIONS,
+      zhLabels,
+    );
+    expect(zhEveryTwoDays.displayMarkdown).toContain("每 2 天");
+    expect(zhEveryTwoDays.displayMarkdown).toContain("已启用");
+    expect(zhEveryTwoDays.displayMarkdown).not.toContain("Every 2");
+
+    const enEveryTwoDays = formatMobileAssistantAutomationTexts(
+      EVERY_TWO_DAYS_MARKER,
+      AUTOMATIONS,
+      enLabels,
+    );
+    expect(enEveryTwoDays.displayMarkdown).toContain("Every 2 days");
+    expect(enEveryTwoDays.displayMarkdown).not.toContain("dais");
+
+    const enMonday = formatMobileAssistantAutomationTexts(WEEKLY_MARKER, AUTOMATIONS, enLabels);
+    expect(enMonday.displayMarkdown).toContain("Mon");
+    expect(enMonday.displayMarkdown).not.toContain("Sun");
+
+    // Unclosed streaming marker is held back cleanly on mobile.
+    const streaming = formatMobileAssistantAutomationTexts(
+      `正在安排。\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497`,
+      AUTOMATIONS,
+      zhLabels,
+      { isStreaming: true },
+    );
+    expect(streaming.displayMarkdown).toBe("正在安排。");
+    expect(streaming.copyText).toBe("正在安排。");
+
+    // sent-message without trusted metadata degrades cleanly in Chinese.
+    const sentFallback = formatMobileAssistantAutomationTexts(
+      `提醒已设置。\n\n${REAL_MARKER}`,
+      undefined,
+      zhLabels,
+    );
+    expect(sentFallback.displayMarkdown).toContain("详情暂不可用");
+    expect(sentFallback.copyText).not.toContain("Automation_7497aa");
+
+    // Code block example remains untouched.
+    const codeExample = `\`\`\`json\n${REAL_MARKER}\n\`\`\``;
+    const codeResult = formatMobileAssistantAutomationTexts(codeExample, AUTOMATIONS, zhLabels);
+    expect(codeResult.displayMarkdown).toBe(codeExample);
+  });
+});

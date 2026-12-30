@@ -204,7 +204,9 @@ function markdownMinimapPreview(
 ) {
   if (markdown === null) return null;
   const source =
-    options?.includeAutomations === false ? markdown : renderCodexGenUiAutomationsForCopy(markdown);
+    options?.includeAutomations === false
+      ? markdown
+      : renderCodexGenUiAutomationsForCopy(markdown, undefined, undefined, { isStreaming: true });
   const compact = markdownPlainText(
     source.slice(0, splitsSurrogatePair(source, 1_500) ? 1_499 : 1_500),
     options,

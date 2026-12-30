@@ -92,6 +92,11 @@ import { truncate } from "@t3tools/shared/String";
 import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
+  hasCodexGenUiAutomationCandidate,
+  type AutomationDisplayMetadata,
+} from "@t3tools/shared/codexGenUiAutomations";
+import {
+  automationsFromToolItem,
   compactDynamicToolOutput,
   homeWidgetIdFromToolItem,
   htmlRenderFromToolItem,
@@ -220,6 +225,9 @@ type RawThreadFeedEntry = (
       /** Citations name the tool item, as sent messages have no message id. */
       readonly itemId: TurnItemId;
       readonly text: string;
+      readonly automations?:
+        | import("@t3tools/contracts").OrchestrationV2MessageAutomations
+        | undefined;
     }
   | {
       readonly type: "mcp-app";
@@ -3431,6 +3439,68 @@ export function buildThreadFeed(
     }
     return null;
   };
+  /**
+   * Merges read-only automation metadata for an assistant message or `sent-message` entry strictly
+   * bounded to preceding timeline items (`j < beforeIndex`), so earlier or forked messages never
+   * read receipts from later turns or after their own position.
+   */
+  function resolvePrecedingFeedAutomations(
+    visibleTurnItems: ReadonlyArray<ThreadHistoryRow>,
+    beforeIndex: number,
+    runId: RunId | null,
+    hydrated: Readonly<Record<string, AutomationDisplayMetadata>> | undefined,
+  ): Readonly<Record<string, AutomationDisplayMetadata>> | undefined {
+    let merged: Record<string, AutomationDisplayMetadata> | null = null;
+    const ensureMerged = () => {
+      if (merged !== null) return merged;
+      merged = {};
+      if (hydrated) {
+        for (const [id, meta] of Object.entries(hydrated)) merged[id] = meta;
+      }
+      return merged;
+    };
+
+    // Pass 1: earlier same-timeline tool receipts before this item (lowest priority).
+    for (let j = 0; j < beforeIndex; j += 1) {
+      const item = visibleTurnItems[j]?.item;
+      if (
+        !item ||
+        item.type !== "dynamic_tool" ||
+        item.status === "failed" ||
+        item.status === "cancelled"
+      ) {
+        continue;
+      }
+      const automations = automationsFromToolItem(item);
+      for (const metadata of automations) {
+        if (hydrated && Object.hasOwn(hydrated, metadata.id)) continue;
+        ensureMerged()[metadata.id] = metadata;
+      }
+    }
+
+    // Pass 2: same-run tool receipts before this item (highest priority for live runs).
+    if (runId !== null) {
+      for (let j = 0; j < beforeIndex; j += 1) {
+        const item = visibleTurnItems[j]?.item;
+        if (
+          !item ||
+          item.type !== "dynamic_tool" ||
+          item.runId !== runId ||
+          item.status === "failed" ||
+          item.status === "cancelled"
+        ) {
+          continue;
+        }
+        const automations = automationsFromToolItem(item);
+        for (const metadata of automations) {
+          ensureMerged()[metadata.id] = metadata;
+        }
+      }
+    }
+
+    return merged ?? hydrated;
+  }
+
   // Thread-wide facts that change rows anywhere in the feed. A cached prefix
   // is reused only while these match the build that produced it.
   // An answer that started a later run stays a normal message at that run's position.
@@ -3513,7 +3583,16 @@ export function buildThreadFeed(
       continue;
     }
     const attemptId = resolveAttemptId(item);
-    const cached = projectedEntriesCache.get(row);
+    const maybeHasAutomationMarker =
+      (item.type === "assistant_message" &&
+        (item.streaming || hasCodexGenUiAutomationCandidate(item.text))) ||
+      (item.type === "dynamic_tool" &&
+        item.status === "completed" &&
+        (() => {
+          const sent = sentMessageFromToolItem(item);
+          return sent !== undefined && hasCodexGenUiAutomationCandidate(sent);
+        })());
+    const cached = maybeHasAutomationMarker ? undefined : projectedEntriesCache.get(row);
     if (cached?.attemptId === attemptId && cached.locale === locale) {
       for (const entry of cached.entries) {
         entries.push(entry);
@@ -3563,6 +3642,9 @@ export function buildThreadFeed(
         ? sentMessageFromToolItem(item)
         : undefined;
     if (sentMessage !== undefined) {
+      const sentAutomations = hasCodexGenUiAutomationCandidate(sentMessage)
+        ? resolvePrecedingFeedAutomations(visibleTurnItems, index, item.runId, undefined)
+        : undefined;
       const entry: RawThreadFeedEntry = {
         type: "sent-message",
         id: `sent-message:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
@@ -3571,14 +3653,23 @@ export function buildThreadFeed(
         runId: item.runId,
         itemId: item.id,
         text: sentMessage,
+        ...(sentAutomations ? { automations: sentAutomations } : {}),
       };
-      projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
+      if (!maybeHasAutomationMarker) {
+        projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
+      }
       entries.push(entry);
       entryRows.push(index);
       continue;
     }
     if (item.type === "user_message" || item.type === "assistant_message") {
       const updatedAt = DateTime.formatIso(item.updatedAt);
+      const resolvedAutomations =
+        item.type === "assistant_message"
+          ? item.streaming || hasCodexGenUiAutomationCandidate(item.text)
+            ? resolvePrecedingFeedAutomations(visibleTurnItems, index, item.runId, item.automations)
+            : item.automations
+          : undefined;
       const entry: RawThreadFeedEntry = {
         type: "message",
         id: item.messageId,
@@ -3592,9 +3683,7 @@ export function buildThreadFeed(
           ...(item.type === "assistant_message" && item.mediaSizes
             ? { mediaSizes: item.mediaSizes }
             : {}),
-          ...(item.type === "assistant_message" && item.automations
-            ? { automations: item.automations }
-            : {}),
+          ...(resolvedAutomations ? { automations: resolvedAutomations } : {}),
           runId: item.runId,
           streaming: item.type === "assistant_message" && item.streaming,
           ...(item.type === "user_message"
@@ -3615,7 +3704,9 @@ export function buildThreadFeed(
           projectedItem: row,
         },
       };
-      projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
+      if (!maybeHasAutomationMarker) {
+        projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
+      }
       entries.push(entry);
       entryRows.push(index);
       continue;

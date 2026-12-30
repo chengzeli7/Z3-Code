@@ -5,6 +5,7 @@ import {
   extractCodexGenUiAutomationIds,
   formatAutomationDisplayCopyText,
   isCodexAutomationToolName,
+  mapCodexGenUiAutomationSegments,
   parseAutomationVEventSchedule,
   renderCodexGenUiAutomationsForCopy,
   resolveAutomationDisplayStatus,
@@ -255,9 +256,125 @@ describe("codexGenUiAutomations", () => {
       ).toBeUndefined();
     }
 
+    // Reject inner automation object or array entry failure fields, and missing toolName.
+    const innerErrorCases = [
+      {
+        automation: {
+          ...REAL_CREATE_OUTPUT.structuredContent.automation,
+          success: false,
+          error: "denied",
+        },
+      },
+      {
+        automations: [
+          {
+            ...REAL_CREATE_OUTPUT.structuredContent.automation,
+            error: "not found",
+          },
+          {
+            ...REAL_CREATE_OUTPUT.structuredContent.automation,
+            id: "Automation_failed_status",
+            status: "FAILED",
+          },
+        ],
+      },
+      [
+        { type: "text", text: JSON.stringify({ error: "rate limited" }) },
+        { type: "text", text: JSON.stringify(REAL_CREATE_OUTPUT.structuredContent) },
+      ],
+    ];
+    for (const innerErr of innerErrorCases) {
+      expect(extractAutomationsFromToolOutput(innerErr, "codex_apps.automations.peek")).toEqual([]);
+      expect(
+        compactDynamicToolOutput(innerErr, "codex_apps.automations.peek")?.automations,
+      ).toBeUndefined();
+    }
+
+    expect(extractAutomationsFromToolOutput(REAL_CREATE_OUTPUT, undefined)).toEqual([]);
+    expect(extractAutomationsFromToolOutput(REAL_CREATE_OUTPUT, null)).toEqual([]);
     expect(extractAutomationsFromToolOutput(REAL_CREATE_OUTPUT, "Read")).toEqual([]);
     expect(compactDynamicToolOutput(REAL_PEEK_OUTPUT, "other.automations.update")).toBeUndefined();
     expect(compactDynamicToolOutput(REAL_PEEK_OUTPUT, undefined)).toBeUndefined();
+  });
+
+  it("enforces strict automation_id, blockquote code parity, multiline blank-line JSON, readable offsets, and streaming copy holdback", () => {
+    // Reject payload.id fallback when automation_id is absent.
+    const idFallbackOnly = `\uE200genui\uE202{"display_automation":{"id":"Automation_123"}}\uE201`;
+    expect(splitCodexGenUiAutomationMarkdown(idFallbackOnly)).toEqual([
+      { kind: "markdown", markdown: idFallbackOnly, sourceOffset: 0 },
+    ]);
+
+    // Paragraph immediately followed by newly opened blockquote with 4-space indented code stays code.
+    const paraThenBqCode = `Normal paragraph\n>     ${REAL_MARKER}`;
+    expect(splitCodexGenUiAutomationMarkdown(paraThenBqCode)).toEqual([
+      { kind: "markdown", markdown: paraThenBqCode, sourceOffset: 0 },
+    ]);
+    const nestedBqCode = `> Outer quote\n> >     ${REAL_MARKER}`;
+    expect(splitCodexGenUiAutomationMarkdown(nestedBqCode)).toEqual([
+      { kind: "markdown", markdown: nestedBqCode, sourceOffset: 0 },
+    ]);
+    // Inside the SAME blockquote without blank line, 4 spaces is a paragraph continuation (not code).
+    const sameBqContinuation = `> Outer quote\n>     ${REAL_MARKER}`;
+    expect(
+      splitCodexGenUiAutomationMarkdown(sameBqContinuation).some(
+        (seg) => seg.kind === "display_automation",
+      ),
+    ).toBe(true);
+
+    // Multiline valid JSON with blank line + 4-space indent is held back while streaming AND parsed once closed.
+    const multilineBlankIndentedJson = `\uE200genui\uE202{\n  "display_automation": {\n\n    "automation_id": "Automation_123"\n  }\n}\uE201`;
+    expect(
+      splitCodexGenUiAutomationMarkdown(multilineBlankIndentedJson.slice(0, -1), {
+        isStreaming: true,
+      }),
+    ).toEqual([]);
+    expect(
+      splitCodexGenUiAutomationMarkdown(multilineBlankIndentedJson, { isStreaming: false }),
+    ).toEqual([
+      {
+        kind: "display_automation",
+        sourceOffset: 0,
+        endOffset: multilineBlankIndentedJson.length,
+        automationId: "Automation_123",
+      },
+    ]);
+
+    // Readable offsets align exactly with renderCodexGenUiAutomationsForCopy (fixes read-aloud selection after card).
+    const raw = `Intro before.\n\n${REAL_MARKER}\n\n- Second item after card.`;
+    const mapped = mapCodexGenUiAutomationSegments(raw, {
+      Automation_7497aa75ebe481918c0504650c7c60a8: {
+        id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+        title: "Task",
+        isEnabled: true,
+      },
+    });
+    expect(mapped.changed).toBe(true);
+    expect(mapped.readableText).toBe(
+      renderCodexGenUiAutomationsForCopy(raw, {
+        Automation_7497aa75ebe481918c0504650c7c60a8: {
+          id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+          title: "Task",
+          isEnabled: true,
+        },
+      }),
+    );
+    const trailingMarkdown = mapped.segments.at(-1);
+    expect(trailingMarkdown?.kind).toBe("markdown");
+    if (trailingMarkdown?.kind === "markdown") {
+      expect(
+        mapped.readableText.slice(
+          trailingMarkdown.readableOffset,
+          trailingMarkdown.readableOffset + trailingMarkdown.markdown.length,
+        ),
+      ).toBe(trailingMarkdown.markdown);
+      expect(trailingMarkdown.readableOffset).toBeLessThan(mapped.readableText.length);
+    }
+
+    // Unclosed streaming marker is stripped by renderCodexGenUiAutomationsForCopy when isStreaming=true.
+    const unclosed = `正在确认。\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497`;
+    expect(
+      renderCodexGenUiAutomationsForCopy(unclosed, undefined, undefined, { isStreaming: true }),
+    ).toBe("正在确认。");
   });
 
   it("parses VEVENT schedules, formats plural intervals cleanly, and sanitizes copy and read-aloud text", () => {

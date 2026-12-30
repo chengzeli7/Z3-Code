@@ -1,6 +1,6 @@
 import {
   hasCodexGenUiAutomationCandidate,
-  splitCodexGenUiAutomationMarkdown,
+  mapCodexGenUiAutomationSegments,
   type AutomationDisplayMetadata,
 } from "@t3tools/shared/codexGenUiAutomations";
 import type { TimestampFormat } from "@t3tools/contracts/settings";
@@ -105,7 +105,7 @@ import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
-import { AutomationDisplayCard } from "./chat/AutomationDisplayCard";
+import { AutomationDisplayCard, useAutomationCopyLabels } from "./chat/AutomationDisplayCard";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
@@ -2617,21 +2617,19 @@ function ChatMarkdown({
   ...props
 }: ChatMarkdownProps) {
   const { isStreaming, streamingId } = props;
-  const automationSegments =
+  const automationCopyLabels = useAutomationCopyLabels(timestampFormat);
+  const mappedAutomations =
     renderAutomations &&
     !inline &&
     !extensions.userMessage &&
     !extensions.inert &&
     hasCodexGenUiAutomationCandidate(text)
-      ? splitCodexGenUiAutomationMarkdown(text, { isStreaming: Boolean(isStreaming) })
+      ? mapCodexGenUiAutomationSegments(text, automationMetadata, automationCopyLabels, {
+          isStreaming: Boolean(isStreaming),
+        })
       : null;
-  const hasAutomationSplit =
-    automationSegments !== null &&
-    !(
-      automationSegments.length === 1 &&
-      automationSegments[0]?.kind === "markdown" &&
-      automationSegments[0].markdown === text
-    );
+  const hasAutomationSplit = mappedAutomations?.changed === true;
+  const automationSegments = hasAutomationSplit ? mappedAutomations.segments : null;
   // Merging the blocks at completion would clear the reader's selection and reset code wrapping.
   const [streamedId, setStreamedId] = useState(isStreaming ? streamingId : undefined);
   const keepBlocks = isStreaming || (streamingId !== undefined && streamedId === streamingId);
@@ -2684,51 +2682,52 @@ function ChatMarkdown({
     onTaskListChange,
     skills,
   });
-  const sources = hasAutomationSplit
-    ? automationSegments.map((segment) =>
-        segment.kind === "display_automation" ? (
-          <AutomationDisplayCard
-            key={`automation:${segment.sourceOffset}:${segment.automationId}`}
-            automationId={segment.automationId}
-            metadata={automationMetadata?.[segment.automationId]}
-            timestampFormat={timestampFormat}
-          />
-        ) : (
-          <MarkdownSource
-            key={`md:${segment.sourceOffset}`}
-            text={segment.markdown}
-            offset={segment.sourceOffset}
-            markdown={markdown}
-            cache={!props.isStreaming}
-          />
-        ),
-      )
-    : streamingBlocks === null
-      ? [
-          <MarkdownSource
-            key={0}
-            text={text}
-            offset={0}
-            markdown={markdown}
-            cache={!props.isStreaming}
-          />,
-        ]
-      : [
-          ...getFinishedMarkdownElements(
-            streamingBlocks.finished,
-            markdown,
-            streamingBlocks.headingIds,
+  const sources =
+    automationSegments !== null
+      ? automationSegments.map((segment) =>
+          segment.kind === "display_automation" ? (
+            <AutomationDisplayCard
+              key={`automation:${segment.sourceOffset}:${segment.automationId}`}
+              automationId={segment.automationId}
+              metadata={automationMetadata?.[segment.automationId]}
+              timestampFormat={timestampFormat}
+            />
+          ) : (
+            <MarkdownSource
+              key={`md:${segment.sourceOffset}`}
+              text={segment.markdown}
+              offset={segment.readableOffset}
+              markdown={markdown}
+              cache={!props.isStreaming}
+            />
           ),
-          <MarkdownSource
-            key={streamingBlocks.finished.length}
-            headingIds={streamingBlocks.headingIds?.get(streamingBlocks.finished.length)}
-            text={streamingBlocks.tail}
-            offset={streamingBlocks.finishedLength}
-            markdown={markdown}
-            // Every block before the last is finished, so its parse can be reused.
-            cache={!props.isStreaming}
-          />,
-        ];
+        )
+      : streamingBlocks === null
+        ? [
+            <MarkdownSource
+              key={0}
+              text={text}
+              offset={0}
+              markdown={markdown}
+              cache={!props.isStreaming}
+            />,
+          ]
+        : [
+            ...getFinishedMarkdownElements(
+              streamingBlocks.finished,
+              markdown,
+              streamingBlocks.headingIds,
+            ),
+            <MarkdownSource
+              key={streamingBlocks.finished.length}
+              headingIds={streamingBlocks.headingIds?.get(streamingBlocks.finished.length)}
+              text={streamingBlocks.tail}
+              offset={streamingBlocks.finishedLength}
+              markdown={markdown}
+              // Every block before the last is finished, so its parse can be reused.
+              cache={!props.isStreaming}
+            />,
+          ];
 
   return (
     <Root

@@ -1,5 +1,10 @@
-import type { AutomationDisplayMetadata } from "@t3tools/shared/codexGenUiAutomations";
+import {
+  renderCodexGenUiAutomationsForCopy,
+  splitCodexGenUiAutomationMarkdown,
+  type AutomationDisplayMetadata,
+} from "@t3tools/shared/codexGenUiAutomations";
 import { chatMarkdownClipboardPayload } from "@t3tools/shared/markdownClipboard";
+import { readAloudSpeech } from "@t3tools/shared/read-aloud";
 import {
   MessageId,
   NodeId,
@@ -14,11 +19,14 @@ import { describe, expect, it } from "vite-plus/test";
 import { render } from "../../../test/render";
 import "../../index.css";
 
+import { markdownTree } from "../../markdown/wordsHast";
 import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic";
+import { readAloudHighlightRoot, readAloudSourceAt } from "../../speech/readAloudHighlight";
 import ChatMarkdown from "../ChatMarkdown";
 import {
   collectAutomationMetadataFromTimelineEntries,
   resolveMessageAutomationMetadata,
+  useAutomationCopyLabels,
 } from "./AutomationDisplayCard";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { resolveTimelineMinimapPreview } from "./timelineMinimapItems";
@@ -541,5 +549,107 @@ describe("AutomationDisplayCard in ChatMarkdown", () => {
     expect(announced.messages[0]).not.toContain("\uE200");
     expect(announced.messages[0]).not.toContain("display_automation");
     expect(announced.messages[0]).not.toContain("Automation_7497aa");
+
+    // Unclosed streaming marker is stripped from minimap and screen-reader previews while user paste stays literal.
+    const unclosedStreaming = `正在确认。\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497`;
+    const streamingPreview = resolveTimelineMinimapPreview({
+      id: "turn-streaming",
+      rowIndex: 1,
+      userText: unclosedStreaming,
+      assistantText: unclosedStreaming,
+    });
+    expect(streamingPreview?.userText).toContain("display_automation");
+    expect(streamingPreview?.assistantText).toBe("正在确认。");
+
+    // Words parity: paragraph immediately followed by blockquote indented code is code in both Words and splitter.
+    const paraBqCode = `Normal paragraph\n>     ${REAL_MARKER}`;
+    expect(JSON.stringify(markdownTree(paraBqCode))).toContain('"tagName":"code"');
+    expect(splitCodexGenUiAutomationMarkdown(paraBqCode)).toEqual([
+      { kind: "markdown", markdown: paraBqCode, sourceOffset: 0 },
+    ]);
+  });
+
+  it("aligns DOM speech offsets and selection read-aloud start offset with sanitized readableText after automation cards", async () => {
+    const raw = `Intro before card.\n\n${REAL_MARKER}\n\n- Second item after card.\n\nClosing note after list.`;
+    const shortMeta: Readonly<Record<string, AutomationDisplayMetadata>> = {
+      Automation_7497aa75ebe481918c0504650c7c60a8: {
+        id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+        title: "Task",
+        isEnabled: true,
+        scheduleStatus: "active",
+      },
+    };
+    const readAloudId = "test-thread:msg-read-aloud-offset";
+    let capturedReadableText = "";
+
+    function ReadAloudHarness() {
+      const labels = useAutomationCopyLabels("24-hour");
+      capturedReadableText = renderCodexGenUiAutomationsForCopy(raw, shortMeta, labels);
+      return (
+        <div ref={readAloudHighlightRoot(readAloudId)}>
+          <ChatMarkdown
+            text={raw}
+            renderAutomations
+            automationMetadata={shortMeta}
+            timestampFormat="24-hour"
+            cwd={undefined}
+          />
+        </div>
+      );
+    }
+
+    await using screen = await render(<ReadAloudHarness />, { locale: "en" });
+
+    // Confirm readableText is significantly shorter than raw markdown (reproducing the 46 vs 96 offset failure).
+    expect(capturedReadableText.length).toBeLessThan(raw.length - 40);
+    expect(capturedReadableText).toContain("Task (Active)");
+    expect(capturedReadableText).not.toContain("Automation_7497aa");
+
+    const listItem = screen.container.querySelector<HTMLElement>("li");
+    expect(listItem).not.toBeNull();
+    const expectedListStart = capturedReadableText.indexOf("- Second item after card.");
+    expect(expectedListStart).toBeGreaterThan(0);
+    expect(Number(listItem?.dataset.speechStart)).toBe(expectedListStart);
+
+    // Select "Second item after card." in the real browser DOM and verify readAloudSourceAt returns a valid offset inside readableText.
+    const liTextNode = listItem?.firstChild;
+    expect(liTextNode).toBeInstanceOf(Text);
+    const selection = window.getSelection();
+    const domRange = document.createRange();
+    domRange.setStart(liTextNode!, 0);
+    domRange.setEnd(liTextNode!, (liTextNode as Text).data.length);
+    selection?.removeAllRanges();
+    selection?.addRange(domRange);
+
+    const from = readAloudSourceAt(readAloudId, capturedReadableText, liTextNode!, 0);
+    expect(from).not.toBeNull();
+    expect(from!).toBeGreaterThanOrEqual(expectedListStart);
+    expect(from!).toBeLessThan(capturedReadableText.length);
+    expect(capturedReadableText.slice(from!).trimStart()).toMatch(/^[- ]*Second item after card\./);
+
+    // Verify readAloudSpeech produces spoken text covering that offset (confirming playback starts cleanly).
+    const speech = readAloudSpeech(capturedReadableText, false);
+    const matchingBlock = speech.blocks.find(
+      (block) => block.sourceEnd > from! && block.sourceStart <= from! + 4,
+    );
+    expect(matchingBlock).toBeDefined();
+    expect(speech.text.slice(matchingBlock!.spokenStart, matchingBlock!.spokenEnd)).toContain(
+      "Second item after card",
+    );
+    expect(speech.text).not.toContain("display_automation");
+    expect(speech.text).not.toContain("Automation_7497aa");
+
+    // Also verify selecting across the card + trailing list item copies clean text with no raw marker or ID.
+    const root = screen.container.querySelector<HTMLElement>(".chat-markdown")!;
+    const fullRange = document.createRange();
+    fullRange.selectNodeContents(root);
+    selection?.removeAllRanges();
+    selection?.addRange(fullRange);
+    const copied = chatMarkdownClipboardPayload(selection!);
+    expect(copied?.text).toContain("Task (Active)");
+    expect(copied?.text).toContain("Second item after card.");
+    expect(copied?.text).not.toContain("\uE200");
+    expect(copied?.text).not.toContain("display_automation");
+    expect(copied?.text).not.toContain("Automation_7497aa");
   });
 });

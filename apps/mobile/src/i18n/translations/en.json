@@ -14350,5 +14350,40 @@
     " (",
     ["reason"],
     ")"
-  ]
+  ],
+  "0325345a208bc875": "Active",
+  "e42fd25c651cf773": "Disabled",
+  "7e27f7c6b44ee42c": [
+    "Every ",
+    ["count", "plural", { "one": [["count"], " hour"], "other": [["count"], " hours"] }]
+  ],
+  "1aba15d288267a0f": "Daily",
+  "e113712ce8f975f7": [
+    "Every ",
+    ["count", "plural", { "one": [["count"], " day"], "other": [["count"], " days"] }]
+  ],
+  "d6c30854f466c0bf": ["Weekly (", ["days"], ")"],
+  "b3f11f03195b5d6b": "Weekly",
+  "999ef84c60f2a29c": [
+    "Every ",
+    ["count", "plural", { "one": [["count"], " week"], "other": [["count"], " weeks"] }]
+  ],
+  "9cdef6d684681d39": "Monthly",
+  "55ebea6da04097cb": [
+    "Every ",
+    ["count", "plural", { "one": [["count"], " month"], "other": [["count"], " months"] }]
+  ],
+  "0ba0e10a8ac7c55f": "Yearly",
+  "75b1f5615d248134": [
+    "Every ",
+    ["count", "plural", { "one": [["count"], " year"], "other": [["count"], " years"] }]
+  ],
+  "23551eaf0c51b070": [
+    ["schedule"],
+    " · ",
+    ["count", "plural", { "one": [["count"], " run"], "other": [["count"], " runs"] }]
+  ],
+  "e1491e5aac31af7e": ["Next: ", ["time"]],
+  "c17c373a167d8e71": ["Last run: ", ["time"]],
+  "cae534e6bc66a931": "details unavailable"
 }

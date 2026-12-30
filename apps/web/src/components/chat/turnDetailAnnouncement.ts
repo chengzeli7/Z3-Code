@@ -237,7 +237,9 @@ export function nextTurnDetailAnnouncement(
           (message.fresh || previous.messages.has(message.id)),
       )
       .map((message) => {
-        const sanitized = renderCodexGenUiAutomationsForCopy(message.text);
+        const sanitized = renderCodexGenUiAutomationsForCopy(message.text, undefined, undefined, {
+          isStreaming: true,
+        });
         const cut = cutText(sanitized, MESSAGE_MAX_LENGTH);
         return cut === null
           ? markdownPlainText(sanitized)

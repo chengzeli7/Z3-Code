@@ -380,6 +380,7 @@ export function renderCodexDirectivesForCopy(
   options?: {
     readonly automations?: Readonly<Record<string, AutomationDisplayMetadata>> | null | undefined;
     readonly automationLabels?: AutomationCopyFormatLabels | undefined;
+    readonly isStreaming?: boolean | undefined;
   },
 ): string {
   const withDirectives =
@@ -396,6 +397,7 @@ export function renderCodexDirectivesForCopy(
     withDirectives,
     options?.automations,
     options?.automationLabels,
+    { isStreaming: options?.isStreaming },
   );
 }
 

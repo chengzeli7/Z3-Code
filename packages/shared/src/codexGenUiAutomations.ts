@@ -45,6 +45,22 @@ export type CodexGenUiAutomationSegment =
       readonly automationId: string;
     };
 
+export type CodexGenUiAutomationMappedSegment =
+  | {
+      readonly kind: "markdown";
+      readonly markdown: string;
+      readonly sourceOffset: number;
+      readonly readableOffset: number;
+    }
+  | {
+      readonly kind: "display_automation";
+      readonly sourceOffset: number;
+      readonly endOffset: number;
+      readonly readableOffset: number;
+      readonly readableLength: number;
+      readonly automationId: string;
+    };
+
 export interface ParsedVEventDateTime {
   readonly year: number;
   readonly month: number;
@@ -139,7 +155,7 @@ export function sanitizeAutomationDisplayMetadata(
   raw: unknown,
   fallbackId?: string,
 ): AutomationDisplayMetadata | null {
-  if (!isPlainRecord(raw)) return null;
+  if (!isPlainRecord(raw) || isErrorEnvelope(raw)) return null;
   const id =
     boundedString(raw.id, MAX_ID_LENGTH) ??
     boundedString(raw.automation_id, MAX_ID_LENGTH) ??
@@ -206,14 +222,17 @@ function isErrorEnvelope(value: Record<string, unknown>): boolean {
     value.isError === true ||
     value.is_error === true ||
     value.success === false ||
-    value.error != null ||
+    value.ok === false ||
+    (value.error != null && value.error !== false) ||
     value._tag === "OrchestratorMcpFailure"
   ) {
     return true;
   }
-  if (typeof value.status === "string") {
-    const normalized = value.status.trim().toUpperCase();
-    if (normalized === "ERROR" || normalized === "FAILED") return true;
+  for (const statusField of [value.status, value.schedule_status, value.scheduleStatus]) {
+    if (typeof statusField === "string") {
+      const normalized = statusField.trim().toUpperCase();
+      if (normalized === "ERROR" || normalized === "FAILED") return true;
+    }
   }
   return false;
 }
@@ -230,13 +249,27 @@ function unwrapAutomationPayload(value: unknown, depth = 0): Record<string, unkn
     }
   }
   if (Array.isArray(value)) {
+    let found: Record<string, unknown> | null = null;
     for (const entry of value.slice(0, 8)) {
-      if (isPlainRecord(entry) && typeof entry.text === "string") {
-        const parsed = unwrapAutomationPayload(entry.text, depth + 1);
-        if (parsed !== null) return parsed;
+      if (isPlainRecord(entry)) {
+        if (isErrorEnvelope(entry)) return null;
+        if (typeof entry.text === "string") {
+          const trimmed = entry.text.trim();
+          if (trimmed.startsWith("{") && trimmed.length <= 65_536) {
+            try {
+              const parsedJson: unknown = JSON.parse(trimmed);
+              if (isPlainRecord(parsedJson) && isErrorEnvelope(parsedJson)) return null;
+              if (found === null) {
+                found = unwrapAutomationPayload(parsedJson, depth + 1);
+              }
+            } catch {
+              // Ignore non-JSON text parts.
+            }
+          }
+        }
       }
     }
-    return null;
+    return found;
   }
   if (!isPlainRecord(value)) return null;
   if (isErrorEnvelope(value)) return null;
@@ -260,7 +293,7 @@ export function extractAutomationsFromToolOutput(
   output: unknown,
   toolName?: string | null,
 ): ReadonlyArray<AutomationDisplayMetadata> {
-  if (toolName !== undefined && toolName !== null && !isCodexAutomationToolName(toolName)) {
+  if (!isCodexAutomationToolName(toolName)) {
     return [];
   }
   const data = unwrapAutomationPayload(output);
@@ -308,11 +341,7 @@ function parseDisplayAutomationId(jsonText: string): string | null {
   if (!isPlainRecord(parsed) || !Object.hasOwn(parsed, "display_automation")) return null;
   const payload = parsed.display_automation;
   if (!isPlainRecord(payload)) return null;
-  return (
-    boundedString(payload.automation_id, MAX_ID_LENGTH) ??
-    boundedString(payload.id, MAX_ID_LENGTH) ??
-    null
-  );
+  return boundedString(payload.automation_id, MAX_ID_LENGTH) ?? null;
 }
 
 function isStreamingHoldbackTail(afterOpen: string): boolean {
@@ -425,13 +454,16 @@ function isBackslashEscaped(markdown: string, index: number): boolean {
   return backslashes % 2 === 1;
 }
 
+type CodeRangeKind = "fenced" | "inline" | "indented";
+type CodeRange = readonly [start: number, end: number, kind: CodeRangeKind];
+
 /**
  * Computes UTF-16 ranges of code (fenced code blocks including list/blockquote-nested fences,
  * indented code blocks including blockquote-indented code, and inline code spans honoring escaped
  * backticks) so genui markers inside code stay untouched literal text.
  */
-function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: number, end: number]> {
-  const ranges: Array<readonly [number, number]> = [];
+function collectCodeRanges(markdown: string): ReadonlyArray<CodeRange> {
+  const ranges: Array<CodeRange> = [];
   let lineStart = 0;
   let activeFence: {
     readonly char: "`" | "~";
@@ -441,6 +473,7 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
     readonly maxCloseIndent: number;
   } | null = null;
   let previousLineBlank = true;
+  let previousQuoteDepth = 0;
   let listIndents: number[] = [];
   let inIndentedCode = false;
   let indentedQuoteDepth = 0;
@@ -458,7 +491,7 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
 
     if (activeFence !== null) {
       if (quoteDepth < activeFence.quoteDepth) {
-        ranges.push([activeFence.start, lineStart]);
+        ranges.push([activeFence.start, lineStart, "fenced"]);
         activeFence = null;
         previousLineBlank = true;
         listIndents = [];
@@ -467,10 +500,12 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
           ranges.push([
             activeFence.start,
             nextLineStart <= markdown.length ? nextLineStart : lineEnd,
+            "fenced",
           ]);
           activeFence = null;
           previousLineBlank = false;
         }
+        previousQuoteDepth = quoteDepth;
         lineStart = nextLineStart;
         continue;
       }
@@ -480,17 +515,25 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
       const { columns } = leadingColumns(content);
       const listBase = listIndents.at(-1) ?? 0;
       if (quoteDepth === indentedQuoteDepth && (blank || columns >= listBase + 4)) {
+        previousQuoteDepth = quoteDepth;
         lineStart = nextLineStart;
         continue;
       }
-      ranges.push([indentedStart, lineStart]);
+      ranges.push([indentedStart, lineStart, "indented"]);
       inIndentedCode = false;
     }
 
     if (blank) {
       previousLineBlank = true;
+      previousQuoteDepth = quoteDepth;
       lineStart = nextLineStart;
       continue;
+    }
+
+    // Entering a deeper blockquote starts a fresh block container (interrupts any outer paragraph).
+    const enteredNewBlockquote = quoteDepth > previousQuoteDepth;
+    if (quoteDepth !== previousQuoteDepth) {
+      listIndents = [];
     }
 
     const { columns: lineCols } = leadingColumns(content);
@@ -523,18 +566,23 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
         maxCloseIndent: currentBaseIndent + 3,
       };
       previousLineBlank = false;
+      previousQuoteDepth = quoteDepth;
       lineStart = nextLineStart;
       continue;
     }
 
-    // Check for indented code block (4+ columns past container indent after a blank line or list start).
+    // Check for indented code block (4+ columns past container indent after a blank line, list start, or newly opened blockquote).
     const workingCols = leadingColumns(workingContent).columns;
     const indentedThreshold = startedOnListMarker ? 4 : currentBaseIndent + 4;
-    if ((previousLineBlank || startedOnListMarker) && workingCols >= indentedThreshold) {
+    if (
+      (previousLineBlank || startedOnListMarker || enteredNewBlockquote) &&
+      workingCols >= indentedThreshold
+    ) {
       inIndentedCode = true;
       indentedQuoteDepth = quoteDepth;
       indentedStart = lineStart;
       previousLineBlank = false;
+      previousQuoteDepth = quoteDepth;
       lineStart = nextLineStart;
       continue;
     }
@@ -575,7 +623,7 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
         search += 1;
       }
       if (closeEnd !== -1) {
-        ranges.push([tick, closeEnd]);
+        ranges.push([tick, closeEnd, "inline"]);
         cursor = closeEnd;
         scanCursor = Math.max(scanCursor, closeEnd);
         if (closeEnd > lineEnd) break;
@@ -585,24 +633,22 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
     }
 
     previousLineBlank = false;
+    previousQuoteDepth = quoteDepth;
     lineStart = nextLineStart;
   }
 
   if (activeFence !== null) {
-    ranges.push([activeFence.start, markdown.length]);
+    ranges.push([activeFence.start, markdown.length, "fenced"]);
   }
   if (inIndentedCode) {
-    ranges.push([indentedStart, markdown.length]);
+    ranges.push([indentedStart, markdown.length, "indented"]);
   }
 
   ranges.sort((left, right) => left[0] - right[0]);
   return ranges;
 }
 
-function advancePastCodeRange(
-  index: number,
-  codeRanges: ReadonlyArray<readonly [number, number]>,
-): number | null {
+function advancePastCodeRange(index: number, codeRanges: ReadonlyArray<CodeRange>): number | null {
   for (const [start, end] of codeRanges) {
     if (index < start) return null;
     if (index >= start && index < end) return end;
@@ -610,31 +656,39 @@ function advancePastCodeRange(
   return null;
 }
 
-function isRangeOverlappingCode(
+function isRangeOverlappingExplicitCode(
   start: number,
   end: number,
-  codeRanges: ReadonlyArray<readonly [number, number]>,
+  codeRanges: ReadonlyArray<CodeRange>,
 ): boolean {
-  for (const [codeStart, codeEnd] of codeRanges) {
+  for (const [codeStart, codeEnd, kind] of codeRanges) {
     if (codeStart >= end) return false;
-    if (codeEnd > start) return true;
+    if (kind !== "indented" && codeEnd > start) return true;
   }
   return false;
 }
 
-export function splitCodexGenUiAutomationMarkdown(
+function splitCodexGenUiAutomationMarkdownWithTail(
   markdown: string,
-  options?: { readonly isStreaming?: boolean | undefined },
-): ReadonlyArray<CodexGenUiAutomationSegment> {
+  isStreaming: boolean,
+): {
+  readonly segments: ReadonlyArray<CodexGenUiAutomationSegment>;
+  readonly heldBackAt: number;
+  readonly changed: boolean;
+} {
   if (!markdown.includes(GENUI_OPEN)) {
-    return [{ kind: "markdown", markdown, sourceOffset: 0 }];
+    return {
+      segments: [{ kind: "markdown", markdown, sourceOffset: 0 }],
+      heldBackAt: markdown.length,
+      changed: false,
+    };
   }
 
-  const isStreaming = options?.isStreaming === true;
   const codeRanges = collectCodeRanges(markdown);
   const segments: CodexGenUiAutomationSegment[] = [];
   let cursor = 0;
   let search = 0;
+  let heldBackAt = markdown.length;
   let foundAnyChange = false;
 
   const pushMarkdown = (start: number, end: number) => {
@@ -662,6 +716,7 @@ export function splitCodexGenUiAutomationMarkdown(
         const afterOpen = markdown.slice(openIdx + 1);
         if (isStreamingHoldbackTail(afterOpen)) {
           pushMarkdown(cursor, openIdx);
+          heldBackAt = openIdx;
           cursor = markdown.length;
           foundAnyChange = true;
           break;
@@ -672,7 +727,7 @@ export function splitCodexGenUiAutomationMarkdown(
     }
 
     const endOffset = closeIdx + 1;
-    if (isRangeOverlappingCode(openIdx, endOffset, codeRanges)) {
+    if (isRangeOverlappingExplicitCode(openIdx, endOffset, codeRanges)) {
       search = openIdx + 1;
       continue;
     }
@@ -702,13 +757,92 @@ export function splitCodexGenUiAutomationMarkdown(
   }
 
   if (!foundAnyChange) {
-    return [{ kind: "markdown", markdown, sourceOffset: 0 }];
+    return {
+      segments: [{ kind: "markdown", markdown, sourceOffset: 0 }],
+      heldBackAt: markdown.length,
+      changed: false,
+    };
   }
 
   if (cursor < markdown.length) {
     pushMarkdown(cursor, markdown.length);
   }
-  return segments;
+  return { segments, heldBackAt, changed: true };
+}
+
+export function splitCodexGenUiAutomationMarkdown(
+  markdown: string,
+  options?: { readonly isStreaming?: boolean | undefined },
+): ReadonlyArray<CodexGenUiAutomationSegment> {
+  return splitCodexGenUiAutomationMarkdownWithTail(markdown, options?.isStreaming === true)
+    .segments;
+}
+
+/**
+ * Splits markdown into markdown/automation segments and computes each segment's exact UTF-16 offset
+ * in the corresponding readable text produced by `renderCodexGenUiAutomationsForCopy`, keeping
+ * rendered DOM speech offsets aligned with read-aloud text.
+ */
+export function mapCodexGenUiAutomationSegments(
+  markdown: string,
+  metadataById?: Readonly<Record<string, AutomationDisplayMetadata>> | null,
+  labels: AutomationCopyFormatLabels = DEFAULT_COPY_LABELS,
+  options?: { readonly isStreaming?: boolean | undefined },
+): {
+  readonly segments: ReadonlyArray<CodexGenUiAutomationMappedSegment>;
+  readonly readableText: string;
+  readonly changed: boolean;
+} {
+  const { segments, heldBackAt, changed } = splitCodexGenUiAutomationMarkdownWithTail(
+    markdown,
+    options?.isStreaming === true,
+  );
+  if (!changed) {
+    return {
+      segments: [{ kind: "markdown", markdown, sourceOffset: 0, readableOffset: 0 }],
+      readableText: markdown,
+      changed: false,
+    };
+  }
+
+  const mapped: CodexGenUiAutomationMappedSegment[] = [];
+  let rendered = "";
+  let rawCursor = 0;
+
+  for (const segment of segments) {
+    if (segment.kind === "markdown") {
+      const readableOffset = rendered.length + (segment.sourceOffset - rawCursor);
+      mapped.push({
+        kind: "markdown",
+        markdown: segment.markdown,
+        sourceOffset: segment.sourceOffset,
+        readableOffset,
+      });
+      continue;
+    }
+    rendered += markdown.slice(rawCursor, segment.sourceOffset);
+    const readableOffset = rendered.length;
+    const replacement = formatAutomationDisplayCopyText(
+      metadataById?.[segment.automationId],
+      labels,
+    );
+    rendered += replacement;
+    mapped.push({
+      kind: "display_automation",
+      sourceOffset: segment.sourceOffset,
+      endOffset: segment.endOffset,
+      readableOffset,
+      readableLength: replacement.length,
+      automationId: segment.automationId,
+    });
+    rawCursor = segment.endOffset;
+  }
+
+  if (rawCursor < heldBackAt) {
+    rendered += markdown.slice(rawCursor, heldBackAt);
+  }
+
+  return { segments: mapped, readableText: rendered, changed: true };
 }
 
 export function extractCodexGenUiAutomationIds(markdown: string): ReadonlyArray<string> {
@@ -908,20 +1042,8 @@ export function renderCodexGenUiAutomationsForCopy(
   markdown: string,
   metadataById?: Readonly<Record<string, AutomationDisplayMetadata>> | null,
   labels: AutomationCopyFormatLabels = DEFAULT_COPY_LABELS,
+  options?: { readonly isStreaming?: boolean | undefined },
 ): string {
   if (!markdown.includes(GENUI_OPEN)) return markdown;
-  const segments = splitCodexGenUiAutomationMarkdown(markdown, { isStreaming: false });
-  if (segments.length === 1 && segments[0]?.kind === "markdown") return markdown;
-
-  let rendered = "";
-  let cursor = 0;
-  for (const segment of segments) {
-    if (segment.kind !== "display_automation") continue;
-    rendered += markdown.slice(cursor, segment.sourceOffset);
-    const metadata = metadataById?.[segment.automationId];
-    rendered += formatAutomationDisplayCopyText(metadata, labels);
-    cursor = segment.endOffset;
-  }
-  rendered += markdown.slice(cursor);
-  return rendered;
+  return mapCodexGenUiAutomationSegments(markdown, metadataById, labels, options).readableText;
 }
