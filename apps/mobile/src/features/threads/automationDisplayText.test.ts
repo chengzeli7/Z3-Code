@@ -202,5 +202,44 @@ describe("mobile automation display, copy, sent-message, and read-aloud formatti
     });
     expect(rawFallbackLabel).toContain("核验 Compose 聊天交付");
     expect(rawFallbackLabel).not.toContain("Automation_7497aa");
+
+    // End-to-end Zen transition: streaming -> completed while run stays active preserves zh/en
+    // localization AND weekday (BYDAY=MO) instead of degrading to English "Weekly · Active".
+    const enLabels = buildMobileAutomationCopyLabels(mSource, "en-US");
+    const weeklyStreamingZh = resolveMobileThinkingRowLabel({
+      liveText: `已设置周期任务：\n\n${WEEKLY_MARKER}`,
+      fallbackLabel: "每周一晨报 (Weekly · Active)",
+      defaultThinkingLabel: "Thinking",
+      automations: AUTOMATIONS,
+      labels: zhLabels,
+    });
+    expect(weeklyStreamingZh).toContain("每周（周一）");
+    expect(weeklyStreamingZh).toContain("已启用");
+
+    const weeklyCompletedZh = resolveMobileThinkingRowLabel({
+      liveText: null,
+      fallbackLabel: "每周一晨报 (Weekly (Mon) (America/Los_Angeles) · Active)",
+      labelSourceMarkdown: `已设置周期任务：\n\n${WEEKLY_MARKER}`,
+      defaultThinkingLabel: "Thinking",
+      automations: AUTOMATIONS,
+      labels: zhLabels,
+    });
+    expect(weeklyCompletedZh).toBe(weeklyStreamingZh);
+    expect(weeklyCompletedZh).toContain("每周（周一）");
+    expect(weeklyCompletedZh).toContain("已启用");
+    expect(weeklyCompletedZh).not.toContain("Weekly");
+    expect(weeklyCompletedZh).not.toContain("Automation_weekly_monday");
+
+    const weeklyCompletedEn = resolveMobileThinkingRowLabel({
+      liveText: null,
+      fallbackLabel: "每周一晨报 (Weekly (Mon) (America/Los_Angeles) · Active)",
+      labelSourceMarkdown: `已设置周期任务：\n\n${WEEKLY_MARKER}`,
+      defaultThinkingLabel: "Thinking",
+      automations: AUTOMATIONS,
+      labels: enLabels,
+    });
+    expect(weeklyCompletedEn).toContain("Weekly (Mon)");
+    expect(weeklyCompletedEn).toContain("Active");
+    expect(weeklyCompletedEn).not.toContain("Automation_weekly_monday");
   });
 });

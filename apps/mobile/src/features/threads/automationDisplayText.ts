@@ -234,6 +234,7 @@ export function resolveMobileThinkingRowLabel(options: {
   readonly providerStartingLabel?: string | undefined;
   readonly liveText: string | null;
   readonly fallbackLabel?: string | undefined;
+  readonly labelSourceMarkdown?: string | undefined;
   readonly defaultThinkingLabel: string;
   readonly automations?: Readonly<Record<string, AutomationDisplayMetadata>> | undefined;
   readonly labels: AutomationCopyFormatLabels;
@@ -246,6 +247,10 @@ export function resolveMobileThinkingRowLabel(options: {
     options.liveText !== null
       ? formatLiveThoughtPreview(options.liveText, previewOptions) || undefined
       : undefined;
+  const sourceFallback =
+    options.labelSourceMarkdown !== undefined
+      ? formatLiveThoughtPreview(options.labelSourceMarkdown, previewOptions) || undefined
+      : undefined;
   const sanitizedFallback =
     options.fallbackLabel !== undefined
       ? hasCodexGenUiAutomationCandidate(options.fallbackLabel)
@@ -253,6 +258,10 @@ export function resolveMobileThinkingRowLabel(options: {
         : options.fallbackLabel
       : undefined;
   return (
-    options.providerStartingLabel ?? liveLabel ?? sanitizedFallback ?? options.defaultThinkingLabel
+    options.providerStartingLabel ??
+    liveLabel ??
+    sourceFallback ??
+    sanitizedFallback ??
+    options.defaultThinkingLabel
   );
 }

@@ -336,6 +336,12 @@ type ThreadFeedEntryContent =
       readonly automations?:
         | import("@t3tools/contracts").OrchestrationV2MessageAutomations
         | undefined;
+      /**
+       * Raw assistant markdown retained internally ONLY when the thinking label contains an
+       * automation marker, allowing UI layers to re-format with locale/weekday labels after
+       * streaming settles while `label` stays safely sanitized for generic consumers.
+       */
+      readonly labelSourceMarkdown?: string | undefined;
     };
 
 export interface ThreadFeedLatestRun {
@@ -2258,6 +2264,7 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
   readonly line: string | null;
   readonly streamingSource?: ThreadFeedStreamingTextSource;
   readonly automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations | undefined;
+  readonly labelSourceMarkdown?: string | undefined;
 } | null {
   let pendingStreamingSource: ThreadFeedStreamingTextSource | undefined;
   let pendingAutomations:
@@ -2284,6 +2291,7 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
               itemId: projected.item.id,
             }
           : undefined;
+      const hasAutomation = hasCodexGenUiAutomationCandidate(entry.message.text);
       const line = formatLiveThoughtPreview(entry.message.text, {
         automations: entry.message.automations,
       });
@@ -2293,11 +2301,15 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
         continue;
       }
       const effectiveSource = pendingStreamingSource ?? streamingSource;
-      const effectiveAutomations = pendingAutomations ?? entry.message.automations;
+      const effectiveAutomations =
+        pendingAutomations && entry.message.automations
+          ? { ...entry.message.automations, ...pendingAutomations }
+          : (pendingAutomations ?? entry.message.automations);
       return {
         line,
         ...(effectiveSource === undefined ? {} : { streamingSource: effectiveSource }),
         ...(effectiveAutomations === undefined ? {} : { automations: effectiveAutomations }),
+        ...(hasAutomation ? { labelSourceMarkdown: entry.message.text } : {}),
       };
     }
     if (entry.type !== "activity-group") continue;
@@ -2828,6 +2840,7 @@ export function deriveThreadFeedPresentation(
           latestRun?.providerStarting?.driver,
           zenPreview?.streamingSource,
           zenPreview?.automations,
+          waitingOn > 0 ? undefined : zenPreview?.labelSourceMarkdown,
         ),
       );
     }
@@ -2969,6 +2982,7 @@ function thinkingRow(
   providerStartingDriver: string | undefined,
   streamingSource?: ThreadFeedStreamingTextSource,
   automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations,
+  labelSourceMarkdown?: string,
 ) {
   if (
     cachedThinkingRow?.createdAt !== createdAt ||
@@ -2978,7 +2992,8 @@ function thinkingRow(
     cachedThinkingRow.providerStartingDriver !== providerStartingDriver ||
     cachedThinkingRow.streamingSource?.type !== streamingSource?.type ||
     cachedThinkingRow.streamingSource?.itemId !== streamingSource?.itemId ||
-    cachedThinkingRow.automations !== automations
+    cachedThinkingRow.automations !== automations ||
+    cachedThinkingRow.labelSourceMarkdown !== labelSourceMarkdown
   ) {
     cachedThinkingRow = {
       type: "thinking",
@@ -2992,6 +3007,7 @@ function thinkingRow(
         : { providerStartingDriver }),
       ...(streamingSource === undefined ? {} : { streamingSource }),
       ...(automations === undefined ? {} : { automations }),
+      ...(labelSourceMarkdown === undefined ? {} : { labelSourceMarkdown }),
     };
   }
   return cachedThinkingRow;

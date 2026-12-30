@@ -373,6 +373,97 @@ describe("codexGenUiAutomations", () => {
       },
     ]);
 
+    // Outer JSON-stringified content arrays with all 6 nested structuredContent failure combos must fail closed.
+    const nestedFailurePayloads = [
+      {
+        structuredContent: {
+          success: false,
+          automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+        },
+      },
+      {
+        structuredContent: {
+          ok: false,
+          automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+        },
+      },
+      {
+        structuredContent: {
+          status: "FAILED",
+          automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+        },
+      },
+    ];
+    const validPart = {
+      type: "text",
+      text: JSON.stringify({ automation: REAL_CREATE_OUTPUT.structuredContent.automation }),
+    };
+    for (const failPayload of nestedFailurePayloads) {
+      const failPart = { type: "text", text: JSON.stringify(failPayload) };
+      for (const orderedParts of [
+        [failPart, validPart],
+        [validPart, failPart],
+      ]) {
+        const serializedOuter = JSON.stringify({ content: orderedParts });
+        expect(
+          extractAutomationsFromToolOutput(serializedOuter, "codex_apps.automations.peek"),
+        ).toEqual([]);
+        expect(
+          compactDynamicToolOutput(serializedOuter, "codex_apps.automations.peek")?.automations,
+        ).toBeUndefined();
+      }
+    }
+
+    // Failure block at index 8 (9th item) must still be caught, and arrays past inspection budget fail closed.
+    const ninthItemFail = [
+      validPart,
+      { type: "text", text: "note 2" },
+      { type: "text", text: "note 3" },
+      { type: "text", text: "note 4" },
+      { type: "text", text: "note 5" },
+      { type: "text", text: "note 6" },
+      { type: "text", text: "note 7" },
+      { type: "text", text: "note 8" },
+      { type: "text", text: JSON.stringify({ structuredContent: { success: false } }) },
+    ];
+    expect(extractAutomationsFromToolOutput(ninthItemFail, "codex_apps.automations.peek")).toEqual(
+      [],
+    );
+    const overBudgetArray = [
+      validPart,
+      ...Array.from({ length: 40 }, (_, i) => ({ type: "text", text: `note ${i}` })),
+    ];
+    expect(
+      extractAutomationsFromToolOutput(overBudgetArray, "codex_apps.automations.peek"),
+    ).toEqual([]);
+
+    // Legitimate serialized nested structuredContent success payload remains compatible.
+    const serializedNestedSuccess = JSON.stringify({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            structuredContent: {
+              success: true,
+              automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+            },
+          }),
+        },
+      ],
+    });
+    expect(
+      extractAutomationsFromToolOutput(serializedNestedSuccess, "codex_apps.automations.peek"),
+    ).toHaveLength(1);
+
+    // Pathologically deep wrappers fail closed instead of returning empty/skipping errors.
+    let deepWrapped: unknown = { automation: REAL_CREATE_OUTPUT.structuredContent.automation };
+    for (let i = 0; i < 10; i += 1) {
+      deepWrapped = { structuredContent: deepWrapped };
+    }
+    expect(extractAutomationsFromToolOutput(deepWrapped, "codex_apps.automations.peek")).toEqual(
+      [],
+    );
+
     expect(extractAutomationsFromToolOutput(REAL_CREATE_OUTPUT, undefined)).toEqual([]);
     expect(extractAutomationsFromToolOutput(REAL_CREATE_OUTPUT, null)).toEqual([]);
     expect(extractAutomationsFromToolOutput(REAL_CREATE_OUTPUT, "Read")).toEqual([]);

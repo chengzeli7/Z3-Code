@@ -10,6 +10,10 @@ const GENUI_PREFIX = `genui${GENUI_SEPARATOR}`;
 const MAX_MARKER_LENGTH = 8_192;
 const MAX_AUTOMATIONS_PER_TOOL_OUTPUT = 24;
 const MAX_AUTOMATION_IDS_PER_MESSAGE = 16;
+const MAX_UNWRAP_DEPTH = 8;
+const MAX_JSON_STRING_UNWRAP_DEPTH = 3;
+const MAX_CONTENT_ARRAY_ITEMS = 32;
+const MAX_JSON_STRING_LENGTH = 65_536;
 const MAX_ID_LENGTH = 256;
 const MAX_TITLE_LENGTH = 240;
 const MAX_SCHEDULE_LENGTH = 512;
@@ -160,7 +164,15 @@ export function sanitizeAutomationDisplayMetadata(
   fallbackId?: string,
 ): AutomationDisplayMetadata | null {
   if (!isPlainRecord(raw) || isErrorEnvelope(raw)) return null;
-  if (isPlainRecord(raw.structuredContent) && isErrorEnvelope(raw.structuredContent)) return null;
+  if (
+    raw.structuredContent !== undefined &&
+    unwrapAutomationPayload(raw.structuredContent).kind === "error"
+  ) {
+    return null;
+  }
+  if (raw.content !== undefined && unwrapAutomationPayload(raw.content).kind === "error") {
+    return null;
+  }
   const id =
     boundedString(raw.id, MAX_ID_LENGTH) ??
     boundedString(raw.automation_id, MAX_ID_LENGTH) ??
@@ -243,74 +255,88 @@ function isErrorEnvelope(value: Record<string, unknown>): boolean {
 }
 
 type UnwrapPayloadResult =
-  | { readonly kind: "ok"; readonly data: Record<string, unknown> }
+  | { readonly kind: "ok"; readonly records: ReadonlyArray<Record<string, unknown>> }
   | { readonly kind: "error" }
   | { readonly kind: "empty" };
 
-function unwrapAutomationPayload(value: unknown, depth = 0): UnwrapPayloadResult {
-  if (depth > 4 || value == null) return { kind: "empty" };
+function unwrapAutomationPayload(value: unknown, depth = 0, stringDepth = 0): UnwrapPayloadResult {
+  if (value == null) return { kind: "empty" };
+  if (depth > MAX_UNWRAP_DEPTH) return { kind: "error" };
+
   if (typeof value === "string") {
     const trimmed = value.trim();
-    if (!trimmed.startsWith("{") || trimmed.length > 65_536) return { kind: "empty" };
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return { kind: "empty" };
+    if (trimmed.length > MAX_JSON_STRING_LENGTH || stringDepth >= MAX_JSON_STRING_UNWRAP_DEPTH) {
+      return { kind: "error" };
+    }
     try {
-      return unwrapAutomationPayload(JSON.parse(trimmed), depth + 1);
+      const parsed: unknown = JSON.parse(trimmed);
+      return unwrapAutomationPayload(parsed, depth, stringDepth + 1);
     } catch {
       return { kind: "empty" };
     }
   }
+
   if (Array.isArray(value)) {
-    let found: Record<string, unknown> | null = null;
-    for (const entry of value.slice(0, 8)) {
+    if (value.length > MAX_CONTENT_ARRAY_ITEMS) return { kind: "error" };
+    const records: Array<Record<string, unknown>> = [];
+    for (const entry of value) {
       if (typeof entry === "string") {
-        const nested = unwrapAutomationPayload(entry, depth + 1);
+        const nested = unwrapAutomationPayload(entry, depth + 1, stringDepth);
         if (nested.kind === "error") return { kind: "error" };
-        if (found === null && nested.kind === "ok") found = nested.data;
+        if (nested.kind === "ok") records.push(...nested.records);
         continue;
       }
       if (!isPlainRecord(entry)) continue;
       if (isErrorEnvelope(entry)) return { kind: "error" };
       if (entry.structuredContent !== undefined) {
-        const structured = unwrapAutomationPayload(entry.structuredContent, depth + 1);
+        const structured = unwrapAutomationPayload(entry.structuredContent, depth + 1, stringDepth);
         if (structured.kind === "error") return { kind: "error" };
-        if (found === null && structured.kind === "ok") found = structured.data;
+        if (structured.kind === "ok") records.push(...structured.records);
       }
       if (typeof entry.text === "string") {
-        const nested = unwrapAutomationPayload(entry.text, depth + 1);
+        const nested = unwrapAutomationPayload(entry.text, depth + 1, stringDepth);
         if (nested.kind === "error") return { kind: "error" };
-        if (found === null && nested.kind === "ok") found = nested.data;
+        if (nested.kind === "ok") records.push(...nested.records);
       } else if (entry.structuredContent === undefined) {
-        const nested = unwrapAutomationPayload(entry, depth + 1);
+        const nested = unwrapAutomationPayload(entry, depth + 1, stringDepth);
         if (nested.kind === "error") return { kind: "error" };
-        if (found === null && nested.kind === "ok") found = nested.data;
+        if (nested.kind === "ok") records.push(...nested.records);
       }
     }
-    return found === null ? { kind: "empty" } : { kind: "ok", data: found };
+    return records.length === 0 ? { kind: "empty" } : { kind: "ok", records };
   }
+
   if (!isPlainRecord(value)) return { kind: "empty" };
   if (isErrorEnvelope(value)) return { kind: "error" };
+
   if (value.structuredContent !== undefined) {
-    const structured = unwrapAutomationPayload(value.structuredContent, depth + 1);
+    const structured = unwrapAutomationPayload(value.structuredContent, depth + 1, stringDepth);
     if (structured.kind === "error") return { kind: "error" };
     if (value.content !== undefined) {
-      const contentCheck = unwrapAutomationPayload(value.content, depth + 1);
+      const contentCheck = unwrapAutomationPayload(value.content, depth + 1, stringDepth);
       if (contentCheck.kind === "error") return { kind: "error" };
+      if (structured.kind === "empty" && contentCheck.kind === "ok") return contentCheck;
     }
     return structured;
   }
+
   if (
     value.automation !== undefined ||
     value.automations !== undefined ||
     value.automation_id !== undefined
   ) {
     if (value.content !== undefined) {
-      const contentCheck = unwrapAutomationPayload(value.content, depth + 1);
+      const contentCheck = unwrapAutomationPayload(value.content, depth + 1, stringDepth);
       if (contentCheck.kind === "error") return { kind: "error" };
     }
-    return { kind: "ok", data: value };
+    return { kind: "ok", records: [value] };
   }
+
   if (value.content !== undefined) {
-    return unwrapAutomationPayload(value.content, depth + 1);
+    return unwrapAutomationPayload(value.content, depth + 1, stringDepth);
   }
+
   return { kind: "empty" };
 }
 
@@ -323,7 +349,6 @@ export function extractAutomationsFromToolOutput(
   }
   const unwrapped = unwrapAutomationPayload(output);
   if (unwrapped.kind !== "ok") return [];
-  const data = unwrapped.data;
 
   const byId = new Map<string, AutomationDisplayMetadata>();
   const add = (raw: unknown, fallbackId?: string) => {
@@ -334,15 +359,18 @@ export function extractAutomationsFromToolOutput(
     }
   };
 
-  if (Array.isArray(data.automations)) {
-    for (const entry of data.automations) {
-      add(entry);
-      if (byId.size >= MAX_AUTOMATIONS_PER_TOOL_OUTPUT) break;
+  for (const data of unwrapped.records) {
+    if (Array.isArray(data.automations)) {
+      for (const entry of data.automations) {
+        add(entry);
+        if (byId.size >= MAX_AUTOMATIONS_PER_TOOL_OUTPUT) break;
+      }
     }
-  }
-  if (data.automation !== undefined) {
-    const fallbackId = boundedString(data.automation_id, MAX_ID_LENGTH);
-    add(data.automation, fallbackId);
+    if (data.automation !== undefined) {
+      const fallbackId = boundedString(data.automation_id, MAX_ID_LENGTH);
+      add(data.automation, fallbackId);
+    }
+    if (byId.size >= MAX_AUTOMATIONS_PER_TOOL_OUTPUT) break;
   }
 
   return [...byId.values()];
@@ -783,9 +811,31 @@ function formatScheduleForCopy(
       : null);
 
   if (parsed?.rrule) {
-    const { freq, interval } = parsed.rrule;
+    const { freq, interval, byDay } = parsed.rrule;
     const unit = ENGLISH_INTERVAL_UNIT[freq];
-    const freqLabel = interval > 1 ? `Every ${interval} ${unit.plural}` : unit.single;
+    let freqLabel = interval > 1 ? `Every ${interval} ${unit.plural}` : unit.single;
+    if (freq === "WEEKLY" && interval === 1 && byDay && byDay.length > 0) {
+      const weekdayOrder: Record<string, number> = {
+        SU: 0,
+        MO: 1,
+        TU: 2,
+        WE: 3,
+        TH: 4,
+        FR: 5,
+        SA: 6,
+      };
+      const weekdayFormatter = new Intl.DateTimeFormat("en-US", {
+        weekday: "short",
+        timeZone: "UTC",
+      });
+      const dayLabels = byDay
+        .map((code) => weekdayOrder[code])
+        .filter((day): day is number => day !== undefined)
+        .map((day) => weekdayFormatter.format(Date.UTC(2024, 0, 7 + day)));
+      if (dayLabels.length > 0) {
+        freqLabel = `Weekly (${dayLabels.join(", ")})`;
+      }
+    }
     return timeText
       ? `${freqLabel}${timeZone ? ` (${timeZone})` : ""} · ${timeText}`
       : `${freqLabel}${timeZone ? ` (${timeZone})` : ""}`;

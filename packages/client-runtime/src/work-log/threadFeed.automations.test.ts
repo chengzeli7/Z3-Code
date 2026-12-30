@@ -313,6 +313,10 @@ describe("buildThreadFeed automation metadata boundaries", () => {
       expect(completedThinking.label).not.toContain("genui");
       expect(completedThinking.label).not.toContain("display_automation");
       expect(completedThinking.label).not.toContain("Automation_7497aa");
+      expect(completedThinking.labelSourceMarkdown).toBe(`已创建任务：\n\n${REAL_MARKER}`);
+      expect(
+        completedThinking.automations?.Automation_7497aa75ebe481918c0504650c7c60a8?.title,
+      ).toBe("核验 Compose 聊天交付");
     }
 
     // Case B: Streaming commentary with both unclosed and closed automation markers under Zen mode.

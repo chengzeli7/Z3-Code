@@ -2493,6 +2493,7 @@ function renderFeedEntry(
         providerStartingDriver={entry.providerStartingDriver}
         streamingSource={entry.streamingSource}
         automations={entry.automations}
+        labelSourceMarkdown={entry.labelSourceMarkdown}
       />
     );
   }
