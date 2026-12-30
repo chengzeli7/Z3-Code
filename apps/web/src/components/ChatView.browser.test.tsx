@@ -3736,6 +3736,14 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
     "备忘",
     "已完成",
   ]);
+  for (const button of toggles()) {
+    const labelStyle = getComputedStyle(button.querySelector("span")!);
+    expect(labelStyle.fontSize).toBe("13px");
+    expect(labelStyle.fontWeight).toBe("600");
+    expect(labelStyle.lineHeight).toBe("18px");
+    expect(getComputedStyle(button.lastElementChild!).fontSize).toBe("11px");
+  }
+  expect(getComputedStyle(find("[data-work-title]")).fontSize).toBe("12px");
   expect(
     rail().querySelector("[data-manager-todos=decision], [data-manager-background]"),
   ).toBeNull();

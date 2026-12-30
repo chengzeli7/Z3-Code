@@ -1100,7 +1100,12 @@ function Disclosure({
       onClick={toggle}
     >
       <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0", expanded && "rotate-90")} />
-      <span className={cn("shrink-0 text-sm leading-4.5 font-semibold", labelClassName)}>
+      <span
+        className={cn(
+          "shrink-0 text-(length:--manager-section-label-size) leading-4.5 font-semibold",
+          labelClassName,
+        )}
+      >
         {label}
       </span>
       <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary}</span>
