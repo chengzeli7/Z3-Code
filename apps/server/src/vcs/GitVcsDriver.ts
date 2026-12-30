@@ -1296,6 +1296,8 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
   };
 
   const captureIndexes = CheckpointCaptureIndex.make(execute, fileSystem, path);
+  // Hints only. Never reuse an exclusion: a nested repository can acquire its first commit.
+  const nestedCheckouts = new Set<string>();
 
   // Index files known to hold no assume-unchanged or skip-worktree entry, by the checksum Git
   // writes at the end of the index over its whole content, flags included. A stat can match a
@@ -2079,7 +2081,59 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ? `${lastMove.at} ${headMoves.filter((move) => move.at === lastMove.at).length}`
             : undefined;
 
-        yield* stageFiles([]).pipe(
+        // An unborn embedded checkout makes add fail even after hashing gigabytes. Discover it
+        // on a cold index and in affected folders. Warm ordinary captures keep their fast path.
+        const findUnborn = Effect.gen(function* () {
+          const untracked = yield* execute({
+            operation,
+            cwd: input.cwd,
+            args: [...longPaths, "ls-files", "--others", "--exclude-standard", "-z", "--", "."],
+            env: commitEnv,
+            maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+          });
+          if (untracked.stdoutTruncated) return undefined;
+          const candidates = splitNullSeparatedGitStdoutPaths(untracked).filter((entry) =>
+            entry.endsWith("/"),
+          );
+          if (candidates.length > CHECKPOINT_RECOVERY_MAX_CANDIDATES) return undefined;
+          const nestedRepoEnv: NodeJS.ProcessEnv = {
+            ...hostEnv,
+            GIT_DIR: undefined,
+            GIT_WORK_TREE: undefined,
+            GIT_COMMON_DIR: undefined,
+            GIT_INDEX_FILE: undefined,
+            GIT_OBJECT_DIRECTORY: undefined,
+            GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+            GIT_QUARANTINE_PATH: undefined,
+          };
+          const exclusions: Array<string> = [];
+          for (const entry of candidates) {
+            const nestedCwd = path.join(input.cwd, entry);
+            if (
+              (yield* fileSystem.exists(path.join(nestedCwd, ".git"))) &&
+              !(yield* hasHeadCommit(nestedCwd, nestedRepoEnv))
+            ) {
+              exclusions.push(`:(exclude,literal)${entry}`);
+            }
+          }
+          if (exclusions.length > 0) {
+            if (nestedCheckouts.size >= 64) nestedCheckouts.clear();
+            nestedCheckouts.add(input.cwd);
+          } else {
+            nestedCheckouts.delete(input.cwd);
+          }
+          return exclusions;
+        }).pipe(Effect.orElseSucceed(() => undefined));
+        const initialExclusions =
+          !workspaceIgnored && (previousTree === undefined || nestedCheckouts.has(input.cwd))
+            ? yield* findUnborn.pipe(
+                Effect.timeoutOrElse({
+                  duration: CHECKPOINT_RECOVERY_TIMEOUT,
+                  orElse: () => Effect.succeed(undefined),
+                }),
+              )
+            : undefined;
+        yield* stageFiles(initialExclusions ?? []).pipe(
           Effect.catchTags({
             VcsProcessExitError: (error) =>
               Effect.gen(function* () {
@@ -2087,49 +2141,9 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
                 if (previousTree !== undefined) {
                   return yield* new CheckpointCaptureIndex.StaleCaptureIndex();
                 }
-                // Git cannot stage uncommitted embedded repos; scan for them only after staging fails.
-                const untracked = yield* execute({
-                  operation,
-                  cwd: input.cwd,
-                  args: [
-                    ...longPaths,
-                    "ls-files",
-                    "--others",
-                    "--exclude-standard",
-                    "-z",
-                    "--",
-                    ".",
-                  ],
-                  env: commitEnv,
-                  maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
-                });
-                if (untracked.stdoutTruncated) return yield* error;
-                const candidates = splitNullSeparatedGitStdoutPaths(untracked).filter((entry) =>
-                  entry.endsWith("/"),
-                );
-                if (candidates.length > CHECKPOINT_RECOVERY_MAX_CANDIDATES) return yield* error;
-                const nestedRepoEnv: NodeJS.ProcessEnv = {
-                  ...hostEnv,
-                  GIT_DIR: undefined,
-                  GIT_WORK_TREE: undefined,
-                  GIT_COMMON_DIR: undefined,
-                  GIT_INDEX_FILE: undefined,
-                  GIT_OBJECT_DIRECTORY: undefined,
-                  GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-                  GIT_QUARANTINE_PATH: undefined,
-                };
-                const exclusions: Array<string> = [];
-                for (const entry of candidates) {
-                  const nestedCwd = path.join(input.cwd, entry);
-                  if (
-                    (yield* fileSystem
-                      .exists(path.join(nestedCwd, ".git"))
-                      .pipe(Effect.mapError(() => error))) &&
-                    !(yield* hasHeadCommit(nestedCwd, nestedRepoEnv))
-                  ) {
-                    exclusions.push(`:(exclude,literal)${entry}`);
-                  }
-                }
+                // A nested checkout may have appeared since preflight.
+                const exclusions = yield* findUnborn;
+                if (exclusions === undefined) return yield* error;
                 return yield* stageFiles(exclusions, true);
               }).pipe(
                 Effect.timeoutOrElse({

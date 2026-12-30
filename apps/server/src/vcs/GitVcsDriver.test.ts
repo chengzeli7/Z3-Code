@@ -1101,7 +1101,37 @@ it.effect("checkpoint capture skips untracked nested repositories without a comm
     yield* fileSystem.writeFileString(path.join(cwd, "untracked.txt"), "new\n");
     const originalIndex = yield* fileSystem.readFile(path.join(cwd, ".git", "index"));
 
-    yield* driver.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    const live = yield* VcsProcess.VcsProcess;
+    let stages = 0;
+    const recording = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+      Effect.provideService(VcsProcess.VcsProcess, {
+        run: (input) => {
+          if (input.args.includes("add")) stages++;
+          return live.run(input);
+        },
+      }),
+    );
+    yield* recording.checkpoints.captureCheckpoint({ cwd, checkpointRef });
+    assert.strictEqual(stages, 1);
+    yield* git([
+      "-C",
+      "another empty",
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@test.com",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "initial",
+    ]);
+    const second = CheckpointRef.make("refs/t3/checkpoints/next");
+    yield* recording.checkpoints.captureCheckpoint({ cwd, checkpointRef: second });
+    assert.strictEqual(stages, 2);
+    assert.match(
+      (yield* git(["ls-tree", second, "--", "another empty"])).stdout,
+      /^160000 commit /,
+    );
 
     assert.strictEqual((yield* git(["show", `${checkpointRef}:file.txt`])).stdout, "unstaged\n");
     assert.strictEqual((yield* git(["show", `${checkpointRef}:untracked.txt`])).stdout, "new\n");
@@ -1779,6 +1809,7 @@ it.effect.each(["committed", "prepared", "configured hook", "unborn"] as const)(
         ...(head !== "unborn" ? ["log"] : []),
         "config",
         ...(head === "committed" || head === "configured hook" ? ["read-tree"] : []),
+        "ls-files",
         "add",
         "write-tree",
         "commit-tree",
