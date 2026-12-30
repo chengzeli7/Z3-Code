@@ -3,6 +3,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { renderCodexGenUiAutomationsForCopy } from "./codexGenUiAutomations.ts";
 import { remarkCodexDirectives } from "./codexMarkdownDirectives.ts";
 import { remarkGithubAlerts } from "./markdownGithubAlerts.ts";
 import { markdownMathRanges, mayContainMath, parseMarkdownWithMath } from "./markdownMath.ts";
@@ -334,10 +335,11 @@ function visibleFootnotes(tree: Root) {
  * formulas, each formula is read as its words; without it, as the text the reply shows.
  */
 export function readAloudSpeech(
-  markdown: string,
+  rawMarkdown: string,
   skipCodeBlocks: boolean,
   words: ReadAloudWords = {},
 ): ReadAloudSpeech {
+  const markdown = renderCodexGenUiAutomationsForCopy(rawMarkdown);
   const speakMath = words.math;
   let text = "";
   const sources: number[] = [];

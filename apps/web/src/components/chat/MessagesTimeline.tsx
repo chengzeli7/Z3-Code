@@ -175,7 +175,15 @@ import {
   HomeWidgetTimelineRow,
   McpAppTimelineRow,
 } from "./TimelineAssistantRows";
-import { collectAutomationMetadataFromTimelineEntries } from "./AutomationDisplayCard";
+import {
+  hasCodexGenUiAutomationCandidate,
+  renderCodexGenUiAutomationsForCopy,
+} from "@t3tools/shared/codexGenUiAutomations";
+import {
+  collectAutomationMetadataFromTimelineEntries,
+  resolveMessageAutomationMetadata,
+  useAutomationCopyLabels,
+} from "./AutomationDisplayCard";
 import { V2EventTimelineRow } from "./TimelineV2EventRow";
 import {
   lastUserMessageRowIndex,
@@ -907,16 +915,30 @@ const ConversationTimeline = memo(function ConversationTimeline({
     [rows, routeThreadKey, listRef],
   );
   // Read aloud reads only finished replies, as the reply's own button does.
+  const automationCopyLabels = useAutomationCopyLabels(timestampFormat);
+  const automationMetadataIndex = collectAutomationMetadataFromTimelineEntries(timelineEntries);
   const readableText = (messageId: string) => {
     const row = rows.find(
       (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
     );
-    return row?.kind === "message" &&
-      row.message.role === "assistant" &&
-      !row.message.streaming &&
-      row.message.text.trim()
-      ? row.message.text
-      : null;
+    if (
+      row?.kind !== "message" ||
+      row.message.role !== "assistant" ||
+      row.message.streaming ||
+      !row.message.text.trim()
+    ) {
+      return null;
+    }
+    if (!hasCodexGenUiAutomationCandidate(row.message.text)) {
+      return row.message.text;
+    }
+    const automations = resolveMessageAutomationMetadata(
+      row.message.automations,
+      automationMetadataIndex,
+      row.message.runId,
+      row.message.id,
+    );
+    return renderCodexGenUiAutomationsForCopy(row.message.text, automations, automationCopyLabels);
   };
   const readFromHere =
     readAloudSettings.provider === "off"
@@ -1652,7 +1674,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
-  const automationMetadataIndex = collectAutomationMetadataFromTimelineEntries(timelineEntries);
   const sharedState: TimelineRowSharedState = {
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,

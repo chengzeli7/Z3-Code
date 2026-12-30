@@ -2690,7 +2690,7 @@ function ChatMarkdown({
           <AutomationDisplayCard
             key={`automation:${segment.sourceOffset}:${segment.automationId}`}
             automationId={segment.automationId}
-            metadata={automationMetadata?.[segment.automationId] ?? segment.inlineMetadata}
+            metadata={automationMetadata?.[segment.automationId]}
             timestampFormat={timestampFormat}
           />
         ) : (

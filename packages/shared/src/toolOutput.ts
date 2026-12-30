@@ -213,14 +213,8 @@ export function compactDynamicToolOutput(
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
     const mcpApp = readMcpAppReference(data[MCP_APP_OUTPUT_KEY]);
     if (mcpApp !== undefined) output[MCP_APP_OUTPUT_KEY] = mcpApp;
-    if (
-      !result.failed &&
-      (isAutomationTool || (toolName == null && Array.isArray(data.automations)))
-    ) {
-      const automations = extractAutomationsFromToolOutput(
-        data,
-        isAutomationTool ? toolName : undefined,
-      );
+    if (!result.failed && isAutomationTool) {
+      const automations = extractAutomationsFromToolOutput(value, toolName);
       if (automations.length > 0) {
         output.automations = [...automations];
       }

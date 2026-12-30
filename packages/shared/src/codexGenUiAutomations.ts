@@ -4,7 +4,6 @@ const GENUI_SEPARATOR = "\uE202";
 const GENUI_PREFIX = `genui${GENUI_SEPARATOR}`;
 
 const MAX_MARKER_LENGTH = 8_192;
-const MAX_STREAMING_HOLDBACK_LENGTH = 4_096;
 const MAX_AUTOMATIONS_PER_TOOL_OUTPUT = 24;
 const MAX_AUTOMATION_IDS_PER_MESSAGE = 16;
 const MAX_ID_LENGTH = 256;
@@ -14,7 +13,7 @@ const MAX_SHORT_FIELD_LENGTH = 64;
 
 const CONTROL_CHARS = /[\u0000-\u001F\u007F\uE200-\uE202]/;
 const AUTOMATION_TOOL_NAME =
-  /(?:^|[.:/])automations[.:/](?:create|update|peek|get|list|pause|resume|enable|disable|delete|read|status)$/i;
+  /^(?:(?:mcp__)?codex_apps[.:/]|mcp:connector_openai_automations[.:/]|connector_openai_automations[.:/])?automations[.:/](?:create|update|peek|get|list|pause|resume|enable|disable|delete|read|status)$/i;
 const DTSTART_LINE =
   /^DTSTART(?:;TZID=([^:;]+))?:(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/i;
 const RRULE_LINE = /^RRULE:(.+)$/i;
@@ -44,7 +43,6 @@ export type CodexGenUiAutomationSegment =
       readonly sourceOffset: number;
       readonly endOffset: number;
       readonly automationId: string;
-      readonly inlineMetadata?: AutomationDisplayMetadata | undefined;
     };
 
 export interface ParsedVEventDateTime {
@@ -78,6 +76,12 @@ export interface AutomationCopyFormatLabels {
   readonly pausedStatus: string;
   readonly completedStatus: string;
   readonly disabledStatus: string;
+  readonly formatSchedule?:
+    | ((
+        metadata: AutomationDisplayMetadata,
+        status: AutomationDisplayStatus | null,
+      ) => string | null)
+    | undefined;
 }
 
 const DEFAULT_COPY_LABELS: AutomationCopyFormatLabels = {
@@ -87,6 +91,17 @@ const DEFAULT_COPY_LABELS: AutomationCopyFormatLabels = {
   pausedStatus: "Paused",
   completedStatus: "Completed",
   disabledStatus: "Disabled",
+};
+
+const ENGLISH_INTERVAL_UNIT: Record<
+  ParsedVEventRecurrence["freq"],
+  { readonly singular: string; readonly plural: string; readonly single: string }
+> = {
+  HOURLY: { singular: "hour", plural: "hours", single: "Hourly" },
+  DAILY: { singular: "day", plural: "days", single: "Daily" },
+  WEEKLY: { singular: "week", plural: "weeks", single: "Weekly" },
+  MONTHLY: { singular: "month", plural: "months", single: "Monthly" },
+  YEARLY: { singular: "year", plural: "years", single: "Yearly" },
 };
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -186,6 +201,23 @@ function hasAnyDisplayFields(metadata: AutomationDisplayMetadata): boolean {
   );
 }
 
+function isErrorEnvelope(value: Record<string, unknown>): boolean {
+  if (
+    value.isError === true ||
+    value.is_error === true ||
+    value.success === false ||
+    value.error != null ||
+    value._tag === "OrchestratorMcpFailure"
+  ) {
+    return true;
+  }
+  if (typeof value.status === "string") {
+    const normalized = value.status.trim().toUpperCase();
+    if (normalized === "ERROR" || normalized === "FAILED") return true;
+  }
+  return false;
+}
+
 function unwrapAutomationPayload(value: unknown, depth = 0): Record<string, unknown> | null {
   if (depth > 4 || value == null) return null;
   if (typeof value === "string") {
@@ -207,12 +239,7 @@ function unwrapAutomationPayload(value: unknown, depth = 0): Record<string, unkn
     return null;
   }
   if (!isPlainRecord(value)) return null;
-  if (value.isError === true || value.is_error === true || value.success === false) {
-    return null;
-  }
-  if (typeof value.status === "string" && value.status.toUpperCase() === "ERROR") {
-    return null;
-  }
+  if (isErrorEnvelope(value)) return null;
   if (value.structuredContent !== undefined) {
     return unwrapAutomationPayload(value.structuredContent, depth + 1);
   }
@@ -266,12 +293,11 @@ export function hasCodexGenUiAutomationCandidate(text: string): boolean {
   return text.includes(GENUI_OPEN);
 }
 
-interface ParsedMarker {
-  readonly automationId: string;
-  readonly inlineMetadata?: AutomationDisplayMetadata | undefined;
-}
-
-function parseDisplayAutomationPayload(jsonText: string): ParsedMarker | null {
+/**
+ * Only reads the `automation_id` from a `display_automation` marker. Any extra fields embedded in
+ * assistant prose are intentionally ignored so unverified prose cannot forge card title or status.
+ */
+function parseDisplayAutomationId(jsonText: string): string | null {
   if (jsonText.length === 0 || jsonText.length > MAX_MARKER_LENGTH) return null;
   let parsed: unknown;
   try {
@@ -282,23 +308,16 @@ function parseDisplayAutomationPayload(jsonText: string): ParsedMarker | null {
   if (!isPlainRecord(parsed) || !Object.hasOwn(parsed, "display_automation")) return null;
   const payload = parsed.display_automation;
   if (!isPlainRecord(payload)) return null;
-  const automationId =
-    boundedString(payload.automation_id, MAX_ID_LENGTH) ?? boundedString(payload.id, MAX_ID_LENGTH);
-  if (automationId === undefined) return null;
-
-  const candidateMeta = sanitizeAutomationDisplayMetadata(payload, automationId);
-  const inlineMetadata =
-    candidateMeta !== null && hasAnyDisplayFields(candidateMeta) ? candidateMeta : undefined;
-  return {
-    automationId,
-    ...(inlineMetadata === undefined ? {} : { inlineMetadata }),
-  };
+  return (
+    boundedString(payload.automation_id, MAX_ID_LENGTH) ??
+    boundedString(payload.id, MAX_ID_LENGTH) ??
+    null
+  );
 }
 
 function isStreamingHoldbackTail(afterOpen: string): boolean {
   if (afterOpen.length === 0) return true;
-  if (afterOpen.length > MAX_STREAMING_HOLDBACK_LENGTH) return false;
-  if (afterOpen.includes("\n\n") || afterOpen.includes("\r\n\r\n")) return false;
+  if (afterOpen.length > GENUI_PREFIX.length + MAX_MARKER_LENGTH) return false;
   if (afterOpen.length < GENUI_PREFIX.length) {
     return GENUI_PREFIX.startsWith(afterOpen);
   }
@@ -308,12 +327,75 @@ function isStreamingHoldbackTail(afterOpen: string): boolean {
   return payload.startsWith("{");
 }
 
-function lineFenceStart(
-  line: string,
+function stripBlockquotePrefix(line: string): { readonly depth: number; readonly content: string } {
+  let index = 0;
+  let depth = 0;
+  while (index < line.length) {
+    let spaces = 0;
+    while (index + spaces < line.length && line[index + spaces] === " " && spaces < 3) {
+      spaces += 1;
+    }
+    if (line[index + spaces] !== ">") break;
+    index += spaces + 1;
+    if (line[index] === " ") index += 1;
+    depth += 1;
+  }
+  return { depth, content: line.slice(index) };
+}
+
+function leadingColumns(text: string): { readonly columns: number; readonly offset: number } {
+  let columns = 0;
+  let offset = 0;
+  while (offset < text.length) {
+    const ch = text[offset];
+    if (ch === " ") {
+      columns += 1;
+      offset += 1;
+    } else if (ch === "\t") {
+      columns += 4 - (columns % 4);
+      offset += 1;
+    } else {
+      break;
+    }
+  }
+  return { columns, offset };
+}
+
+function matchListMarker(
+  content: string,
+  baseIndent: number,
+): { readonly contentIndent: number; readonly rest: string } | null {
+  const { columns, offset } = leadingColumns(content);
+  if (columns > baseIndent + 3) return null;
+  const afterIndent = content.slice(offset);
+  const match = /^([-*+]|\d{1,9}[.)])([ \t]+|$)/.exec(afterIndent);
+  if (!match) return null;
+  const markerWidth = match[1]!.length;
+  const gap = match[2] ?? "";
+  if (gap.length === 0) {
+    return { contentIndent: columns + markerWidth + 1, rest: "" };
+  }
+  const rest = afterIndent.slice(match[0].length);
+  if (rest.trim().length === 0) {
+    return { contentIndent: columns + markerWidth + 1, rest: "" };
+  }
+  const gapCols = leadingColumns(gap).columns;
+  // CommonMark: 5+ spaces after list marker means indented code inside list item; content column is marker + 1.
+  const effectiveGap = gapCols >= 5 ? 1 : gapCols;
+  return {
+    contentIndent: columns + markerWidth + effectiveGap,
+    rest: gapCols >= 5 ? `${" ".repeat(gapCols - 1)}${rest}` : rest,
+  };
+}
+
+function matchFenceStart(
+  content: string,
+  maxIndent: number,
 ): { readonly char: "`" | "~"; readonly length: number } | null {
-  // Strip optional blockquote prefixes and up to 3 leading spaces.
-  const stripped = line.replace(/^(?:[ \t]{0,3}>[ \t]?)* {0,3}/, "");
-  const match = /^(`{3,}|~{3,})([^\r\n]*)$/.exec(stripped);
+  const { columns, offset } = leadingColumns(content);
+  if (columns > maxIndent) return null;
+  const trimmed = content.slice(offset);
+  const match = /^(`{3,}|~{3,})([^\r\n]*)$/.exec(trimmed);
   if (!match) return null;
   const marker = match[1]!;
   const info = match[2] ?? "";
@@ -323,27 +405,30 @@ function lineFenceStart(
 }
 
 function isLineFenceClose(
-  line: string,
-  fence: { readonly char: "`" | "~"; readonly length: number },
+  content: string,
+  fence: { readonly char: "`" | "~"; readonly length: number; readonly maxCloseIndent: number },
 ): boolean {
-  const stripped = line.replace(/^(?:[ \t]{0,3}>[ \t]?)* {0,3}/, "");
+  const { columns, offset } = leadingColumns(content);
+  if (columns > fence.maxCloseIndent) return false;
+  const trimmed = content.slice(offset);
   let count = 0;
-  while (count < stripped.length && stripped[count] === fence.char) count += 1;
+  while (count < trimmed.length && trimmed[count] === fence.char) count += 1;
   if (count < fence.length) return false;
-  return /^[ \t]*$/.test(stripped.slice(count));
+  return /^[ \t]*$/.test(trimmed.slice(count));
 }
 
-function isListStart(line: string): boolean {
-  return /^(?:[ \t]{0,3}>[ \t]?)*[ \t]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$)/.test(line);
-}
-
-function isIndentedCodeLine(line: string): boolean {
-  return /^(?: {4}|\t)/.test(line) && /\S/.test(line);
+function isBackslashEscaped(markdown: string, index: number): boolean {
+  let backslashes = 0;
+  for (let cursor = index - 1; cursor >= 0 && markdown[cursor] === "\\"; cursor -= 1) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
 }
 
 /**
- * Computes UTF-16 ranges of code (fenced code blocks, standalone indented code blocks, and inline
- * code spans) so genui markers inside code stay untouched literal text.
+ * Computes UTF-16 ranges of code (fenced code blocks including list/blockquote-nested fences,
+ * indented code blocks including blockquote-indented code, and inline code spans honoring escaped
+ * backticks) so genui markers inside code stay untouched literal text.
  */
 function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: number, end: number]> {
   const ranges: Array<readonly [number, number]> = [];
@@ -352,11 +437,15 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
     readonly char: "`" | "~";
     readonly length: number;
     readonly start: number;
+    readonly quoteDepth: number;
+    readonly maxCloseIndent: number;
   } | null = null;
   let previousLineBlank = true;
-  let inList = false;
+  let listIndents: number[] = [];
   let inIndentedCode = false;
+  let indentedQuoteDepth = 0;
   let indentedStart = 0;
+  let scanCursor = 0;
 
   while (lineStart <= markdown.length) {
     const newline = markdown.indexOf("\n", lineStart);
@@ -364,24 +453,33 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
     const nextLineStart = newline === -1 ? markdown.length + 1 : newline + 1;
     const rawLine = markdown.slice(lineStart, lineEnd);
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
-    const blank = /^[ \t]*$/.test(line);
+    const { depth: quoteDepth, content } = stripBlockquotePrefix(line);
+    const blank = /^[ \t]*$/.test(content);
 
     if (activeFence !== null) {
-      if (isLineFenceClose(line, activeFence)) {
-        ranges.push([
-          activeFence.start,
-          nextLineStart <= markdown.length ? nextLineStart : lineEnd,
-        ]);
+      if (quoteDepth < activeFence.quoteDepth) {
+        ranges.push([activeFence.start, lineStart]);
         activeFence = null;
-        previousLineBlank = false;
-        inList = false;
+        previousLineBlank = true;
+        listIndents = [];
+      } else {
+        if (isLineFenceClose(content, activeFence)) {
+          ranges.push([
+            activeFence.start,
+            nextLineStart <= markdown.length ? nextLineStart : lineEnd,
+          ]);
+          activeFence = null;
+          previousLineBlank = false;
+        }
+        lineStart = nextLineStart;
+        continue;
       }
-      lineStart = nextLineStart;
-      continue;
     }
 
     if (inIndentedCode) {
-      if (blank || isIndentedCodeLine(line)) {
+      const { columns } = leadingColumns(content);
+      const listBase = listIndents.at(-1) ?? 0;
+      if (quoteDepth === indentedQuoteDepth && (blank || columns >= listBase + 4)) {
         lineStart = nextLineStart;
         continue;
       }
@@ -389,17 +487,52 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
       inIndentedCode = false;
     }
 
-    const fence = lineFenceStart(line);
-    if (fence !== null) {
-      activeFence = { ...fence, start: lineStart };
-      previousLineBlank = false;
-      inList = false;
+    if (blank) {
+      previousLineBlank = true;
       lineStart = nextLineStart;
       continue;
     }
 
-    if (previousLineBlank && !inList && isIndentedCodeLine(line)) {
+    const { columns: lineCols } = leadingColumns(content);
+    // Pop list levels that this non-blank line outdents past.
+    while (listIndents.length > 0 && lineCols < listIndents.at(-1)!) {
+      listIndents.pop();
+    }
+
+    // Consume nested list markers on the same line (e.g. `- \`\`\`` or `1. - code`).
+    let workingContent = content;
+    let currentBaseIndent = listIndents.at(-1) ?? 0;
+    let startedOnListMarker = false;
+    while (true) {
+      const listMatch = matchListMarker(workingContent, currentBaseIndent);
+      if (listMatch === null) break;
+      startedOnListMarker = true;
+      listIndents.push(listMatch.contentIndent);
+      currentBaseIndent = listMatch.contentIndent;
+      workingContent = listMatch.rest;
+    }
+
+    // Check for fenced code block at current container indent (or immediately after list marker).
+    const fenceIndentLimit = startedOnListMarker ? 3 : currentBaseIndent + 3;
+    const fence = matchFenceStart(workingContent, fenceIndentLimit);
+    if (fence !== null) {
+      activeFence = {
+        ...fence,
+        start: lineStart,
+        quoteDepth,
+        maxCloseIndent: currentBaseIndent + 3,
+      };
+      previousLineBlank = false;
+      lineStart = nextLineStart;
+      continue;
+    }
+
+    // Check for indented code block (4+ columns past container indent after a blank line or list start).
+    const workingCols = leadingColumns(workingContent).columns;
+    const indentedThreshold = startedOnListMarker ? 4 : currentBaseIndent + 4;
+    if ((previousLineBlank || startedOnListMarker) && workingCols >= indentedThreshold) {
       inIndentedCode = true;
+      indentedQuoteDepth = quoteDepth;
       indentedStart = lineStart;
       previousLineBlank = false;
       lineStart = nextLineStart;
@@ -407,10 +540,14 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
     }
 
     // Scan inline code spans on this non-code line.
-    let cursor = lineStart;
+    let cursor = Math.max(lineStart, scanCursor);
     while (cursor < lineEnd) {
       const tick = markdown.indexOf("`", cursor);
       if (tick === -1 || tick >= lineEnd) break;
+      if (isBackslashEscaped(markdown, tick)) {
+        cursor = tick + 1;
+        continue;
+      }
       let runEnd = tick;
       while (runEnd < lineEnd && markdown[runEnd] === "`") runEnd += 1;
       const tickLen = runEnd - tick;
@@ -440,19 +577,14 @@ function collectCodeRanges(markdown: string): ReadonlyArray<readonly [start: num
       if (closeEnd !== -1) {
         ranges.push([tick, closeEnd]);
         cursor = closeEnd;
+        scanCursor = Math.max(scanCursor, closeEnd);
         if (closeEnd > lineEnd) break;
       } else {
         cursor = runEnd;
       }
     }
 
-    if (blank) {
-      previousLineBlank = true;
-    } else {
-      if (isListStart(line)) inList = true;
-      else if (previousLineBlank && !/^[ \t]/.test(line)) inList = false;
-      previousLineBlank = false;
-    }
+    previousLineBlank = false;
     lineStart = nextLineStart;
   }
 
@@ -551,8 +683,8 @@ export function splitCodexGenUiAutomationMarkdown(
       continue;
     }
 
-    const parsed = parseDisplayAutomationPayload(body.slice(GENUI_PREFIX.length));
-    if (parsed === null) {
+    const automationId = parseDisplayAutomationId(body.slice(GENUI_PREFIX.length));
+    if (automationId === null) {
       search = endOffset;
       continue;
     }
@@ -562,8 +694,7 @@ export function splitCodexGenUiAutomationMarkdown(
       kind: "display_automation",
       sourceOffset: openIdx,
       endOffset,
-      automationId: parsed.automationId,
-      ...(parsed.inlineMetadata === undefined ? {} : { inlineMetadata: parsed.inlineMetadata }),
+      automationId,
     });
     foundAnyChange = true;
     cursor = endOffset;
@@ -712,30 +843,29 @@ function formatIsoTimeForCopy(iso: string, timeZone?: string): string | null {
   return match ? `${match[2]}/${match[3]} ${match[4]}:${match[5]}` : null;
 }
 
-function formatScheduleForCopy(metadata: AutomationDisplayMetadata): string | null {
+function formatScheduleForCopy(
+  metadata: AutomationDisplayMetadata,
+  status: AutomationDisplayStatus | null,
+): string | null {
   if (metadata.displaySchedule) return metadata.displaySchedule;
   const parsed = parseAutomationVEventSchedule(metadata.schedule);
   const timeZone = metadata.defaultTimezone ?? parsed?.dtstart?.tzid;
+  const isInactive = status === "paused" || status === "completed" || status === "disabled";
   const timeText =
-    (metadata.nextRunTime ? formatIsoTimeForCopy(metadata.nextRunTime, timeZone) : null) ??
-    (parsed?.dtstart
+    (!isInactive && metadata.nextRunTime
+      ? formatIsoTimeForCopy(metadata.nextRunTime, timeZone)
+      : null) ??
+    (isInactive && metadata.lastRunTime
+      ? formatIsoTimeForCopy(metadata.lastRunTime, timeZone)
+      : null) ??
+    (!parsed?.rrule && parsed?.dtstart
       ? `${pad2(parsed.dtstart.month)}/${pad2(parsed.dtstart.day)} ${pad2(parsed.dtstart.hour)}:${pad2(parsed.dtstart.minute)}`
       : null);
 
   if (parsed?.rrule) {
     const { freq, interval } = parsed.rrule;
-    const freqLabel =
-      interval > 1
-        ? `Every ${interval} ${freq.toLowerCase().replace(/ly$/, "")}s`
-        : freq === "HOURLY"
-          ? "Hourly"
-          : freq === "DAILY"
-            ? "Daily"
-            : freq === "WEEKLY"
-              ? "Weekly"
-              : freq === "MONTHLY"
-                ? "Monthly"
-                : "Yearly";
+    const unit = ENGLISH_INTERVAL_UNIT[freq];
+    const freqLabel = interval > 1 ? `Every ${interval} ${unit.plural}` : unit.single;
     return timeText
       ? `${freqLabel}${timeZone ? ` (${timeZone})` : ""} · ${timeText}`
       : `${freqLabel}${timeZone ? ` (${timeZone})` : ""}`;
@@ -755,8 +885,11 @@ export function formatAutomationDisplayCopyText(
     return `${labels.fallbackTitle} (${labels.unavailableDetail})`;
   }
   const title = metadata.title ?? labels.fallbackTitle;
-  const schedule = formatScheduleForCopy(metadata);
   const status = resolveAutomationDisplayStatus(metadata);
+  const schedule =
+    labels.formatSchedule !== undefined
+      ? labels.formatSchedule(metadata, status)
+      : formatScheduleForCopy(metadata, status);
   const statusLabel =
     status === "active"
       ? labels.activeStatus
@@ -785,7 +918,7 @@ export function renderCodexGenUiAutomationsForCopy(
   for (const segment of segments) {
     if (segment.kind !== "display_automation") continue;
     rendered += markdown.slice(cursor, segment.sourceOffset);
-    const metadata = metadataById?.[segment.automationId] ?? segment.inlineMetadata;
+    const metadata = metadataById?.[segment.automationId];
     rendered += formatAutomationDisplayCopyText(metadata, labels);
     cursor = segment.endOffset;
   }

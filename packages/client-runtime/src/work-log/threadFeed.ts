@@ -156,6 +156,7 @@ export interface ThreadFeedMessage {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly mediaSizes?: import("@t3tools/contracts").OrchestrationV2MessageMediaSizes | undefined;
+  readonly automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations | undefined;
   readonly runId: RunId | null;
   readonly streaming: boolean;
   readonly inputIntent?: OrchestrationV2UserMessageInputIntent;
@@ -3590,6 +3591,9 @@ export function buildThreadFeed(
           attachments: item.attachments ?? [],
           ...(item.type === "assistant_message" && item.mediaSizes
             ? { mediaSizes: item.mediaSizes }
+            : {}),
+          ...(item.type === "assistant_message" && item.automations
+            ? { automations: item.automations }
             : {}),
           runId: item.runId,
           streaming: item.type === "assistant_message" && item.streaming,

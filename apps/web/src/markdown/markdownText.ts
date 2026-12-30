@@ -73,6 +73,7 @@ export function renderCodexDirectivesForCopy(
   options?: {
     readonly automations?: Readonly<Record<string, AutomationDisplayMetadata>> | null | undefined;
     readonly automationLabels?: AutomationCopyFormatLabels | undefined;
+    readonly includeAutomations?: boolean | undefined;
   },
 ): string {
   const withDirectives = replaceDirectives(markdown, (directive) => {
@@ -82,6 +83,7 @@ export function renderCodexDirectivesForCopy(
       ? `${template.displayName} (${codexArtifactTemplatePresentationLabel(template.artifactKind)})`
       : undefined;
   });
+  if (options?.includeAutomations === false) return withDirectives;
   return renderCodexGenUiAutomationsForCopy(
     withDirectives,
     options?.automations,

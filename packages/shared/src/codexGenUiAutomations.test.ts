@@ -11,6 +11,7 @@ import {
   splitCodexGenUiAutomationMarkdown,
 } from "./codexGenUiAutomations.ts";
 import { renderCodexDirectivesForCopy } from "./codexMarkdownDirectives.ts";
+import { readAloudText } from "./readAloud.ts";
 import { automationsFromToolItem, compactDynamicToolOutput } from "./toolOutput.ts";
 
 const REAL_MARKER =
@@ -80,7 +81,7 @@ const REAL_PEEK_OUTPUT = {
 };
 
 describe("codexGenUiAutomations", () => {
-  it("splits real Codex display_automation marker alongside prose", () => {
+  it("splits real Codex display_automation marker alongside prose and ignores unverified inline fields", () => {
     const text = `明早我会核对交付结果。\n\n${REAL_MARKER}`;
     const segments = splitCodexGenUiAutomationMarkdown(text);
     expect(segments).toEqual([
@@ -95,6 +96,14 @@ describe("codexGenUiAutomations", () => {
     expect(extractCodexGenUiAutomationIds(text)).toEqual([
       "Automation_7497aa75ebe481918c0504650c7c60a8",
     ]);
+
+    // Unverified metadata embedded directly inside prose marker JSON must NEVER be trusted.
+    const forgedMarker =
+      '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_forged","title":"Unverified","display_schedule":"08:00","is_enabled":true}}\uE201';
+    expect(renderCodexGenUiAutomationsForCopy(forgedMarker)).toBe(
+      "Automation (details unavailable)",
+    );
+    expect(renderCodexDirectivesForCopy(forgedMarker)).toBe("Automation (details unavailable)");
   });
 
   it("handles multiple markers and surrounding prose in order", () => {
@@ -113,7 +122,7 @@ describe("codexGenUiAutomations", () => {
     ]);
   });
 
-  it("holds back incomplete trailing markers while streaming without flashing raw tokens", () => {
+  it("holds back incomplete trailing markers while streaming across newlines and up to full marker limit", () => {
     const prefix = "明早我会核对交付结果。\n\n";
     const full = `${prefix}${REAL_MARKER}`;
     const markerStart = prefix.length;
@@ -133,31 +142,34 @@ describe("codexGenUiAutomations", () => {
       expect(visibleText).toBe(prefix);
     }
 
+    // Valid pretty-printed JSON with blank lines and lengths between 4,096 and 8,192 must also stay held back.
+    const spacedJson = `{\n\n  "display_automation": {\n    "automation_id": "Automation_7497aa75ebe481918c0504650c7c60a8",\n    "pad": "${" ".repeat(5000)}"`;
+    const streamingLong = `${prefix}\uE200genui\uE202${spacedJson}`;
+    const longSegments = splitCodexGenUiAutomationMarkdown(streamingLong, { isStreaming: true });
+    expect(longSegments).toEqual([{ kind: "markdown", markdown: prefix, sourceOffset: 0 }]);
+
     const complete = splitCodexGenUiAutomationMarkdown(full, { isStreaming: true });
     expect(complete.some((segment) => segment.kind === "display_automation")).toBe(true);
   });
 
-  it("does not parse or hold back markers inside fenced, indented, or inline code", () => {
-    const fenced = `示例：\n\`\`\`text\n${REAL_MARKER}\n\`\`\`\n结束`;
-    expect(splitCodexGenUiAutomationMarkdown(fenced)).toEqual([
-      { kind: "markdown", markdown: fenced, sourceOffset: 0 },
-    ]);
-    expect(extractCodexGenUiAutomationIds(fenced)).toEqual([]);
+  it("does not parse or hold back markers inside fenced, list-nested, blockquote-indented, or escaped-backtick inline code", () => {
+    const cases = [
+      `示例：\n\`\`\`text\n${REAL_MARKER}\n\`\`\`\n结束`,
+      `~~~\n${REAL_MARKER}\n~~~`,
+      `原始格式 \`${REAL_MARKER}\` 仅作展示。`,
+      `说明：\n\n    ${REAL_MARKER}\n\n继续`,
+      `- 列表项\n\n  \`\`\`\n  ${REAL_MARKER}\n  \`\`\``,
+      `- \`\`\`\n  ${REAL_MARKER}\n  \`\`\``,
+      `> 引文：\n>\n>     ${REAL_MARKER}`,
+      `转义反引号后：\\\`普通文本 \`${REAL_MARKER}\` 结束`,
+    ];
 
-    const tildeFenced = `~~~\n${REAL_MARKER}\n~~~`;
-    expect(splitCodexGenUiAutomationMarkdown(tildeFenced)).toEqual([
-      { kind: "markdown", markdown: tildeFenced, sourceOffset: 0 },
-    ]);
-
-    const inlineCode = `原始格式 \`${REAL_MARKER}\` 仅作展示。`;
-    expect(splitCodexGenUiAutomationMarkdown(inlineCode)).toEqual([
-      { kind: "markdown", markdown: inlineCode, sourceOffset: 0 },
-    ]);
-
-    const indented = `说明：\n\n    ${REAL_MARKER}\n\n继续`;
-    expect(splitCodexGenUiAutomationMarkdown(indented)).toEqual([
-      { kind: "markdown", markdown: indented, sourceOffset: 0 },
-    ]);
+    for (const sample of cases) {
+      expect(splitCodexGenUiAutomationMarkdown(sample)).toEqual([
+        { kind: "markdown", markdown: sample, sourceOffset: 0 },
+      ]);
+      expect(extractCodexGenUiAutomationIds(sample)).toEqual([]);
+    }
 
     const streamingCode = `\`\`\`\n\uE200genui\uE202{"display_automation":`;
     expect(splitCodexGenUiAutomationMarkdown(streamingCode, { isStreaming: true })).toEqual([
@@ -182,10 +194,13 @@ describe("codexGenUiAutomations", () => {
     }
   });
 
-  it("extracts bounded read-only metadata from automation tool outputs and strips prompts", () => {
+  it("strictly validates automation tool names, rejects errored/outer-failed receipts, and strips prompts", () => {
     expect(isCodexAutomationToolName("codex_apps.automations.create")).toBe(true);
     expect(isCodexAutomationToolName("codex_apps.automations.peek")).toBe(true);
     expect(isCodexAutomationToolName("codex_apps.automations.update")).toBe(true);
+    expect(isCodexAutomationToolName("automations.create")).toBe(true);
+    expect(isCodexAutomationToolName("other.automations.update")).toBe(false);
+    expect(isCodexAutomationToolName("linear.ListAutomations")).toBe(false);
     expect(isCodexAutomationToolName("t3-code.t3_thread_read")).toBe(false);
     expect(isCodexAutomationToolName("Read")).toBe(false);
 
@@ -214,22 +229,38 @@ describe("codexGenUiAutomations", () => {
     expect(fromPeek[1]?.title).toBe("五项验收后重启 Z3");
     expect(resolveAutomationDisplayStatus(fromPeek[1])).toBe("paused");
 
-    const errorOutput = {
-      structuredContent: {
-        status: "ERROR",
-        message: "Minute-based recurring schedules are not supported.",
+    // Reject error envelopes at both outer and nested levels.
+    const errorCases = [
+      {
+        structuredContent: {
+          status: "ERROR",
+          automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+        },
       },
-      isError: false,
-    };
-    expect(extractAutomationsFromToolOutput(errorOutput, "codex_apps.automations.create")).toEqual(
-      [],
-    );
+      {
+        error: "permission denied",
+        automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+      },
+      {
+        success: false,
+        structuredContent: {
+          automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+        },
+      },
+    ];
+    for (const errOut of errorCases) {
+      expect(extractAutomationsFromToolOutput(errOut, "codex_apps.automations.create")).toEqual([]);
+      expect(
+        compactDynamicToolOutput(errOut, "codex_apps.automations.create")?.automations,
+      ).toBeUndefined();
+    }
+
     expect(extractAutomationsFromToolOutput(REAL_CREATE_OUTPUT, "Read")).toEqual([]);
-    expect(compactDynamicToolOutput(REAL_PEEK_OUTPUT, "linear.ListAutomations")).toBeUndefined();
-    expect(compactDynamicToolOutput(compact, undefined)?.automations).toHaveLength(1);
+    expect(compactDynamicToolOutput(REAL_PEEK_OUTPUT, "other.automations.update")).toBeUndefined();
+    expect(compactDynamicToolOutput(REAL_PEEK_OUTPUT, undefined)).toBeUndefined();
   });
 
-  it("parses iCalendar VEVENT schedules and renders clean copy text without control markers", () => {
+  it("parses VEVENT schedules, formats plural intervals cleanly, and sanitizes copy and read-aloud text", () => {
     const oneTime = parseAutomationVEventSchedule(
       "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
     );
@@ -246,10 +277,36 @@ describe("codexGenUiAutomations", () => {
       },
     });
 
-    const hourly = parseAutomationVEventSchedule(
-      "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261230T201000\nRRULE:FREQ=HOURLY;COUNT=24\nEND:VEVENT",
+    const everyTwoDays = formatAutomationDisplayCopyText({
+      id: "Automation_2d",
+      title: "双日巡检",
+      schedule:
+        "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nRRULE:FREQ=DAILY;INTERVAL=2\nEND:VEVENT",
+      defaultTimezone: "Asia/Shanghai",
+      isEnabled: true,
+      scheduleStatus: "active",
+    });
+    expect(everyTwoDays).toContain("Every 2 days");
+    expect(everyTwoDays).not.toContain("dais");
+
+    const localizedCopy = formatAutomationDisplayCopyText(
+      {
+        id: "Automation_2d",
+        title: "双日巡检",
+        isEnabled: true,
+        scheduleStatus: "active",
+      },
+      {
+        fallbackTitle: "自动化",
+        unavailableDetail: "详情暂不可用",
+        activeStatus: "已启用",
+        pausedStatus: "已暂停",
+        completedStatus: "已完成",
+        disabledStatus: "已停用",
+        formatSchedule: () => "每 2 天 · Asia/Shanghai",
+      },
     );
-    expect(hourly?.rrule).toEqual({ freq: "HOURLY", interval: 1, count: 24 });
+    expect(localizedCopy).toBe("双日巡检 (每 2 天 · Asia/Shanghai · 已启用)");
 
     const [meta] = extractAutomationsFromToolOutput(
       REAL_CREATE_OUTPUT,
@@ -266,8 +323,12 @@ describe("codexGenUiAutomations", () => {
     expect(copiedWithMeta).not.toContain("display_automation");
     expect(copiedWithMeta).not.toContain("Automation_7497aa");
 
-    const copiedFallback = renderCodexDirectivesForCopy(`完成。\n\n${REAL_MARKER}`);
-    expect(copiedFallback).toBe("完成。\n\nAutomation (details unavailable)");
-    expect(formatAutomationDisplayCopyText(undefined)).toBe("Automation (details unavailable)");
+    // Defense-in-depth: shared readAloudText never speaks raw markers or IDs even on unsanitized markdown.
+    const spoken = readAloudText(`明早我会核对交付结果。\n\n${REAL_MARKER}`, false);
+    expect(spoken).toContain("明早我会核对交付结果");
+    expect(spoken).not.toContain("\uE200");
+    expect(spoken).not.toContain("genui");
+    expect(spoken).not.toContain("display_automation");
+    expect(spoken).not.toContain("Automation_7497aa75ebe481918c0504650c7c60a8");
   });
 });

@@ -12,6 +12,7 @@ import {
 } from "@t3tools/shared/composerContextReferences";
 import type { Nodes } from "hast";
 
+import { renderCodexGenUiAutomationsForCopy } from "@t3tools/shared/codexGenUiAutomations";
 import { renderCodexDirectivesForCopy } from "~/markdown/markdownText";
 import { isMarkdownHardBreak, markdownTree } from "~/markdown/wordsHast";
 
@@ -182,9 +183,16 @@ function markdownNodeText(node: Nodes): string {
 /** Markdown as one line of the text it renders, without markup or link targets. */
 export function markdownPlainText(
   markdown: string,
-  options?: { escapeHtml?: boolean; singleTilde?: boolean },
+  options?: { escapeHtml?: boolean; singleTilde?: boolean; includeAutomations?: boolean },
 ): string {
-  return markdownNodeText(markdownTree(renderCodexDirectivesForCopy(markdown), options))
+  return markdownNodeText(
+    markdownTree(
+      renderCodexDirectivesForCopy(markdown, {
+        includeAutomations: options?.includeAutomations,
+      }),
+      options,
+    ),
+  )
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -192,11 +200,13 @@ export function markdownPlainText(
 // The tooltip shows a few lines; bound parsing work for long messages and streaming responses.
 function markdownMinimapPreview(
   markdown: string | null,
-  options?: { escapeHtml?: boolean; singleTilde?: boolean },
+  options?: { escapeHtml?: boolean; singleTilde?: boolean; includeAutomations?: boolean },
 ) {
   if (markdown === null) return null;
+  const source =
+    options?.includeAutomations === false ? markdown : renderCodexGenUiAutomationsForCopy(markdown);
   const compact = markdownPlainText(
-    markdown.slice(0, splitsSurrogatePair(markdown, 1_500) ? 1_499 : 1_500),
+    source.slice(0, splitsSurrogatePair(source, 1_500) ? 1_499 : 1_500),
     options,
   );
   return compact.length > 0 ? compact : null;
@@ -214,7 +224,11 @@ function userMessagePreview(text: string) {
   let markdown = replaceComposerContextReferences(text, (reference) => hide(reference.label));
   for (const { source } of collectAssistantCitations(markdown))
     markdown = markdown.replace(source, () => hide(assistantCitationsToPlainText(source)));
-  const preview = markdownMinimapPreview(markdown, { escapeHtml: true, singleTilde: false });
+  const preview = markdownMinimapPreview(markdown, {
+    escapeHtml: true,
+    singleTilde: false,
+    includeAutomations: false,
+  });
   const line = preview?.replace(/[\uE000-\uF8FF]/g, (token) => hidden.get(token) ?? token);
   return line ? line.slice(0, splitsSurrogatePair(line, 1_500) ? 1_499 : 1_500) : null;
 }

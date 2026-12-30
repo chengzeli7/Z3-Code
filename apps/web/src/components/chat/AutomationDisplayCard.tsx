@@ -19,27 +19,46 @@ import type { TimelineEntry } from "~/session-logic";
 import { textDirection } from "~/textDirection";
 import { Badge } from "../ui/badge";
 
+export interface TimelineAutomationRecord {
+  readonly entryIndex: number;
+  readonly runId: RunId | null;
+  readonly metadata: AutomationDisplayMetadata;
+}
+
 export interface TimelineAutomationMetadataIndex {
-  readonly byRun: ReadonlyMap<RunId, ReadonlyMap<string, AutomationDisplayMetadata>>;
-  readonly byThread: ReadonlyMap<string, AutomationDisplayMetadata>;
+  readonly records: ReadonlyArray<TimelineAutomationRecord>;
+  readonly messagePositionById: ReadonlyMap<string, number>;
 }
 
 export const EMPTY_TIMELINE_AUTOMATION_INDEX: TimelineAutomationMetadataIndex = {
-  byRun: new Map(),
-  byThread: new Map(),
+  records: [],
+  messagePositionById: new Map(),
 };
 
 /**
  * Collects trusted read-only automation metadata from automation `dynamic_tool` entries already
- * present in the timeline (live runs, unfolded turns, or local test fixtures).
+ * present in the timeline (live runs, unfolded turns, or local test fixtures), preserving entry
+ * order so historical messages never read receipts from later turns or after their own position.
  */
 export function collectAutomationMetadataFromTimelineEntries(
   entries: ReadonlyArray<TimelineEntry>,
 ): TimelineAutomationMetadataIndex {
-  let byRun: Map<RunId, Map<string, AutomationDisplayMetadata>> | null = null;
-  let byThread: Map<string, AutomationDisplayMetadata> | null = null;
+  let records: Array<TimelineAutomationRecord> | null = null;
+  let messagePositionById: Map<string, number> | null = null;
 
-  for (const entry of entries) {
+  for (let entryIndex = 0; entryIndex < entries.length; entryIndex += 1) {
+    const entry = entries[entryIndex]!;
+    if (entry.kind === "message" && entry.message.role === "assistant") {
+      messagePositionById ??= new Map();
+      messagePositionById.set(entry.id, entryIndex);
+      messagePositionById.set(entry.message.id, entryIndex);
+      continue;
+    }
+    if (entry.kind === "sent-message") {
+      messagePositionById ??= new Map();
+      messagePositionById.set(entry.id, entryIndex);
+      continue;
+    }
     if (entry.kind !== "work") continue;
     const item = entry.entry.projectedItem?.item;
     if (
@@ -53,57 +72,65 @@ export function collectAutomationMetadataFromTimelineEntries(
     const automations = automationsFromToolItem(item);
     if (automations.length === 0) continue;
 
-    byThread ??= new Map();
-    const runId = item.runId;
-    let runMap: Map<string, AutomationDisplayMetadata> | undefined;
-    if (runId !== null) {
-      byRun ??= new Map();
-      runMap = byRun.get(runId);
-      if (!runMap) {
-        runMap = new Map();
-        byRun.set(runId, runMap);
-      }
-    }
-    for (const meta of automations) {
-      runMap?.set(meta.id, meta);
-      byThread.set(meta.id, meta);
+    records ??= [];
+    for (const metadata of automations) {
+      records.push({ entryIndex, runId: item.runId, metadata });
     }
   }
 
-  if (byThread === null) return EMPTY_TIMELINE_AUTOMATION_INDEX;
+  if (records === null) return EMPTY_TIMELINE_AUTOMATION_INDEX;
   return {
-    byRun: byRun ?? EMPTY_TIMELINE_AUTOMATION_INDEX.byRun,
-    byThread,
+    records,
+    messagePositionById: messagePositionById ?? EMPTY_TIMELINE_AUTOMATION_INDEX.messagePositionById,
   };
 }
 
 /**
- * Merges read-only automation metadata for one assistant message:
- * same-run live tool output > server-hydrated message metadata > same-thread tool output.
+ * Merges read-only automation metadata for one assistant message bounded by its timeline position:
+ * same-run live tool output (before message) > server-hydrated message metadata > earlier
+ * same-timeline tool output (before message).
  */
 export function resolveMessageAutomationMetadata(
   hydrated: Readonly<Record<string, AutomationDisplayMetadata>> | undefined,
   index: TimelineAutomationMetadataIndex | undefined,
   runId: RunId | null,
+  messageId?: string | null,
 ): Readonly<Record<string, AutomationDisplayMetadata>> | undefined {
-  const runMap = runId !== null ? index?.byRun.get(runId) : undefined;
-  const threadMap = index?.byThread;
-  const hasRun = runMap !== undefined && runMap.size > 0;
-  const hasThread = threadMap !== undefined && threadMap.size > 0;
-  if (!hydrated && !hasRun && !hasThread) return undefined;
-  if (!hasRun && !hasThread) return hydrated;
+  const records = index?.records;
+  if (!records || records.length === 0) return hydrated;
 
-  const merged: Record<string, AutomationDisplayMetadata> = {};
-  if (threadMap) {
-    for (const [id, meta] of threadMap) merged[id] = meta;
+  const cutoff =
+    messageId != null
+      ? (index.messagePositionById.get(messageId) ?? Number.POSITIVE_INFINITY)
+      : Number.POSITIVE_INFINITY;
+
+  let merged: Record<string, AutomationDisplayMetadata> | null = null;
+  const ensureMerged = () => {
+    if (merged !== null) return merged;
+    merged = {};
+    if (hydrated) {
+      for (const [id, meta] of Object.entries(hydrated)) merged[id] = meta;
+    }
+    return merged;
+  };
+
+  // First apply earlier same-timeline records (lowest priority, overridden by hydrated & same-run).
+  for (const record of records) {
+    if (record.entryIndex >= cutoff) break;
+    if (hydrated && Object.hasOwn(hydrated, record.metadata.id)) continue;
+    ensureMerged()[record.metadata.id] = record.metadata;
   }
-  if (hydrated) {
-    for (const [id, meta] of Object.entries(hydrated)) merged[id] = meta;
+
+  // Then apply same-run records before this message (highest priority for live runs).
+  if (runId !== null) {
+    for (const record of records) {
+      if (record.entryIndex >= cutoff) break;
+      if (record.runId !== runId) continue;
+      ensureMerged()[record.metadata.id] = record.metadata;
+    }
   }
-  if (runMap) {
-    for (const [id, meta] of runMap) merged[id] = meta;
-  }
-  return merged;
+
+  return merged ?? hydrated;
 }
 
 const AUTOMATION_STATUS_LABELS: Record<AutomationDisplayStatus, string> = {
@@ -133,19 +160,6 @@ const WEEKDAY_BY_ICAL: Record<string, number> = {
   SA: 6,
 };
 
-export function useAutomationCopyLabels(): AutomationCopyFormatLabels {
-  const gt = useGT();
-  const m = useMessages();
-  return {
-    fallbackTitle: gt`Automation`,
-    unavailableDetail: gt`details unavailable`,
-    activeStatus: m(AUTOMATION_STATUS_LABELS.active),
-    pausedStatus: m(AUTOMATION_STATUS_LABELS.paused),
-    completedStatus: m(AUTOMATION_STATUS_LABELS.completed),
-    disabledStatus: m(AUTOMATION_STATUS_LABELS.disabled),
-  };
-}
-
 function pad2(value: number): string {
   return String(value).padStart(2, "0");
 }
@@ -162,8 +176,8 @@ function formatZonedDateTime(
   locale: string,
   timeZone?: string,
 ): string | null {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return null;
+  const epochMs = Date.parse(iso);
+  if (Number.isNaN(epochMs)) return null;
   const hour12 = hour12Option(timestampFormat);
   try {
     const formatter = new Intl.DateTimeFormat(locale, {
@@ -174,7 +188,7 @@ function formatZonedDateTime(
       minute: "2-digit",
       ...(hour12 === undefined ? {} : { hour12 }),
     });
-    return formatter.format(date);
+    return formatter.format(epochMs);
   } catch {
     try {
       return new Intl.DateTimeFormat(locale, {
@@ -183,7 +197,7 @@ function formatZonedDateTime(
         hour: "2-digit",
         minute: "2-digit",
         ...(hour12 === undefined ? {} : { hour12 }),
-      }).format(date);
+      }).format(epochMs);
     } catch {
       return null;
     }
@@ -226,11 +240,15 @@ function formatRecurrenceLabel(
           );
   } else if (freq === "WEEKLY") {
     if (interval === 1 && byDay && byDay.length > 0) {
-      const weekdayFormatter = new Intl.DateTimeFormat(locale, { weekday: "short" });
+      // Pin UTC so negative local offsets (e.g. America/Los_Angeles) never shift the weekday back by one day.
+      const weekdayFormatter = new Intl.DateTimeFormat(locale, {
+        weekday: "short",
+        timeZone: "UTC",
+      });
       const labels = byDay
         .map((code) => WEEKDAY_BY_ICAL[code])
         .filter((day): day is number => day !== undefined)
-        .map((day) => weekdayFormatter.format(new Date(Date.UTC(2024, 0, 7 + day))));
+        .map((day) => weekdayFormatter.format(Date.UTC(2024, 0, 7 + day)));
       base =
         labels.length > 0
           ? resolve(msg`Weekly (${{ days: labels.join(", ") }})`)
@@ -309,6 +327,24 @@ function buildScheduleLine(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+export function useAutomationCopyLabels(
+  timestampFormat: TimestampFormat = "24-hour",
+): AutomationCopyFormatLabels {
+  const gt = useGT();
+  const locale = useLocale();
+  const m = useMessages();
+  return {
+    fallbackTitle: gt`Automation`,
+    unavailableDetail: gt`details unavailable`,
+    activeStatus: m(AUTOMATION_STATUS_LABELS.active),
+    pausedStatus: m(AUTOMATION_STATUS_LABELS.paused),
+    completedStatus: m(AUTOMATION_STATUS_LABELS.completed),
+    disabledStatus: m(AUTOMATION_STATUS_LABELS.disabled),
+    formatSchedule: (metadata, status) =>
+      buildScheduleLine(metadata, status, timestampFormat, m, locale),
+  };
+}
+
 export function AutomationDisplayCard(props: {
   readonly automationId: string;
   readonly metadata?: AutomationDisplayMetadata | undefined;
@@ -317,10 +353,10 @@ export function AutomationDisplayCard(props: {
   const gt = useGT();
   const locale = useLocale();
   const m = useMessages();
-  const copyLabels = useAutomationCopyLabels();
+  const timestampFormat = props.timestampFormat ?? "24-hour";
+  const copyLabels = useAutomationCopyLabels(timestampFormat);
   const metadata = props.metadata;
   const status = resolveAutomationDisplayStatus(metadata);
-  const timestampFormat = props.timestampFormat ?? "24-hour";
 
   const hasTrustedDetails = Boolean(
     metadata &&

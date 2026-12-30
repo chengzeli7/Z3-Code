@@ -137,9 +137,11 @@ import {
   viewedImageMarkdownSource,
 } from "@t3tools/client-runtime/work-log/presentation";
 import {
+  renderCodexDirectivesForCopy,
   renderCodexInlineDirectivesAsMarkdown,
   splitCodexArtifactTemplateMarkdown,
 } from "@t3tools/shared/codexMarkdownDirectives";
+import { hasCodexGenUiAutomationCandidate } from "@t3tools/shared/codexGenUiAutomations";
 import { CHAT_LIST_ANCHOR_OFFSET, resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
 import { imageMimeType } from "@t3tools/shared/image";
 import { videoMimeType } from "@t3tools/shared/video";
@@ -2155,6 +2157,9 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
       : EMPTY_ASSISTANT_MESSAGE_TEXT_ATOM,
   );
   const renderedText = liveText ?? message.text;
+  const copyAndReadText = hasCodexGenUiAutomationCandidate(renderedText)
+    ? renderCodexDirectivesForCopy(renderedText, { automations: message.automations })
+    : renderedText;
   if (renderedText.trim().length === 0 && attachments.length === 0) {
     return null;
   }
@@ -2199,14 +2204,14 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
         <View className="mt-1 flex-row items-center gap-1">
           <CopyTextButton
             accessibilityLabel={m(msg("Copy message"))}
-            text={renderedText}
+            text={copyAndReadText}
             onBeforeCopy={props.onCancelPendingWorkRowCopy}
             tintColor={iconSubtleColor}
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
           />
           <AssistantShareButton
-            text={renderedText}
+            text={copyAndReadText}
             iconColor={iconSubtleColor}
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
@@ -2223,7 +2228,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow(props: AssistantMe
           ) : null}
           <ReadAloudButton
             id={readAloudId}
-            text={renderedText}
+            text={copyAndReadText}
             buttonSize={props.replyActionSize.button}
             iconSize={props.replyActionSize.icon}
           />

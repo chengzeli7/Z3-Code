@@ -6707,6 +6707,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           readonly rowIndex: number;
           readonly sourceThreadId: ThreadId;
           readonly runId: RunId | null;
+          readonly ordinal: number;
           readonly wantedIds: ReadonlyArray<string>;
         }> = [];
         for (let index = 0; index < rows.length; index += 1) {
@@ -6724,6 +6725,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               rowIndex: index,
               sourceThreadId: row.sourceThreadId,
               runId: row.item.runId,
+              ordinal: row.item.ordinal,
               wantedIds,
             });
           }
@@ -6738,26 +6740,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         }
 
         const resolvedByRowIndex = new Map<number, Record<string, AutomationDisplayMetadata>>();
-        const extractInto = (
+        const parseAutomations = (
           payloadJson: string,
-          targetMap: Map<string, AutomationDisplayMetadata>,
-          overwrite: boolean,
-        ) => {
+        ): ReadonlyArray<AutomationDisplayMetadata> => {
           let parsed: unknown;
           try {
             parsed = JSON.parse(payloadJson);
           } catch {
-            return;
+            return [];
           }
-          if (typeof parsed !== "object" || parsed === null) return;
+          if (typeof parsed !== "object" || parsed === null) return [];
           const record = parsed as { readonly toolName?: unknown; readonly output?: unknown };
           const toolName = typeof record.toolName === "string" ? record.toolName : null;
-          if (!isCodexAutomationToolName(toolName)) return;
-          for (const meta of extractAutomationsFromToolOutput(record.output, toolName)) {
-            if (overwrite || !targetMap.has(meta.id)) {
-              targetMap.set(meta.id, meta);
-            }
-          }
+          if (!isCodexAutomationToolName(toolName)) return [];
+          return extractAutomationsFromToolOutput(record.output, toolName);
         };
 
         for (const [sourceThreadId, threadTargets] of byThread) {
@@ -6768,63 +6764,114 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 .filter((runId): runId is RunId => runId !== null),
             ),
           ];
-          const byRun = new Map<RunId, Map<string, AutomationDisplayMetadata>>();
+          const maxThreadOrdinal = Math.max(...threadTargets.map((target) => target.ordinal));
+          const byRun = new Map<
+            RunId,
+            Array<{
+              readonly ordinal: number;
+              readonly automations: ReadonlyArray<AutomationDisplayMetadata>;
+            }>
+          >();
           if (runIds.length > 0) {
             const runToolRows = yield* sql<{
               readonly run_id: string | null;
+              readonly ordinal: number;
               readonly payload_json: string;
             }>`
-            SELECT run_id, payload_json
-            FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${sourceThreadId}
-              AND type = 'dynamic_tool'
-              AND status NOT IN ('failed', 'cancelled')
-              AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
-            ORDER BY ordinal ASC, turn_item_id ASC
-          `;
+              SELECT run_id, ordinal, payload_json
+              FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = ${sourceThreadId}
+                AND type = 'dynamic_tool'
+                AND status NOT IN ('failed', 'cancelled')
+                AND ordinal <= ${maxThreadOrdinal}
+                AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
+              ORDER BY ordinal ASC, turn_item_id ASC
+            `;
             for (const toolRow of runToolRows) {
               if (toolRow.run_id === null) continue;
+              const automations = parseAutomations(toolRow.payload_json);
+              if (automations.length === 0) continue;
               const runId = RunId.make(toolRow.run_id);
-              let runMap = byRun.get(runId);
-              if (!runMap) {
-                runMap = new Map();
-                byRun.set(runId, runMap);
+              const list = byRun.get(runId) ?? [];
+              list.push({ ordinal: toolRow.ordinal, automations });
+              byRun.set(runId, list);
+            }
+          }
+
+          const resolveFromRun = (
+            target: (typeof threadTargets)[number],
+            id: string,
+          ): AutomationDisplayMetadata | undefined => {
+            if (target.runId === null) return undefined;
+            const entries = byRun.get(target.runId);
+            if (!entries) return undefined;
+            let found: AutomationDisplayMetadata | undefined;
+            for (const entry of entries) {
+              if (entry.ordinal > target.ordinal) break;
+              for (const meta of entry.automations) {
+                if (meta.id === id) found = meta;
               }
-              extractInto(toolRow.payload_json, runMap, true);
             }
-          }
+            return found;
+          };
 
-          const missingIds = new Set<string>();
+          let maxMissingOrdinal: number | null = null;
           for (const target of threadTargets) {
-            const runMap = target.runId !== null ? byRun.get(target.runId) : undefined;
             for (const id of target.wantedIds) {
-              if (!runMap?.has(id)) missingIds.add(id);
+              if (resolveFromRun(target, id) === undefined) {
+                maxMissingOrdinal =
+                  maxMissingOrdinal === null
+                    ? target.ordinal
+                    : Math.max(maxMissingOrdinal, target.ordinal);
+              }
             }
           }
 
-          const threadFallback = new Map<string, AutomationDisplayMetadata>();
-          if (missingIds.size > 0) {
-            const threadToolRows = yield* sql<{ readonly payload_json: string }>`
-            SELECT payload_json
-            FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${sourceThreadId}
-              AND type = 'dynamic_tool'
-              AND status NOT IN ('failed', 'cancelled')
-              AND json_extract(payload_json, '$.toolName') LIKE '%automations%'
-            ORDER BY ordinal DESC, turn_item_id DESC
-            LIMIT 40
-          `;
+          const threadFallbackEntries: Array<{
+            readonly ordinal: number;
+            readonly automations: ReadonlyArray<AutomationDisplayMetadata>;
+          }> = [];
+          if (maxMissingOrdinal !== null) {
+            const threadToolRows = yield* sql<{
+              readonly ordinal: number;
+              readonly payload_json: string;
+            }>`
+              SELECT ordinal, payload_json
+              FROM orchestration_v2_projection_turn_items
+              WHERE thread_id = ${sourceThreadId}
+                AND type = 'dynamic_tool'
+                AND status NOT IN ('failed', 'cancelled')
+                AND ordinal <= ${maxMissingOrdinal}
+                AND json_extract(payload_json, '$.toolName') LIKE '%automations%'
+              ORDER BY ordinal DESC, turn_item_id DESC
+              LIMIT 40
+            `;
             for (const toolRow of threadToolRows) {
-              extractInto(toolRow.payload_json, threadFallback, false);
+              const automations = parseAutomations(toolRow.payload_json);
+              if (automations.length > 0) {
+                threadFallbackEntries.push({ ordinal: toolRow.ordinal, automations });
+              }
             }
           }
+
+          const resolveFromThread = (
+            targetOrdinal: number,
+            id: string,
+          ): AutomationDisplayMetadata | undefined => {
+            for (const entry of threadFallbackEntries) {
+              if (entry.ordinal > targetOrdinal) continue;
+              for (const meta of entry.automations) {
+                if (meta.id === id) return meta;
+              }
+            }
+            return undefined;
+          };
 
           for (const target of threadTargets) {
-            const runMap = target.runId !== null ? byRun.get(target.runId) : undefined;
             const matched: Record<string, AutomationDisplayMetadata> = {};
             let count = 0;
             for (const id of target.wantedIds) {
-              const meta = runMap?.get(id) ?? threadFallback.get(id);
+              const meta = resolveFromRun(target, id) ?? resolveFromThread(target.ordinal, id);
               if (meta !== undefined) {
                 matched[id] = meta;
                 count += 1;

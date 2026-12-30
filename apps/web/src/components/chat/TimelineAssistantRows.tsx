@@ -79,9 +79,10 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
         row.message.automations,
         ctx.automationMetadataIndex,
         row.message.runId,
+        row.message.id,
       )
     : undefined;
-  const automationCopyLabels = useAutomationCopyLabels();
+  const automationCopyLabels = useAutomationCopyLabels(ctx.timestampFormat);
   const readAloudSourceText = hasCodexGenUiAutomationCandidate(text)
     ? renderCodexGenUiAutomationsForCopy(text, automationMetadata, automationCopyLabels)
     : text;
@@ -202,7 +203,7 @@ export function SentMessageTimelineRow({
 }) {
   const ctx = use(TimelineRowCtx);
   const automationMetadata = hasCodexGenUiAutomationCandidate(row.text)
-    ? resolveMessageAutomationMetadata(undefined, ctx.automationMetadataIndex, null)
+    ? resolveMessageAutomationMetadata(undefined, ctx.automationMetadataIndex, null, row.id)
     : undefined;
 
   return (
@@ -322,13 +323,14 @@ function AssistantMessageMeta({
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
-  const automationCopyLabels = useAutomationCopyLabels();
+  const automationCopyLabels = useAutomationCopyLabels(ctx.timestampFormat);
   const messageAutomations =
     message.text && hasCodexGenUiAutomationCandidate(message.text)
       ? resolveMessageAutomationMetadata(
           message.automations,
           ctx.automationMetadataIndex,
           message.runId,
+          message.id,
         )
       : undefined;
   const readAloudText =

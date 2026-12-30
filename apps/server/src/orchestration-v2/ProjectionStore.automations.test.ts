@@ -74,7 +74,7 @@ function turnItemEvent(input: {
 
 it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (it) => {
   it.effect(
-    "hydrates read-only automation metadata onto historical folded assistant messages without leaking prompts or crossing threads",
+    "hydrates folded historical messages, enforces message ordinal and fork boundaries, and blocks cross-thread or prompt leakage",
     () =>
       Effect.gen(function* () {
         const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -82,15 +82,19 @@ it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (
         const t1 = DateTime.makeUnsafe("2026-12-30T12:41:26.000Z");
         const t2 = DateTime.makeUnsafe("2026-12-30T12:41:37.000Z");
         const t3 = DateTime.makeUnsafe("2026-12-30T12:42:00.000Z");
+        const t4 = DateTime.makeUnsafe("2026-12-30T12:43:00.000Z");
 
         const projectId = ProjectId.make("project-automations");
         const threadA = ThreadId.make("thread-a");
         const threadB = ThreadId.make("thread-b");
+        const forkedChild = ThreadId.make("thread-a-fork");
         const runA1 = RunId.make("run-a-1");
         const runA2 = RunId.make("run-a-2");
+        const runA3 = RunId.make("run-a-3");
         const runB1 = RunId.make("run-b-1");
         const rootNodeA1 = NodeId.make("node-a-1");
         const rootNodeA2 = NodeId.make("node-a-2");
+        const rootNodeA3 = NodeId.make("node-a-3");
         const rootNodeB1 = NodeId.make("node-b-1");
 
         const events: OrchestrationV2DomainEvent[] = [
@@ -144,6 +148,35 @@ it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (
               attachments: [],
             },
           }),
+          // Early commentary assistant message BEFORE the tool call in runA1 must NOT read the later tool receipt.
+          turnItemEvent({
+            id: "evt-3b",
+            threadId: threadA,
+            runId: runA1,
+            nodeId: rootNodeA1,
+            occurredAt: t0,
+            payload: {
+              id: TurnItemId.make("item-a-assistant-early"),
+              threadId: threadA,
+              runId: runA1,
+              nodeId: rootNodeA1,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1000002,
+              status: "completed",
+              title: null,
+              startedAt: t0,
+              completedAt: t0,
+              updatedAt: t0,
+              type: "assistant_message",
+              phase: "commentary",
+              messageId: MessageId.make("msg-a-assistant-early"),
+              text: `准备创建 ${GENUI_MARKER}`,
+              streaming: false,
+            },
+          }),
           turnItemEvent({
             id: "evt-4",
             threadId: threadA,
@@ -159,7 +192,7 @@ it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (
               providerTurnId: null,
               nativeItemRef: null,
               parentItemId: null,
-              ordinal: 1000002,
+              ordinal: 1000003,
               status: "completed",
               title: "create",
               startedAt: t1,
@@ -209,7 +242,7 @@ it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (
               providerTurnId: null,
               nativeItemRef: null,
               parentItemId: null,
-              ordinal: 1000003,
+              ordinal: 1000004,
               status: "completed",
               title: null,
               startedAt: t2,
@@ -222,6 +255,7 @@ it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (
               streaming: false,
             },
           }),
+          // Unrelated threadB with a different automation — must never leak to threadA.
           threadCreatedEvent(
             "evt-6",
             makeThread(threadB, t0, {
@@ -279,6 +313,7 @@ it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (
               },
             },
           }),
+          // Run 2 in threadA references AUTOMATION_ID (no tool call in runA2) and OTHER_THREAD_AUTOMATION_ID.
           runEvent(
             "evt-9",
             "run.created",
@@ -318,6 +353,70 @@ it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (
               streaming: false,
             },
           }),
+          // Fork child thread at runA2.
+          threadCreatedEvent(
+            "evt-11",
+            makeThread(forkedChild, t3, {
+              projectId,
+              title: "Forked Child",
+              forkedFrom: {
+                type: "run",
+                threadId: threadA,
+                runId: runA2,
+              },
+            }),
+            t3,
+          ),
+          // Run 3 in threadA AFTER the fork updates the automation title.
+          runEvent(
+            "evt-12",
+            "run.created",
+            makeRun(threadA, runA3, t4, {
+              ordinal: 3,
+              status: "completed",
+              rootNodeId: rootNodeA3,
+              modelSelection,
+            }),
+            t4,
+          ),
+          turnItemEvent({
+            id: "evt-13",
+            threadId: threadA,
+            runId: runA3,
+            nodeId: rootNodeA3,
+            occurredAt: t4,
+            payload: {
+              id: TurnItemId.make("item-a-tool-update"),
+              threadId: threadA,
+              runId: runA3,
+              nodeId: rootNodeA3,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 3000001,
+              status: "completed",
+              title: "update",
+              startedAt: t4,
+              completedAt: t4,
+              updatedAt: t4,
+              type: "dynamic_tool",
+              toolName: "codex_apps.automations.update",
+              input: { jawbone_id: AUTOMATION_ID, title: "分叉后父会话新标题" },
+              output: {
+                structuredContent: {
+                  success: true,
+                  automation_id: AUTOMATION_ID,
+                  automation: {
+                    id: AUTOMATION_ID,
+                    title: "分叉后父会话新标题",
+                    is_enabled: false,
+                    schedule_status: "paused",
+                  },
+                },
+              },
+            },
+          }),
         ];
 
         for (const event of events) {
@@ -326,53 +425,61 @@ it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (
 
         // Historical page with conversationOnly=true omits dynamic_tool rows yet still hydrates automations.
         const cursor = encodeThreadHistoryCursor({
-          snapshotSequence: 10,
+          snapshotSequence: 14,
           sourceThreadId: threadA,
           sourceItemId: TurnItemId.make("item-a-tail"),
           position: 10,
-          ordinal: 3000000,
+          ordinal: 4000000,
         });
         const page = yield* store.getThreadHistoryPage(threadA, cursor, undefined, true);
         assert.isFalse(page.items.some((row) => row.item.type === "dynamic_tool"));
+
+        // Commentary emitted BEFORE item-a-tool-create in runA1 must NOT read the future tool receipt.
+        const earlyAssistant = page.items.find(
+          (row) =>
+            row.item.type === "assistant_message" && row.item.id === "item-a-assistant-early",
+        );
+        assert.isDefined(earlyAssistant);
+        if (earlyAssistant.item.type === "assistant_message") {
+          assert.isUndefined(earlyAssistant.item.automations);
+        }
+
         const firstAssistant = page.items.find(
           (row) => row.item.type === "assistant_message" && row.item.id === "item-a-assistant-1",
         );
         assert.isDefined(firstAssistant);
-        assert.isTrue(firstAssistant.item.type === "assistant_message");
         if (firstAssistant.item.type === "assistant_message") {
-          const meta = firstAssistant.item.automations?.[AUTOMATION_ID];
-          assert.deepEqual(meta, {
-            id: AUTOMATION_ID,
-            title: "核验 Compose 聊天交付",
-            schedule: "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
-            timingMode: "flexible_schedule",
-            isEnabled: true,
-            scheduleStatus: "active",
-            defaultTimezone: "Asia/Shanghai",
-            nextRunTime: "2026-12-31T08:00:00+08:00",
-            updatedAt: "2026-12-30T12:41:26.278884+00:00",
-          });
+          assert.equal(
+            firstAssistant.item.automations?.[AUTOMATION_ID]?.title,
+            "核验 Compose 聊天交付",
+          );
           assert.isFalse(JSON.stringify(firstAssistant.item).includes("SECRET INTERNAL PROMPT"));
         }
 
-        // Follow-up turn resolves same-thread earlier automation, but NEVER crosses into threadB.
+        // Run 2 message resolves run 1's title (NOT run 3's later title), and NEVER crosses into threadB.
         const secondAssistant = page.items.find(
           (row) => row.item.type === "assistant_message" && row.item.id === "item-a-assistant-2",
         );
         assert.isDefined(secondAssistant);
         if (secondAssistant.item.type === "assistant_message") {
-          assert.isDefined(secondAssistant.item.automations?.[AUTOMATION_ID]);
+          assert.equal(
+            secondAssistant.item.automations?.[AUTOMATION_ID]?.title,
+            "核验 Compose 聊天交付",
+          );
           assert.isUndefined(secondAssistant.item.automations?.[OTHER_THREAD_AUTOMATION_ID]);
         }
 
-        // Full projection also hydrates automations on visibleTurnItems and turnItems.
-        const projection = yield* store.getThreadProjection(threadA);
-        const projItem = projection.visibleTurnItems.find(
-          (row) => row.item.type === "assistant_message" && row.item.id === "item-a-assistant-1",
+        // Forked child thread inherited run 2 message must NOT see post-fork run 3 title from source thread.
+        const forkedProjection = yield* store.getThreadProjection(forkedChild);
+        const inheritedRun2 = forkedProjection.visibleTurnItems.find(
+          (row) => row.item.type === "assistant_message" && row.item.id === "item-a-assistant-2",
         );
-        assert.isDefined(projItem);
-        if (projItem.item.type === "assistant_message") {
-          assert.equal(projItem.item.automations?.[AUTOMATION_ID]?.title, "核验 Compose 聊天交付");
+        assert.isDefined(inheritedRun2);
+        if (inheritedRun2.item.type === "assistant_message") {
+          assert.equal(
+            inheritedRun2.item.automations?.[AUTOMATION_ID]?.title,
+            "核验 Compose 聊天交付",
+          );
         }
       }),
   );

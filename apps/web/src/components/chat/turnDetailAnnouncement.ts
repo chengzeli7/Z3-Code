@@ -10,6 +10,7 @@ import {
   timelineEntryRunId,
   timelineEntryStartsResponse,
 } from "./MessagesTimeline.logic";
+import { renderCodexGenUiAutomationsForCopy } from "@t3tools/shared/codexGenUiAutomations";
 import { markdownPlainText } from "./timelineMinimapItems";
 
 export interface TurnMessage {
@@ -236,9 +237,10 @@ export function nextTurnDetailAnnouncement(
           (message.fresh || previous.messages.has(message.id)),
       )
       .map((message) => {
-        const cut = cutText(message.text, MESSAGE_MAX_LENGTH);
+        const sanitized = renderCodexGenUiAutomationsForCopy(message.text);
+        const cut = cutText(sanitized, MESSAGE_MAX_LENGTH);
         return cut === null
-          ? markdownPlainText(message.text)
+          ? markdownPlainText(sanitized)
           : m(msg`${{ text: markdownPlainText(cut) }} More in the thread.`);
       })
       .filter((text) => text !== "")
