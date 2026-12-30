@@ -1968,12 +1968,17 @@ export default function ChatView(props: ChatViewProps) {
         managerRun?.status !== "running" ||
         managerRun.internalDelivery ||
         activeActivityRun?.turnEnded ||
-        managerTurns?.supportsActiveSteering === false ||
-        managerTurns?.activeSteeringInterruptsTools
+        managerRun.activeAttemptId === null ||
+        !serverProjection?.providerTurns.some(
+          (turn) => turn.runAttemptId === managerRun.activeAttemptId && turn.status === "running",
+        ) ||
+        managerTurns?.supportsActiveSteering !== true ||
+        managerTurns.activeSteeringInterruptsTools
       ? "queue"
-      : managerTurns?.activeSteeringAcceptsAttachments === false
-        ? "text"
-        : "all";
+      : {
+          modelSelection: managerRun.modelSelection,
+          acceptsAttachments: managerTurns.activeSteeringAcceptsAttachments !== false,
+        };
   const managerQueueActions = useManagerQueueDelivery({
     enabled: hideBackgroundRelayTurns && canOperateThread && !activeEnvironmentUnavailable,
     environmentId,

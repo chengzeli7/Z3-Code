@@ -97,7 +97,11 @@ import {
   resolveLocalFilePath,
 } from "./folderDrop";
 import { splitTransferredFiles } from "./workspaceFileDrop";
-import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
+import {
+  createModelSelection,
+  modelSelectionsEqual,
+  normalizeModelSlug,
+} from "@t3tools/shared/model";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import {
   lazy,
@@ -534,7 +538,10 @@ export interface ChatComposerProps {
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
   isGuaguaManager?: boolean;
-  managerSteering?: "queue" | "text" | "all" | null;
+  managerSteering?:
+    | "queue"
+    | { readonly modelSelection: ModelSelection; readonly acceptsAttachments: boolean }
+    | null;
   hasGuaguaCardQuote?: boolean;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
@@ -1579,16 +1586,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const redirectsApproval = pendingApprovals.some(
     (approval) => !heldRequestIds.has(approval.requestId),
   );
-  const managerDraft =
-    props.managerSteering != null && !isEditingQueuedMessage && !redirectsApproval;
+  const { managerSteering } = props;
+  const managerDraft = managerSteering != null && !isEditingQueuedMessage && !redirectsApproval;
   const freshSessionArmed = useFreshSessionArmed(scopedThreadKey(routeThreadRef));
   const hasAttachments =
     composerImages.length + composerFiles.length + composerDraft.persistedAttachments.length > 0;
   const canSteer =
     threadCanSteer &&
     (!managerDraft ||
-      (props.managerSteering !== "queue" &&
-        !(props.managerSteering === "text" && hasAttachments) &&
+      (managerSteering !== "queue" &&
+        modelSelectionsEqual(managerSteering.modelSelection, selectedModelSelection) &&
+        (managerSteering.acceptsAttachments || !hasAttachments) &&
         !freshSessionArmed &&
         (hasAttachments || !isSlashCommand({ text: prompt, attachments: [] }))));
   const followUpBehavior =

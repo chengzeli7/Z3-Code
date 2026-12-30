@@ -16,6 +16,18 @@ describe("Spec: Steering & Completion Races", () => {
   const story = Story.make({ name: "steering-completion" });
   const inPlace = { deliveryIntent: "steer", steerInPlace: true } as const;
 
+  it.effect("queues a slash command even when dictation already selected an in-place steer", () => {
+    const t = Thread.ref("late-command");
+    return story(
+      Story.runningTurn(t, "working"),
+      Story.when(Thread.send(t, "/review changes", inPlace)),
+      Story.runs(t, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "/review changes"),
+      Story.runs(t, ["completed", "running"]),
+    );
+  });
+
   it.effect("queues only the in-place steer that would restart for an attachment", () => {
     const t = Thread.ref("text-only");
     const file = ChatFileAttachment.make({
