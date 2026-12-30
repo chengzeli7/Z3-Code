@@ -490,9 +490,7 @@ describe("Guagua standalone console UI", () => {
     ).toContain("xiaomi-headphones-still.webp");
 
     useGuaguaAvatarStore.getState().setCustomName("大老板");
-    await expect
-      .element(screen.getByRole("button", { name: "Thread actions for 大老板" }))
-      .toBeInTheDocument();
+    await expect.element(screen.getByRole("heading", { name: "大老板" })).toBeInTheDocument();
     expect(screen.container.textContent).toContain("大老板");
   });
 

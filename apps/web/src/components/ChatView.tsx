@@ -4607,6 +4607,7 @@ export default function ChatView(props: ChatViewProps) {
           },
         }
       : {}),
+    showTerminalControl: !hideBackgroundRelayTurns,
     showBackgroundRelayControl: hideBackgroundRelayTurns,
     backgroundRelayOpen: guaguaDetailsPopoverOpen,
     onToggleBackgroundRelay: toggleGuaguaDetailsPopoverStable,

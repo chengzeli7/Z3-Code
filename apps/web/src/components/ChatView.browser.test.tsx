@@ -2305,6 +2305,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       },
     };
     using _environment = installFakeEnvironment([thread, review], {
+      threadFind: true,
       extraProjects: [{ id: projectId, title: "Z3 Dot" }],
       guaguaManagerIdentity: {
         projectId,
@@ -2356,6 +2357,8 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     await expect.element(editor).toBeVisible();
     await expect.element(page.getByText("正在上传，传完告诉你。")).toBeVisible();
     const toggle = document.querySelector<HTMLButtonElement>("[data-manager-activity-toggle]");
+    const terminalToggle = document.querySelector('[aria-label="切换终端抽屉"]');
+    expect(Boolean(terminalToggle)).toBe(mode === "ordinary");
     if (mode === "ordinary") {
       expect(toggle).toBeNull();
       expect(document.querySelector("[data-manager-chat]")).toBeNull();
@@ -2424,9 +2427,10 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     const rail = document.querySelector("[data-manager-activity]")!;
     const todos = (group: string) => rail.querySelector('[data-manager-todos="' + group + '"]');
     await vi.waitFor(() => expect(todos("working")?.textContent).toContain("正在验证"));
-    expect(todos("decision")?.querySelector("h3")?.textContent).toBe("需要你处理1");
-    expect(todos("decision")?.querySelectorAll("[data-work-phase=decision]")).toHaveLength(1);
-    expect(todos("decision")?.textContent).toContain("真机联验");
+    expect(todos("decision")).toBeNull();
+    expect(todos("waiting")?.querySelector("button")?.textContent).toContain("1 项需你处理");
+    expect(todos("waiting")?.querySelectorAll("[data-work-phase=decision]")).toHaveLength(1);
+    expect(todos("waiting")?.textContent).toContain("真机联验");
     expect(rail.querySelectorAll("[aria-pressed]")).toHaveLength(0);
     const card = todos("working")!.querySelector("li")!;
     expect(card.textContent).not.toContain("T270");
@@ -2448,30 +2452,25 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     });
     await act(() => update.resolve());
     await vi.waitFor(() =>
-      expect(todos("waiting")?.querySelector("button")?.textContent).toBe("等待中1"),
+      expect(todos("waiting")?.querySelector("button")?.lastElementChild?.textContent).toBe("2"),
     );
     await vi.waitFor(() => expect(todos("working")?.querySelector("li")).toBeNull());
-    expect(todos("working")?.querySelector("h3")?.textContent).toBe("进行中0");
+    expect(todos("working")?.querySelector("button")?.textContent).toBe("进行中0");
     const waitToggle = todos("waiting")!.querySelector("button")!;
     expect(waitToggle.textContent).not.toContain("等待回复");
     const headings = [
-      todos("working")!.querySelector("h3 > span")!,
+      todos("working")!.querySelector("button > span")!,
       waitToggle.querySelector("span")!,
       document.querySelector("[data-work-results] > button > span")!,
     ];
     expect(new Set(headings.map((heading) => getComputedStyle(heading).color)).size).toBe(3);
-    expect(waitToggle.getAttribute("aria-expanded")).toBe("false");
-    await act(() => waitToggle.click());
-    expect(todos("waiting")?.querySelectorAll("li")).toHaveLength(1);
-    expect(todos("waiting")?.querySelector("[data-work-status]")?.textContent).toBe(
-      "等待中 · 等待回复",
-    );
+    expect(waitToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(todos("waiting")?.querySelectorAll("[data-work-phase]")).toHaveLength(2);
+    expect(
+      todos("waiting")?.querySelector("[data-work-phase=waiting] [data-work-status]")?.textContent,
+    ).toBe("等待中 · 等待回复");
     const showActivity = () =>
       act(() => document.querySelector<HTMLButtonElement>("[data-work-log] > button")!.click());
-    // The log sits inside the completed section, which starts closed.
-    await act(() =>
-      document.querySelector<HTMLButtonElement>("[data-work-results] > button")!.click(),
-    );
     await showActivity();
     await vi.waitFor(() => expect(document.querySelectorAll("[data-work-log] li")).toHaveLength(2));
     const scroller = document.querySelector<HTMLElement>(".messages-timeline-scroll")!;
@@ -2513,7 +2512,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     await vi.waitFor(() =>
       expect(document.querySelector('[data-manager-todos="waiting"] li')).toBeTruthy(),
     );
-    expect(document.querySelector('[data-manager-todos="decision"]')?.textContent).toContain(
+    expect(document.querySelector('[data-manager-todos="waiting"]')?.textContent).toContain(
       "真机联验",
     );
     await act(() => toggle!.click());
@@ -2655,8 +2654,8 @@ it.each(["manager", "ordinary", "legacy"] as const)(
       );
     await act(() => toggle!.click());
     await showActivity();
-    // A thread no task is bound to stays out of the numbered list.
-    const working = () => document.querySelector("[data-manager-background]");
+    // Temporary research belongs to the same section as numbered tasks.
+    const working = () => document.querySelector('[data-manager-todos="working"] > ul');
     await vi.waitFor(() => expect(working()).toBeTruthy());
     expect(working()!.querySelector('[data-work-phase="running"]')).toBeTruthy();
     await vi.waitFor(() => expect(working()?.textContent).toContain("远端复查"));
@@ -2789,16 +2788,19 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(document.querySelector("[data-manager-activity] h2")).toBeNull();
     await expect.element(page.getByRole("button", { name: "Pixel 7" })).toBeVisible();
     expect(document.querySelector("[data-manager-pending]")).toBeNull();
-    expect(document.querySelector('[data-manager-todos="waiting"] > button')?.textContent).toBe(
-      "等待中1",
-    );
-    // Watchers nobody registered are counted together, away from the tasks.
     expect(
-      document.querySelector("[data-manager-background] > button")?.lastElementChild?.textContent,
-    ).toBe("5");
-    expect(document.querySelector('[data-manager-todos="working"]')!.textContent).not.toContain(
-      "PR #",
+      document.querySelector('[data-manager-todos="waiting"] > button')?.textContent,
+    ).toContain("需你处理");
+    expect(document.querySelector("[data-manager-background]")).toBeNull();
+    expect(
+      document.querySelectorAll('[data-manager-todos="working"] [data-work-phase=running]'),
+    ).toHaveLength(5);
+    expect(working()?.textContent).toContain("PR #");
+    await userEvent.keyboard("{ControlOrMeta>}f{/ControlOrMeta}");
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-thread-find-bar] input[type="search"]')).toHaveFocus(),
     );
+    await userEvent.keyboard("{Escape}");
   },
 );
 
@@ -3346,8 +3348,8 @@ it("jumps from a bound sidebar chat to each task section and opens the execution
   );
   await userEvent.click(jump("decision"));
   const section = (name: string) => document.querySelector(`[data-manager-todos="${name}"]`);
-  await vi.waitFor(() => expect(document.activeElement).toBe(section("decision")));
-  expect(section("decision")?.textContent).toContain("等待命令审批");
+  await vi.waitFor(() => expect(document.activeElement).toBe(section("waiting")));
+  expect(section("waiting")?.textContent).toContain("等待命令审批");
   await userEvent.click(
     document.querySelector<HTMLButtonElement>("[data-manager-activity-toggle]")!,
   );
@@ -3410,6 +3412,9 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   appAtomRegistry.refresh(
     serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
   );
+  vi.setSystemTime("2026-12-30T12:00:00");
+  using _clock = { [Symbol.dispose]: () => vi.useRealTimers() };
+  const localDate = "2026-12-30";
   using _archive = answerRpc(
     WS_METHODS.projectsReadFile,
     ({ relativePath }: { relativePath: string }) =>
@@ -3417,7 +3422,7 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
         relativePath,
         contents:
           relativePath === "memory/DONE_LOG.md"
-            ? "- [x] T92 | Work | 【Z3 Code】修复回执 | 已交付\n- [x] T92 | Work | 【Z3 Code】修复回执 | 已交付"
+            ? `- [x] T92 | ${localDate} | 【Z3 Code】修复回执 | 已交付\n- [x] T92 | ${localDate} | 【Z3 Code】修复回执 | 已交付\n- [x] T93 | 2000-01-01 | Last year | Done`
             : "{}",
         byteLength: 120,
         truncated: false,
@@ -3439,6 +3444,12 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   const wait = () =>
     rail().querySelector<HTMLButtonElement>('[data-manager-todos="waiting"] > button')!;
   const recent = () => rail().querySelector<HTMLButtonElement>("[data-work-results] > button")!;
+  await vi.waitFor(() => expect(recent()?.lastElementChild?.textContent).toBe("1"));
+  expect(rail().querySelector("[data-manager-radar]")).toBeNull();
+  expect(rail().querySelectorAll(":scope > div > section")).toHaveLength(5);
+  expect(rail().textContent).not.toContain("Last year");
+  await act(() => wait().click());
+  await act(() => recent().click());
   await vi.waitFor(() => expect(rail()?.querySelectorAll("[data-work-phase]")).toHaveLength(5));
   expect(rail().querySelectorAll('[data-work-phase="queued"]')).toHaveLength(1);
   expect(wait().textContent).toBe("等待中6");
@@ -3446,10 +3457,12 @@ it("keeps the work panel scannable and restores external waits and outcomes afte
   expect(rail().querySelector("h2, [data-manager-todos=decision]")).toBeNull();
   expect(rail().textContent).not.toContain("未完成");
   const working = rail().querySelector('[data-manager-todos="working"]')!;
-  expect(working.querySelector("h3")?.textContent).toBe("进行中5");
+  expect(working.querySelector("button")?.textContent).toBe("进行中5");
   expect(working.querySelectorAll("[data-work-phase]")).toHaveLength(5);
   expect(working.nextElementSibling).toBe(wait().parentElement);
-  expect(wait().parentElement?.nextElementSibling).toBe(recent().parentElement);
+  expect(wait().parentElement?.nextElementSibling).toBe(
+    rail().querySelector("[data-manager-linear]"),
+  );
   expect(wait().lastElementChild?.textContent).toBe("6");
   expect(recent().getAttribute("aria-expanded")).toBe("false");
   expect(wait().getAttribute("aria-expanded")).toBe("false");
@@ -3700,38 +3713,45 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   await vi.waitFor(() => expect(order()).toEqual(["T1", "T2", "T3"]));
   await vi.waitFor(() => expect(rail().querySelectorAll("[data-topic-key]")).toHaveLength(3));
 
-  // The top holds the question and the urgent message, and nothing else.
-  const decision = find('[data-manager-todos="decision"]');
+  const waiting = find('[data-manager-todos="waiting"]');
   const radar = find("[data-manager-radar]");
   const linear = find("[data-manager-linear]");
-  expect(decision.querySelector("h3")!.textContent).toBe("需要你处理2");
-  expect(decision.textContent).toContain("原文 4");
-  expect(decision.textContent).toContain("埋点包已出，是否提测？");
+  const toggles = () => [
+    ...rail().querySelectorAll<HTMLButtonElement>(":scope > div > section > button"),
+  ];
+  expect(toggles().map((button) => button.querySelector("span")?.textContent)).toEqual([
+    "飞书消息",
+    "进行中",
+    "等待中",
+    "Linear 动态",
+    "备忘",
+    "已完成",
+  ]);
+  expect(
+    rail().querySelector("[data-manager-todos=decision], [data-manager-background]"),
+  ).toBeNull();
+  expect(waiting.querySelector("button")!.textContent).toContain("2 项需你处理");
+  expect(waiting.querySelector("button")!.lastElementChild?.textContent).toBe("3 项 · 1 项有变化");
+  expect(waiting.textContent).toContain("原文 4");
+  expect(waiting.textContent).toContain("埋点包已出，是否提测？");
+  expect(
+    [...waiting.querySelectorAll("[data-work-phase]")].map((node) =>
+      node.getAttribute("data-work-phase"),
+    ),
+  ).toEqual(["decision", "waiting"]);
   for (const absent of ["任务 T344", "原文 1", "APP-1"]) {
-    expect(decision.textContent).not.toContain(absent);
+    expect(waiting.textContent).not.toContain(absent);
   }
-  const sections = [
-    decision,
-    radar,
-    linear,
-    find('[data-manager-todos="working"]'),
-    find('[data-manager-todos="waiting"]'),
-    find('[data-manager-todos="memo"]'),
-    find("[data-work-results]"),
-  ].map((node) => node.getBoundingClientRect().top);
-  expect(sections).toEqual(sections.toSorted((a, b) => a - b));
-
-  // Two ordinary messages show, the rest wait behind a count.
-  expect(radar.querySelector("h3")!.textContent).toBe("飞书雷达3");
+  expect(radar.querySelector("button")!.textContent).toBe("飞书消息3");
   expect(radar.querySelectorAll("[data-topic-key]")).toHaveLength(2);
   await act(() => radar.querySelector<HTMLButtonElement>("[data-radar-more]")!.click());
   expect(radar.querySelectorAll("[data-topic-key]")).toHaveLength(3);
 
-  // Only the returned issue shows without opening the section.
   expect(linear.querySelector("button")!.textContent).toBe("Linear 动态2 项 · 1 项紧急");
-  expect(linear.querySelectorAll("[data-linear-item]")).toHaveLength(1);
-  await act(() => linear.querySelector("button")!.click());
   expect(linear.querySelectorAll("[data-linear-item]")).toHaveLength(2);
+  await act(() => linear.querySelector("button")!.click());
+  expect(linear.querySelectorAll("[data-linear-item]")).toHaveLength(0);
+  await act(() => linear.querySelector("button")!.click());
   const press = (root: ParentNode, action: string) =>
     act(() =>
       root
@@ -3742,10 +3762,12 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   await press(find('[data-linear-item="APP-1"]'), "linear-ignore");
 
   // Keep the live state and check time ahead of long waits, with notes in the details.
-  const waiting = find('[data-manager-todos="waiting"]');
-  expect(waiting.querySelector("button")!.textContent).toBe("等待中1 项 · 1 项有变化");
   await act(() => waiting.querySelector("button")!.click());
-  await vi.waitFor(() => expect(waiting.querySelector("button")!.textContent).toBe("等待中1"));
+  expect(waiting.querySelector("[data-ledger-action=answer]")).toBeNull();
+  await act(() => waiting.querySelector("button")!.click());
+  await vi.waitFor(() =>
+    expect(waiting.querySelector("button")!.lastElementChild?.textContent).toBe("3"),
+  );
   const ledgerStatus = (id: string) =>
     row(id).querySelector("[data-work-status]")!.textContent?.replaceAll("\u00a0", " ");
   const checkHierarchy = (id: string) => {
@@ -3788,7 +3810,7 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   expect(ledgerStatus("T2")).toBe("状态未核对 · 上次核对 --:--");
 
   // An answer takes two presses, and an open question blocks closing the task.
-  const option = decision.querySelector<HTMLButtonElement>('[data-ledger-action="answer"]')!;
+  const option = waiting.querySelector<HTMLButtonElement>('[data-ledger-action="answer"]')!;
   const checkOption = () => {
     const card = row("T339");
     const box = option.getBoundingClientRect();
@@ -3926,16 +3948,29 @@ it("sorts ledger tasks, Feishu and Linear into their own sections and writes eac
   };
   await fail("lost", "an-older-run");
   await fail("latest", child.runs.at(-1)!.id);
-  await vi.waitFor(() => expect(decision.textContent).toContain("API Error"));
-  expect(decision.querySelectorAll("[data-dismiss-failure]")).toHaveLength(1);
-  expect(decision.textContent).not.toContain("无项目");
+  await vi.waitFor(() => expect(waiting.textContent).toContain("API Error"));
+  expect(waiting.querySelectorAll("[data-dismiss-failure]")).toHaveLength(1);
+  expect(waiting.textContent).not.toContain("无项目");
   await page.screenshot({ path: "__screenshots__/ledger-rail.png" });
-  await act(() => decision.querySelector<HTMLButtonElement>("[data-dismiss-failure]")!.click());
-  await vi.waitFor(() => expect(decision.querySelector("[data-dismiss-failure]")).toBeNull());
+  await act(() => waiting.querySelector<HTMLButtonElement>("[data-dismiss-failure]")!.click());
+  await vi.waitFor(() => expect(waiting.querySelector("[data-dismiss-failure]")).toBeNull());
 
   for (const node of rail().querySelectorAll<HTMLElement>("section, li")) {
     expect(node.scrollWidth).toBeLessThanOrEqual(node.clientWidth + 1);
   }
+  // Each manual choice survives a remount, even with a live question.
+  for (const button of toggles()) await act(() => button.click());
+  const saved = toggles().map((button) => button.ariaExpanded);
+  expect(saved).toEqual(["false", "false", "false", "false", "false", "false"]);
+  const togglePanel = () =>
+    act(() => document.querySelector<HTMLButtonElement>("[data-manager-activity-toggle]")!.click());
+  await togglePanel();
+  expect(rail()).toBeNull();
+  await togglePanel();
+  await vi.waitFor(() => expect(toggles().map((button) => button.ariaExpanded)).toEqual(saved));
+  expect(rail().querySelector("[data-ledger-action=answer]")).toBeNull();
+  await act(() => toggles()[2]!.click());
+  expect(rail().querySelector("[data-ledger-action=answer]")).toBeTruthy();
   expect(errors.mock.calls.filter(([text]) => !/act\(/.test(String(text)))).toEqual([]);
   errors.mockRestore();
 });
@@ -4119,6 +4154,8 @@ it("silences ledger progress and terminal replies while surfacing a durable fail
     );
   const group = () =>
     panel()?.querySelector<HTMLButtonElement>('[data-ops-group="ledger"] > button');
+  await vi.waitFor(() => expect(panel()?.querySelector("[data-work-log] > button")).toBeTruthy());
+  await act(() => panel().querySelector<HTMLButtonElement>("[data-work-log] > button")!.click());
   await vi.waitFor(() => expect(group()?.ariaExpanded).toBe("false"));
   expect(panel().textContent).toContain("构建失败");
   expect(panel().textContent).toContain("T452");
@@ -5002,7 +5039,9 @@ it("shows one actionable card for a stuck thread with a ledger binding and a rep
   await page.screenshot({ path: "__screenshots__/merged-thread.png" });
   const cards = () => rail().querySelectorAll("[data-work-phase], [data-guagua-orphan-child]");
   expect(cards()).toHaveLength(1);
-  expect(rail().querySelector("[data-manager-todos=decision] h3")?.textContent).toBe("需要你处理1");
+  expect(rail().querySelector("[data-manager-todos=waiting] > button")?.textContent).toContain(
+    "1 项需你处理",
+  );
   const buttons = (label: string) =>
     [...cards()[0]!.querySelectorAll("button")].filter((b) => b.textContent === label);
   for (const label of ["去处理", "引用", "忽略"]) expect(buttons(label)).toHaveLength(1);

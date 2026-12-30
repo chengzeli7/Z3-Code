@@ -24,13 +24,14 @@ vi.mock(import("~/hooks/useThreadActionMenu"), () => ({
 import { render } from "../../../test/render";
 import { ChatHeader } from "./ChatHeader";
 
-function header(title: string) {
+function header(title: string, manager = false) {
   return (
     <>
       <ChatHeader
         activeThreadEnvironmentId={EnvironmentId.make("environment")}
         activeThreadId={ThreadId.make("thread")}
         activeThreadTitle={title}
+        isGuaguaManager={manager}
         isServerThread
         activeProject={null}
         parentThreadLink={null}
@@ -85,3 +86,27 @@ it.each(["blur", "Enter"] as const)(
     expect(persisted.title).toBe("My edited title");
   },
 );
+
+it("keeps the manager title static and restores the normal thread menu", async () => {
+  openMenu.mockClear();
+  await using screen = await render(header("Manager", true));
+  const title = screen.container.querySelector("h2")!;
+  expect(title.closest("button")).toBeNull();
+  expect(title.querySelector("[data-guagua-avatar]")).toBeTruthy();
+  expect(screen.container.querySelector("[data-thread-title-chevron]")).toBeNull();
+  await userEvent.click(title);
+  await userEvent.dblClick(title);
+  const menu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+  title.dispatchEvent(menu);
+  expect(menu.defaultPrevented).toBe(true);
+  expect(openMenu).not.toHaveBeenCalled();
+  expect(screen.container.querySelector("input")).toBeNull();
+  await screen.rerender(header("Development"));
+  expect(screen.container.querySelector("[data-thread-title-chevron]")).toBeTruthy();
+  const normal = screen.getByRole("button", { name: "Thread actions for Development" });
+  await normal.click();
+  normal
+    .element()
+    .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  expect(openMenu).toHaveBeenCalledTimes(2);
+});

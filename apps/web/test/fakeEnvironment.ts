@@ -648,6 +648,7 @@ export function installFakeEnvironment(
   fixtures: ReadonlyArray<FakeThread>,
   options?: {
     readonly guaguaManagerIdentity?: ServerConfig["guaguaManagerIdentity"];
+    readonly threadFind?: boolean;
     readonly acceptCommands?: boolean;
     readonly keybindings?: ResolvedKeybindingsConfig;
     readonly extraProjects?: ReadonlyArray<
@@ -669,6 +670,7 @@ export function installFakeEnvironment(
       options?.settings,
       options?.scratchWorkspaceRoot,
     ),
+    ...(options?.threadFind ? { threadFind: true } : {}),
     ...(options?.guaguaManagerIdentity
       ? { guaguaManagerIdentity: options.guaguaManagerIdentity }
       : {}),

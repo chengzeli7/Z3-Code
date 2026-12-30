@@ -7,6 +7,7 @@ import {
   movedOrder,
   projectWork,
   readCompletedGoals,
+  localWorkWeek,
   receiptDismissKey,
   shortWorkTitle,
 } from "./guaguaWork";
@@ -157,7 +158,7 @@ it("uses named delegates or renamed local children without promoting stage text 
     expect(task.ledgerId).toBeUndefined();
     expect(shortWorkTitle(title)).toBe(title);
     expect(project(prompt, prompt, title).title).toBe(title);
-    expect(projectWork({ ...base, todos: [], tasks: [task] }).background).toHaveLength(1);
+    expect(projectWork({ ...base, todos: [], tasks: [task] }).active).toHaveLength(1);
   }
   for (const marker of ["T403 · ", "[T403] ", "【T403】", "T403：", "T403 - ", "T403-R2 · "]) {
     const tagged = marker + "T3 Code 侧栏标题";
@@ -407,13 +408,12 @@ it("keeps distinct goal IDs separate even with identical titles, matching parent
     step("a", "running", "build", "Same title"),
     step("b", "running", "build", "Same title"),
   ];
-  const { active, background } = projectWork({
+  const { active } = projectWork({
     ...base,
     todos: [target, { ...target, id: "T13" }],
     tasks,
   });
-  expect(active.map((g) => g.key)).toEqual(["T12", "T13"]);
-  expect(background.map((g) => g.key)).toEqual(["a", "b"]);
+  expect(active.map((g) => g.key)).toEqual(["T12", "T13", "a", "b"]);
   expect(
     projectWork({
       ...base,
@@ -463,7 +463,7 @@ it("keeps waiting reasons through step completion and does not claim unrelated r
   });
   expect(groups.waiting[0]?.status).toBe("Awaiting review");
   expect(groups.waiting[0]?.steps).toHaveLength(1);
-  expect(groups.background.map((g) => g.key)).toEqual(["remote"]);
+  expect(groups.active.map((g) => g.key)).toEqual(["remote"]);
 });
 
 it("bounds the heading while leaving the brief in goal details", () => {
@@ -914,7 +914,6 @@ it("places ledger tasks where the ledger says, whatever receipts and threads sug
   expect(keys(groups.waiting)).toEqual(["T3"]);
   expect(keys(groups.memos)).toEqual(["T5"]);
   expect(keys(groups.decisions)).toEqual(["T6"]);
-  expect(groups.background).toEqual([]);
 });
 
 it("moves one task within bounds and reports when nothing changes", () => {
@@ -1089,7 +1088,7 @@ it("keeps one copy of each action when a retry, failure and multiple reminders o
   expect(groups.decisions[0]?.steps).toHaveLength(3);
   expect(groups.decisions[0]?.attention).toEqual([request]);
   expect(groups.decisions[0]?.orphans).toEqual([stuck]);
-  expect(groups.background).toEqual([]);
+  expect(groups.active).toEqual([]);
 });
 
 it("ignores only the current stuck snapshot and never consumes a pending approval", () => {
@@ -1248,4 +1247,108 @@ it("opens the requesting run and directs native agents through their writable pa
     environmentId: "remote",
     parent: false,
   });
+});
+
+it("owns every bound thread and keeps its PR watch on the same task", () => {
+  const url = "https://github.com/test/project/pull/42";
+  const facts = ["research", "review", "build"].map((ref) => ({
+    kind: "thread" as const,
+    ref,
+    state: "running",
+    title: null,
+    url: null,
+    observedAt: null,
+    stale: false,
+  }));
+  const groups = projectWork({
+    ...base,
+    todos: [{ ...target, ledger: { ...ledger, phase: "running", facts } }],
+    tasks: [step("a", "running", "research", "Explore"), step("b", "running", "review", "Check")],
+    shells: [
+      shell("research", "one"),
+      shell("review", "two", "completed", {
+        pullRequests: [{ url } as Shell["pullRequests"][number]],
+      }),
+      shell("build", "three"),
+    ],
+    working: [
+      {
+        kind: "workflow-run",
+        key: "pr",
+        code: "R1",
+        runId: "follow",
+        workflow: "guagua-pr-watch",
+        workflowKind: "pr_watch",
+        title: "PR #42",
+        subtitle: null,
+        detail: "checks",
+        stepKind: "ci_checks",
+        statusTone: "info",
+        shadowMode: false,
+        status: "waiting",
+        updatedAt: "2026-12-23T02:00:00Z",
+        subjectUrl: url,
+      },
+    ],
+  });
+  expect(groups.active[0]?.threads.map((s) => s.id)).toEqual(["research", "review", "build"]);
+  expect(groups.active[0]?.steps).toHaveLength(3);
+  expect(groups.active).toHaveLength(1);
+  expect(groups.waiting).toEqual([]);
+});
+
+it("keeps a single running subscription through later runs without absorbing history", () => {
+  const receipt = step("launch", "running", "build", "Fix");
+  const resumed = {
+    ...receipt,
+    receipt: { ...receipt.receipt, requestedRunId: RunId.make("first") },
+  };
+  const previous = {
+    ...resumed,
+    id: "previous",
+    receipt: { ...resumed.receipt, status: "completed" as const },
+  };
+  const input = { ...base, shells: [shell("build", "later")], tasks: [resumed, previous] };
+  const groups = projectWork({
+    ...input,
+    working: [
+      {
+        kind: "child-thread",
+        key: "child",
+        code: "R1",
+        title: "Fix",
+        threadId: target.threadId,
+        environmentId: env,
+        updatedAt: "2026-12-23T00:00:00Z",
+      },
+    ],
+  });
+  expect(groups.active[0]?.steps).toEqual([resumed]);
+  expect(groups.active).toHaveLength(1);
+  const competing = projectWork({ ...input, tasks: [resumed, { ...resumed, id: "second" }] });
+  expect(competing.active[0]?.steps).toEqual([]);
+});
+
+it("includes temporary research in progress without creating a ledger entry", () => {
+  const research = step("temp", "running", "scratch", "Research");
+  const groups = projectWork({ ...base, tasks: [research] });
+  expect(groups.active.map((g) => g.key)).toEqual(["T12", "temp"]);
+  expect(groups.active[1]?.todos).toEqual([]);
+});
+
+it("rolls the local completed view over at Monday midnight without changing the archive", () => {
+  const log = [
+    "- [x] T1 | 2026-12-27 | Sunday",
+    "- [x] 2026-12-28 T2 | Work | Monday",
+    "- [x] 2027-01-03 | T3 | New year",
+    "- [x] T4 | 2027-01-04 | Next Monday",
+    "- [x] T5 | Work | Undated",
+  ].join("\n");
+  const ids = (date: string) =>
+    readCompletedGoals(log, localWorkWeek(new Date(date))).map((todo) => todo.id);
+  expect(ids("2026-12-27T23:59:59.999")).toEqual(["T1"]);
+  expect(ids("2026-12-28T00:00:00")).toEqual(["T3", "T2"]);
+  expect(ids("2027-01-03T23:59:59.999")).toEqual(["T3", "T2"]);
+  expect(ids("2027-01-04T00:00:00")).toEqual(["T4"]);
+  expect(readCompletedGoals(log)).toHaveLength(5);
 });

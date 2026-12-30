@@ -54,12 +54,7 @@ import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { GuaguaAvatar } from "./GuaguaAvatar";
-import {
-  normalizeGuaguaCustomName,
-  useGuaguaDefaultDisplayName,
-  useGuaguaDisplayNameIf,
-} from "~/guaguaAvatarStore";
-import { saveGuaguaCustomName } from "~/guaguaNameSync";
+import { useGuaguaDisplayNameIf } from "~/guaguaAvatarStore";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
@@ -106,7 +101,6 @@ export const ChatHeader = memo(function ChatHeader({
 }: ChatHeaderProps) {
   const gt = useGT();
   const guaguaDisplayName = useGuaguaDisplayNameIf(isGuaguaManager);
-  const defaultGuaguaName = useGuaguaDefaultDisplayName();
   const displayThreadTitle =
     isGuaguaManager && guaguaDisplayName !== null ? guaguaDisplayName : activeThreadTitle;
   const projects = useProjects();
@@ -213,18 +207,6 @@ export const ChatHeader = memo(function ChatHeader({
   };
   const commitRename = (title: string) => {
     setRenaming(null);
-    if (isGuaguaManager) {
-      const normalized = normalizeGuaguaCustomName(title);
-      const original = normalizeGuaguaCustomName(renamingTitle ?? displayThreadTitle);
-      if (normalized === original) return;
-      void saveGuaguaCustomName({
-        rawName: normalized,
-        defaultTitle: defaultGuaguaName,
-        environmentId: activeThreadEnvironmentId,
-        threadId: activeThreadId,
-      });
-      return;
-    }
     if (!readEnvironmentScope(activeThreadEnvironmentId, AuthOrchestrationOperateScope)) return;
     const resolution = resolveRenameCommit({
       title,
@@ -270,6 +252,11 @@ export const ChatHeader = memo(function ChatHeader({
     startRename();
   };
   const handleHeaderContextMenu = (event: ReactMouseEvent) => {
+    if (isGuaguaManager) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     if (renamingTitle !== null) return;
     if (!isServerThread && onOpenProjectSettings === undefined) return;
     event.preventDefault();
@@ -402,7 +389,15 @@ export const ChatHeader = memo(function ChatHeader({
           </>
         ) : null}
         <WorkspaceBreadcrumbItem current className="min-w-10 flex-1">
-          {renamingTitle !== null ? (
+          {isGuaguaManager ? (
+            <h2
+              className="inline-flex min-w-0 max-w-full cursor-default items-center gap-1"
+              dir={textDirection(displayThreadTitle)}
+            >
+              <GuaguaAvatar size="sm" />
+              <WorkspaceBreadcrumbText>{displayThreadTitle}</WorkspaceBreadcrumbText>
+            </h2>
+          ) : renamingTitle !== null ? (
             <input
               autoFocus
               dir="auto"
@@ -438,7 +433,6 @@ export const ChatHeader = memo(function ChatHeader({
               }
               label={displayThreadTitle}
             >
-              {isGuaguaManager ? <GuaguaAvatar size="sm" /> : null}
               <h2 className="min-w-0" dir={textDirection(displayThreadTitle)}>
                 <WorkspaceBreadcrumbText>{displayThreadTitle}</WorkspaceBreadcrumbText>
               </h2>

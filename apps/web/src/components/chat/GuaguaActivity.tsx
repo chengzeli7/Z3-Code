@@ -46,6 +46,7 @@ import {
   receiptDismissKey,
   shortWorkTitle,
   readCompletedGoals,
+  localWorkWeek,
   stepTime,
   type WorkGoal,
   type WorkStep,
@@ -486,15 +487,12 @@ function SortableGoalRow({
 
 function GoalList({
   items,
-  decision,
   reorder,
   ...actions
 }: GoalActions & {
   items: WorkGoal[];
-  decision?: { count: number; inbox: ReactNode };
   reorder?: (key: string, to: number) => void;
 }) {
-  const gt = useGT();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const reduced = useMediaQuery("(prefers-reduced-motion: reduce)");
   const [snapshot, setSnapshot] = useState({ items, displayed: items });
@@ -556,23 +554,7 @@ function GoalList({
       </DndContext>
     );
   }
-  if (!decision) return list;
-  if (!decision.count && !snapshot.displayed.length) return decision.inbox;
-  return (
-    <section data-manager-todos="decision">
-      <h3
-        className={cn(
-          "flex items-center justify-between overflow-hidden px-2.5 text-2xs font-medium text-warning-foreground tabular-nums transition-[height,margin,opacity] duration-200 ease-out motion-reduce:transition-none",
-          decision.count ? "mt-2 h-7" : "h-0 opacity-0",
-        )}
-      >
-        {gt({ context: "work panel" })`Needs your attention`}
-        <span>{decision.count}</span>
-      </h3>
-      {decision.inbox}
-      {list}
-    </section>
-  );
+  return list;
 }
 
 function GoalRow({
@@ -769,7 +751,7 @@ function GoalRow({
         onExit && "overflow-hidden",
         order?.dragging && "relative z-10 rounded-xl bg-card shadow-md",
         direct
-          ? "my-1.5 rounded-xl border border-border bg-card"
+          ? "manager-decision my-1.5 rounded-xl border border-warning/35 bg-card"
           : expanded
             ? "my-1.5 rounded-xl border border-border bg-card dark:border-input dark:bg-message"
             : "border-b border-border/50 last:border-b-0 has-[+[data-work-card]]:border-b-0",
@@ -1120,7 +1102,9 @@ function Disclosure({
       <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0", expanded && "rotate-90")} />
       <span className={cn("shrink-0 font-medium", labelClassName)}>{label}</span>
       <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary}</span>
-      <span className="shrink-0 tabular-nums">{count}</span>
+      <span className="shrink-0 rounded-full bg-foreground/6 px-1.5 font-medium tabular-nums">
+        {count}
+      </span>
     </button>
   );
 }
@@ -1154,18 +1138,17 @@ function WorkPanel({
 }: WorkProps & { pending: number }) {
   const gt = useGT();
   const key = scopedThreadKey(threadRef);
-  const [waiting, setWaiting] = useLocalStorage(
-    "t3code:work-waiting:" + key,
-    false,
+  const [feishu, setFeishu] = useLocalStorage("t3code:work-feishu:" + key, true, Schema.Boolean);
+  const [working, setWorking] = useLocalStorage("t3code:work-working:" + key, true, Schema.Boolean);
+  const [waiting, setWaiting] = useLocalStorage("t3code:work-waiting:" + key, true, Schema.Boolean);
+  const [linearOpen, setLinearOpen] = useLocalStorage(
+    "t3code:work-linear:" + key,
+    true,
     Schema.Boolean,
   );
-  const [recent, setRecent] = useLocalStorage("t3code:work-recent:" + key, false, Schema.Boolean);
+  const [memos, setMemos] = useLocalStorage("t3code:work-memos:" + key, false, Schema.Boolean);
+  const [recent, setRecent] = useLocalStorage("t3code:work-recent:" + key, true, Schema.Boolean);
   const [seenAt, setSeenAt] = useLocalStorage("t3code:work-waiting-seen:" + key, "", Schema.String);
-  const [memos, setMemos] = useState(false);
-  const [background, setBackground] = useState(false);
-  const [linearOpen, setLinearOpen] = useState(false);
-  const [notesOpen, setNotesOpen] = useState(false);
-  const [history, setHistory] = useState(false);
   const [log, setLog] = useState(false);
   const [limit, setLimit] = useState(20);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -1206,8 +1189,10 @@ function WorkPanel({
     if (enabled && query.dataUpdatedAt > 0) refreshArchive();
   }, [enabled, query.dataUpdatedAt, refreshArchive]);
   const shells = useQuietThreadShells();
+  const now = new Date(useNowMinute() + ":00Z");
   const completed = readCompletedGoals(
     enabled && !archive.error ? (archive.data?.contents ?? "") : "",
+    localWorkWeek(now),
   );
   const dismissOrphan = useGuaguaRailStore((state) => state.dismissOrphan);
   const groups = projectWork({
@@ -1231,11 +1216,10 @@ function WorkPanel({
   const linear = query.data?.linear ?? [];
   const notes = query.data?.feishuNotes ?? [];
   const urgentLinear = linear.filter((item) => item.urgent);
-  const shownLinear = linearOpen ? linear : urgentLinear;
+  const feishuCount = (radar?.count ?? 0) + notes.length;
   const changed = groups.waiting.filter(
     (goal) => (ledgerOf(goal)?.changedAt ?? "") > seenAt,
   ).length;
-  const decisionCount = pending + groups.decisions.length + groups.orphans.length;
   const request = useGuaguaRailStore((state) =>
     state.sectionRequest?.threadKey === key ? state.sectionRequest : null,
   );
@@ -1248,7 +1232,7 @@ function WorkPanel({
       const container = contentRef.current;
       if (!container || useGuaguaRailStore.getState().sectionRequest !== request) return;
       const section = container.querySelector<HTMLElement>(
-        `[data-manager-todos="${request.section}"]`,
+        `[data-manager-todos="${request.section === "decision" ? "waiting" : request.section}"]`,
       );
       if (section) {
         section.tabIndex = -1;
@@ -1259,8 +1243,6 @@ function WorkPanel({
     });
     return () => cancelAnimationFrame(frame);
   }, [request]);
-  const outcomes = groups.done.slice(0, 5);
-  const past = groups.done.slice(outcomes.length);
   const archiveTodo: ArchiveTodo = async (input) => {
     const entry = query.data?.items?.find(
       (item) => item.id === input.id && item.revision === input.revision,
@@ -1360,7 +1342,7 @@ function WorkPanel({
     updateLedger,
   };
   const rows = (items: WorkGoal[]) => <GoalList items={items} {...actions} />;
-  const today = new Date(useNowMinute() + "Z").toDateString();
+  const today = now.toDateString();
   const auditItems = [...relay.working, ...(relay.results ?? [])].filter((item) => {
     if (item.kind !== "child-thread") return true;
     const run = shells.find(
@@ -1384,14 +1366,9 @@ function WorkPanel({
     ? [...ops.pinned, ...ops.other, ...auditItems].sort((a, b) => stepTime(b) - stepTime(a))
     : [];
   const page = entries.slice(0, limit);
-  const liveBackground = groups.background.filter(
-    (goal) => goal.phase === "running" || goal.attention.length,
-  );
-  const quietBackground = groups.background.filter((goal) => !liveBackground.includes(goal));
-  // A fresh internal failure can arrive without a shell or be bound to a folded waiting goal.
-  // Keep its action visible exactly once, alongside the already visible live goals.
+  // Some internal failures have no shell. Show them once, even when their task is folded.
   const represented = new Set(
-    [...groups.decisions, ...active, ...liveBackground].flatMap((goal) => [
+    [...groups.decisions, ...active, ...groups.waiting, ...groups.memos].flatMap((goal) => [
       ...goal.attention,
       ...goal.steps.filter((step) => "receipt" in step && step.receipt.status === "running"),
     ]),
@@ -1403,6 +1380,10 @@ function WorkPanel({
       dismissed[receiptDismissKey(task)] !== String(task.updatedAt),
   );
 
+  const runningOps = standaloneOps.filter((task) => opsState(task.receipt) === "running");
+  const requests = standaloneOps.filter((task) => opsState(task.receipt) !== "running");
+  const decisionCount = pending + groups.decisions.length + groups.orphans.length + requests.length;
+  const waitingCount = decisionCount + groups.waiting.length;
   const receiptRow = (task: ManagerActivity) => (
     <li key={task.id}>
       <ActivityItem task={task} open={open} />
@@ -1418,224 +1399,199 @@ function WorkPanel({
         ref={contentRef}
         className="min-h-0 overflow-y-auto overscroll-contain px-2 pb-6 wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
-        <GoalList
-          items={groups.decisions}
-          decision={{
-            count: decisionCount,
-            inbox: (
-              <>
-                {inbox}
-                {groups.orphans.map((item) => (
-                  <OrphanChildRow
-                    key={item.key}
-                    item={item}
-                    leaving={false}
-                    onOpenThread={open}
-                    onDismiss={(entry) =>
-                      dismissOrphan(
-                        guaguaOrphanKey(entry.environmentId, entry.threadId),
-                        entry.updatedAt,
-                      )
-                    }
-                  />
-                ))}
-              </>
-            ),
-          }}
-          {...actions}
-        />
-        {(standaloneOps.length > 0 || liveBackground.length > 0) && (
-          <section data-manager-background="">
-            {standaloneOps.length > 0 && <ul>{standaloneOps.map(receiptRow)}</ul>}
-            {liveBackground.length > 0 && rows(liveBackground)}
-          </section>
-        )}
-        {query.error || query.data?.items === null ? (
-          <div className="flex items-center justify-between py-2 text-2xs text-muted-foreground">
-            {gt`To-do list unavailable`}
-            <Button size="xs" variant="outline" onClick={query.refresh}>{gt`Retry`}</Button>
-          </div>
-        ) : (
-          !query.data && <p className="py-2 text-xs text-muted-foreground">{gt`Loading…`}</p>
-        )}
-        {radar && radar.count > 0 && (
+        {feishuCount > 0 && (
           <section data-manager-radar="">
-            <h3 className="mt-2 flex min-h-7 items-center justify-between px-2.5 text-2xs font-medium tabular-nums">
-              <span>{gt`Feishu radar`}</span>
-              <span>{radar.count}</span>
-            </h3>
-            {radar.list}
-          </section>
-        )}
-        {notes.length > 0 && (
-          <section data-manager-feishu-notes="">
             <Disclosure
-              secondary
-              label={gt`Good to know`}
-              summary={notes[0]!.summary}
-              count={notes.length}
-              expanded={notesOpen}
-              toggle={() => setNotesOpen(!notesOpen)}
+              label={gt`Feishu messages`}
+              labelClassName="text-info-foreground"
+              count={feishuCount}
+              expanded={feishu}
+              toggle={() => setFeishu(!feishu)}
             />
-            {notesOpen && <FeishuNotes notes={notes} update={updateLedger} />}
-          </section>
-        )}
-        {linear.length > 0 && (
-          <section data-manager-linear="">
-            <Disclosure
-              label={gt`Linear updates`}
-              count={
-                urgentLinear.length
-                  ? gt`${{ count: linear.length }} · ${{ urgent: urgentLinear.length }} urgent`
-                  : linear.length
-              }
-              expanded={linearOpen}
-              toggle={() => setLinearOpen(!linearOpen)}
-            />
-            {shownLinear.length > 0 && (
-              <ul>
-                {shownLinear.map((item) => (
-                  <LinearRow
-                    key={item.key}
-                    item={item}
-                    update={updateLedger}
-                    onBringToChat={onBringToChat}
-                  />
-                ))}
-              </ul>
+            {feishu && (
+              <>
+                {radar?.list}
+                {notes.length > 0 && <FeishuNotes notes={notes} update={updateLedger} />}
+              </>
             )}
           </section>
         )}
         <section data-manager-todos="working">
-          <h3 className="mt-2 flex min-h-7 items-center justify-between px-2.5 text-2xs font-medium tabular-nums">
-            <span className="text-success-foreground">{gt`In progress`}</span>
-            <span>{active.length}</span>
-          </h3>
-          <GoalList items={active} {...actions} {...(reorder ? { reorder } : {})} />
+          <Disclosure
+            label={gt`In progress`}
+            labelClassName="text-success-foreground"
+            count={active.length + runningOps.length}
+            expanded={working}
+            toggle={() => setWorking(!working)}
+          />
+          {working && (
+            <>
+              {query.error || query.data?.items === null ? (
+                <div className="flex items-center justify-between py-2 text-2xs text-muted-foreground">
+                  {gt`To-do list unavailable`}
+                  <Button size="xs" variant="outline" onClick={query.refresh}>{gt`Retry`}</Button>
+                </div>
+              ) : (
+                !query.data && <p className="py-2 text-xs text-muted-foreground">{gt`Loading…`}</p>
+              )}
+              <GoalList items={active} {...actions} {...(reorder ? { reorder } : {})} />
+              {runningOps.length > 0 && <ul>{runningOps.map(receiptRow)}</ul>}
+              {(tasks.length > 0 || auditItems.length > 0) && (
+                <div data-work-log="" className="mt-1 grid">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost-muted"
+                    className="justify-self-end"
+                    aria-expanded={log}
+                    onClick={() => setLog(!log)}
+                  >
+                    <Clock3Icon aria-hidden />
+                    {gt`Activity log`} · {tasks.length + auditItems.length}
+                  </Button>
+                  {log &&
+                    ops.groups.map((group) => (
+                      <GuaguaOpsGroup
+                        key={JSON.stringify([group.environmentId, group.source])}
+                        group={group}
+                        render={receiptRow}
+                      />
+                    ))}
+                  {log &&
+                    [true, false].map((current) => {
+                      const group = page.filter(
+                        (step) => (new Date(stepTime(step)).toDateString() === today) === current,
+                      );
+                      return group.length ? (
+                        <div key={String(current)}>
+                          <h3 className="mt-4 mb-1 text-2xs font-medium text-muted-foreground">
+                            {current ? gt`Today` : gt`Earlier`}
+                          </h3>
+                          <ul className="divide-y divide-border/50">
+                            {group.map((step) => (
+                              <li key={"receipt" in step ? step.id : step.key}>
+                                {"receipt" in step ? (
+                                  <ActivityItem task={step} open={open} />
+                                ) : (
+                                  <RelayItem
+                                    item={step}
+                                    open={open}
+                                    review={() =>
+                                      contentRef.current
+                                        ?.querySelector("[data-manager-radar]")
+                                        ?.scrollIntoView({ block: "start" })
+                                    }
+                                  />
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ) : null;
+                    })}
+                  {entries.length > limit && (
+                    <Button
+                      size="xs"
+                      variant="ghost-muted"
+                      onClick={() => setLimit(limit + 20)}
+                    >{gt`Show more`}</Button>
+                  )}
+                </div>
+              )}
+            </>
+          )}
         </section>
         <section data-manager-todos="waiting">
           <Disclosure
-            label={gt`Waiting externally`}
+            label={gt({ context: "work panel section" })`Waiting`}
             labelClassName="text-(--manager-waiting-foreground)"
-            count={
-              changed
-                ? gt`${{ count: groups.waiting.length }} · ${{ changed }} updated`
-                : groups.waiting.length
-            }
+            summary={decisionCount ? gt`${{ count: decisionCount }} need your input` : ""}
+            count={changed ? gt`${{ count: waitingCount }} · ${{ changed }} updated` : waitingCount}
             expanded={waiting}
             toggle={toggleWaiting}
           />
-          {waiting && rows(groups.waiting)}
-        </section>
-        {groups.memos.length > 0 && (
-          <section data-manager-todos="memo">
-            <Disclosure
-              secondary
-              label={gt({ context: "work panel section" })`Memos`}
-              count={groups.memos.length}
-              expanded={memos}
-              toggle={() => setMemos(!memos)}
-            />
-            {memos && rows(groups.memos)}
-          </section>
-        )}
-        {(quietBackground.length > 0 || ops.groups.length > 0) && (
-          <section data-manager-background="">
-            {ops.groups.map((group) => (
-              <GuaguaOpsGroup
-                key={JSON.stringify([group.environmentId, group.source])}
-                group={group}
-                render={receiptRow}
-              />
-            ))}
-            {quietBackground.length > 0 && (
-              <>
-                <Disclosure
-                  secondary
-                  label={gt`Background activity`}
-                  summary={shortWorkTitle(quietBackground[0]!.title) || gt`Background task`}
-                  count={quietBackground.length}
-                  expanded={background}
-                  toggle={() => setBackground(!background)}
+          {waiting && (
+            <>
+              {inbox}
+              {groups.orphans.map((item) => (
+                <OrphanChildRow
+                  key={item.key}
+                  item={item}
+                  leaving={false}
+                  onOpenThread={open}
+                  onDismiss={(entry) =>
+                    dismissOrphan(
+                      guaguaOrphanKey(entry.environmentId, entry.threadId),
+                      entry.updatedAt,
+                    )
+                  }
                 />
-                {background && rows(quietBackground)}
-              </>
-            )}
-          </section>
-        )}
+              ))}
+              {requests.length > 0 && <ul>{requests.map(receiptRow)}</ul>}
+              {rows(groups.decisions)}
+              {decisionCount > 0 && groups.waiting.length > 0 && (
+                <div className="mx-2.5 mt-2 flex items-center gap-2 border-t border-border/60 pt-2 text-2xs text-muted-foreground">
+                  {gt`Waiting on others`}
+                  <span className="tabular-nums">{groups.waiting.length}</span>
+                </div>
+              )}
+              {rows(groups.waiting)}
+            </>
+          )}
+        </section>
+        <section data-manager-linear="">
+          <Disclosure
+            label={gt`Linear updates`}
+            count={
+              urgentLinear.length
+                ? gt`${{ count: linear.length }} · ${{ urgent: urgentLinear.length }} urgent`
+                : linear.length
+            }
+            expanded={linearOpen}
+            toggle={() => setLinearOpen(!linearOpen)}
+          />
+          {linearOpen && linear.length > 0 && (
+            <ul>
+              {linear.map((item) => (
+                <LinearRow
+                  key={item.key}
+                  item={item}
+                  update={updateLedger}
+                  onBringToChat={onBringToChat}
+                />
+              ))}
+            </ul>
+          )}
+        </section>
+        <section data-manager-todos="memo">
+          <Disclosure
+            secondary
+            label={gt({ context: "work panel section" })`Memos`}
+            count={groups.memos.length}
+            expanded={memos}
+            toggle={() => setMemos(!memos)}
+          />
+          {memos && rows(groups.memos)}
+        </section>
         <section data-work-results="">
           <Disclosure
+            secondary
             label={gt`Completed`}
+            summary={gt`This week · Resets Monday`}
             labelClassName="text-(--manager-outcomes-foreground)"
             count={groups.done.length}
             expanded={recent}
             toggle={() => setRecent(!recent)}
           />
-          {enabled && (archive.error || archive.data?.truncated) && (
-            <div className="flex items-center justify-between py-2 text-2xs">
-              {gt`History incomplete`}
-              <Button size="xs" variant="outline" onClick={archive.refresh}>{gt`Retry`}</Button>
-            </div>
-          )}
           {recent && (
             <>
-              {rows(outcomes)}
-              {past.length > 0 && (
-                <div data-work-history="">
-                  <Disclosure
-                    secondary
-                    label={gt`Completed history`}
-                    count={past.length}
-                    expanded={history}
-                    toggle={() => setHistory(!history)}
-                  />
-                  {history && rows(past)}
+              {enabled && (archive.error || archive.data?.truncated) && (
+                <div className="flex items-center justify-between py-2 text-2xs">
+                  {gt`History incomplete`}
+                  <Button size="xs" variant="outline" onClick={archive.refresh}>{gt`Retry`}</Button>
                 </div>
               )}
-              <div data-work-log="">
-                <Disclosure
-                  secondary
-                  label={gt`Activity log`}
-                  count={ops.pinned.length + ops.other.length + auditItems.length}
-                  expanded={log}
-                  toggle={() => setLog(!log)}
-                />
-                {log &&
-                  [true, false].map((current) => {
-                    const group = page.filter(
-                      (step) => (new Date(stepTime(step)).toDateString() === today) === current,
-                    );
-                    return group.length ? (
-                      <div key={String(current)}>
-                        <h3 className="mt-4 mb-1 text-2xs font-medium text-muted-foreground">
-                          {current ? gt`Today` : gt`Earlier`}
-                        </h3>
-                        <ul className="divide-y divide-border/50">
-                          {group.map((step) => (
-                            <li key={"receipt" in step ? step.id : step.key}>
-                              {"receipt" in step ? (
-                                <ActivityItem task={step} open={open} />
-                              ) : (
-                                <RelayItem
-                                  item={step}
-                                  open={open}
-                                  review={() => contentRef.current?.scrollTo(0, 0)}
-                                />
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    ) : null;
-                  })}
-                {entries.length > limit && (
-                  <Button
-                    size="xs"
-                    variant="ghost-muted"
-                    onClick={() => setLimit(limit + 20)}
-                  >{gt`Show more`}</Button>
-                )}
-              </div>
+              {rows(groups.done)}
             </>
           )}
         </section>

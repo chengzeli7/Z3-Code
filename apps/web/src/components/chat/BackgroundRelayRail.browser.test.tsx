@@ -2481,10 +2481,9 @@ it.each([false, true])(
       { locale: "en" },
     );
     const root = screen.container;
-    await act(() =>
-      root.querySelector<HTMLButtonElement>("[data-manager-background] button")!.click(),
-    );
-    const row = root.querySelector<HTMLElement>('[data-work-phase="waiting"]')!;
+    const row = root.querySelector<HTMLElement>(
+      '[data-manager-todos="working"] [data-work-phase="running"]',
+    )!;
     await userEvent.click(row.querySelector("button")!);
     expectExpandedWorkCard(row);
     const button = Array.from(root.querySelectorAll("button")).find(
@@ -2494,7 +2493,7 @@ it.each([false, true])(
     if (button) {
       await userEvent.click(button);
       expect(stop).toHaveBeenCalledExactlyOnceWith("follow");
-      await vi.waitFor(() => expect(root.querySelector('[data-work-phase="waiting"]')).toBeNull());
+      await vi.waitFor(() => expect(root.querySelector('[data-work-phase="running"]')).toBeNull());
     } else expect(stop).not.toHaveBeenCalled();
   },
 );
@@ -2545,7 +2544,9 @@ it.each(["light", "dark", "reduced"])(
       await using screen = await render(ui(true), { locale: "en" });
       // Live operations stay visible even when completed history is closed.
       expect(
-        screen.container.querySelectorAll('[data-manager-background] [data-work-phase="running"]'),
+        screen.container.querySelectorAll(
+          '[data-manager-todos="working"] [data-work-phase="running"]',
+        ),
       ).toHaveLength(2);
       const [a, b] = Array.from(
         screen.container.querySelectorAll<HTMLElement>('[data-work-phase="running"]'),

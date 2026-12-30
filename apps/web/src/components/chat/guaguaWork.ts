@@ -46,12 +46,29 @@ export function receiptDismissKey(task: ManagerActivity) {
   return "receipt:" + task.id;
 }
 
-export function readCompletedGoals(text: string): ManagerTodo[] {
+// DONE_LOG stores calendar dates, not UTC instants. Construct both Mondays locally
+// so a daylight-saving change cannot move the boundary by an hour.
+export function localWorkWeek(now: Date) {
+  const monday = now.getDate() - ((now.getDay() + 6) % 7);
+  const start = new Date(now.getFullYear(), now.getMonth(), monday).getTime();
+  const end = new Date(now.getFullYear(), now.getMonth(), monday + 7).getTime();
+  return (time: number) => time >= start && time < end;
+}
+
+export function readCompletedGoals(
+  text: string,
+  inWeek?: (time: number) => boolean,
+): ManagerTodo[] {
   const entries: ManagerTodo[] = [];
   for (const line of text.split(/\r?\n/).reverse()) {
     const body = /^-\s+\[[xX]\]\s+(.+)$/.exec(line)?.[1];
     if (!body) continue;
     const { fields, target } = parseTodoFields(body);
+    if (inWeek) {
+      const date = /^(\d{4}-\d{2}-\d{2})(?:\s|$)/.exec(fields[0] ?? "")?.[1] ?? fields[1];
+      if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !inWeek(Date.parse(date + "T00:00:00")))
+        continue;
+    }
     // Historical ledgers used both "date T123 | category" and "date | T123".
     const id = fields[0]?.replace(/^\d{4}-\d{2}-\d{2}\s+/, "") ?? "";
     const key = /^\d{4}-\d{2}-\d{2}$/.test(id) ? fields[1] : id;
@@ -240,7 +257,9 @@ export function projectWork(input: {
     };
     if (todo.threadId) claim(todo.threadId);
     for (const fact of todo.ledger?.facts ?? []) {
-      if (fact.kind === "thread" && fact.ref) claim(ThreadId.make(fact.ref));
+      if (fact.kind !== "thread" || !fact.ref) continue;
+      bind(fact.ref, goal);
+      claim(ThreadId.make(fact.ref));
     }
   }
   for (const todo of input.archive) {
@@ -371,14 +390,14 @@ export function projectWork(input: {
         ? childThreadId
         : null;
     const run = local && shells.get(local)?.latestRun?.runId;
+    const single = local && (liveSubscriptions.get(local) ?? 0) <= 1;
+    const matchesRun = run && run === (resultRunId ?? requestedRunId);
+    // A lone live subscription follows its thread across continuation runs.
+    // Competing subscriptions and historical results still need their own run.
     const current =
-      !run || (!requestedRunId && !resultRunId) || run === (resultRunId ?? requestedRunId);
+      !run || (!requestedRunId && !resultRunId) || matchesRun || (status === "running" && single);
     const active = outstanding.has(task) || status === "running";
-    const unambiguous =
-      local &&
-      current &&
-      ((liveSubscriptions.get(local) ?? 0) <= 1 ||
-        (run && run === (resultRunId ?? requestedRunId)));
+    const unambiguous = current && (single || matchesRun);
     const explicit = markerOf(task);
     const bound = local && unambiguous ? owner(local) : undefined;
     let goal = explicit ? (bound?.todos[0]?.id === explicit ? bound : goals.get(explicit)) : bound;
@@ -457,7 +476,7 @@ export function projectWork(input: {
       else if (shell?.latestRun?.status === "queued") phase = "queued";
     } else {
       if (item.subjectUrl) goal = prOwners.get(item.subjectUrl);
-      if (item.stepKind !== "running" || item.workflowKind === "pr_watch") phase = "waiting";
+      if (item.stepKind !== "running" && item.workflowKind !== "pr_watch") phase = "waiting";
     }
     if (!goal || goal.phase === "done") {
       goal = newGoal(item.key, item.title ?? "", phase, null);
@@ -476,16 +495,13 @@ export function projectWork(input: {
   }
   const all = [...goals.values()].filter((goal) => goal.todos.length || goal.steps.length);
   for (const goal of all) goal.steps.sort((a, b) => stepTime(b) - stepTime(a));
-  // A number the ledger has not delivered yet is still tracked work.
-  const tracked = (goal: WorkGoal) => goal.todos.length > 0 || /^T\d+$/.test(goal.key);
   const open = all.filter((g) => g.phase !== "decision" && g.phase !== "done");
   return {
     orphans,
     decisions: all.filter((g) => g.phase === "decision"),
-    active: open.filter((g) => tracked(g) && (g.phase === "running" || g.phase === "queued")),
-    waiting: open.filter((g) => tracked(g) && g.phase === "waiting"),
+    active: open.filter((g) => g.phase === "running" || g.phase === "queued"),
+    waiting: open.filter((g) => g.phase === "waiting"),
     memos: open.filter((g) => g.phase === "memo"),
-    background: open.filter((g) => !tracked(g)),
     done: all.filter((g) => g.phase === "done"),
   };
 }
