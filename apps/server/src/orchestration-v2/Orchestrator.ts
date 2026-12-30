@@ -192,6 +192,9 @@ import {
   CommandPolicyV2,
   canSteerInPlace,
   inPlaceStartupTarget,
+  firstDirectQueuedRun,
+  runIsFinishing,
+  supportsInPlaceInput,
   followUpOwnerRun,
   goalCommandStopsActiveRun,
   isActiveRun,
@@ -1359,8 +1362,7 @@ function nextQueuedRun(
 ): OrchestrationV2Run | undefined {
   const ordered = queuedRunsInDeliveryOrder(projection);
   if (manager) {
-    const direct = new Set(projection.messages.filter(isDirectMessage).map((m) => m.id));
-    const first = ordered.find((run) => !run.queueHeld && direct.has(run.userMessageId));
+    const first = firstDirectQueuedRun(projection, ordered);
     if (first || beforeInput) return first;
   }
   return ordered.find(
@@ -1606,6 +1608,33 @@ function withoutSection({ section: _, ...stamp }: MonitorPullRequestStamp) {
   return stamp;
 }
 
+function withoutQueueSteering(run: OrchestrationV2Run): OrchestrationV2Run {
+  const { steerWhenReadyRunId: _target, steerInPlace: _intent, ...rest } = run;
+  return rest;
+}
+
+function releaseSteer(run: OrchestrationV2Run, now: DateTime.Utc) {
+  return {
+    type: "run.updated" as const,
+    threadId: run.threadId,
+    runId: run.id,
+    ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
+    providerInstanceId: run.providerInstanceId,
+    occurredAt: now,
+    payload: withoutQueueSteering(run),
+  };
+}
+
+function releaseBoundSteers(
+  runs: readonly OrchestrationV2Run[],
+  targetId: RunId,
+  now: DateTime.Utc,
+) {
+  return runs
+    .filter((r) => r.status === "queued" && r.steerInPlace && r.steerWhenReadyRunId === targetId)
+    .map((run) => releaseSteer(run, now));
+}
+
 function queuedRunCancellationEvents(
   projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
   run: OrchestrationV2Run,
@@ -1621,7 +1650,12 @@ function queuedRunCancellationEvents(
       ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
       providerInstanceId: run.providerInstanceId,
       occurredAt: now,
-      payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
+      payload: {
+        ...withoutQueueSteering(run),
+        status: "cancelled",
+        queuePosition: null,
+        completedAt: now,
+      },
     },
   ];
   if (attempt !== undefined && rootNode !== undefined) {
@@ -3184,7 +3218,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ...(rootNode === undefined ? {} : { nodeId: rootNode.id }),
         providerInstanceId: queuedRun.providerInstanceId,
         occurredAt: now,
-        payload: { ...queuedRun, status: "failed", queuePosition: null, completedAt: now },
+        payload: {
+          ...withoutQueueSteering(queuedRun),
+          status: "failed",
+          queuePosition: null,
+          completedAt: now,
+        },
       },
     ]);
   });
@@ -3928,7 +3967,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           ? "explicit-queue"
           : "automatic-queue";
       const startingRun: OrchestrationV2Run = {
-        ...queuedRun,
+        ...withoutQueueSteering(queuedRun),
         providerThreadId: queuedProviderThread.id,
         ordinal,
         status: "starting",
@@ -4743,24 +4782,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     if (pending.length === 0) checkedSteers.set(threadId, run.activeAttemptId);
     for (const queued of pending) {
-      yield* dispatchWithReceiptEffect({
+      const commandId = CommandId.make(
+        `command:deferred-steer:${queued.id}:${run.id}:${run.activeAttemptId}`,
+      );
+      const delivered = yield* dispatchWithReceiptEffect({
         type: "queued-message.promote-to-steer",
-        commandId: CommandId.make(
-          `command:deferred-steer:${queued.id}:${run.id}:${run.activeAttemptId}`,
-        ),
+        commandId,
         threadId,
         queuedRunId: queued.id,
         targetRunId: run.id,
         ...(queued.steerInPlace ? { unattended: true } : {}),
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Failed to deliver a deferred steer", {
-            threadId,
-            runId: queued.id,
-            cause,
-          }),
-        ),
-      );
+      }).pipe(Effect.result);
+      if (delivered._tag === "Success") continue;
+      // A dispatch error can follow a committed send. Only a persisted rejection
+      // makes the input safe to release, and an unknown result must not be overtaken.
+      const receipt = yield* commandReceipts.getByCommandId(commandId);
+      if (
+        Option.isSome(receipt) &&
+        receipt.value.threadId === threadId &&
+        receipt.value.status === "rejected"
+      ) {
+        if (queued.steerInPlace)
+          yield* writeSystemEvents([releaseSteer(queued, yield* DateTime.now)]);
+        continue;
+      }
+      yield* Effect.logWarning("Deferred steer result is unconfirmed", {
+        threadId,
+        runId: queued.id,
+        cause: delivered.failure,
+      });
+      break;
     }
   });
 
@@ -4774,8 +4825,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             const { runs, providerTurns } = yield* projectionStore.getThreadRecords(
               threadId,
               ["runs", "providerTurns"],
-              { runStatuses: ["queued", "running"] },
+              { runStatuses: ["queued", "preparing", "starting", "running", "waiting"] },
             );
+            // Restore bindings only to a still queued or active target, even if
+            // the process stopped before the terminal reaction could release them.
+            const live = new Set(runs.map((r) => r.id));
+            const now = yield* DateTime.now;
+            const orphaned = runs.filter(
+              (r) =>
+                r.status === "queued" &&
+                r.steerInPlace &&
+                r.steerWhenReadyRunId &&
+                !live.has(r.steerWhenReadyRunId),
+            );
+            if (orphaned.length)
+              yield* writeSystemEvents(orphaned.map((r) => releaseSteer(r, now)));
             const run = runs.find(
               (r) =>
                 r.status === "running" &&
@@ -10321,6 +10385,23 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               .map((candidate) => candidate.queuePosition ?? candidate.ordinal),
           ) + 1;
       }
+      const canWaitInPlace =
+        foreground &&
+        supportsInPlaceInput(queuedCapabilities.turns, command.attachments.length > 0);
+      if (
+        foreground &&
+        steerWhenReadyRunId &&
+        (!canWaitInPlace || queuedProviderThread.id !== startup?.providerThreadId)
+      ) {
+        steerWhenReadyRunId = undefined;
+      }
+      const ownsNextTurn =
+        canWaitInPlace &&
+        runIsFinishing(projection, queueBehindRun) &&
+        queuedProviderThread.id === queueBehindRun.providerThreadId &&
+        modelSelectionsEqual(queueBehindRun.modelSelection, modelSelection) &&
+        !firstDirectQueuedRun(projection) &&
+        !queueIsHeld;
       const run: OrchestrationV2Run = {
         ...deliveryFields,
         ...(command.modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
@@ -10337,10 +10418,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         status: "queued",
         ...(command.explicitQueue === true ? { explicitQueue: true as const } : {}),
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
-        ...(foreground &&
-        (steerWhenReadyRunId !== undefined ||
-          (queueBehindRun.status === "waiting" &&
-            !projection.runs.some((r) => r.status === "queued" && !r.internalDelivery)))
+        ...(ownsNextTurn || (canWaitInPlace && steerWhenReadyRunId !== undefined)
           ? { steerInPlace: true as const }
           : {}),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
@@ -15056,6 +15134,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       cause: "The current turn can't take this message as is, so it stays queued.",
     });
     if (target?.internalDelivery) return yield* unattendedRefusal;
+    const targetTurns = target && providerTurnCapabilities(projection, target);
     const deferredInPlace = queuedRun.steerInPlace && queuedRun.steerWhenReadyRunId !== undefined;
     if (
       deferredInPlace &&
@@ -15068,7 +15147,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.steerInPlace &&
       (!target ||
         !isActiveRun(target) ||
+        runIsFinishing(projection, target) ||
+        !isDirectMessage(queuedMessage) ||
         !modelSelectionsEqual(target.modelSelection, modelSelection) ||
+        queuedRun.providerThreadId !== target.providerThreadId ||
+        (targetTurns && !supportsInPlaceInput(targetTurns, queuedMessage.attachments.length > 0)) ||
         isSlashCommand(queuedMessage) ||
         (targetMessage && isNativeMaintenanceCommand(targetMessage)) ||
         (target.status === "running" &&
@@ -15229,6 +15312,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .get(target.providerInstanceId)
         .pipe(mapDispatchError(command));
       const capabilities = yield* adapter.getCapabilities().pipe(mapDispatchError(command));
+      if (
+        command.steerInPlace &&
+        !supportsInPlaceInput(capabilities.turns, queuedMessage.attachments.length > 0)
+      ) {
+        return yield* unattendedRefusal;
+      }
       yield* commandPolicy
         .decideSteeringExecution({
           commandId: command.commandId,
@@ -15252,6 +15341,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
       return;
     }
+    for (const event of releaseBoundSteers(projection.runs, queuedRun.id, now))
+      yield* emitEvent(event);
     yield* emitEvent({
       type: "run.updated",
       threadId: command.threadId,
@@ -15260,7 +15351,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       providerInstanceId: queuedRun.providerInstanceId,
       occurredAt: now,
       payload: {
-        ...queuedRun,
+        ...withoutQueueSteering(queuedRun),
         status: "cancelled",
         queuePosition: null,
         completedAt: now,
@@ -15453,6 +15544,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     yield* emitQueuedRunCancellation({ command, events, projection, run: queuedRun, now });
     const emitEvent = emit(events, command);
+    for (const event of releaseBoundSteers(projection.runs, queuedRun.id, now))
+      yield* emitEvent(event);
     const guest = queuedMessage?.context?.guest;
     if (guest !== undefined) {
       const thread = guestShareAfterCancelledSend(projection.thread, guest, now);
@@ -15612,15 +15705,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? queuedRun
         : { ...queuedRun, modelSelection, providerInstanceId: modelSelection.instanceId };
     if (
-      updatedRun.steerWhenReadyRunId !== undefined &&
+      (updatedRun.steerInPlace || updatedRun.steerWhenReadyRunId !== undefined) &&
       (isSlashCommand({
         text: command.text,
         attachments: command.attachments ?? queuedMessage.attachments,
       }) ||
+        (updatedRun.steerInPlace &&
+          !modelSelectionsEqual(queuedRun.modelSelection, modelSelection)) ||
         (yield* limitForbidsParkedSteer))
     ) {
-      const { steerWhenReadyRunId: _, ...queued } = updatedRun;
-      updatedRun = queued;
+      updatedRun = withoutQueueSteering(updatedRun);
+      for (const event of releaseBoundSteers(projection.runs, queuedRun.id, now))
+        yield* emitEvent(event);
     }
     if (updatedRun !== queuedRun) {
       yield* emitEvent({
@@ -21750,6 +21846,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ),
               Effect.andThen(
                 Effect.gen(function* () {
+                  // A target can finish before its first ready event. Release every
+                  // dependent, including held input that won't start on its own.
+                  const queued = yield* projectionStore.getThreadRecords(threadId, ["runs"], {
+                    runStatuses: ["queued"],
+                  });
+                  const released = releaseBoundSteers(queued.runs, run.id, yield* DateTime.now);
+                  if (released.length) yield* writeSystemEvents(released);
                   // A newer run that ended since has its own reaction decide on the queue.
                   if (afterCaptureFailure) {
                     const { runs } = yield* projectionStore.getThreadRecords(threadId, ["runs"]);

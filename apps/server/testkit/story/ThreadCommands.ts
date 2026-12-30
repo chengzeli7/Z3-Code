@@ -340,7 +340,7 @@ export const Thread = {
   promoteQueued: (
     threadId: ThreadId,
     indexOrRunId: number | RunId = 0,
-    options: { readonly unattended?: boolean } = {},
+    options: { readonly unattended?: boolean; readonly steerInPlace?: true } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
     label: `queued-message.promote-to-steer (${String(indexOrRunId)})`,
@@ -361,6 +361,7 @@ export const Thread = {
         threadId: tid,
         queuedRunId: queued,
         targetRunId,
+        ...(options.steerInPlace ? { steerInPlace: true as const } : {}),
         ...(options.unattended === undefined ? {} : { unattended: options.unattended }),
       };
     }),

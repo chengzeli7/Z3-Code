@@ -172,6 +172,7 @@ import {
   prepareTurnAttachments,
   restoreComposerDraft,
 } from "./chatViewSend";
+import { managerDraftCanSteer, type ManagerSteering } from "./managerSteering";
 import { environmentReconnection, trackOutgoingMessage } from "./instantSend";
 import type {
   EnvironmentProject,
@@ -291,7 +292,7 @@ interface ComposerSendInput {
   readonly sendQueuesBehindSetup: boolean;
   /** Messages show as sent at once and never wait for you: a manager chat reads like a messenger. */
   readonly sendsInstantly: boolean;
-  readonly steerInPlace: boolean;
+  readonly managerSteering: ManagerSteering | null;
   readonly inPlaceTargetMessageId: MessageId | null;
   readonly isDraftHeroState: boolean;
   readonly panelAnimationsActive: boolean;
@@ -398,7 +399,7 @@ export function useComposerSend(input: ComposerSendInput) {
     isSendBusy,
     sendQueuesBehindSetup,
     sendsInstantly,
-    steerInPlace,
+    managerSteering,
     inPlaceTargetMessageId,
     isDraftHeroState,
     panelAnimationsActive,
@@ -1198,6 +1199,19 @@ export function useComposerSend(input: ComposerSendInput) {
         return;
       }
     }
+    const inPlace =
+      instant &&
+      managerSteering !== null &&
+      !sendCtx.shownPendingApprovalIds.length &&
+      !activeEnvironmentUnavailable &&
+      !directAnnotation &&
+      managerDraftCanSteer(
+        managerSteering,
+        ctxSelectedModelSelection,
+        messageTextForSend,
+        composerAttachmentsSnapshot.length > 0,
+        freshArm !== undefined,
+      );
     const plainProjectBaseBranch = readWorktreeBaseBranch(activeProject);
     const {
       missingWorktreeBaseBranch,
@@ -1222,11 +1236,10 @@ export function useComposerSend(input: ComposerSendInput) {
       // A manager prompt can reach the server during the previous turn's checkpoint.
       // Keep the user's intent even when there is no running turn in the local view.
       dispatchMode:
-        instant && dispatchMode === "auto" && !sendCtx?.shownPendingApprovalIds.length
-          ? steerInPlace &&
-            submissionIntent !== "alternate" &&
-            !activeEnvironmentUnavailable &&
-            !directAnnotation
+        instant &&
+        !sendCtx.shownPendingApprovalIds.length &&
+        (dispatchMode === "auto" || (managerSteering !== null && dispatchMode === "steer"))
+          ? inPlace && submissionIntent !== "alternate"
             ? "steer"
             : "queue"
           : dispatchMode,
@@ -1869,10 +1882,7 @@ export function useComposerSend(input: ComposerSendInput) {
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
           ...(instant ? { resendUntilAnswered: true } : {}),
-          ...(instant &&
-          steerInPlace &&
-          turnDispatchMode === "steer" &&
-          !sendCtx?.shownPendingApprovalIds.length
+          ...(inPlace && turnDispatchMode === "steer"
             ? { steerInPlace: true, inPlaceTargetMessageId }
             : {}),
           ...(freshArm === undefined ? {} : { freshContext: true }),

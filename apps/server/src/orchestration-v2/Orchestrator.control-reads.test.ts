@@ -3107,84 +3107,233 @@ it.effect("a message waits for the worktree a launch is still preparing", () =>
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, WorktreeSetupTracker.layer))),
 );
 
-it.effect(
-  "keeps the first prompt after capture and binds concurrent clients only to that prompt",
-  () =>
-    Effect.gen(function* () {
-      const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const projections = yield* ProjectionStore.ProjectionStoreV2;
-      const threadId = ThreadId.make("capture-window");
-      yield* orchestrator.dispatch({
-        type: "thread.create",
-        commandId: CommandId.make("create-capture-window"),
+it.effect.each([
+  "concurrent",
+  "withdraw",
+  "edit-head",
+  "turn-ended",
+  "background",
+  "priority",
+  "starting-priority",
+  "safe-priority",
+  "unsupported",
+] as const)("keeps the first prompt after capture (%s)", (scenario) =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("capture-window");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-capture-window"),
+      threadId,
+      projectId: ProjectId.make("project:window"),
+      title: "Waiting",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const send = (text: string, anchor: string | null = null) =>
+      orchestrator.dispatch({
+        type: "message.dispatch",
         threadId,
-        projectId: ProjectId.make("project:window"),
-        title: "Waiting",
-        modelSelection,
-        runtimeMode: "full-access",
-        interactionMode: "default",
-        branch: null,
-        worktreePath: null,
+        commandId: CommandId.make("send-" + text),
+        messageId: MessageId.make(text),
         createdBy: "user",
         creationSource: "web",
+        modelSelection,
+        text,
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        deliveryIntent: "steer",
+        steerInPlace: true,
+        inPlaceTargetMessageId: anchor === null ? null : MessageId.make(anchor),
       });
-      const send = (text: string, anchor: string | null = null) =>
-        orchestrator.dispatch({
-          type: "message.dispatch",
-          threadId,
-          commandId: CommandId.make("send-" + text),
-          messageId: MessageId.make(text),
-          createdBy: "user",
-          creationSource: "web",
-          modelSelection,
-          text,
-          attachments: [],
-          dispatchMode: { type: "start_immediately" },
-          deliveryIntent: "steer",
-          steerInPlace: true,
-          inPlaceTargetMessageId: anchor === null ? null : MessageId.make(anchor),
-        });
-      yield* send("old");
-      const current = () => projections.getThreadProjection(threadId);
-      const old = (yield* current()).runs[0]!;
+    yield* send("old");
+    const current = () => projections.getThreadProjection(threadId);
+    const old = (yield* current()).runs[0]!;
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("capture-waiting"),
+      threadId,
+      type: "run.updated",
+      occurredAt: now,
+      payload: {
+        ...old,
+        status:
+          scenario === "turn-ended"
+            ? "running"
+            : scenario === "starting-priority" || scenario === "safe-priority"
+              ? "starting"
+              : "waiting",
+      },
+    });
+    if (scenario === "starting-priority" || scenario === "unsupported") {
+      const provider = (yield* current()).providerThreads.find(
+        (thread) => thread.id === old.providerThreadId,
+      )!;
+      const sessionId = ProviderSessionId.make("unsafe");
       yield* projections.apply({
-        id: EventId.make("capture-waiting"),
+        id: EventId.make("unsafe-session"),
+        type: "provider-session.attached",
         threadId,
-        type: "run.updated",
-        occurredAt: yield* DateTime.now,
-        payload: { ...old, status: "waiting" },
+        occurredAt: now,
+        payload: {
+          id: sessionId,
+          driver: adapter.driver,
+          providerInstanceId: instanceId,
+          status: "ready",
+          cwd: "/repo",
+          model: modelSelection.model,
+          capabilities: {
+            ...CodexProviderCapabilities,
+            turns: {
+              ...CodexProviderCapabilities.turns,
+              activeSteeringInterruptsTools: true,
+            },
+          },
+          createdAt: now,
+          updatedAt: now,
+          lastError: null,
+        },
       });
-      yield* send("first");
-      yield* Effect.all([send("second", "first"), send("third"), send("second", "first")], {
-        concurrency: 3,
+      yield* projections.apply({
+        id: EventId.make("unsafe-thread"),
+        type: "provider-thread.updated",
+        threadId,
+        occurredAt: now,
+        payload: { ...provider, providerSessionId: sessionId },
       });
-      yield* send("late", "old");
-      const { runs } = yield* current();
-      assert.lengthOf(runs, 5);
-      const head = runs[1]!;
-      assert.equal(head.userMessageId, "first");
-      assert.equal(head.status, "queued");
-      assert.equal(head.steerInPlace, true);
-      assert.isUndefined(head.steerWhenReadyRunId);
-      assert.deepEqual(
-        runs.slice(2).map((r) => r.steerWhenReadyRunId),
-        [head.id, head.id, undefined],
-      );
-      assert.deepEqual(yield* projections.getRecoveryThreadIds("pending-in-place"), [threadId]);
-      yield* orchestrator.resumeQueuedRuns;
-      assert.deepEqual(
-        (yield* current()).runs.map((r) => r.status),
-        ["waiting", "queued", "queued", "queued", "queued"],
-      );
+    }
+    if (scenario === "turn-ended") {
+      yield* projections.apply({
+        id: EventId.make("capture-turn-ended"),
+        threadId,
+        type: "provider-turn.updated",
+        occurredAt: now,
+        payload: {
+          id: ProviderTurnId.make("previous"),
+          providerThreadId: old.providerThreadId!,
+          nodeId: old.rootNodeId!,
+          runAttemptId: old.activeAttemptId!,
+          nativeTurnRef: null,
+          ordinal: 1,
+          status: "completed",
+          startedAt: now,
+          completedAt: now,
+        },
+      });
+    }
+    if (scenario === "background") {
       yield* orchestrator.dispatch({
-        type: "queued-run.cancel",
-        commandId: CommandId.make("withdraw-first"),
+        type: "message.dispatch",
         threadId,
-        runId: head.id,
+        commandId: CommandId.make("background"),
+        messageId: MessageId.make("receipt"),
+        createdBy: "agent",
+        creationSource: "mcp",
+        modelSelection,
+        text: "background",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
       });
-      yield* send("replacement", "first");
-      assert.isUndefined((yield* current()).runs.at(-1)?.steerWhenReadyRunId);
-    }).pipe(Effect.provide(layerTest)),
+    }
+    yield* send("first");
+    const first = (yield* current()).runs.at(-1)!;
+    if (scenario === "unsupported") {
+      assert.isUndefined(first.steerInPlace);
+      return;
+    }
+    if (
+      scenario === "priority" ||
+      scenario === "starting-priority" ||
+      scenario === "safe-priority"
+    ) {
+      const result = yield* orchestrator
+        .dispatch({
+          type: "queued-message.promote-to-steer",
+          commandId: CommandId.make("promote"),
+          threadId,
+          targetRunId: old.id,
+          queuedRunId: first.id,
+          steerInPlace: true,
+        })
+        .pipe(Effect.result);
+      if (scenario === "safe-priority") {
+        assert.equal(result._tag, "Success");
+        const queued = (yield* current()).runs.at(-1)!;
+        assert.equal(queued.steerWhenReadyRunId, old.id);
+        assert.isTrue(queued.steerInPlace);
+        return;
+      }
+      assert.equal(result._tag, "Failure");
+      if (result._tag === "Failure") assert.match(String(result.failure.cause), /stays queued/);
+      assert.equal((yield* current()).runs.at(-1)?.status, "queued");
+      return;
+    }
+    if (scenario !== "concurrent") {
+      yield* send("second", "first");
+      assert.equal(first.steerInPlace, true);
+      assert.equal((yield* current()).runs.at(-1)?.steerWhenReadyRunId, first.id);
+      if (scenario === "edit-head") {
+        yield* orchestrator.dispatch({
+          type: "queued-run.edit",
+          commandId: CommandId.make("edit-head"),
+          threadId,
+          runId: first.id,
+          text: "/review staged",
+        });
+        for (const run of (yield* current()).runs.slice(1)) {
+          assert.isUndefined(run.steerWhenReadyRunId);
+          assert.isUndefined(run.steerInPlace);
+        }
+      }
+      if (scenario === "withdraw") {
+        yield* orchestrator.dispatch({
+          type: "queued-run.cancel",
+          commandId: CommandId.make("withdraw-head"),
+          threadId,
+          runId: first.id,
+        });
+        const remaining = (yield* current()).runs.at(-1)!;
+        assert.isUndefined(remaining.steerWhenReadyRunId);
+        assert.isUndefined(remaining.steerInPlace);
+      }
+      return;
+    }
+    yield* Effect.all([send("second", "first"), send("third"), send("second", "first")], {
+      concurrency: 3,
+    });
+    yield* send("late", "old");
+    const { runs } = yield* current();
+    assert.lengthOf(runs, 5);
+    const head = runs[1]!;
+    assert.equal(head.userMessageId, "first");
+    assert.equal(head.status, "queued");
+    assert.equal(head.steerInPlace, true);
+    assert.isUndefined(head.steerWhenReadyRunId);
+    assert.deepEqual(
+      runs.slice(2).map((r) => r.steerWhenReadyRunId),
+      [head.id, undefined, undefined],
+    );
+    assert.deepEqual(yield* projections.getRecoveryThreadIds("pending-in-place"), [threadId]);
+    yield* orchestrator.resumeQueuedRuns;
+    assert.deepEqual(
+      (yield* current()).runs.map((r) => r.status),
+      ["waiting", "queued", "queued", "queued", "queued"],
+    );
+    yield* orchestrator.dispatch({
+      type: "queued-run.cancel",
+      commandId: CommandId.make("withdraw-first"),
+      threadId,
+      runId: head.id,
+    });
+    yield* send("replacement", "first");
+    assert.isUndefined((yield* current()).runs.at(-1)?.steerWhenReadyRunId);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("queues a send behind a run whose instance was removed", () =>

@@ -4094,7 +4094,15 @@ async function openMessenger(
     projectId,
     title: mode === "manager" ? "小米粥" : "Coding",
     pinned: true as const,
-    ...(running ? messengerTurn(history.id, name, provider) : {}),
+    ...(running
+      ? messengerTurn(history.id, name, provider)
+      : provider !== "ready"
+        ? {
+            ...messengerTurn(history.id, name, provider),
+            runs: history.runs,
+            providerTurns: [],
+          }
+        : {}),
     items: running ? history.items.slice(0, 1) : history.items,
   };
   const other = threadWithHistory(`${name}-other`, 1);
@@ -4772,6 +4780,69 @@ it.each(["starting", "pending"] as const)(
   },
 );
 
+it.each(["model", "slash", "restart", "text"] as const)(
+  "keeps an ineligible idle manager draft out of the current turn (%s)",
+  async (reason) => {
+    await using _opened = await openMessenger(
+      "idle-" + reason,
+      false,
+      "manager",
+      "enter",
+      reason === "text" || reason === "restart" ? reason : "ready",
+    );
+    using _uploads = acceptAttachmentUploads();
+    if (reason === "model") {
+      await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
+      await page.getByRole("option", { name: /GPT-5\.5/ }).click();
+      await userEvent.keyboard("{Escape}");
+    }
+    if (reason === "text") {
+      const input = document.querySelector<HTMLInputElement>(
+        'form[data-chat-composer-form] input[type="file"]',
+      )!;
+      const files = new DataTransfer();
+      files.items.add(new File([PNG], "photo.png", { type: "image/png" }));
+      input.files = files.files;
+      await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+      await vi.waitFor(() =>
+        expect(
+          document.querySelector('form[data-chat-composer-form] img[alt="photo.png"]'),
+        ).toBeTruthy(),
+      );
+    }
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await sendText(reason === "slash" ? "/review staged" : "下一轮再说");
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+    const sent = sentMessages()[0]!;
+    if (reason === "text") expect(sent.attachments).toHaveLength(1);
+    if (reason === "model") expect(sent.modelSelection?.model).toBe("gpt-5.5");
+    expect(sent.steerInPlace).toBeUndefined();
+    expect(sent.inPlaceTargetMessageId).toBeUndefined();
+    expect(sent.deliveryIntent).toBeUndefined();
+    expect(sent.dispatchMode).toEqual({ type: "queue_after_active" });
+  },
+);
+
+it("keeps a queued slash command withdrawable without offering priority send", async () => {
+  await using opened = await openMessenger("slash-priority", true);
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await sendText("/review staged");
+  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+  const sent = sentMessages()[0]!;
+  expect(sent.steerInPlace).toBeUndefined();
+  const { queued } = await projectQueuedMessage(opened.manager.id, sent, true);
+  const withdraw = page.getByRole("button", { name: "撤回" });
+  await expect.element(withdraw).toBeVisible();
+  expect(document.querySelector("[data-manager-queued]")?.textContent).not.toContain("优先发送");
+  expect(receipts()).toEqual([]);
+  await userEvent.click(withdraw);
+  await vi.waitFor(() =>
+    expect(dispatchedCommands().filter((c) => c.type === "queued-run.cancel")).toMatchObject([
+      { runId: queued.id },
+    ]),
+  );
+});
+
 it("shows a single preparation status for a manager send waiting on capture", async () => {
   await using opened = await openMessenger("drain", false);
   await userEvent.click(page.getByTestId("composer-editor"));
@@ -4952,6 +5023,7 @@ async function projectQueuedMessage(
 ) {
   const queued: OrchestrationV2Run = {
     ...runningRun(threadId, "queued-next", 2, sent.messageId),
+    providerThreadId: ProviderThreadId.make(`${threadId}-provider`),
     status: "queued",
     startedAt: null,
     queueHeld: true,

@@ -1,6 +1,7 @@
 import {
   type ChatAttachment,
   CommandId,
+  latestProviderTurnForAttempt,
   type OrchestrationV2Command,
   OrchestrationV2ProviderCapabilities,
   type OrchestrationV2GoalCommand,
@@ -19,6 +20,8 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import { isDirectMessage } from "./managerForeground.ts";
+import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 
 export const CanRememberProjectApproval = Context.Reference<boolean>(
   "t3/orchestration-v2/CanRememberProjectApproval",
@@ -238,6 +241,36 @@ export function unattendedSteerAllowed(
   );
 }
 
+export function firstDirectQueuedRun(
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
+  ordered = queuedRunsInDeliveryOrder(projection),
+) {
+  const direct = new Set(projection.messages.filter(isDirectMessage).map((m) => m.id));
+  return ordered.find((run) => !run.queueHeld && direct.has(run.userMessageId));
+}
+
+export function runIsFinishing(
+  projection: Pick<OrchestrationV2ThreadProjection, "providerTurns">,
+  run: OrchestrationV2Run,
+) {
+  const turn = latestProviderTurnForAttempt(projection.providerTurns, run.activeAttemptId);
+  return (
+    run.status === "waiting" ||
+    (turn !== undefined && turn.status !== "running" && turn.status !== "pending")
+  );
+}
+
+export function supportsInPlaceInput(
+  turns: OrchestrationV2ProviderCapabilities["turns"],
+  hasAttachments: boolean,
+) {
+  return (
+    turns.supportsActiveSteering === true &&
+    !turns.activeSteeringInterruptsTools &&
+    !(hasAttachments && turns.activeSteeringAcceptsAttachments === false)
+  );
+}
+
 /** A default steer can wait only for a foreground prompt in this same conversation.
  * A completed turn temporarily reads as waiting while its checkpoint is being saved.
  * In that window the first default prompt owns the next turn, never the retiring one. */
@@ -250,59 +283,31 @@ export function inPlaceStartupTarget(
   modelSelection: ModelSelection,
 ): OrchestrationV2Run | undefined {
   const active = projection.runs.findLast(isActiveRun);
-  if (
-    !active ||
-    active.internalDelivery ||
-    projection.runs.some((r) => r.status === "queued" && r.queueHeld)
-  )
-    return;
-  const turn = projection.providerTurns.findLast((t) => t.runAttemptId === active.activeAttemptId);
-  const finishing =
-    active.status === "waiting" ||
-    (turn !== undefined && turn.status !== "running" && turn.status !== "pending");
-  const target = finishing
-    ? projection.runs
-        .filter((r) => r.status === "queued" && !r.internalDelivery)
-        .toSorted(
-          (a, b) =>
-            (a.queuePosition ?? a.ordinal) - (b.queuePosition ?? b.ordinal) ||
-            a.ordinal - b.ordinal,
-        )[0]
-    : active;
+  if (!active || projection.runs.some((r) => r.status === "queued" && r.queueHeld)) return;
+  const finishing = runIsFinishing(projection, active);
+  const target = finishing ? firstDirectQueuedRun(projection) : active;
   if (
     !target ||
+    target.internalDelivery ||
     (finishing && (!target.steerInPlace || target.steerWhenReadyRunId !== undefined)) ||
     target.freshContext ||
     target.outputSchema ||
     target.explicitQueue ||
     target.providerThreadId !== active.providerThreadId ||
     !modelSelectionsEqual(target.modelSelection, modelSelection) ||
-    (command.inPlaceTargetMessageId != null &&
+    (command.inPlaceTargetMessageId !== undefined &&
       command.inPlaceTargetMessageId !== target.userMessageId)
   )
     return;
   const message = projection.messages.find((m) => m.id === target.userMessageId);
-  if (
-    !message ||
-    message.createdBy !== "user" ||
-    message.scheduledTaskId ||
-    message.notification ||
-    message.delegatedCompletion ||
-    isSlashCommand(message)
-  )
-    return;
+  if (!message || !isDirectMessage(message) || isSlashCommand(message)) return;
   const turns = providerTurnCapabilities(projection, target);
-  if (
-    turns &&
-    (!turns.supportsActiveSteering ||
-      turns.activeSteeringInterruptsTools ||
-      (command.attachments.length && turns.activeSteeringAcceptsAttachments === false))
-  )
-    return;
+  if (turns && !supportsInPlaceInput(turns, command.attachments.length > 0)) return;
   if (
     !finishing &&
-    turn?.status === "running" &&
     active.status === "running" &&
+    latestProviderTurnForAttempt(projection.providerTurns, active.activeAttemptId)?.status ===
+      "running" &&
     !projection.runs.some(
       (r) => r.status === "queued" && r.steerWhenReadyRunId === active.id && r.steerInPlace,
     )
@@ -327,12 +332,10 @@ export function canSteerInPlace(
   return (
     targetMessage !== undefined &&
     !isNativeMaintenanceCommand(targetMessage) &&
-    projection.providerTurns.some(
-      (turn) => turn.runAttemptId === target.activeAttemptId && turn.status === "running",
-    ) &&
-    turns?.supportsActiveSteering === true &&
-    turns.activeSteeringInterruptsTools !== true &&
-    !(hasAttachments && turns.activeSteeringAcceptsAttachments === false) &&
+    latestProviderTurnForAttempt(projection.providerTurns, target.activeAttemptId)?.status ===
+      "running" &&
+    turns !== undefined &&
+    supportsInPlaceInput(turns, hasAttachments) &&
     modelSelectionsEqual(target.modelSelection, modelSelection)
   );
 }

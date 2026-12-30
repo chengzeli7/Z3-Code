@@ -3,12 +3,14 @@ import {
   runStopRequested,
 } from "@t3tools/client-runtime/state/thread-workflows";
 import {
+  latestProviderTurnForAttempt,
   TurnItemId,
   type EnvironmentId,
   type OrchestrationV2ProjectedTurnItem,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { isSlashCommand } from "@t3tools/shared/composerTrigger";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { useEffect, useRef } from "react";
 import { threadEnvironment } from "../../state/threads";
@@ -74,13 +76,11 @@ export function managerQueueStatus(projection: Projection, runId: RunId) {
   if (!targetId) return "starting";
   const target = projection.runs.find((run) => run.id === targetId);
   if (!target || target.queueHeld || runStopRequested(projection, targetId)) return "queued";
+  const turn = latestProviderTurnForAttempt(projection.providerTurns, target.activeAttemptId);
   return target.status === "queued" ||
     target.status === "preparing" ||
     target.status === "starting" ||
-    (target.status === "running" &&
-      !projection.providerTurns.some(
-        (turn) => turn.runAttemptId === target.activeAttemptId && turn.status !== "pending",
-      ))
+    (target.status === "running" && (!turn || turn.status === "pending"))
     ? "steering"
     : "queued";
 }
@@ -117,7 +117,10 @@ export function managerSteerTarget(projection: Projection, runId: RunId) {
   const turns = projection.providerSessions.find(
     (session) => session.id === provider?.providerSessionId,
   )?.capabilities.turns;
+  const turn = latestProviderTurnForAttempt(projection.providerTurns, active?.activeAttemptId);
   return workflow.canPromoteToSteer &&
+    active?.providerThreadId === next?.run.providerThreadId &&
+    (!turn || turn.status === "running" || turn.status === "pending") &&
     turns?.supportsActiveSteering === true &&
     !turns.activeSteeringInterruptsTools &&
     !(turns.activeSteeringAcceptsAttachments === false && next?.message?.attachments.length) &&
@@ -128,6 +131,8 @@ export function managerSteerTarget(projection: Projection, runId: RunId) {
     !workflow.activeRun?.internalDelivery &&
     next?.message &&
     isManagerUserMessage(next.message) &&
+    !isSlashCommand(next.message) &&
+    !next.message.scheduledTaskId &&
     !next.stopBlocksPromotion &&
     !next.startsOwnTurn &&
     !next.run.steerWhenReadyRunId

@@ -9,6 +9,9 @@ interface Scene {
   readonly compacting?: boolean;
   readonly sender?: "user" | "agent";
   readonly parked?: boolean;
+  readonly slash?: boolean;
+  readonly ended?: boolean;
+  readonly switched?: boolean;
 }
 
 /** One message waiting behind a turn that is running, or that has just ended. */
@@ -21,6 +24,7 @@ function sceneProjection(scene: Scene) {
         ordinal: 1,
         status: scene.active ?? "completed",
         userMessageId: "first",
+        providerThreadId: "provider-thread",
         activeAttemptId: "attempt",
         startedAt: 1,
       },
@@ -29,6 +33,7 @@ function sceneProjection(scene: Scene) {
         ordinal: 2,
         status: "queued",
         userMessageId: "second",
+        providerThreadId: scene.switched ? "other" : "provider-thread",
         startedAt: null,
         ...(scene.held ? { queueHeld: true } : {}),
         ...(scene.parked ? { steerWhenReadyRunId: "ahead" } : {}),
@@ -46,7 +51,7 @@ function sceneProjection(scene: Scene) {
         id: "second",
         role: "user",
         createdBy: scene.sender ?? "user",
-        text: "2",
+        text: scene.slash ? "/review staged" : "2",
         attachments: [],
       },
     ],
@@ -66,7 +71,9 @@ function sceneProjection(scene: Scene) {
         },
       },
     ],
-    providerTurns: scene.active ? [{ runAttemptId: "attempt", status: "running" }] : [],
+    providerTurns: scene.active
+      ? [{ runAttemptId: "attempt", status: scene.ended ? "completed" : "running" }]
+      : [],
     turnItems: scene.stopped ? [{ runId: "ahead", type: "run_interrupt_request" }] : [],
   } as never;
 }
@@ -91,7 +98,14 @@ describe("passing on a manager message the server queued", () => {
     expect(target({ interruptOnly: true })).toBeNull();
     expect(target({ compacting: true })).toBeNull();
     expect(target({ parked: true })).toBeNull();
+    expect(target({ switched: true })).toBeNull();
     expect(target({ sender: "agent" })).toBeNull();
+  });
+
+  it.each([{ slash: true }, { ended: true }] as const)("hides priority send for %j", (scene) => {
+    expect(
+      managerSteerTarget(sceneProjection({ active: "running", ...scene }), "queued" as never),
+    ).toBeNull();
   });
 
   it("starts a held message once nothing is running, but not against a stop", () => {

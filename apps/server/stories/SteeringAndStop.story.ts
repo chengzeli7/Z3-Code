@@ -21,6 +21,91 @@ describe("Spec: Steering & Completion Races", () => {
   const story = Story.make({ name: "steering-completion" });
   const inPlace = { deliveryIntent: "steer", steerInPlace: true } as const;
 
+  it.effect("clears a refused startup binding so later input can steer immediately", () => {
+    const t = Thread.ref("startup-refusal");
+    return Story.make({
+      name: "startup-refusal",
+      providers: {
+        codex: { driver: "codex", needsOwnTurn: ({ text }) => Effect.succeed(text === "separate") },
+      },
+    })(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first", inPlace)),
+      Story.call(Provider.startTurn),
+      Story.when(Thread.send(t, "separate", inPlace)),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.resumeQueuedRuns(),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[1]?.status, "queued");
+        assert.isUndefined(runs[1]?.steerWhenReadyRunId);
+        assert.isUndefined(runs[1]?.steerInPlace);
+      }),
+      Story.when(Thread.send(t, "later", inPlace)),
+      Story.call(Provider.steerTurn, { threadId: t, text: "later" }),
+      Story.succeed(Provider.steerTurn),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "separate"),
+    );
+  });
+
+  it.effect("clears both startup flags when editing into a command", () => {
+    const t = Thread.ref("startup-edit");
+    return story(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first", inPlace)),
+      Story.call(Provider.startTurn),
+      Story.when(Thread.send(t, "second", inPlace)),
+      Story.when(Thread.editQueued(t, 0, { text: "/review changes" })),
+      Story.projection(t, ({ runs }) => {
+        assert.isUndefined(runs[1]?.steerWhenReadyRunId);
+        assert.isUndefined(runs[1]?.steerInPlace);
+      }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.runs(t, ["running", "queued"]),
+    );
+  });
+
+  it.effect.each([
+    { supportsActiveSteering: false, supportsSteeringByInterruptRestart: true },
+    { supportsActiveSteering: true, activeSteeringInterruptsTools: true },
+    { supportsActiveSteering: true, activeSteeringAcceptsAttachments: false },
+  ])("refuses unsafe startup priority sends %j", (turns) => {
+    const t = Thread.ref("startup-priority");
+    return Story.make({
+      name: "startup-priority",
+      providers: { codex: { driver: "codex", capabilities: { turns } } },
+    })(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first", inPlace)),
+      Story.call(Provider.startTurn),
+      Story.when(
+        Thread.send(t, "second", {
+          explicitQueue: true,
+          attachments: [
+            ChatImageAttachment.make({
+              type: "image",
+              id: ChatAttachmentId.make("photo-12345678-1234-1234-1234-123456789abc"),
+              name: "photo.png",
+              mimeType: "image/png",
+              sizeBytes: 12,
+            }),
+          ],
+        }),
+      ),
+      Story.when(Thread.promoteQueued(t, 0, { steerInPlace: true })),
+      Story.rejected("OrchestratorDispatchError", /stays queued/),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[1]?.status, "queued");
+        assert.isUndefined(runs[1]?.steerWhenReadyRunId);
+      }),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.runs(t, ["running", "queued"]),
+    );
+  });
+
   it.effect(
     "delivers startup in-place messages in order exactly once and honors withdrawal",
     () => {
@@ -147,31 +232,34 @@ describe("Spec: Steering & Completion Races", () => {
     );
   });
 
+  function missFirstReady(name: string) {
+    let missed = false;
+    const recovery = Story.make({
+      name,
+      wrapProjectionStore: (store) => ({
+        ...store,
+        getThreadRecords: Effect.fn("test.getThreadRecords")(function* (threadId, fields, filter) {
+          if (
+            !missed &&
+            fields.length === 1 &&
+            fields[0] === "runs" &&
+            filter?.runStatuses?.join(",") === "queued,running"
+          ) {
+            missed = true;
+            return yield* new ProjectionStore.ProjectionStoreReadError({ threadId });
+          }
+          return yield* store.getThreadRecords(threadId, fields, filter);
+        }),
+      }),
+    });
+    return { recovery, missedReady: () => missed };
+  }
+
   it.effect(
     "recovers a missed startup notification once, even with repeated recovery and a late ready event",
     () => {
       const t = Thread.ref("recover-startup");
-      let missed = false;
-      const recovery = Story.make({
-        name: "recover-startup",
-        wrapProjectionStore: (store) => ({
-          ...store,
-          getThreadRecords: Effect.fn("test.getThreadRecords")(
-            function* (threadId, fields, filter) {
-              if (
-                !missed &&
-                fields.length === 1 &&
-                fields[0] === "runs" &&
-                filter?.runStatuses?.join(",") === "queued,running"
-              ) {
-                missed = true;
-                return yield* new ProjectionStore.ProjectionStoreReadError({ threadId });
-              }
-              return yield* store.getThreadRecords(threadId, fields, filter);
-            },
-          ),
-        }),
-      });
+      const { recovery, missedReady } = missFirstReady("recover-startup");
       return recovery(
         Story.when(Thread.create(t)),
         Story.when(Thread.send(t, "first", inPlace)),
@@ -180,13 +268,72 @@ describe("Spec: Steering & Completion Races", () => {
         Story.succeed(Provider.startTurn),
         Story.emit(Provider.turnRunning(t)),
         Story.runs(t, ["running", "queued"]),
-        Story.projection(t, () => assert.isTrue(missed)),
+        Story.projection(t, () => assert.isTrue(missedReady())),
         Story.resumeQueuedRuns(),
         Story.call(Provider.steerTurn, { threadId: t, text: "second" }),
         Story.resumeQueuedRuns(),
         Story.emit(Provider.turnRunning(t)),
         Story.succeed(Provider.steerTurn),
         Story.runs(t, ["running", "cancelled"]),
+      );
+    },
+  );
+
+  it.effect("honors withdrawal before startup recovery even after a late ready event", () => {
+    const t = Thread.ref("startup-cancel-recovery");
+    const { recovery, missedReady } = missFirstReady("startup-cancel-recovery");
+    return recovery(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first", inPlace)),
+      Story.call(Provider.startTurn),
+      Story.when(Thread.send(t, "withdraw", inPlace)),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.projection(t, () => assert.isTrue(missedReady())),
+      Story.when(Thread.cancelQueued(t)),
+      Story.resumeQueuedRuns(),
+      Story.emit(Provider.turnRunning(t)),
+      Story.runs(t, ["running", "cancelled"]),
+      Story.when(Thread.send(t, "later", inPlace)),
+      Story.call(Provider.steerTurn, { threadId: t, text: "later" }),
+      Story.succeed(Provider.steerTurn),
+    );
+  });
+
+  it.effect.each(["failed", "completed"] as const)(
+    "releases every startup binding if the target ends before promotion (%s)",
+    (outcome) => {
+      const t = Thread.ref("startup-before-ready");
+      const { recovery, missedReady } = missFirstReady("startup-before-ready");
+      return recovery(
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "first", inPlace)),
+        Story.call(Provider.startTurn),
+        Story.when(Thread.send(t, "second", inPlace)),
+        Story.when(Thread.send(t, "third", inPlace)),
+        Story.projection(t, ({ runs }) => {
+          assert.equal(runs[2]?.steerWhenReadyRunId, runs[0]?.id);
+        }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(t)),
+        Story.projection(t, () => assert.isTrue(missedReady())),
+        ...(outcome === "failed"
+          ? [
+              Story.emit(Provider.turnFailed(t, { message: "transient 502" })),
+              Story.runs(t, ["failed", "queued:held", "queued:held"]),
+            ]
+          : [
+              Story.emit(Provider.turnCompleted(t)),
+              Story.turnStarts(t, "second"),
+              Story.runs(t, ["completed", "running", "queued"]),
+            ]),
+        Story.projection(t, ({ runs }) => {
+          for (const run of runs.slice(1)) {
+            assert.isUndefined(run.steerWhenReadyRunId);
+            assert.isUndefined(run.steerInPlace);
+          }
+        }),
+        Story.resumeQueuedRuns(),
       );
     },
   );

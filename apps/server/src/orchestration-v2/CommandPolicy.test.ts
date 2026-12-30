@@ -384,6 +384,17 @@ it("binds a default follow-up to the foreground queue head during capture, never
   } as const;
   const pick = (runs: typeof projection.runs) =>
     CommandPolicy.inPlaceStartupTarget({ ...input, runs }, command, modelSelection);
+  assert.isUndefined(
+    CommandPolicy.inPlaceStartupTarget(
+      {
+        ...input,
+        runs: [{ ...head, status: "starting", activeAttemptId: null }],
+        providerTurns: [],
+      },
+      { ...command, inPlaceTargetMessageId: null },
+      modelSelection,
+    ),
+  );
   assert.equal(pick([previous]), undefined);
   assert.equal(pick(input.runs)?.id, head.id);
   assert.equal(pick([previous, other]), undefined);

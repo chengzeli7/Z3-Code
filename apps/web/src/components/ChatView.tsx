@@ -112,6 +112,7 @@ import {
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
   AuthTerminalOperateScope,
+  latestProviderTurnForAttempt,
   missingWorkspacePath,
   WORKSPACE_MISSING_ERROR_CODE,
   type AssistantCitation,
@@ -177,7 +178,10 @@ import {
 import { formatModelSlugName, resolveSelectableModel } from "@t3tools/shared/model";
 import { projectScriptCwd, resolveProjectScripts } from "@t3tools/shared/projectScripts";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
-import { orchestrationV2WorktreePending } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  latestExecutedRun,
+  orchestrationV2WorktreePending,
+} from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveTerminalSessionLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { useAtomValue } from "@effect/atom-react";
 import {
@@ -1954,8 +1958,15 @@ export default function ChatView(props: ChatViewProps) {
   const managerActive = managerMode
     ? serverProjection?.runs.find((run) => run.id === activeRuntime?.activeRunId)
     : undefined;
+  const managerTurn =
+    managerActive && serverProjection
+      ? latestProviderTurnForAttempt(serverProjection.providerTurns, managerActive.activeAttemptId)
+      : undefined;
   const managerRun =
-    managerActive && managerActive.status !== "waiting" && !activeActivityRun?.turnEnded
+    managerActive &&
+    managerActive.status !== "waiting" &&
+    !(activeActivityRun?.runId === managerActive.id && activeActivityRun.turnEnded) &&
+    (!managerTurn || managerTurn.status === "running" || managerTurn.status === "pending")
       ? managerActive
       : managerMode
         ? serverProjection?.runs.find(
@@ -1966,8 +1977,12 @@ export default function ChatView(props: ChatViewProps) {
               !run.queueHeld,
           )
         : undefined;
-  const managerProvider = managerRun
-    ? serverProjection?.providerThreads.find((thread) => thread.id === managerRun.providerThreadId)
+  const managerProvider = managerMode
+    ? serverProjection?.providerThreads.find(
+        (thread) =>
+          thread.id ===
+          (managerRun?.providerThreadId ?? serverProjection.thread.activeProviderThreadId),
+      )
     : undefined;
   const managerTurns = managerProvider
     ? serverProjection?.providerSessions.find(
@@ -1981,10 +1996,17 @@ export default function ChatView(props: ChatViewProps) {
       optimisticUserMessages.find((message) => message.inputIntent !== "queued_turn")?.id ??
       null)
     : null;
-  const managerSelection = managerRun?.modelSelection ?? activeThread?.modelSelection;
+  // An idle model picker can already reflect a draft change during the old turn's capture.
+  const managerSelection =
+    managerRun?.modelSelection ??
+    (managerMode && serverProjection
+      ? latestExecutedRun(serverProjection.runs)?.modelSelection
+      : undefined) ??
+    activeThread?.modelSelection;
   const managerSteering = !managerMode
     ? null
     : activeEnvironmentUnavailable ||
+        !canSteer ||
         !managerSelection ||
         managerRun?.internalDelivery ||
         (managerRun?.status === "running" && !managerTurns) ||
@@ -1996,11 +2018,7 @@ export default function ChatView(props: ChatViewProps) {
           acceptsAttachments: managerTurns?.activeSteeringAcceptsAttachments !== false,
           pending:
             managerPrompt !== null &&
-            (managerRun?.status !== "running" ||
-              !serverProjection?.providerTurns.some(
-                (turn) =>
-                  turn.runAttemptId === managerRun.activeAttemptId && turn.status === "running",
-              )),
+            (managerRun?.status !== "running" || managerTurn?.status !== "running"),
         };
   const managerQueueActions = useManagerQueueDelivery({
     enabled: hideBackgroundRelayTurns && canOperateThread && !activeEnvironmentUnavailable,
@@ -4222,7 +4240,7 @@ export default function ChatView(props: ChatViewProps) {
     isSendBusy,
     sendQueuesBehindSetup,
     sendsInstantly: hideBackgroundRelayTurns,
-    steerInPlace: managerMode,
+    managerSteering,
     inPlaceTargetMessageId: managerPrompt,
     isDraftHeroState,
     panelAnimationsActive,

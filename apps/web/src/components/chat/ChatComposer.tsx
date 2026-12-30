@@ -85,23 +85,16 @@ import {
   pastedSecretReferenceFiles,
 } from "@t3tools/client-runtime/secret-request";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  isSlashCommand,
-  isTriggerAtPromptStart,
-  serializeComposerFileLink,
-} from "@t3tools/shared/composerTrigger";
+import { isTriggerAtPromptStart, serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import {
   canFallbackLocalFileToPath,
   type FolderDropTarget,
   folderDropTarget,
   resolveLocalFilePath,
 } from "./folderDrop";
+import { managerDraftCanSteer, type ManagerSteering } from "./managerSteering";
 import { splitTransferredFiles } from "./workspaceFileDrop";
-import {
-  createModelSelection,
-  modelSelectionsEqual,
-  normalizeModelSlug,
-} from "@t3tools/shared/model";
+import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import {
   lazy,
@@ -538,14 +531,7 @@ export interface ChatComposerProps {
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
   isGuaguaManager?: boolean;
-  managerSteering?:
-    | "queue"
-    | {
-        readonly modelSelection: ModelSelection;
-        readonly acceptsAttachments: boolean;
-        readonly pending: boolean;
-      }
-    | null;
+  managerSteering?: ManagerSteering | null;
   hasGuaguaCardQuote?: boolean;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
@@ -1598,11 +1584,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const canSteer =
     threadCanSteer &&
     (!managerDraft ||
-      (managerSteering !== "queue" &&
-        modelSelectionsEqual(managerSteering.modelSelection, selectedModelSelection) &&
-        (managerSteering.acceptsAttachments || !hasAttachments) &&
-        !freshSessionArmed &&
-        (hasAttachments || !isSlashCommand({ text: prompt, attachments: [] }))));
+      managerDraftCanSteer(
+        managerSteering,
+        selectedModelSelection,
+        prompt,
+        hasAttachments,
+        freshSessionArmed,
+      ));
   const pendingManager = managerDraft && managerSteering !== "queue" && managerSteering.pending;
   const dispatchRunning = phase === "running" || phase === "connecting" || pendingManager;
   const followUpBehavior =
