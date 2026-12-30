@@ -1093,14 +1093,16 @@ function Disclosure({
     <button
       type="button"
       className={cn(
-        "mt-2 flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-2 text-start text-2xs hover:bg-foreground/8 focus-visible:outline-ring",
+        "mt-2 flex min-h-8 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-start text-2xs hover:bg-foreground/8 focus-visible:outline-ring",
         secondary ? "text-muted-foreground" : "bg-foreground/4",
       )}
       aria-expanded={expanded}
       onClick={toggle}
     >
       <ChevronRightIcon aria-hidden className={cn("size-3.5 shrink-0", expanded && "rotate-90")} />
-      <span className={cn("shrink-0 font-medium", labelClassName)}>{label}</span>
+      <span className={cn("shrink-0 text-sm leading-4.5 font-semibold", labelClassName)}>
+        {label}
+      </span>
       <span className="min-w-0 flex-1 truncate text-muted-foreground">{summary}</span>
       <span className="shrink-0 rounded-full bg-foreground/6 px-1.5 font-medium tabular-nums">
         {count}
@@ -1437,18 +1439,23 @@ function WorkPanel({
               <GoalList items={active} {...actions} {...(reorder ? { reorder } : {})} />
               {runningOps.length > 0 && <ul>{runningOps.map(receiptRow)}</ul>}
               {(tasks.length > 0 || auditItems.length > 0) && (
-                <div data-work-log="" className="mt-1 grid">
-                  <Button
+                <div data-work-log="" className="mt-1.5 grid min-w-0 grid-cols-1">
+                  <button
                     type="button"
-                    size="xs"
-                    variant="ghost-muted"
-                    className="justify-self-end"
+                    className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-foreground/6 bg-foreground/3 px-2.5 py-1.5 text-start text-xs leading-4 font-medium text-muted-foreground transition-colors hover:border-foreground/10 hover:bg-foreground/6 hover:text-foreground focus-visible:outline-ring active:bg-foreground/8"
                     aria-expanded={log}
                     onClick={() => setLog(!log)}
                   >
-                    <Clock3Icon aria-hidden />
-                    {gt`Activity log`} · {tasks.length + auditItems.length}
-                  </Button>
+                    <Clock3Icon aria-hidden className="size-3.5 shrink-0" />
+                    <span className="truncate">{gt`Activity log`}</span>
+                    <span className="shrink-0 tabular-nums">
+                      · {tasks.length + auditItems.length}
+                    </span>
+                    <ChevronRightIcon
+                      aria-hidden
+                      className={cn("ms-auto size-3.5 shrink-0", log && "rotate-90")}
+                    />
+                  </button>
                   {log &&
                     ops.groups.map((group) => (
                       <GuaguaOpsGroup

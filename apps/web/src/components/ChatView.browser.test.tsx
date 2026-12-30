@@ -2436,6 +2436,14 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     expect(card.textContent).not.toContain("T270");
     expect(card.querySelector("[data-work-project]")?.textContent).toBe("z3-code");
     expect(card.querySelector("[data-work-title]")?.textContent).toBe("验证后台任务切换分组");
+    const workHeading = todos("working")!.querySelector("button")!;
+    const logToggle = rail.querySelector<HTMLButtonElement>("[data-work-log] > button")!;
+    const fontSize = (node: Element) => Number.parseFloat(getComputedStyle(node).fontSize);
+    expect(fontSize(workHeading.querySelector("span")!)).toBeGreaterThan(
+      fontSize(card.querySelector("[data-work-title]")!),
+    );
+    expect(logToggle.getBoundingClientRect().width).toBe(workHeading.getBoundingClientRect().width);
+    expect(logToggle.getAttribute("aria-expanded")).toBe("false");
     expect(card.textContent).not.toContain(progress);
     await act(() => card.querySelector("button")!.click());
     expect(card.textContent).toContain(progress);
@@ -2472,6 +2480,7 @@ it.each(["manager", "ordinary", "legacy"] as const)(
     const showActivity = () =>
       act(() => document.querySelector<HTMLButtonElement>("[data-work-log] > button")!.click());
     await showActivity();
+    expect(logToggle.getAttribute("aria-expanded")).toBe("true");
     await vi.waitFor(() => expect(document.querySelectorAll("[data-work-log] li")).toHaveLength(2));
     const scroller = document.querySelector<HTMLElement>(".messages-timeline-scroll")!;
     scroller.scrollTop = scroller.scrollHeight;
