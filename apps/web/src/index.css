@@ -3698,6 +3698,20 @@ code {
   }
 }
 
+/* Leave the queue buttons reachable beside the rail on compact desktop windows. */
+@container (52rem <= width < 70rem) {
+  [data-manager-chat]:has([data-manager-queued]) > [data-manager-backdrop] {
+    display: none;
+  }
+
+  [data-manager-chat]:has([data-manager-queued]) > [data-manager-activity] {
+    position: static;
+    border-block-end: none;
+    border-end-start-radius: 0;
+    box-shadow: none;
+  }
+}
+
 [data-manager-chat] [data-manager-html],
 [data-manager-chat] [data-message-role="assistant"] [data-thread-find-text],
 [data-manager-chat] [data-timeline-row-kind="sent-message"] > div {

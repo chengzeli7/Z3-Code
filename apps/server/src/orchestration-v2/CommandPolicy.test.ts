@@ -343,3 +343,73 @@ layer("CommandPolicyV2", (it) => {
       }),
   );
 });
+
+it("binds a default follow-up to the foreground queue head during capture, never the retiring turn", () => {
+  const projection = dispatchProjection(baseCapabilities);
+  const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "test" };
+  const previous = { ...projection.runs[0]!, status: "waiting" as const, modelSelection };
+  const head = {
+    ...previous,
+    id: RunId.make("next"),
+    userMessageId: MessageId.make("first"),
+    status: "queued" as const,
+    steerInPlace: true as const,
+    ordinal: 2,
+  };
+  const other = { ...head, id: RunId.make("other"), ordinal: 3, steerWhenReadyRunId: head.id };
+  const message = {
+    ...projection.messages[0]!,
+    id: head.userMessageId,
+    createdBy: "user" as const,
+  };
+  const input = {
+    ...projection,
+    runs: [previous, other, head],
+    messages: [...projection.messages, message],
+    providerTurns: projection.providerTurns.map((t) => ({ ...t, status: "completed" as const })),
+  };
+  const command = {
+    type: "message.dispatch",
+    commandId,
+    threadId,
+    createdBy: "user",
+    creationSource: "web",
+    messageId: MessageId.make("second"),
+    deliveryIntent: "steer",
+    steerInPlace: true,
+    inPlaceTargetMessageId: head.userMessageId,
+    dispatchMode: { type: "start_immediately" },
+    text: "second",
+    attachments: [],
+  } as const;
+  const pick = (runs: typeof projection.runs) =>
+    CommandPolicy.inPlaceStartupTarget({ ...input, runs }, command, modelSelection);
+  assert.equal(pick([previous]), undefined);
+  assert.equal(pick(input.runs)?.id, head.id);
+  assert.equal(pick([previous, other]), undefined);
+  for (const override of [
+    { explicitQueue: true },
+    { queueHeld: true },
+    { freshContext: true },
+    { providerThreadId: ProviderThreadId.make("other") },
+    { modelSelection: { ...modelSelection, model: "different" } },
+  ] as const) {
+    assert.equal(pick([previous, { ...head, ...override }]), undefined);
+  }
+  assert.equal(
+    CommandPolicy.inPlaceStartupTarget(
+      input,
+      { ...command, inPlaceTargetMessageId: previous.userMessageId },
+      modelSelection,
+    ),
+    undefined,
+  );
+  assert.equal(
+    CommandPolicy.inPlaceStartupTarget(
+      { ...input, messages: [{ ...message, createdBy: "agent" }] },
+      command,
+      modelSelection,
+    ),
+    undefined,
+  );
+});

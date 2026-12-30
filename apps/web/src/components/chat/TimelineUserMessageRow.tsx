@@ -1423,11 +1423,13 @@ function UserTimelineRow({
             ? gt({
                 context: "receipt under a sent message, with the time the agent read it",
               })`Read ${{ time: formatBubbleTime(row.delivery.readAt ?? row.createdAt) }}`
-            : row.delivery.state === "delivered"
-              ? gt({
-                  context: "receipt under a sent message the agent has not read yet",
-                })`Delivered`
-              : gt`Sending…`}
+            : row.delivery.state === "starting"
+              ? gt`Preparing to start`
+              : row.delivery.state === "delivered"
+                ? gt({
+                    context: "receipt under a sent message the agent has not read yet",
+                  })`Delivered`
+                : gt`Sending…`}
         </span>
       ) : null}
       {note ? (
@@ -1460,7 +1462,13 @@ function ManagerQueuedActions({ row }: { row: Extract<TimelineRow, { kind: "mess
       data-manager-queued=""
       className="flex flex-wrap items-center justify-end gap-x-1.5 text-2xs text-muted-foreground"
     >
-      <span>{gt`Waiting for the previous reply`}</span>
+      <span>
+        {actions?.status === "starting"
+          ? gt`Preparing to start`
+          : actions?.status === "steering"
+            ? gt`Preparing to interject`
+            : gt`Waiting for the previous reply`}
+      </span>
       {actions?.steer && (
         <Button
           type="button"

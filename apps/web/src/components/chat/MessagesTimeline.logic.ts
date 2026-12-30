@@ -568,7 +568,7 @@ export type TimelineLatestRun = Pick<
 >;
 
 export interface MessageDelivery {
-  readonly state: "sending" | "delivered" | "read";
+  readonly state: "sending" | "starting" | "delivered" | "read";
   readonly readAt?: string;
 }
 

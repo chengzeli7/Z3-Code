@@ -3107,6 +3107,86 @@ it.effect("a message waits for the worktree a launch is still preparing", () =>
   }).pipe(Effect.provide(Layer.mergeAll(layerTest, WorktreeSetupTracker.layer))),
 );
 
+it.effect(
+  "keeps the first prompt after capture and binds concurrent clients only to that prompt",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const threadId = ThreadId.make("capture-window");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create-capture-window"),
+        threadId,
+        projectId: ProjectId.make("project:window"),
+        title: "Waiting",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const send = (text: string, anchor: string | null = null) =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          threadId,
+          commandId: CommandId.make("send-" + text),
+          messageId: MessageId.make(text),
+          createdBy: "user",
+          creationSource: "web",
+          modelSelection,
+          text,
+          attachments: [],
+          dispatchMode: { type: "start_immediately" },
+          deliveryIntent: "steer",
+          steerInPlace: true,
+          inPlaceTargetMessageId: anchor === null ? null : MessageId.make(anchor),
+        });
+      yield* send("old");
+      const current = () => projections.getThreadProjection(threadId);
+      const old = (yield* current()).runs[0]!;
+      yield* projections.apply({
+        id: EventId.make("capture-waiting"),
+        threadId,
+        type: "run.updated",
+        occurredAt: yield* DateTime.now,
+        payload: { ...old, status: "waiting" },
+      });
+      yield* send("first");
+      yield* Effect.all([send("second", "first"), send("third"), send("second", "first")], {
+        concurrency: 3,
+      });
+      yield* send("late", "old");
+      const { runs } = yield* current();
+      assert.lengthOf(runs, 5);
+      const head = runs[1]!;
+      assert.equal(head.userMessageId, "first");
+      assert.equal(head.status, "queued");
+      assert.equal(head.steerInPlace, true);
+      assert.isUndefined(head.steerWhenReadyRunId);
+      assert.deepEqual(
+        runs.slice(2).map((r) => r.steerWhenReadyRunId),
+        [head.id, head.id, undefined],
+      );
+      assert.deepEqual(yield* projections.getRecoveryThreadIds("pending-in-place"), [threadId]);
+      yield* orchestrator.resumeQueuedRuns;
+      assert.deepEqual(
+        (yield* current()).runs.map((r) => r.status),
+        ["waiting", "queued", "queued", "queued", "queued"],
+      );
+      yield* orchestrator.dispatch({
+        type: "queued-run.cancel",
+        commandId: CommandId.make("withdraw-first"),
+        threadId,
+        runId: head.id,
+      });
+      yield* send("replacement", "first");
+      assert.isUndefined((yield* current()).runs.at(-1)?.steerWhenReadyRunId);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("queues a send behind a run whose instance was removed", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

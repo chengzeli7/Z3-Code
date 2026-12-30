@@ -387,7 +387,7 @@ describe("messages sent while the manager is answering", () => {
     chat(wait, running, [optimistic("q2", 3)]);
     // The server queued it behind a turn that cannot take it, such as a compaction.
     expect(flow(chat([...wait, ask("q2", 3, next, true)], running, [optimistic("q2", 3)]))).toEqual(
-      ["q1", "a1", "q2 delivered", "…"],
+      ["q1", "a1", "q2", "…"],
     );
     const done = [q1, reply("a1", 2), reply("a2", 5)];
     expect(flow(chat([...done, ask("q2", 3, next, true)], settled("completed")))).toEqual([
@@ -412,7 +412,7 @@ describe("messages sent while the manager is answering", () => {
       rows.flatMap((row) => (row.kind === "message" && row.delivery ? [row.delivery] : []));
     const starting = { ...running, status: "starting" as const, startedAt: null };
     expect(delivery(rowsOf([], running, [optimistic("q1", 1)]))).toEqual([{ state: "sending" }]);
-    expect(delivery(rowsOf([q1], starting))).toEqual([{ state: "delivered" }]);
+    expect(delivery(rowsOf([q1], starting))).toEqual([{ state: "starting" }]);
     expect(delivery(rowsOf([q1]))).toEqual([{ state: "read", readAt: running.startedAt }]);
     const read = { ...steer("q2", 3, "read"), completedAt: at(7) } as Item;
     expect(delivery(rowsOf([q1, read]))).toEqual([

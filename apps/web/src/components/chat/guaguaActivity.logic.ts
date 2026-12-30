@@ -460,8 +460,8 @@ function messageDelivery(
   if (!messageIsSteer(row.message) && turn?.latestRun) {
     const { latestRun, isWorking } = turn;
     if (latestRun.runId === item.runId) {
-      if (UNREAD_RUN_STATUSES.has(latestRun.status) || latestRun.startedAt === null)
-        return { state: "delivered" };
+      if (UNREAD_RUN_STATUSES.has(latestRun.status)) return { state: "starting" };
+      if (latestRun.startedAt === null) return { state: "delivered" };
       return { state: "read", readAt: latestRun.startedAt };
     }
     // Its run is not in the summary yet.
@@ -501,7 +501,13 @@ function annotateManagerRows(
         groupedWithNext: userMessage(rows[index + 1]) !== null,
         continuesSteer:
           previous !== null && messageIsSteer(row.message) && messageIsSteer(previous),
-        ...(row === lastMessage ? { delivery: messageDelivery(row, unread, turn) } : {}),
+        ...(row === lastMessage &&
+        !(
+          row.message.inputIntent === "queued_turn" &&
+          (!row.projectedItem || row.projectedItem.item.status === "pending")
+        )
+          ? { delivery: messageDelivery(row, unread, turn) }
+          : {}),
       };
     }
     // Keep pages mounted while their caption streams in. Join only adjacent rows of a known run.

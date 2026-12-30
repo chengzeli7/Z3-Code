@@ -2,12 +2,17 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   ChatAttachmentId,
   ChatFileAttachment,
+  ChatImageAttachment,
+  ComposerContextId,
+  MessageId,
+  TurnItemId,
   EnvironmentId,
   ProviderInstanceId,
   RuntimeRequestId,
   ScheduledTaskId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as DateTime from "effect/DateTime";
@@ -15,6 +20,193 @@ import * as DateTime from "effect/DateTime";
 describe("Spec: Steering & Completion Races", () => {
   const story = Story.make({ name: "steering-completion" });
   const inPlace = { deliveryIntent: "steer", steerInPlace: true } as const;
+
+  it.effect(
+    "delivers startup in-place messages in order exactly once and honors withdrawal",
+    () => {
+      const t = Thread.ref("startup-in-place");
+      const image = ChatImageAttachment.make({
+        type: "image",
+        id: ChatAttachmentId.make("photo-12345678-1234-1234-1234-123456789abc"),
+        name: "photo.png",
+        mimeType: "image/png",
+        sizeBytes: 12,
+      });
+      const context = {
+        version: 1,
+        records: [
+          {
+            version: 1,
+            kind: "response",
+            contextId: ComposerContextId.make("quote"),
+            label: "Earlier",
+            itemId: TurnItemId.make("quoted"),
+            citation: {
+              version: 1,
+              environmentId: EnvironmentId.make("local"),
+              threadId: t,
+              messageId: MessageId.make("earlier"),
+              text: "Earlier",
+              start: 0,
+              end: 7,
+              prefix: "",
+              suffix: "",
+            },
+          },
+        ],
+      } as const;
+      return story(
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "first", inPlace)),
+        Story.call(Provider.startTurn, { threadId: t, text: "first" }),
+        Story.when(Thread.send(t, "second", { ...inPlace, context, attachments: [image] })),
+        Story.when(Thread.send(t, "later", { explicitQueue: true })),
+        Story.when(Thread.send(t, "withdraw", inPlace)),
+        Story.when(Thread.send(t, "third", inPlace)),
+        Story.projection(t, ({ runs }) => {
+          assert.deepEqual(
+            runs.slice(1).map((r) => r.steerWhenReadyRunId),
+            [runs[0]!.id, undefined, runs[0]!.id, runs[0]!.id],
+          );
+        }),
+        Story.when(Thread.cancelQueued(t, 2)),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(t)),
+        Story.call(Provider.steerTurn, {
+          threadId: t,
+          text: "second",
+        }),
+        Story.projection(t, ({ messages, runs }) => {
+          const promoted = messages.filter((message) => message.text === "second");
+          assert.lengthOf(promoted, 1);
+          assert.equal(promoted[0]?.runId, runs[0]?.id);
+          assert.deepEqual(promoted[0]?.attachments, [image]);
+          assert.deepEqual(promoted[0]?.context, context);
+        }),
+        Story.succeed(Provider.steerTurn),
+        Story.call(Provider.steerTurn, { threadId: t, text: "third" }),
+        Story.succeed(Provider.steerTurn),
+        Story.resumeQueuedRuns(),
+        Story.emit(Provider.turnRunning(t)),
+        Story.emit(Provider.turnCompleted(t)),
+        Story.turnStarts(t, "later"),
+      );
+    },
+  );
+
+  it.effect("keeps startup in-place input queued behind a provider that can only restart", () => {
+    const t = Thread.ref("startup-restart");
+    return Story.make({
+      name: "startup-restart",
+      providers: {
+        codex: {
+          driver: "codex",
+          capabilities: {
+            turns: { supportsActiveSteering: false, supportsSteeringByInterruptRestart: true },
+          },
+        },
+      },
+    })(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first", inPlace)),
+      Story.call(Provider.startTurn),
+      Story.when(Thread.send(t, "next", inPlace)),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.runs(t, ["running", "queued"]),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, "next"),
+    );
+  });
+
+  it.effect("does not steer a withdrawn startup prompt or a background receipt", () => {
+    const t = Thread.ref("withdraw-startup");
+    return story(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first", inPlace)),
+      Story.call(Provider.startTurn, { threadId: t }),
+      Story.when(Thread.send(t, "cancel", inPlace)),
+      Story.when(Thread.cancelQueued(t)),
+      Story.when(
+        Thread.send(t, "receipt", {
+          createdBy: "agent",
+          creationSource: "mcp",
+          deliveryIntent: "auto",
+        }),
+      ),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.resumeQueuedRuns(),
+      Story.projection(t, ({ runs }) => {
+        assert.equal(runs[1]?.status, "cancelled");
+        assert.equal(runs[2]?.status, "queued");
+        assert.isUndefined(runs[2]?.steerWhenReadyRunId);
+      }),
+      Story.emit(Provider.turnCompleted(t)),
+      Story.turnStarts(t, /receipt$/),
+    );
+  });
+
+  it.effect(
+    "recovers a missed startup notification once, even with repeated recovery and a late ready event",
+    () => {
+      const t = Thread.ref("recover-startup");
+      let missed = false;
+      const recovery = Story.make({
+        name: "recover-startup",
+        wrapProjectionStore: (store) => ({
+          ...store,
+          getThreadRecords: Effect.fn("test.getThreadRecords")(
+            function* (threadId, fields, filter) {
+              if (
+                !missed &&
+                fields.length === 1 &&
+                fields[0] === "runs" &&
+                filter?.runStatuses?.join(",") === "queued,running"
+              ) {
+                missed = true;
+                return yield* new ProjectionStore.ProjectionStoreReadError({ threadId });
+              }
+              return yield* store.getThreadRecords(threadId, fields, filter);
+            },
+          ),
+        }),
+      });
+      return recovery(
+        Story.when(Thread.create(t)),
+        Story.when(Thread.send(t, "first", inPlace)),
+        Story.call(Provider.startTurn, { threadId: t }),
+        Story.when(Thread.send(t, "second", inPlace)),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(t)),
+        Story.runs(t, ["running", "queued"]),
+        Story.projection(t, () => assert.isTrue(missed)),
+        Story.resumeQueuedRuns(),
+        Story.call(Provider.steerTurn, { threadId: t, text: "second" }),
+        Story.resumeQueuedRuns(),
+        Story.emit(Provider.turnRunning(t)),
+        Story.succeed(Provider.steerTurn),
+        Story.runs(t, ["running", "cancelled"]),
+      );
+    },
+  );
+
+  it.effect("keeps unconfirmed startup input held after the target fails", () => {
+    const t = Thread.ref("unknown-startup");
+    return story(
+      Story.when(Thread.create(t)),
+      Story.when(Thread.send(t, "first", inPlace)),
+      Story.call(Provider.startTurn, { threadId: t }),
+      Story.when(Thread.send(t, "second", inPlace)),
+      Story.succeed(Provider.startTurn),
+      Story.emit(Provider.turnRunning(t)),
+      Story.call(Provider.steerTurn, { threadId: t, text: "second" }),
+      Story.emit(Provider.steerUpdated(t, { status: "pending" })),
+      Story.emit(Provider.turnFailed(t, { message: "connection lost" })),
+      Story.resumeQueuedRuns(),
+      Story.runs(t, ["failed", "cancelled", "queued:held"]),
+    );
+  });
 
   it.effect("queues a slash command even when dictation already selected an in-place steer", () => {
     const t = Thread.ref("late-command");

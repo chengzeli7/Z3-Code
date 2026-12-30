@@ -2129,7 +2129,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
             ? yield* findUnborn.pipe(
                 Effect.timeoutOrElse({
                   duration: CHECKPOINT_RECOVERY_TIMEOUT,
-                  orElse: () => Effect.succeed(undefined),
+                  orElse: () => Effect.undefined,
                 }),
               )
             : undefined;

@@ -52,6 +52,7 @@ interface ComposerPrimaryActionsProps {
   runId?: string | null;
   followUpBehavior?: "queue" | "steer";
   managerDraft?: boolean;
+  pendingManager?: boolean;
   canSteer?: boolean;
   alternateShortcutLabel?: string | null;
   stopShortcutLabel?: string | null;
@@ -279,6 +280,7 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   runId = null,
   followUpBehavior = "steer",
   managerDraft = false,
+  pendingManager = false,
   canSteer = true,
   alternateShortcutLabel = null,
   stopShortcutLabel = null,
@@ -448,7 +450,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
           ? gt`Queue message`
           : isRunning
             ? managerDraft
-              ? gt`Steer immediately`
+              ? pendingManager
+                ? gt`Interject when ready`
+                : gt`Steer immediately`
               : gt`Steer message`
             : gt`Submit message`;
   const submitStatus = isEnvironmentUnavailable
@@ -464,17 +468,21 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
               : gt`Submitting message`
             : null));
   const modifier = isMacPlatform(navigator.platform) ? "⌘" : "Ctrl";
-  const dispatchTooltip = managerDraft
+  const dispatchTooltip = pendingManager
     ? alternateShortcutLabel
-      ? gt`Click to steer immediately. ${{ modifier }}-click or press ${{ shortcut: alternateShortcutLabel }} to queue.`
-      : gt`Click to steer immediately. ${{ modifier }}-click to queue.`
-    : alternateAction === "queue"
+      ? gt`Interject when ready. ${{ modifier }}-click or press ${{ shortcut: alternateShortcutLabel }} to queue.`
+      : gt`Interject when ready. ${{ modifier }}-click to queue.`
+    : managerDraft
       ? alternateShortcutLabel
-        ? gt`Click to steer, ${{ modifier }}-click or ${{ shortcut: alternateShortcutLabel }} to queue`
-        : gt`Click to steer, ${{ modifier }}-click to queue`
-      : alternateShortcutLabel
-        ? gt`Click to queue, ${{ modifier }}-click or ${{ shortcut: alternateShortcutLabel }} to steer`
-        : gt`Click to queue, ${{ modifier }}-click to steer`;
+        ? gt`Click to steer immediately. ${{ modifier }}-click or press ${{ shortcut: alternateShortcutLabel }} to queue.`
+        : gt`Click to steer immediately. ${{ modifier }}-click to queue.`
+      : alternateAction === "queue"
+        ? alternateShortcutLabel
+          ? gt`Click to steer, ${{ modifier }}-click or ${{ shortcut: alternateShortcutLabel }} to queue`
+          : gt`Click to steer, ${{ modifier }}-click to queue`
+        : alternateShortcutLabel
+          ? gt`Click to queue, ${{ modifier }}-click or ${{ shortcut: alternateShortcutLabel }} to steer`
+          : gt`Click to queue, ${{ modifier }}-click to steer`;
   const submitTooltip =
     submitStatus ??
     (compactsBeforeSend

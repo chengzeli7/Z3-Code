@@ -2,7 +2,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { managerSteerTarget, nextManagerQueueDelivery } from "./useManagerQueueDelivery";
 
 interface Scene {
-  readonly active?: "running" | "starting";
+  readonly active?: "running" | "starting" | "failed" | "cancelled";
+  readonly interruptOnly?: boolean;
   readonly held?: boolean;
   readonly stopped?: boolean;
   readonly compacting?: boolean;
@@ -56,7 +57,13 @@ function sceneProjection(scene: Scene) {
       {
         id: "session",
         status: "running",
-        capabilities: { turns: { supportsActiveSteering: true } },
+        capabilities: {
+          turns: {
+            supportsActiveSteering: !scene.interruptOnly,
+            supportsInterrupt: true,
+            supportsSteeringByInterruptRestart: true,
+          },
+        },
       },
     ],
     providerTurns: scene.active ? [{ runAttemptId: "attempt", status: "running" }] : [],
@@ -81,6 +88,7 @@ describe("passing on a manager message the server queued", () => {
       managerSteerTarget(sceneProjection({ active: "running", ...scene }), "queued" as never);
     expect(target({})).toBe("ahead");
     expect(target({ stopped: true })).toBeNull();
+    expect(target({ interruptOnly: true })).toBeNull();
     expect(target({ compacting: true })).toBeNull();
     expect(target({ parked: true })).toBeNull();
     expect(target({ sender: "agent" })).toBeNull();
@@ -89,6 +97,8 @@ describe("passing on a manager message the server queued", () => {
   it("starts a held message once nothing is running, but not against a stop", () => {
     expect(delivery({ held: true })).toEqual({ type: "start", runId: "queued" });
     expect(delivery({ held: true, stopped: true })).toBeNull();
+    expect(delivery({ held: true, active: "failed" })).toBeNull();
+    expect(delivery({ held: true, active: "cancelled" })).toBeNull();
     expect(delivery({ active: "running", stopped: true })).toBeNull();
   });
 

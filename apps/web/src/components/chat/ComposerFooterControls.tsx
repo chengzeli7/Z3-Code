@@ -217,6 +217,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
   runId: string | null;
   followUpBehavior: "queue" | "steer";
   managerDraft: boolean;
+  pendingManager: boolean;
   canSteer: boolean;
   alternateShortcutLabel: string | null;
   stopShortcutLabel?: string | null;
@@ -250,6 +251,7 @@ export const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryA
         runId={props.runId}
         followUpBehavior={props.followUpBehavior}
         managerDraft={props.managerDraft}
+        pendingManager={props.pendingManager}
         canSteer={props.canSteer}
         alternateShortcutLabel={props.alternateShortcutLabel}
         stopShortcutLabel={props.stopShortcutLabel ?? null}

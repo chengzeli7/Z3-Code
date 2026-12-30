@@ -540,7 +540,11 @@ export interface ChatComposerProps {
   isGuaguaManager?: boolean;
   managerSteering?:
     | "queue"
-    | { readonly modelSelection: ModelSelection; readonly acceptsAttachments: boolean }
+    | {
+        readonly modelSelection: ModelSelection;
+        readonly acceptsAttachments: boolean;
+        readonly pending: boolean;
+      }
     | null;
   hasGuaguaCardQuote?: boolean;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
@@ -1599,6 +1603,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         (managerSteering.acceptsAttachments || !hasAttachments) &&
         !freshSessionArmed &&
         (hasAttachments || !isSlashCommand({ text: prompt, attachments: [] }))));
+  const pendingManager = managerDraft && managerSteering !== "queue" && managerSteering.pending;
+  const dispatchRunning = phase === "running" || phase === "connecting" || pendingManager;
   const followUpBehavior =
     redirectsApproval || managerDraft
       ? "steer"
@@ -2938,7 +2944,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       const resolvedDispatchMode =
         dispatchMode ??
         resolveComposerDispatchMode({
-          running: phase === "running" || phase === "connecting",
+          running: dispatchRunning,
           alternateModifier: false,
           activeTurnDefault: followUpBehavior,
           canSteer,
@@ -3068,7 +3074,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           sendEvent,
           dispatchMode ??
             resolveComposerDispatchMode({
-              running: phase === "running" || phase === "connecting",
+              running: dispatchRunning,
               alternateModifier: false,
               activeTurnDefault: followUpBehavior,
               canSteer,
@@ -3103,7 +3109,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         isSoftwareKeyboardOpen,
         hasSoftwareKeyboard,
         isDraftThread: routeKind === "draft",
-        isRunning: phase === "running" || phase === "connecting",
+        isRunning: dispatchRunning,
         sendShortcut: settings.sendShortcut,
         prompt: promptRef.current,
       });
@@ -3113,7 +3119,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       submitComposer(
         undefined,
         resolveComposerDispatchMode({
-          running: phase === "running" || phase === "connecting",
+          running: dispatchRunning,
           alternateModifier: intent === "alternate",
           canSteer,
           activeTurnDefault: followUpBehavior,
@@ -3124,7 +3130,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   });
   const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
-    const running = phase === "running" || phase === "connecting";
+    const running = dispatchRunning;
     const alternateModifier = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
     submitComposer(
       event,
@@ -3142,7 +3148,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return submitComposer(
       undefined,
       resolveComposerDispatchMode({
-        running: phase === "running" || phase === "connecting",
+        running: dispatchRunning,
         alternateModifier: false,
         activeTurnDefault: followUpBehavior,
         canSteer,
@@ -3240,7 +3246,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       sendShortcut: settings.sendShortcut,
       composerRichTextEnabled: settings.composerRichTextEnabled,
       routeKind,
-      phase,
+      phase: pendingManager ? "connecting" : phase,
       canSteer,
       followUpBehavior,
       isSoftwareKeyboardOpen,
@@ -5355,11 +5361,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     compact={isComposerPrimaryActionsCompact}
                     canOperateThread={canOperateThread}
                     pendingAction={pendingPrimaryAction}
-                    isRunning={(phase === "running" || phase === "connecting") && !draftRunsLocally}
+                    isRunning={dispatchRunning && !draftRunsLocally}
                     canInterrupt={canInterrupt}
                     runId={activeThread?.runtime?.activeRunId ?? null}
                     followUpBehavior={followUpBehavior}
                     managerDraft={managerDraft}
+                    pendingManager={pendingManager}
                     canSteer={canSteer}
                     alternateShortcutLabel={alternateSendShortcutLabel}
                     stopShortcutLabel={stopShortcutLabel}

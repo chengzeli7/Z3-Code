@@ -990,6 +990,8 @@ export const OrchestrationV2Run = Schema.Struct({
   /** The sender asked for a separate turn; it holds back later auto sends only once it has waited a while. */
   explicitQueue: Schema.optional(Schema.Literal(true)),
   steerWhenReadyRunId: Schema.optional(RunId),
+  /** An opt-in foreground prompt. A deferred promotion must never interrupt its target. */
+  steerInPlace: Schema.optional(Schema.Literal(true)),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -4025,6 +4027,8 @@ export const OrchestrationV2Command = Schema.Union([
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     /** Queue a steer if delivery would interrupt the active turn or its tools. */
     steerInPlace: Schema.optional(Schema.Literal(true)),
+    /** The prompt visible at submission, before uploads and reconnect. Null means idle. */
+    inPlaceTargetMessageId: Schema.optional(Schema.NullOr(MessageId)),
     explicitQueue: Schema.optional(Schema.Literal(true)),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
@@ -4097,7 +4101,9 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     queuedRunId: RunId,
     targetRunId: RunId,
-    /** A scheduled task's own promotion: refused unless it steers the turn as is. */
+    /** A foreground promotion may wait for startup but must never interrupt or restart. */
+    steerInPlace: Schema.optional(Schema.Literal(true)),
+    /** An automatic promotion is refused unless it steers the turn as is. */
     unattended: Schema.optional(Schema.Boolean),
   }),
   Schema.Struct({

@@ -4711,26 +4711,96 @@ it("moves the queue shortcut when the manager requires a modifier to send", asyn
   );
 });
 
-it.each(["starting", "missing", "pending", "restart", "model"] as const)(
+it.each(["starting", "pending"] as const)(
+  "preserves manager startup intent and queue shortcut (%s)",
+  async (reason) => {
+    await using opened = await openMessenger("boot-" + reason, true, "manager", "enter", "pending");
+    const { manager } = opened;
+    const run = manager.runs[0]!;
+    if (reason === "starting") {
+      await act(() =>
+        emitThreadEvent(manager.id, {
+          type: "run.updated",
+          payload: { ...run, status: "starting" },
+        }),
+      );
+    }
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await cdp().send("Input.insertText", { text: "先补充" });
+    await expect
+      .element(page.getByRole("button", { name: "启动后插话", exact: true }))
+      .toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+    const sent = sentMessages()[0]!;
+    expect(sent).toMatchObject({
+      deliveryIntent: "steer",
+      steerInPlace: true,
+      inPlaceTargetMessageId: run.userMessageId,
+    });
+    const { queued } = await projectQueuedMessage(manager.id, sent, false);
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "run.updated",
+        payload: { ...queued, queueHeld: false, steerInPlace: true, steerWhenReadyRunId: run.id },
+      }),
+    );
+    await expect.element(page.getByText("准备插话")).toBeVisible();
+    expect(receipts()).toEqual([]);
+    const withdraw = page.getByRole("button", { name: "撤回" });
+    await expect.element(withdraw).toBeVisible();
+    const bounds = withdraw.element().getBoundingClientRect();
+    expect(
+      withdraw
+        .element()
+        .contains(
+          document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2),
+        ),
+    ).toBe(true);
+    await userEvent.click(withdraw);
+    await vi.waitFor(() =>
+      expect(dispatchedCommands().filter((c) => c.type === "queued-run.cancel")).toMatchObject([
+        { runId: queued.id },
+      ]),
+    );
+    await userEvent.click(page.getByTestId("composer-editor"));
+    await cdp().send("Input.insertText", { text: "下一轮" });
+    await userEvent.keyboard("{ControlOrMeta>}{Enter}{/ControlOrMeta}");
+    await vi.waitFor(() => expect(sentMessages()).toHaveLength(2));
+    expect(sentMessages()[1]?.dispatchMode).toEqual({ type: "queue_after_active" });
+    expect(sentMessages()[1]?.steerInPlace).toBeUndefined();
+  },
+);
+
+it("shows a single preparation status for a manager send waiting on capture", async () => {
+  await using opened = await openMessenger("drain", false);
+  await userEvent.click(page.getByTestId("composer-editor"));
+  await sendText("新任务");
+  await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
+  const sent = sentMessages()[0]!;
+  expect(sent.steerInPlace).toBe(true);
+  const { queued } = await projectQueuedMessage(opened.manager.id, sent, false);
+  await act(() =>
+    emitThreadEvent(opened.manager.id, {
+      type: "run.updated",
+      payload: { ...queued, queueHeld: false, steerInPlace: true },
+    }),
+  );
+  await expect.element(page.getByText("准备启动")).toBeVisible();
+  expect(receipts()).toEqual([]);
+});
+
+it.each(["missing", "restart", "model"] as const)(
   "shows the queue action for a manager fallback (%s) and sends once",
   async (reason) => {
-    const provider = reason === "starting" || reason === "model" ? "ready" : reason;
-    await using opened = await openMessenger(
+    const provider = reason === "model" ? "ready" : reason;
+    await using _opened = await openMessenger(
       "fallback-" + reason,
       true,
       "manager",
       "enter",
       provider,
     );
-    const { manager } = opened;
-    if (reason === "starting") {
-      await act(() =>
-        emitThreadEvent(manager.id, {
-          type: "run.updated",
-          payload: { ...manager.runs[0]!, status: "starting" },
-        }),
-      );
-    }
     if (reason === "model") {
       await page.getByRole("button", { name: "GPT-5.4", exact: true }).click();
       await page.getByRole("option", { name: /GPT-5\.5/ }).click();
@@ -4827,7 +4897,11 @@ it("puts five quick messages on screen at once and sends them in order", async (
       );
       await userEvent.click(send);
       await vi.waitFor(() => expect(sentMessages()).toHaveLength(1));
-      expect(sentMessages()[0]?.deliveryIntent).toBeUndefined();
+      expect(sentMessages()[0]).toMatchObject({
+        deliveryIntent: "steer",
+        steerInPlace: true,
+        inPlaceTargetMessageId: null,
+      });
     } else {
       await sendText(text);
     }
@@ -4839,6 +4913,11 @@ it("puts five quick messages on screen at once and sends them in order", async (
     expectNoQueue();
   }
   await vi.waitFor(() => expect(sentMessages().map((command) => command.text)).toEqual(texts));
+  expect(
+    sentMessages()
+      .slice(1)
+      .map((command) => command.inPlaceTargetMessageId),
+  ).toEqual(Array(4).fill(sentMessages()[0]!.messageId));
   // They sit together, each just below the last, with one receipt line for the whole stack.
   const bubbles = [...managerChat().querySelectorAll("[data-user-message-bubble]")].slice(-5);
   // The virtual list applies the preceding row's reduced padding on its next measurement.
@@ -5013,9 +5092,7 @@ it.each(["resume", "steer", "withdraw"] as const)(
   "keeps a manager follow-up queued until %s",
   async (action) => {
     await using opened = await openMessenger("queued", true);
-    if (document.querySelector("[data-manager-activity]")) {
-      await page.elementLocator(document.querySelector("[data-manager-activity-toggle]")!).click();
-    }
+    expect(document.querySelector("[data-manager-activity]")).not.toBeNull();
     const { manager } = opened;
     await vi.waitFor(() => expect(shownInChat().at(-1)).toBe("…"));
     await userEvent.click(page.getByTestId("composer-editor"));
@@ -5030,7 +5107,7 @@ it.each(["resume", "steer", "withdraw"] as const)(
     expect(sent.deliveryIntent).toBeUndefined();
     await expect.element(page.getByText("排队中")).toBeVisible();
     const { queued, item } = await projectQueuedMessage(manager.id, sent, true);
-    await vi.waitFor(() => expect(receipts()).toEqual(["已送达"]));
+    await vi.waitFor(() => expect(receipts()).toEqual([]));
     expect(shownInChat().slice(-2)).toEqual(["压缩时发的", "…"]);
     expectNoQueue();
     await expect.element(page.getByText("排队中")).toBeVisible();
@@ -5078,7 +5155,7 @@ it.each(["resume", "steer", "withdraw"] as const)(
       await userEvent.click(steerButton);
       await vi.waitFor(() =>
         expect(promotions()).toMatchObject([
-          { queuedRunId: queued.id, targetRunId: manager.runs[0]!.id },
+          { queuedRunId: queued.id, targetRunId: manager.runs[0]!.id, steerInPlace: true },
         ]),
       );
       await act(async () => {

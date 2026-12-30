@@ -32,6 +32,7 @@ import {
   DEFAULT_MODEL,
   type EnvironmentId,
   type ModelSelection,
+  type MessageId,
   type PreviewAnnotationPayload,
   type ResponseContextRecord,
   type ScopedThreadRef,
@@ -291,6 +292,7 @@ interface ComposerSendInput {
   /** Messages show as sent at once and never wait for you: a manager chat reads like a messenger. */
   readonly sendsInstantly: boolean;
   readonly steerInPlace: boolean;
+  readonly inPlaceTargetMessageId: MessageId | null;
   readonly isDraftHeroState: boolean;
   readonly panelAnimationsActive: boolean;
   readonly panelAnimationDurationMs: number;
@@ -397,6 +399,7 @@ export function useComposerSend(input: ComposerSendInput) {
     sendQueuesBehindSetup,
     sendsInstantly,
     steerInPlace,
+    inPlaceTargetMessageId,
     isDraftHeroState,
     panelAnimationsActive,
     panelAnimationDurationMs,
@@ -1216,11 +1219,16 @@ export function useComposerSend(input: ComposerSendInput) {
       resumeCompactionTokens,
       keepFullHistory,
       phase,
-      // A local idle snapshot can be stale during startup or reconnection. Queue under the
-      // server's thread lock, which starts the message immediately if nothing is running.
+      // A manager prompt can reach the server during the previous turn's checkpoint.
+      // Keep the user's intent even when there is no running turn in the local view.
       dispatchMode:
         instant && dispatchMode === "auto" && !sendCtx?.shownPendingApprovalIds.length
-          ? "queue"
+          ? steerInPlace &&
+            submissionIntent !== "alternate" &&
+            !activeEnvironmentUnavailable &&
+            !directAnnotation
+            ? "steer"
+            : "queue"
           : dispatchMode,
       freshContext: freshArm !== undefined,
     });
@@ -1865,7 +1873,7 @@ export function useComposerSend(input: ComposerSendInput) {
           steerInPlace &&
           turnDispatchMode === "steer" &&
           !sendCtx?.shownPendingApprovalIds.length
-            ? { steerInPlace: true }
+            ? { steerInPlace: true, inPlaceTargetMessageId }
             : {}),
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),

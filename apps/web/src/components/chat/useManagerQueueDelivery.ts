@@ -9,6 +9,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { useEffect, useRef } from "react";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -66,6 +67,24 @@ export function queuedManagerTurnItems(
   });
 }
 
+export function managerQueueStatus(projection: Projection, runId: RunId) {
+  const queued = projection.runs.find((run) => run.id === runId && run.status === "queued");
+  if (!queued || queued.queueHeld || !queued.steerInPlace) return "queued";
+  const targetId = queued.steerWhenReadyRunId;
+  if (!targetId) return "starting";
+  const target = projection.runs.find((run) => run.id === targetId);
+  if (!target || target.queueHeld || runStopRequested(projection, targetId)) return "queued";
+  return target.status === "queued" ||
+    target.status === "preparing" ||
+    target.status === "starting" ||
+    (target.status === "running" &&
+      !projection.providerTurns.some(
+        (turn) => turn.runAttemptId === target.activeAttemptId && turn.status !== "pending",
+      ))
+    ? "steering"
+    : "queued";
+}
+
 /** Only recover a held queue. A live turn never consumes another message automatically. */
 export function nextManagerQueueDelivery(projection: Projection) {
   if (!projection.runs.some((run) => run.status === "queued")) return null;
@@ -80,7 +99,9 @@ export function nextManagerQueueDelivery(projection: Projection) {
   )
     return null;
   const last = projection.runs.findLast((run) => run.status !== "queued" && run.startedAt !== null);
-  return runStopRequested(projection, last?.id)
+  // A failure or cancellation may leave input whose provider acknowledgement was lost.
+  // Only a clean finish can resume a held manager queue without another user action.
+  return (last && last.status !== "completed") || runStopRequested(projection, last?.id)
     ? null
     : { type: "start" as const, runId: next.run.id };
 }
@@ -88,7 +109,21 @@ export function nextManagerQueueDelivery(projection: Projection) {
 export function managerSteerTarget(projection: Projection, runId: RunId) {
   const workflow = deriveThreadQueueWorkflowState(projection);
   const next = workflow.queuedRuns.find(({ run }) => run.id === runId);
+  const active = workflow.activeRun;
+  const provider = projection.providerThreads.find(
+    (thread) =>
+      thread.id === (active?.providerThreadId ?? projection.thread.activeProviderThreadId),
+  );
+  const turns = projection.providerSessions.find(
+    (session) => session.id === provider?.providerSessionId,
+  )?.capabilities.turns;
   return workflow.canPromoteToSteer &&
+    turns?.supportsActiveSteering === true &&
+    !turns.activeSteeringInterruptsTools &&
+    !(turns.activeSteeringAcceptsAttachments === false && next?.message?.attachments.length) &&
+    (!active?.modelSelection ||
+      !next?.run.modelSelection ||
+      modelSelectionsEqual(active.modelSelection, next.run.modelSelection)) &&
     !workflow.promoteSkipsCompaction &&
     !workflow.activeRun?.internalDelivery &&
     next?.message &&
@@ -127,11 +162,16 @@ export function useManagerQueueDelivery(input: {
     return undefined;
   return (queuedRunId: RunId) => {
     const queued = projection.runs.find((run) => run.id === queuedRunId && run.status === "queued");
-    if (!queued || queued.steerWhenReadyRunId) return null;
+    if (!queued || (queued.steerWhenReadyRunId && !queued.steerInPlace)) return null;
     const targetRunId = canSteer ? managerSteerTarget(projection, queuedRunId) : null;
     return {
+      status: managerQueueStatus(projection, queuedRunId),
       steer: targetRunId
-        ? () => promote({ environmentId, input: { threadId, queuedRunId, targetRunId } })
+        ? () =>
+            promote({
+              environmentId,
+              input: { threadId, queuedRunId, targetRunId, steerInPlace: true },
+            })
         : null,
       cancel: () => cancel({ environmentId, input: { threadId, runId: queuedRunId } }),
     };

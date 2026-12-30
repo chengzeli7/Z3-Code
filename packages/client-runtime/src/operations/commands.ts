@@ -241,6 +241,7 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
   readonly steerInPlace?: boolean;
+  readonly inPlaceTargetMessageId?: MessageId | null;
   /** Start a new provider session; needs the server's `freshContext` capability. */
   readonly freshContext?: boolean;
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
@@ -308,6 +309,7 @@ export interface ResumeThreadQueueInput extends ThreadCommandInput {
 }
 
 export interface PromoteQueuedRunInput extends ThreadCommandInput {
+  readonly steerInPlace?: true;
   readonly queuedRunId: RunId;
   readonly targetRunId: RunId;
 }
@@ -1029,7 +1031,14 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         : { sourcePlanRef: input.sourceProposedPlan }),
       ...(input.freshContext ? { freshContext: true } : {}),
       ...(requestedMode !== "queue" ? { deliveryIntent: requestedMode } : {}),
-      ...(requestedMode === "steer" && input.steerInPlace ? { steerInPlace: true as const } : {}),
+      ...(requestedMode === "steer" && input.steerInPlace
+        ? {
+            steerInPlace: true as const,
+            ...(input.inPlaceTargetMessageId === undefined
+              ? {}
+              : { inPlaceTargetMessageId: input.inPlaceTargetMessageId }),
+          }
+        : {}),
       dispatchMode,
     },
     resend,
@@ -1316,6 +1325,7 @@ export const promoteQueuedRun = Effect.fn("EnvironmentCommands.promoteQueuedRun"
       threadId: input.threadId,
       queuedRunId: input.queuedRunId,
       targetRunId: input.targetRunId,
+      ...(input.steerInPlace ? { steerInPlace: true as const } : {}),
     }),
   );
 });

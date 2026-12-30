@@ -1951,9 +1951,21 @@ export default function ChatView(props: ChatViewProps) {
     activeRunId: activeRuntime?.activeRunId,
   });
   // Only the company manager defaults to an in-place steer. Ordinary steers can restart a turn.
-  const managerRun = managerMode
+  const managerActive = managerMode
     ? serverProjection?.runs.find((run) => run.id === activeRuntime?.activeRunId)
     : undefined;
+  const managerRun =
+    managerActive && managerActive.status !== "waiting" && !activeActivityRun?.turnEnded
+      ? managerActive
+      : managerMode
+        ? serverProjection?.runs.find(
+            (run) =>
+              run.status === "queued" &&
+              run.steerInPlace &&
+              !run.steerWhenReadyRunId &&
+              !run.queueHeld,
+          )
+        : undefined;
   const managerProvider = managerRun
     ? serverProjection?.providerThreads.find((thread) => thread.id === managerRun.providerThreadId)
     : undefined;
@@ -1962,22 +1974,33 @@ export default function ChatView(props: ChatViewProps) {
         (session) => session.id === managerProvider.providerSessionId,
       )?.capabilities.turns
     : undefined;
+  // Bind before an upload can outlive the intended run. The first local bubble may not have
+  // a server run id yet, but its message id is stable across reconnects and queue promotion.
+  const managerPrompt = managerMode
+    ? (managerRun?.userMessageId ??
+      optimisticUserMessages.find((message) => message.inputIntent !== "queued_turn")?.id ??
+      null)
+    : null;
+  const managerSelection = managerRun?.modelSelection ?? activeThread?.modelSelection;
   const managerSteering = !managerMode
     ? null
     : activeEnvironmentUnavailable ||
-        managerRun?.status !== "running" ||
-        managerRun.internalDelivery ||
-        activeActivityRun?.turnEnded ||
-        managerRun.activeAttemptId === null ||
-        !serverProjection?.providerTurns.some(
-          (turn) => turn.runAttemptId === managerRun.activeAttemptId && turn.status === "running",
-        ) ||
-        managerTurns?.supportsActiveSteering !== true ||
-        managerTurns.activeSteeringInterruptsTools
+        !managerSelection ||
+        managerRun?.internalDelivery ||
+        (managerRun?.status === "running" && !managerTurns) ||
+        (managerTurns !== undefined &&
+          (!managerTurns.supportsActiveSteering || managerTurns.activeSteeringInterruptsTools))
       ? "queue"
       : {
-          modelSelection: managerRun.modelSelection,
-          acceptsAttachments: managerTurns.activeSteeringAcceptsAttachments !== false,
+          modelSelection: managerSelection,
+          acceptsAttachments: managerTurns?.activeSteeringAcceptsAttachments !== false,
+          pending:
+            managerPrompt !== null &&
+            (managerRun?.status !== "running" ||
+              !serverProjection?.providerTurns.some(
+                (turn) =>
+                  turn.runAttemptId === managerRun.activeAttemptId && turn.status === "running",
+              )),
         };
   const managerQueueActions = useManagerQueueDelivery({
     enabled: hideBackgroundRelayTurns && canOperateThread && !activeEnvironmentUnavailable,
@@ -4200,6 +4223,7 @@ export default function ChatView(props: ChatViewProps) {
     sendQueuesBehindSetup,
     sendsInstantly: hideBackgroundRelayTurns,
     steerInPlace: managerMode,
+    inPlaceTargetMessageId: managerPrompt,
     isDraftHeroState,
     panelAnimationsActive,
     panelAnimationDurationMs,
