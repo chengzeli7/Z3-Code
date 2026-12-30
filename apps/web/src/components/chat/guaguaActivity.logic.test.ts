@@ -873,6 +873,7 @@ it("shows one card when several runs of the same thread failed", () => {
     shells: [shell("child", "run-2", "failed")],
   });
   expect(groups.decisions.map((goal) => goal.key)).toEqual(["b"]);
+  expect(groups.decisions[0]?.title).toBe("API Error");
 });
 
 const ledger = {
@@ -1351,4 +1352,135 @@ it("rolls the local completed view over at Monday midnight without changing the 
   expect(ids("2027-01-03T23:59:59.999")).toEqual(["T3", "T2"]);
   expect(ids("2027-01-04T00:00:00")).toEqual(["T4"]);
   expect(readCompletedGoals(log)).toHaveLength(5);
+});
+
+function runningChild(id: string) {
+  return {
+    kind: "child-thread" as const,
+    key: "thread-working:" + id,
+    code: "R1",
+    threadId: ThreadId.make(id),
+    environmentId: env,
+    title: "Same title",
+    updatedAt: "2026-12-30T11:09:00Z",
+  };
+}
+
+function agentShell(id: string, parent: string, root = "build") {
+  return shell(id, "live", "running", {
+    lineage: {
+      parentThreadId: ThreadId.make(parent),
+      relationshipToParent: "subagent",
+      rootThreadId: ThreadId.make(root),
+    },
+  });
+}
+
+it("keeps one active goal when an archived task reused the thread and two launches lag behind", () => {
+  const title = "Comic";
+  const tasks = [3, 5].map((ordinal) => {
+    const task = step("send-" + ordinal, "running", "build", title);
+    return { ...task, receipt: { ...task.receipt, requestedRunId: RunId.make("run-" + ordinal) } };
+  });
+  const todos = ["T471", "T472", "T473"].map((id, index) => ({
+    ...target,
+    id,
+    title: index ? id : title,
+    threadId: index ? null : target.threadId,
+    ledger: { ...ledger, phase: "running" as const },
+  }));
+  const input = {
+    ...base,
+    todos,
+    tasks,
+    archive: [{ ...target, id: "T391" }],
+    shells: [shell("build", "run-7")],
+    working: [runningChild("build")],
+  };
+  for (const entries of [tasks, tasks.toReversed()]) {
+    const groups = projectWork({ ...input, tasks: entries });
+    expect(groups.active.map((goal) => goal.key)).toEqual(["T471", "T472", "T473"]);
+    expect(groups.active[0]?.threads).toEqual(input.shells);
+    expect(groups.done.map((goal) => goal.key)).toEqual(["T391"]);
+    expect(sidebarTaskIndex({ ...input, tasks: entries }, 0).running).toBe(3);
+  }
+  expect(projectWork({ ...input, todos: [] }).active).toHaveLength(1);
+});
+
+it("keeps deep agents together through out-of-order delivery and a missing intermediate shell", () => {
+  const shells = [
+    shell("build", "live"),
+    agentShell("a", "build"),
+    agentShell("b", "a"),
+    agentShell("c", "b"),
+  ];
+  const working = ["c", "b", "a", "build"].map(runningChild);
+  const tasks = [
+    step("nested", "running", "c", "Review"),
+    step("main", "running", "build", "Build"),
+  ];
+  for (const directory of [shells, shells.toReversed(), shells.filter((s) => s.id !== "b")]) {
+    for (const todos of [[], [target]]) {
+      const groups = projectWork({ ...base, todos, shells: directory, working, tasks });
+      expect(groups.active).toHaveLength(1);
+      expect(groups.active[0]?.steps).toHaveLength(4);
+    }
+  }
+  const groups = projectWork({
+    ...base,
+    shells,
+    working,
+    todos: [target, { ...target, id: "T13", threadId: ThreadId.make("b") }],
+  });
+  expect(groups.active.map((g) => [g.key, g.steps.length])).toEqual([
+    ["T12", 2],
+    ["T13", 2],
+  ]);
+});
+
+it("keeps independent same-name siblings and remote executions separate and terminates cycles", () => {
+  const remote = step("remote", "running", "a", "Same title");
+  const shells = [
+    agentShell("a", "parent", "parent"),
+    agentShell("b", "parent", "parent"),
+    agentShell("c", "d", "d"),
+    agentShell("d", "c", "d"),
+  ];
+  const groups = projectWork({
+    ...base,
+    todos: [],
+    shells,
+    working: ["a", "b", "c", "d"].map(runningChild),
+    tasks: [
+      { ...remote, receipt: { ...remote.receipt, environmentId: EnvironmentId.make("remote") } },
+    ],
+  });
+  expect(groups.active.map((g) => g.steps.length).sort()).toEqual([1, 1, 1, 2]);
+});
+
+it("keeps nested approvals and failures actionable when they share a running parent", () => {
+  const review = step("approval", "approval_pending", "a", "Review");
+  const failed = failure("failure", "b", "live");
+  const shells = [
+    shell("build", "live"),
+    { ...agentShell("a", "build"), hasPendingApprovals: true },
+    { ...agentShell("b", "a"), latestRun: shell("b", "live", "failed").latestRun },
+  ];
+  const orphan = { ...stuck, threadId: ThreadId.make("b") };
+  const input = {
+    ...base,
+    shells,
+    working: [runningChild("build")],
+    tasks: [review, failed],
+    orphans: [orphan],
+  };
+  const groups = projectWork(input);
+  expect(groups.active).toEqual([]);
+  expect(groups.decisions.map((goal) => goal.key)).toEqual(["T12"]);
+  expect(groups.decisions[0]?.attention).toEqual([review, failed]);
+  expect(groups.decisions[0]?.orphans).toEqual([orphan]);
+  expect(groups.orphans).toEqual([]);
+  expect(projectWork({ ...input, tasks: [], orphans: [] }).active.map((goal) => goal.key)).toEqual([
+    "T12",
+  ]);
 });

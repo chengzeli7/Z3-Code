@@ -9,6 +9,8 @@ import {
 import {
   activitySummary,
   needsAttention,
+  opsSource,
+  opsState,
   splitTodoTitle,
   workLinkLabels,
   type ManagerActivity,
@@ -24,6 +26,8 @@ type WorkPhase = "decision" | "running" | "queued" | "waiting" | "memo" | "done"
 export type WorkStep = ManagerActivity | GuaguaWorkingItem;
 export interface WorkGoal {
   key: string;
+  /** Stable across receipt renewals and the shell-only fallback. */
+  executionKey?: string;
   title: string;
   phase: WorkPhase;
   status: string | null;
@@ -184,6 +188,7 @@ export function reconcileManagerActivity(
 
 // The ledger owns goal identity. A subscription is a step, never proof of goal completion.
 export function projectWork(input: {
+  managerThreadId?: ThreadId;
   environmentId: EnvironmentId;
   todos: readonly ManagerTodo[];
   archive: readonly ManagerTodo[];
@@ -211,8 +216,7 @@ export function projectWork(input: {
       ? JSON.stringify([todo.id, project])
       : todo.id;
   }
-  // Open bindings own attention even when a previous run also appears in the archive.
-  // Keep the stricter run matching below for historical steps.
+  // Requests use the latest live claim, even when a thread has multiple subscribers.
   const destinations = new Map<string, WorkGoal>();
   const destination = (id: ThreadId, env = input.environmentId) => JSON.stringify([env, id]);
   const decisionKeys = new Map<ThreadId, string>();
@@ -262,6 +266,7 @@ export function projectWork(input: {
       claim(ThreadId.make(fact.ref));
     }
   }
+  const liveBindings = new Map(bindings);
   for (const todo of input.archive) {
     if (!todo.id || /-R\d+$/.test(todo.id)) continue;
     const key = keyFor(todo);
@@ -294,18 +299,11 @@ export function projectWork(input: {
     if (entry.threadId) bind(entry.threadId, parent);
   }
 
-  // Only follow explicit delegation edges. A fork, a common manager or a shared title is insufficient.
-  function owner(id: ThreadId) {
-    const seen = new Set<ThreadId>();
-    let cursor: ThreadId | null = id;
-    while (cursor && !seen.has(cursor)) {
-      if (bindings.has(cursor)) return bindings.get(cursor);
-      seen.add(cursor);
-      const lineage: EnvironmentThreadShell["lineage"] | undefined = shells.get(cursor)?.lineage;
-      cursor = lineage?.relationshipToParent === "subagent" ? lineage.parentThreadId : null;
-    }
-    return undefined;
+  // Historical rounds can identify an open parent only in the absence of a live claim.
+  for (const [id, goal] of bindings) {
+    if (goal && goal.phase !== "done" && !liveBindings.has(id)) liveBindings.set(id, goal);
   }
+
   // Approval subscriptions can outlive the request. Failures belong to one run.
   function expired({ id, receipt, updatedAt }: ManagerActivity) {
     const approval = receipt.status === "approval_pending";
@@ -340,49 +338,149 @@ export function projectWork(input: {
     if (receipt.childThreadId)
       actionable.add(destination(receipt.childThreadId, receipt.environmentId));
   }
-  const represented = new Set<string>();
-  // Several subscriptions can point to the same review destination.
-  const localApprovals = new Set<ThreadId>();
-  const liveSubscriptions = new Map<ThreadId, number>();
-  for (const task of input.tasks) {
-    const { receipt } = task;
-    const id = receipt.childThreadId;
-    if (
-      id &&
-      (!receipt.environmentId || receipt.environmentId === input.environmentId) &&
-      (receipt.status === "running" || outstanding.has(task))
-    ) {
-      if (receipt.status === "approval_pending") {
-        if (localApprovals.has(id)) continue;
-        localApprovals.add(id);
-      }
-      liveSubscriptions.set(id, (liveSubscriptions.get(id) ?? 0) + 1);
-    }
-  }
-  const tasks = [...input.tasks].sort((a, b) => b.updatedAt - a.updatedAt);
-  // A pending subscription can anchor its earlier steps even when the ledger is not yet mounted.
+  const represented = new Set<ThreadId>();
+  const managers = new Set(
+    input.managerThreadId
+      ? [input.managerThreadId]
+      : input.tasks.map((task) => task.receipt.parentThreadId),
+  );
+  const active = (task: ManagerActivity) =>
+    task.receipt.status === "running" ||
+    outstanding.has(task) ||
+    (task.receipt.status === "updated" &&
+      opsState(task.receipt) === "running" &&
+      opsSource(task.receipt, task.title) !== null);
+  const tasks = [...input.tasks].sort(
+    (a, b) => Number(active(b)) - Number(active(a)) || b.updatedAt - a.updatedAt,
+  );
+  // Index explicit markers before resolving any descendants. A receipt may arrive
+  // after its child, or before the ledger and shell snapshots have mounted.
   const markerOf = (task: ManagerActivity) => {
-    if (task.receipt.environmentId && task.receipt.environmentId !== input.environmentId)
-      return null;
     const item = task.row.item;
-    return (
+    const id =
       (item.type === "subagent" && managerLedgerMarker(item.prompt)?.id) ||
       task.ledgerId ||
-      managerLedgerMarker(task.title)?.id ||
-      null
-    );
+      managerLedgerMarker(task.title)?.id;
+    const env = task.receipt.environmentId;
+    return id && env && env !== input.environmentId ? JSON.stringify([env, id]) : id;
   };
+  const markerBindings = new Map<string, WorkGoal | null>();
+  function mark(thread: ThreadId, env: EnvironmentId, goal: WorkGoal) {
+    if (goal.phase === "done" || (env === input.environmentId && liveBindings.has(thread))) return;
+    const key = destination(thread, env);
+    const previous = markerBindings.get(key);
+    markerBindings.set(key, previous === undefined || previous === goal ? goal : null);
+  }
+  for (const item of input.working) {
+    if (
+      item.kind !== "child-thread" ||
+      item.completed ||
+      item.environmentId !== input.environmentId
+    )
+      continue;
+    const id = managerLedgerMarker(item.title)?.id;
+    if (!id) continue;
+    const goal = goals.get(id) ?? newGoal(id, item.title ?? "", "running", null);
+    goals.set(id, goal);
+    mark(item.threadId, item.environmentId, goal);
+  }
+  const subscriptions = new Map<ThreadId, number>();
   for (const task of tasks) {
-    if (task.receipt.status !== "running" && !outstanding.has(task)) continue;
+    if (!active(task)) continue;
+    const { childThreadId: child, environmentId: env } = task.receipt;
+    const local = child && (!env || env === input.environmentId) ? child : null;
+    if (local) subscriptions.set(local, (subscriptions.get(local) ?? 0) + 1);
     const id = markerOf(task);
-    if (id && !goals.has(id)) {
-      const child = task.receipt.childThreadId;
-      if (child && actionable.has(destination(child)) && destinations.has(destination(child)))
-        continue;
-      goals.set(id, newGoal(id, task.title, "running", null));
-    }
+    if (!id) continue;
+    const goal = goals.get(id) ?? newGoal(id, task.title, "running", null);
+    goals.set(id, goal);
+    if (child) mark(child, env ?? input.environmentId, goal);
   }
 
+  const directory = new Map(
+    input.shells.map((shell) => [destination(shell.id, shell.environmentId), shell]),
+  );
+  const parents = new Map<string, ThreadId>();
+  const missingRoots = new Map<string, ThreadId | null>();
+  for (const shell of directory.values()) {
+    const { parentThreadId, rootThreadId, relationshipToParent } = shell.lineage;
+    if (
+      relationshipToParent === "subagent" &&
+      parentThreadId &&
+      rootThreadId &&
+      parentThreadId !== rootThreadId
+    ) {
+      const key = destination(parentThreadId, shell.environmentId);
+      if (!directory.has(key)) {
+        const previous = missingRoots.get(key);
+        missingRoots.set(
+          key,
+          previous === undefined || previous === rootThreadId ? rootThreadId : null,
+        );
+      }
+    }
+    for (const task of shell.pendingBackgroundTasks ?? []) {
+      if (task.kind === "subagent" && task.childThreadId)
+        parents.set(destination(task.childThreadId, shell.environmentId), shell.id);
+    }
+  }
+  // Walk delegation edges only. Stop at the nearest task boundary, never at a
+  // shared manager or across a fork. A missing middle shell can still name its root.
+  function family(id: ThreadId, env = input.environmentId) {
+    const seen = new Set<ThreadId>();
+    let cursor = id;
+    while (true) {
+      seen.add(cursor);
+      const key = destination(cursor, env);
+      const owner =
+        env === input.environmentId && liveBindings.has(cursor)
+          ? liveBindings.get(cursor)
+          : markerBindings.get(key);
+      if (owner !== undefined) return { id: cursor, goal: owner };
+      const shell = directory.get(key);
+      if (shell?.lineage.relationshipToParent === "fork") break;
+      const parent: ThreadId | null =
+        (shell?.lineage.relationshipToParent === "subagent"
+          ? shell.lineage.parentThreadId
+          : null) ??
+        parents.get(key) ??
+        missingRoots.get(key) ??
+        null;
+      if (!parent || (env === input.environmentId && managers.has(parent))) break;
+      if (seen.has(parent)) {
+        const path = [...seen];
+        cursor = path.slice(path.indexOf(parent)).sort()[0]!;
+        break;
+      }
+      cursor = parent;
+    }
+    return { id: cursor, goal: undefined };
+  }
+  const families = new Map<string, WorkGoal>();
+  function execution(id: ThreadId, env = input.environmentId) {
+    const origin = family(id, env);
+    const key = destination(origin.id, env);
+    return {
+      key,
+      shell: directory.get(key),
+      goal: origin.goal === undefined ? families.get(key) : origin.goal,
+    };
+  }
+  function standalone(
+    key: string,
+    title: string,
+    phase: WorkPhase,
+    source?: ReturnType<typeof execution>,
+  ) {
+    const goal = newGoal(key, source?.shell?.title || title, phase, null);
+    if (source && source.goal !== null) {
+      goal.executionKey = source.key;
+      families.set(source.key, goal);
+    }
+    if (source?.shell) goal.threads.push(source.shell);
+    goals.set(key, goal);
+    return goal;
+  }
   for (const task of tasks) {
     const { childThreadId, environmentId, status, requestedRunId, resultRunId } = task.receipt;
     const local =
@@ -390,33 +488,34 @@ export function projectWork(input: {
         ? childThreadId
         : null;
     const run = local && shells.get(local)?.latestRun?.runId;
-    const single = local && (liveSubscriptions.get(local) ?? 0) <= 1;
-    const matchesRun = run && run === (resultRunId ?? requestedRunId);
-    // A lone live subscription follows its thread across continuation runs.
-    // Competing subscriptions and historical results still need their own run.
-    const current =
-      !run || (!requestedRunId && !resultRunId) || matchesRun || (status === "running" && single);
-    const active = outstanding.has(task) || status === "running";
-    const unambiguous = current && (single || matchesRun);
+    const requested = resultRunId ?? requestedRunId;
+    const current = !run || !requested || run === requested;
+    const live = active(task);
     const explicit = markerOf(task);
-    const bound = local && unambiguous ? owner(local) : undefined;
-    let goal = explicit ? (bound?.todos[0]?.id === explicit ? bound : goals.get(explicit)) : bound;
+    const source = childThreadId ? execution(childThreadId, environmentId) : undefined;
     const target = childThreadId && destination(childThreadId, environmentId);
-    if (active && target && actionable.has(target)) goal = destinations.get(target) ?? goal;
-    if (goal?.phase === "done" && active) goal = undefined;
-    if (!goal && active) {
-      goal = newGoal(task.id, task.title, "running", null);
-      goals.set(goal.key, goal);
-      // The thread names the project even when another subscription also follows it.
-      const child = local && shells.get(local);
-      if (child) goal.threads.push(child);
+    let goal = explicit ? goals.get(explicit) : source?.goal;
+    if (live && target && actionable.has(target)) goal = destinations.get(target) ?? goal;
+    if (!live && !explicit) {
+      if (!current) continue;
+      if (local && bindings.has(local)) goal = bindings.get(local);
+    }
+    if (goal?.phase === "done" && live) goal = source?.goal;
+    // Competing old subscriptions remain in the log. They neither create a new
+    // goal nor suppress the current shell's execution step.
+    if (local && status === "running" && !current) {
+      const shell = shells.get(local);
+      if (shell && (settled(shell) || shell.latestRun?.status === "completed")) continue;
+      if ((subscriptions.get(local) ?? 0) > 1 && goal?.todos.length) continue;
+    }
+    if (!goal && live) {
+      goal = standalone(task.id, task.title, "running", source);
+      // A standalone failure needs its diagnostic, even when its thread has a display name.
+      if (status === "failed" && task.title) goal.title = task.title;
     }
     if (!goal) continue;
-    if (target && active && actionable.has(target)) destinations.set(target, goal);
-    if (local && current && active) {
-      represented.add(local);
-      if (unambiguous && !bindings.has(local)) bind(local, goal);
-    }
+    if (target && live && actionable.has(target)) destinations.set(target, goal);
+    if (local && live && (current || subscriptions.get(local) === 1)) represented.add(local);
     goal.steps.push(task);
     if (outstanding.has(task)) {
       const index = target
@@ -435,65 +534,80 @@ export function projectWork(input: {
     }
   }
 
-  for (const shell of shells.values()) {
-    const goal = owner(shell.id);
-    if (!goal) continue;
-    if (!goal.threads.includes(shell)) goal.threads.push(shell);
-    if (
-      !ledgerOf(goal) &&
-      goal.phase === "running" &&
-      (goal.todos.some((todo) => todo.threadId === shell.id) ||
-        (!goal.todos.length && represented.has(shell.id)))
-    ) {
-      if (shell.latestRun?.status === "queued") goal.phase = "queued";
-      else if (shell.blockedOnThreadWait) goal.phase = "waiting";
-    }
-  }
-  const prOwners = new Map<string, WorkGoal | null>();
-  for (const goal of goals.values()) {
-    if (goal.phase === "done") continue;
-    for (const shell of goal.threads)
-      for (const pr of shell.pullRequests) {
-        if (!prOwners.has(pr.url)) prOwners.set(pr.url, goal);
-        else if (prOwners.get(pr.url) !== goal) prOwners.set(pr.url, null);
-      }
-  }
   for (const item of input.working) {
-    if (item.kind === "workflow-run" && item.workflowKind === "feishu") continue;
-    let goal;
-    let phase: WorkPhase = "running";
-    if (item.kind === "child-thread") {
-      if (
-        item.completed ||
-        item.environmentId !== input.environmentId ||
-        represented.has(item.threadId)
-      )
-        continue;
-      represented.add(item.threadId);
-      goal = owner(item.threadId);
-      const shell = shells.get(item.threadId);
-      if (shell?.blockedOnThreadWait) phase = "waiting";
-      else if (shell?.latestRun?.status === "queued") phase = "queued";
-    } else {
-      if (item.subjectUrl) goal = prOwners.get(item.subjectUrl);
-      if (item.stepKind !== "running" && item.workflowKind !== "pr_watch") phase = "waiting";
-    }
-    if (!goal || goal.phase === "done") {
-      goal = newGoal(item.key, item.title ?? "", phase, null);
-      goals.set(item.key, goal);
-    }
+    if (
+      item.kind !== "child-thread" ||
+      item.completed ||
+      item.environmentId !== input.environmentId ||
+      represented.has(item.threadId)
+    )
+      continue;
+    represented.add(item.threadId);
+    const source = execution(item.threadId);
+    const goal = source.goal ?? standalone(item.key, item.title ?? "", "running", source);
     goal.steps.push(item);
   }
+
+  for (const shell of shells.values()) {
+    const goal = execution(shell.id).goal ?? bindings.get(shell.id);
+    if (!goal || goal.threads.includes(shell)) continue;
+    goal.threads.push(shell);
+  }
+  const prOwners = new Map<string, WorkGoal | null>();
+  function claimPr(url: string, goal: WorkGoal) {
+    if (!prOwners.has(url)) prOwners.set(url, goal);
+    else if (prOwners.get(url) !== goal) prOwners.set(url, null);
+  }
+  for (const goal of goals.values()) {
+    if (goal.phase === "done") continue;
+    const main = goal.todos[0]?.threadId;
+    const primary = main ? shells.get(main) : goal.threads[0];
+    if (primary && !ledgerOf(goal) && goal.phase === "running") {
+      if (primary.latestRun?.status === "queued") goal.phase = "queued";
+      else if (primary.blockedOnThreadWait) goal.phase = "waiting";
+    }
+    for (const fact of ledgerOf(goal)?.facts ?? []) {
+      if (fact.kind === "pr" && fact.url) claimPr(fact.url, goal);
+    }
+    for (const shell of goal.threads) {
+      if (shell.environmentId !== input.environmentId) continue;
+      for (const pr of shell.pullRequests) claimPr(pr.url, goal);
+    }
+  }
+  for (const item of input.working) {
+    if (item.kind !== "workflow-run" || item.workflowKind === "feishu") continue;
+    const owner = item.subjectUrl && prOwners.get(item.subjectUrl);
+    const phase =
+      item.stepKind !== "running" && item.workflowKind !== "pr_watch" ? "waiting" : "running";
+    const goal = owner || goals.get(item.key) || standalone(item.key, item.title, phase);
+    if (!goal.steps.some((step) => "kind" in step && step.key === item.key)) goal.steps.push(item);
+  }
   const orphans: GuaguaOrphanChildItem[] = [];
+  const unclaimed = new Map<string, GuaguaOrphanChildItem[]>();
   for (const [key, item] of orphansByThread) {
-    const goal = destinations.get(key);
-    if (!goal) orphans.push(item);
-    else {
+    const source = execution(item.threadId, item.environmentId);
+    const goal = destinations.get(key) ?? source.goal;
+    if (!goal) {
+      const siblings = unclaimed.get(source.key) ?? [];
+      siblings.push(item);
+      unclaimed.set(source.key, siblings);
+    } else {
       goal.orphans.push(item);
       goal.phase = "decision";
     }
   }
-  const all = [...goals.values()].filter((goal) => goal.todos.length || goal.steps.length);
+  for (const siblings of unclaimed.values()) {
+    const first = siblings[0]!;
+    if (siblings.length === 1) orphans.push(first);
+    else {
+      const source = execution(first.threadId, first.environmentId);
+      const goal = standalone(first.key, first.title ?? "", "decision", source);
+      goal.orphans.push(...siblings);
+    }
+  }
+  const all = [...goals.values()].filter(
+    (goal) => goal.todos.length || goal.steps.length || goal.orphans.length,
+  );
   for (const goal of all) goal.steps.sort((a, b) => stepTime(b) - stepTime(a));
   const open = all.filter((g) => g.phase !== "decision" && g.phase !== "done");
   return {
@@ -504,6 +618,40 @@ export function projectWork(input: {
     memos: open.filter((g) => g.phase === "memo"),
     done: all.filter((g) => g.phase === "done"),
   };
+}
+
+/** Keep the ledger's order authoritative, including during optimistic moves. */
+export function orderedWork(
+  goals: readonly WorkGoal[],
+  slots: readonly string[],
+  tail: readonly string[],
+  moved?: readonly string[],
+) {
+  const ordered = goals.filter(ledgerOf);
+  if (moved) {
+    const rank = new Map(moved.map((id, index) => [id, index]));
+    ordered.sort((a, b) => (rank.get(a.key) ?? Infinity) - (rank.get(b.key) ?? Infinity));
+  }
+  const rest = new Map<string, WorkGoal>();
+  for (const goal of goals) {
+    if (ledgerOf(goal)) continue;
+    rest.set(goal.key, goal);
+  }
+  slots.forEach((key, index) => {
+    const goal = rest.get(key);
+    if (goal) {
+      ordered.splice(index, 0, goal);
+      rest.delete(key);
+    }
+  });
+  for (const key of tail) {
+    const goal = rest.get(key);
+    if (goal) {
+      ordered.push(goal);
+      rest.delete(key);
+    }
+  }
+  return ordered.concat([...rest.values()]);
 }
 
 /** The new full order after one task moves, or null when nothing would change. */
@@ -522,7 +670,7 @@ export function managerAttention(
   relay: GuaguaRelayViewModel,
   input?: Pick<
     Parameters<typeof projectWork>[0],
-    "environmentId" | "todos" | "tasks" | "shells" | "dismissed"
+    "environmentId" | "managerThreadId" | "todos" | "tasks" | "shells" | "dismissed"
   >,
 ) {
   const needs = relay.needs.filter((item) => !isRadarOnly(item) && item.kind !== "orphan-child");
@@ -535,7 +683,7 @@ export function managerAttention(
     projectWork({
       ...input,
       archive: [],
-      working: [],
+      working: relay.working,
       orphans: relay.needs.filter((item) => item.kind === "orphan-child"),
     });
   const questionTodo = groups?.decisions
@@ -581,13 +729,17 @@ export function workDestination(
   environmentId: EnvironmentId,
   shells: ReadonlyMap<string, EnvironmentThreadShell>,
 ) {
+  const primary = goal.todos[0]?.threadId;
+  const main = primary && shells.get(JSON.stringify([environmentId, primary]));
   const step =
     goal.attention[0] ??
-    goal.steps.find((item) =>
-      "receipt" in item
-        ? item.receipt.status === "running" && item.receipt.childThreadId
-        : item.kind === "child-thread" && !item.completed,
-    );
+    (goal.orphans.length || (main && !main.deletedAt)
+      ? undefined
+      : goal.steps.find((item) =>
+          "receipt" in item
+            ? item.receipt.status === "running" && item.receipt.childThreadId
+            : item.kind === "child-thread" && !item.completed,
+        ));
   const target = step && "receipt" in step ? step.receipt : undefined;
   const child = step && "kind" in step && step.kind === "child-thread" ? step : undefined;
   const orphan = goal.orphans[0];

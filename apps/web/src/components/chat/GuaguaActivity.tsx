@@ -37,6 +37,7 @@ import {
   type UpdateLedger,
 } from "./GuaguaLedger";
 import {
+  orderedWork,
   workBlocker,
   workDestination,
   ledgerOf,
@@ -392,6 +393,7 @@ type GoalActions = Pick<WorkProps, "relay" | "open" | "onBringToChat" | "threadR
 type GoalRowProps = GoalActions & {
   goal: WorkGoal;
   onExit: ((key: string) => void) | null;
+  position?: number;
   /** Present on rows whose place in the list can change. */
   order?: {
     position: number;
@@ -485,12 +487,26 @@ function SortableGoalRow({
   );
 }
 
+function stepKey(step: WorkStep, local: ScopedThreadRef["environmentId"]) {
+  if ("receipt" in step) {
+    const { childThreadId, environmentId } = step.receipt;
+    return childThreadId ? JSON.stringify([environmentId ?? local, childThreadId]) : step.id;
+  }
+  return step.kind === "child-thread"
+    ? JSON.stringify([step.environmentId, step.threadId])
+    : step.key;
+}
+
 function GoalList({
   items,
+  listed,
+  numbered = false,
   reorder,
   ...actions
 }: GoalActions & {
   items: WorkGoal[];
+  listed: ReadonlySet<string>;
+  numbered?: boolean;
   reorder?: (key: string, to: number) => void;
 }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
@@ -502,8 +518,14 @@ function GoalList({
   if (items !== snapshot.items || (reduced && snapshot.displayed.length !== items.length)) {
     const displayed = items.slice();
     if (!reduced) {
+      // A row that moved sections or was absorbed by a ledger task is still
+      // visible. Only animate actual removals.
       snapshot.displayed.forEach((item, index) => {
-        if (!live.has(item.key)) displayed.splice(index, 0, item);
+        if (
+          !listed.has(item.key) &&
+          !item.steps.some((step) => listed.has(stepKey(step, actions.threadRef.environmentId)))
+        )
+          displayed.splice(index, 0, item);
       });
     }
     setSnapshot({ items, displayed });
@@ -518,7 +540,7 @@ function GoalList({
   const list = (
     <ul>
       {snapshot.displayed.map((goal) =>
-        reorder && live.has(goal.key) && ledgerOf(goal) ? (
+        reorder && live.has(goal.key) ? (
           <SortableGoalRow
             key={goal.key}
             goal={goal}
@@ -532,6 +554,7 @@ function GoalList({
             key={goal.key}
             goal={goal}
             {...actions}
+            {...(numbered && live.has(goal.key) ? { position: keys.indexOf(goal.key) + 1 } : {})}
             onExit={live.has(goal.key) ? null : finish}
           />
         ),
@@ -558,6 +581,7 @@ function GoalList({
 }
 
 function GoalRow({
+  position,
   goal,
   open,
   onBringToChat,
@@ -594,7 +618,8 @@ function GoalRow({
     };
   });
   const projects = useProjects();
-  const shell = goal.threads[0];
+  const shell =
+    goal.threads.find((thread) => thread.id === goal.todos[0]?.threadId) ?? goal.threads[0];
   const project =
     splitTodoTitle(goal.title).project ??
     (shell &&
@@ -758,7 +783,15 @@ function GoalRow({
       )}
     >
       <div className="flex">
-        {order?.handle}
+        {order?.handle ??
+          (position && (
+            <span
+              data-work-order={position}
+              className="w-6 shrink-0 pt-2 text-end text-2xs leading-4 font-medium text-muted-foreground tabular-nums"
+            >
+              {position}
+            </span>
+          ))}
         <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] grid-rows-[auto_auto] gap-y-1">
           <button
             type="button"
@@ -1132,6 +1165,8 @@ type WorkProps = {
   toggle: () => void;
 };
 
+const WorkOrder = Schema.Array(Schema.String);
+
 function WorkPanel({
   tasks,
   focusManager,
@@ -1203,6 +1238,7 @@ function WorkPanel({
   );
   const dismissOrphan = useGuaguaRailStore((state) => state.dismissOrphan);
   const groups = projectWork({
+    managerThreadId: threadRef.threadId,
     environmentId: threadRef.environmentId,
     todos: query.data?.items?.filter((item) => !removed.has(item)) ?? [],
     archive: completed,
@@ -1214,12 +1250,19 @@ function WorkPanel({
   });
   const orderRevision = query.data?.orderRevision;
   if (moved && moved.settledAt !== null && (orderRevision ?? 0) >= moved.settledAt) setMoved(null);
-  const orderOf = new Map(moved?.ids.map((id, index) => [id, index]));
-  const active = moved
-    ? groups.active.toSorted(
-        (a, b) => (orderOf.get(a.key) ?? Infinity) - (orderOf.get(b.key) ?? Infinity),
-      )
-    : groups.active;
+  // The server orders ledger IDs only. Keep manually placed standalone rows
+  // in local slots, and append newly observed work after the existing tail.
+  const [slots, setSlots] = useLocalStorage("t3code:work-order:" + key, [], WorkOrder);
+  const [tail, setTail] = useState<readonly string[]>([]);
+  const active = orderedWork(
+    groups.active.map((goal) => (goal.executionKey ? { ...goal, key: goal.executionKey } : goal)),
+    slots,
+    tail,
+    moved?.ids,
+  );
+  const nextTail = active.filter((goal) => !ledgerOf(goal)).map((goal) => goal.key);
+  if (nextTail.length !== tail.length || nextTail.some((id, index) => id !== tail[index]))
+    setTail(nextTail);
   const linear = query.data?.linear ?? [];
   const notes = query.data?.feishuNotes ?? [];
   const urgentLinear = linear.filter((item) => item.urgent);
@@ -1322,12 +1365,18 @@ function WorkPanel({
   const reorder =
     updateLedger && orderRevision !== undefined
       ? (id: string, to: number) => {
-          const ids = movedOrder(
-            active.filter((goal) => ledgerOf(goal)).map((goal) => goal.key),
+          const order = movedOrder(
+            active.map((goal) => goal.key),
             id,
             to,
           );
-          if (!ids) return;
+          if (!order) return;
+          const ledgerIds = active.filter(ledgerOf).map((goal) => goal.key);
+          const tracked = new Set(ledgerIds);
+          const ids = order.filter((key) => tracked.has(key));
+          if (order.length !== ids.length)
+            setSlots(order.map((key) => (tracked.has(key) ? "" : key)));
+          if (ids.every((key, index) => key === ledgerIds[index])) return;
           setMoved({ ids, settledAt: null });
           void writeOrder(ids, orderRevision);
         }
@@ -1336,7 +1385,20 @@ function WorkPanel({
     setSeenAt(new Date().toISOString());
     setWaiting(!waiting);
   };
+  const listed = new Set<string>();
+  for (const goal of [
+    ...active,
+    ...groups.decisions,
+    ...groups.waiting,
+    ...groups.memos,
+    ...groups.done,
+  ]) {
+    listed.add(goal.key);
+    if (goal.executionKey) listed.add(goal.executionKey);
+    for (const step of goal.steps) listed.add(stepKey(step, threadRef.environmentId));
+  }
   const actions = {
+    listed,
     shellByKey: new Map(
       shells.map((shell) => [JSON.stringify([shell.environmentId, shell.id]), shell]),
     ),
@@ -1387,8 +1449,7 @@ function WorkPanel({
       dismissed[receiptDismissKey(task)] !== String(task.updatedAt),
   );
 
-  const runningOps = standaloneOps.filter((task) => opsState(task.receipt) === "running");
-  const requests = standaloneOps.filter((task) => opsState(task.receipt) !== "running");
+  const requests = standaloneOps.filter((task) => needsAttention(task.receipt));
   const decisionCount = pending + groups.decisions.length + groups.orphans.length + requests.length;
   const waitingCount = decisionCount + groups.waiting.length;
   const receiptRow = (task: ManagerActivity) => (
@@ -1427,7 +1488,7 @@ function WorkPanel({
           <Disclosure
             label={gt`In progress`}
             labelClassName="text-success-foreground"
-            count={active.length + runningOps.length}
+            count={active.length}
             expanded={working}
             toggle={() => setWorking(!working)}
           />
@@ -1441,8 +1502,7 @@ function WorkPanel({
               ) : (
                 !query.data && <p className="py-2 text-xs text-muted-foreground">{gt`Loading…`}</p>
               )}
-              <GoalList items={active} {...actions} {...(reorder ? { reorder } : {})} />
-              {runningOps.length > 0 && <ul>{runningOps.map(receiptRow)}</ul>}
+              <GoalList numbered items={active} {...actions} {...(reorder ? { reorder } : {})} />
               {(tasks.length > 0 || auditItems.length > 0) && (
                 <div data-work-log="" className="mt-1.5 grid min-w-0 grid-cols-1">
                   <button

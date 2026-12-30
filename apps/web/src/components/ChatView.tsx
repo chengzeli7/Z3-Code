@@ -2860,6 +2860,7 @@ export default function ChatView(props: ChatViewProps) {
     managerTasks &&
     managerRelay &&
     managerAttention(managerRelay, {
+      managerThreadId: threadId,
       environmentId,
       todos: managerTodos.data?.items ?? [],
       tasks: managerTasks,

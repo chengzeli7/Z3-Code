@@ -5262,3 +5262,167 @@ it("shares a ledger decision between chat and the rail and clears both on reconn
   await vi.waitFor(() => expect(document.querySelector("[data-manager-activity]")).toBeTruthy());
   expect(card()).toBeNull();
 });
+
+it.each([false, true])(
+  "numbers one manager row per task through launch replay (nested agents: %s)",
+  async (agents) => {
+    await page.viewport(1580, 1000);
+    const style = document.createElement("style");
+    style.textContent = stylesheet;
+    document.head.append(style);
+    using _style = { [Symbol.dispose]: () => style.remove() };
+    vi.setSystemTime("2026-12-30T12:00:00");
+    using _clock = { [Symbol.dispose]: () => vi.useRealTimers() };
+    const projectId = ProjectId.make("panel-order");
+    const history = threadWithHistory(agents ? "panel-manager-nested" : "panel-manager-single", 1);
+    const run = history.runs[0]!.id;
+    const title = "更新订阅页 Comic 权益配图和详情弹窗";
+    const running = (name: string, turns: number) => {
+      const thread = threadWithHistory(name, turns);
+      const current = thread.runs.at(-1)!;
+      return {
+        ...thread,
+        runs: [
+          ...thread.runs.slice(0, -1),
+          { ...current, status: "running" as const, completedAt: null },
+        ],
+        shellRun: {
+          status: "running" as const,
+          activeRunId: current.id,
+          latestRunCompletedAt: null,
+        },
+      };
+    };
+    const comic = {
+      ...running("comic-task", 7),
+      title,
+      delegatedFrom: { environmentId: ENVIRONMENT_ID, threadId: history.id, title: "Manager" },
+    };
+    const agent = agents ? running : threadWithHistory;
+    const child = { ...agent("comic-agent", 1), providerSubagentOf: comic.id };
+    const nested = { ...agent("comic-check", 1), providerSubagentOf: child.id };
+    const separate = { ...threadWithHistory("standalone", 1), title };
+    const notice = (ordinal: number, thread = comic.id) => ({
+      ...assistantItem(history.id, run, "launch-" + ordinal, ordinal, ""),
+      type: "system_notice" as const,
+      status: "running" as const,
+      message: title,
+      managerCompletionReceipt: {
+        source: "launch" as const,
+        parentThreadId: history.id,
+        parentProjectId: projectId,
+        parentRunId: run,
+        key: "launch-" + ordinal,
+        status: "running" as const,
+        childThreadId: thread,
+        requestedRunId: thread === comic.id ? comic.runs[ordinal - 1]!.id : separate.runs[0]!.id,
+      },
+    });
+    const manager = {
+      ...history,
+      projectId,
+      title: "总管",
+      pinned: true as const,
+      items: [...history.items, notice(3), notice(5)],
+    };
+    using _environment = installFakeEnvironment([manager, comic, child, nested, separate], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+    });
+    const titles = [title, "工作面板分组标题改为 13px", "查 Comic 任务在面板重复四行原因"];
+    const items = titles.map((name, index) => ({
+      id: "T" + (471 + index),
+      group: "working",
+      title: "【" + (index ? "Z3 Code" : "emochi-android") + "】" + name,
+      status: null,
+      threadId: index ? null : comic.id,
+      revision: 1,
+      ledger: {
+        phase: "running",
+        overdue: false,
+        note: null,
+        waitKind: null,
+        waitFor: null,
+        changedAt: null,
+        question: null,
+        facts: [],
+      },
+    }));
+    using _todos = answerRpc(WS_METHODS.managerTodos, () =>
+      Stream.make({ items, orderRevision: 0 }).pipe(Stream.concat(Stream.never)),
+    );
+    using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
+      Stream.make({ runs: [], workflows: [], questions: [] }).pipe(Stream.concat(Stream.never)),
+    );
+    using _archive = answerRpc(
+      WS_METHODS.projectsReadFile,
+      ({ relativePath }: { relativePath: string }) =>
+        Effect.succeed({
+          relativePath,
+          contents:
+            relativePath === "memory/DONE_LOG.md"
+              ? "- [x] T391 | 2026-12-28 | 【emochi-android】Earlier | Done | threadId:" + comic.id
+              : "{}",
+          byteLength: 100,
+          truncated: false,
+        }),
+    );
+    const writes: unknown[] = [];
+    using _update = answerRpc(WS_METHODS.managerUpdateLedger, (input: unknown) => {
+      writes.push(input);
+      return Effect.succeed({ status: "ok", orderRevision: 1 });
+    });
+    appAtomRegistry.refresh(
+      serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+    );
+    appAtomRegistry.refresh(
+      serverEnvironment.workflowsLive({ environmentId: ENVIRONMENT_ID, input: {} }),
+    );
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+    const section = () => document.querySelector<HTMLElement>('[data-manager-todos="working"]')!;
+    const rows = () => [...section().querySelectorAll<HTMLElement>(":scope > ul > li")];
+    const check = (names: string[]) => {
+      expect(section().querySelector(":scope > button")?.textContent).toBe("进行中" + names.length);
+      expect(section().querySelectorAll(":scope > ul")).toHaveLength(1);
+      expect(rows().map((row) => row.querySelector("[data-work-title]")?.textContent)).toEqual(
+        names,
+      );
+      expect(rows().map((row) => row.querySelector("[data-work-order]")?.textContent)).toEqual(
+        names.map((_, i) => String(i + 1)),
+      );
+    };
+    await vi.waitFor(() =>
+      expect(document.querySelector("[data-work-results] > button")?.textContent).toContain("1"),
+    );
+    await vi.waitFor(() => check(titles));
+    const first = rows()[0]!;
+    expect(first.querySelector("[data-work-project]")?.textContent).toBe("emochi-android");
+    expect(first.dataset.workPhase).toBe("running");
+    const update = (ordinal: number, id: ThreadId) =>
+      act(() =>
+        emitThreadEvent(manager.id, { type: "turn-item.updated", payload: notice(ordinal, id) }),
+      );
+    await update(8, separate.id);
+    await vi.waitFor(() => check([...titles, title]));
+    await update(9, nested.id);
+    await update(9, nested.id);
+    check([...titles, title]);
+    await act(() => rows()[3]!.querySelector<HTMLButtonElement>("[data-work-to-top]")!.click());
+    await vi.waitFor(() => check([title, ...titles]));
+    expect(writes).toEqual([]);
+    expect(rows()[1]).toBe(first);
+    const link = first.querySelector<HTMLButtonElement>("[data-work-destination]")!;
+    expect(link.dataset.workDestination).toBe(comic.id);
+    await userEvent.click(link);
+    await vi.waitFor(() => expect(document.body.textContent).toContain("comic-task: question 6"));
+    expect(router.state.location.pathname).toContain(manager.id);
+  },
+);

@@ -55,7 +55,14 @@ export function SidebarManagerTasks({
     dismissedOrphans: dismissed,
     pendingSubmissions: pending ?? [],
   });
-  const input = { environmentId, todos: todos.data?.items ?? [], tasks, shells, dismissed };
+  const input = {
+    managerThreadId: threadId,
+    environmentId,
+    todos: todos.data?.items ?? [],
+    tasks,
+    shells,
+    dismissed,
+  };
   const { outstanding } = managerAttention(relay, input);
   const value = sidebarTaskIndex(
     {
