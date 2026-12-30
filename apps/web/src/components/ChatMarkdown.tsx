@@ -1,3 +1,9 @@
+import {
+  hasCodexGenUiAutomationCandidate,
+  splitCodexGenUiAutomationMarkdown,
+  type AutomationDisplayMetadata,
+} from "@t3tools/shared/codexGenUiAutomations";
+import type { TimestampFormat } from "@t3tools/contracts/settings";
 import { parseSmartLink } from "@t3tools/shared/smartLinks";
 import { SmartLinkContent } from "./SmartLink";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
@@ -99,6 +105,7 @@ import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
+import { AutomationDisplayCard } from "./chat/AutomationDisplayCard";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
@@ -264,6 +271,11 @@ const isAssetNotFoundError = Schema.is(AssetWorkspaceAssetNotFoundError);
 
 interface ChatMarkdownProps {
   renderInsights?: boolean;
+  /** Render assistant `genui` `display_automation` widgets as readable cards. Never set on user messages. */
+  renderAutomations?: boolean;
+  /** Trusted read-only automation metadata keyed by `automation_id`, scoped to the message/thread. */
+  automationMetadata?: Readonly<Record<string, AutomationDisplayMetadata>> | undefined;
+  timestampFormat?: TimestampFormat | undefined;
   previewMarkdownFences?: boolean;
   /** Compact markdown transforms remove blocks before rendering inside a label. */
   inline?: boolean;
@@ -2599,9 +2611,27 @@ function ChatMarkdown({
   parseRawHtml = true,
   extensions = NO_EXTENSIONS,
   renderInsights = false,
+  renderAutomations = false,
+  automationMetadata,
+  timestampFormat,
   ...props
 }: ChatMarkdownProps) {
   const { isStreaming, streamingId } = props;
+  const automationSegments =
+    renderAutomations &&
+    !inline &&
+    !extensions.userMessage &&
+    !extensions.inert &&
+    hasCodexGenUiAutomationCandidate(text)
+      ? splitCodexGenUiAutomationMarkdown(text, { isStreaming: Boolean(isStreaming) })
+      : null;
+  const hasAutomationSplit =
+    automationSegments !== null &&
+    !(
+      automationSegments.length === 1 &&
+      automationSegments[0]?.kind === "markdown" &&
+      automationSegments[0].markdown === text
+    );
   // Merging the blocks at completion would clear the reader's selection and reset code wrapping.
   const [streamedId, setStreamedId] = useState(isStreaming ? streamingId : undefined);
   const keepBlocks = isStreaming || (streamingId !== undefined && streamedId === streamingId);
@@ -2618,7 +2648,11 @@ function ChatMarkdown({
   // Streaming re-renders only the last block; offsets for task edits, and extensions that read
   // the whole message, need the whole text.
   const canSplitStreamingBlocks =
-    keepBlocks && !inline && extensions === NO_EXTENSIONS && !props.onTaskListChange;
+    keepBlocks &&
+    !inline &&
+    !hasAutomationSplit &&
+    extensions === NO_EXTENSIONS &&
+    !props.onTaskListChange;
   const streamingBlocks = canSplitStreamingBlocks ? splitMarkdownStreamBlocks(text) : null;
   const { componentState, handleCopy, markdownRef, localMediaPreview, closeLocalMediaPreview } =
     useChatMarkdownState(
@@ -2650,8 +2684,26 @@ function ChatMarkdown({
     onTaskListChange,
     skills,
   });
-  const sources =
-    streamingBlocks === null
+  const sources = hasAutomationSplit
+    ? automationSegments.map((segment) =>
+        segment.kind === "display_automation" ? (
+          <AutomationDisplayCard
+            key={`automation:${segment.sourceOffset}:${segment.automationId}`}
+            automationId={segment.automationId}
+            metadata={automationMetadata?.[segment.automationId] ?? segment.inlineMetadata}
+            timestampFormat={timestampFormat}
+          />
+        ) : (
+          <MarkdownSource
+            key={`md:${segment.sourceOffset}`}
+            text={segment.markdown}
+            offset={segment.sourceOffset}
+            markdown={markdown}
+            cache={!props.isStreaming}
+          />
+        ),
+      )
+    : streamingBlocks === null
       ? [
           <MarkdownSource
             key={0}

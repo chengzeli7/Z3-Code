@@ -9,6 +9,13 @@ import {
   ManagerCompletionReceipt,
   ManagerInternalDelivery,
 } from "@t3tools/contracts";
+import {
+  extractAutomationsFromToolOutput,
+  extractCodexGenUiAutomationIds,
+  hasCodexGenUiAutomationCandidate,
+  isCodexAutomationToolName,
+  type AutomationDisplayMetadata,
+} from "@t3tools/shared/codexGenUiAutomations";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Stream from "effect/Stream";
@@ -6694,6 +6701,182 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ),
     );
 
+    const hydrateAssistantAutomations = Effect.fn("ProjectionStore.hydrateAssistantAutomations")(
+      function* (rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) {
+        const targets: Array<{
+          readonly rowIndex: number;
+          readonly sourceThreadId: ThreadId;
+          readonly runId: RunId | null;
+          readonly wantedIds: ReadonlyArray<string>;
+        }> = [];
+        for (let index = 0; index < rows.length; index += 1) {
+          const row = rows[index]!;
+          if (
+            row.item.type !== "assistant_message" ||
+            row.item.automations !== undefined ||
+            !hasCodexGenUiAutomationCandidate(row.item.text)
+          ) {
+            continue;
+          }
+          const wantedIds = extractCodexGenUiAutomationIds(row.item.text);
+          if (wantedIds.length > 0) {
+            targets.push({
+              rowIndex: index,
+              sourceThreadId: row.sourceThreadId,
+              runId: row.item.runId,
+              wantedIds,
+            });
+          }
+        }
+        if (targets.length === 0) return rows;
+
+        const byThread = new Map<ThreadId, typeof targets>();
+        for (const target of targets) {
+          const list = byThread.get(target.sourceThreadId) ?? [];
+          list.push(target);
+          byThread.set(target.sourceThreadId, list);
+        }
+
+        const resolvedByRowIndex = new Map<number, Record<string, AutomationDisplayMetadata>>();
+        const extractInto = (
+          payloadJson: string,
+          targetMap: Map<string, AutomationDisplayMetadata>,
+          overwrite: boolean,
+        ) => {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(payloadJson);
+          } catch {
+            return;
+          }
+          if (typeof parsed !== "object" || parsed === null) return;
+          const record = parsed as { readonly toolName?: unknown; readonly output?: unknown };
+          const toolName = typeof record.toolName === "string" ? record.toolName : null;
+          if (!isCodexAutomationToolName(toolName)) return;
+          for (const meta of extractAutomationsFromToolOutput(record.output, toolName)) {
+            if (overwrite || !targetMap.has(meta.id)) {
+              targetMap.set(meta.id, meta);
+            }
+          }
+        };
+
+        for (const [sourceThreadId, threadTargets] of byThread) {
+          const runIds = [
+            ...new Set(
+              threadTargets
+                .map((target) => target.runId)
+                .filter((runId): runId is RunId => runId !== null),
+            ),
+          ];
+          const byRun = new Map<RunId, Map<string, AutomationDisplayMetadata>>();
+          if (runIds.length > 0) {
+            const runToolRows = yield* sql<{
+              readonly run_id: string | null;
+              readonly payload_json: string;
+            }>`
+            SELECT run_id, payload_json
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${sourceThreadId}
+              AND type = 'dynamic_tool'
+              AND status NOT IN ('failed', 'cancelled')
+              AND run_id IN (SELECT value FROM json_each(${encodeIdList(runIds)}))
+            ORDER BY ordinal ASC, turn_item_id ASC
+          `;
+            for (const toolRow of runToolRows) {
+              if (toolRow.run_id === null) continue;
+              const runId = RunId.make(toolRow.run_id);
+              let runMap = byRun.get(runId);
+              if (!runMap) {
+                runMap = new Map();
+                byRun.set(runId, runMap);
+              }
+              extractInto(toolRow.payload_json, runMap, true);
+            }
+          }
+
+          const missingIds = new Set<string>();
+          for (const target of threadTargets) {
+            const runMap = target.runId !== null ? byRun.get(target.runId) : undefined;
+            for (const id of target.wantedIds) {
+              if (!runMap?.has(id)) missingIds.add(id);
+            }
+          }
+
+          const threadFallback = new Map<string, AutomationDisplayMetadata>();
+          if (missingIds.size > 0) {
+            const threadToolRows = yield* sql<{ readonly payload_json: string }>`
+            SELECT payload_json
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id = ${sourceThreadId}
+              AND type = 'dynamic_tool'
+              AND status NOT IN ('failed', 'cancelled')
+              AND json_extract(payload_json, '$.toolName') LIKE '%automations%'
+            ORDER BY ordinal DESC, turn_item_id DESC
+            LIMIT 40
+          `;
+            for (const toolRow of threadToolRows) {
+              extractInto(toolRow.payload_json, threadFallback, false);
+            }
+          }
+
+          for (const target of threadTargets) {
+            const runMap = target.runId !== null ? byRun.get(target.runId) : undefined;
+            const matched: Record<string, AutomationDisplayMetadata> = {};
+            let count = 0;
+            for (const id of target.wantedIds) {
+              const meta = runMap?.get(id) ?? threadFallback.get(id);
+              if (meta !== undefined) {
+                matched[id] = meta;
+                count += 1;
+              }
+            }
+            if (count > 0) {
+              resolvedByRowIndex.set(target.rowIndex, matched);
+            }
+          }
+        }
+
+        if (resolvedByRowIndex.size === 0) return rows;
+        return rows.map((row, index) => {
+          const automations = resolvedByRowIndex.get(index);
+          if (automations === undefined || row.item.type !== "assistant_message") return row;
+          return {
+            ...row,
+            item: { ...row.item, automations },
+          };
+        });
+      },
+    );
+
+    const hydrateProjectionAutomations = Effect.fn("ProjectionStore.hydrateProjectionAutomations")(
+      function* (projection: OrchestrationV2ThreadProjection) {
+        const visibleTurnItems = yield* hydrateAssistantAutomations(projection.visibleTurnItems);
+        if (visibleTurnItems === projection.visibleTurnItems) return projection;
+        const byItemId = new Map<TurnItemId, Record<string, AutomationDisplayMetadata>>();
+        const byMessageId = new Map<MessageId, Record<string, AutomationDisplayMetadata>>();
+        for (const row of visibleTurnItems) {
+          if (row.item.type === "assistant_message" && row.item.automations !== undefined) {
+            byItemId.set(row.item.id, row.item.automations);
+            byMessageId.set(row.item.messageId, row.item.automations);
+          }
+        }
+        return {
+          ...projection,
+          visibleTurnItems,
+          turnItems: projection.turnItems.map((item) => {
+            if (item.type !== "assistant_message") return item;
+            const automations = byItemId.get(item.id);
+            return automations === undefined ? item : { ...item, automations };
+          }),
+          messages: projection.messages.map((message) => {
+            if (message.role !== "assistant") return message;
+            const automations = byMessageId.get(message.id);
+            return automations === undefined ? message : { ...message, automations };
+          }),
+        };
+      },
+    );
+
     const readProjection: (
       threadId: ThreadId,
       seenThreadIds: ReadonlySet<ThreadId>,
@@ -6721,7 +6904,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         );
         const forkedFrom = inheritedRunFork(projection.thread);
         if (forkedFrom === null || seenThreadIds.has(forkedFrom.threadId)) {
-          return withLocalVisibleTurnItems(projection);
+          return yield* hydrateProjectionAutomations(withLocalVisibleTurnItems(projection));
         }
 
         // Page unanchored local segments fully before inherited turns affect the boundary.
@@ -6732,7 +6915,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           projection.turnItems.length >= localWindow.rowLimit &&
           !projection.turnItems.some(isThreadHistoryUserTurn)
         ) {
-          return withLocalVisibleTurnItems(projection);
+          return yield* hydrateProjectionAutomations(withLocalVisibleTurnItems(projection));
         }
 
         // A spare visible row proves the initial page has older history. Its local
@@ -6746,7 +6929,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           localUserTurns > 0 &&
           localRows.length > THREAD_HISTORY_PAGE_POLICY.maxTurnItems
         ) {
-          return { ...projection, visibleTurnItems: localRows };
+          return yield* hydrateProjectionAutomations({
+            ...projection,
+            visibleTurnItems: localRows,
+          });
         }
 
         const inheritedRunIds = yield* getForkSourceRunIds(threadId);
@@ -6865,14 +7051,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           `;
           const inheritedRowCount = counted[0]?.inherited_rows ?? null;
           if (inheritedRowCount !== null) {
-            return {
+            return yield* hydrateProjectionAutomations({
               ...projection,
               visibleTurnItems: buildVisibleTurnItems({
                 projection,
                 sourceProjection: null,
                 inheritedRowCount,
               }),
-            };
+            });
           }
         }
 
@@ -6895,14 +7081,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               }
             : sourceWindow,
         );
-        return {
+        return yield* hydrateProjectionAutomations({
           ...projection,
           visibleTurnItems: buildVisibleTurnItems({
             projection,
             sourceProjection,
             inheritedRunIds,
           }),
-        };
+        });
       },
       (effect, threadId, _seenThreadIds, _window?) =>
         effect.pipe(
@@ -11224,9 +11410,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ...row,
               position,
             }));
-            const rows = conversationOnly
+            const rawRows = conversationOnly
               ? pageItems.filter((row) => isConversationHistoryItem(row.item))
               : pageItems;
+            const rows = yield* hydrateAssistantAutomations(rawRows);
             // A bounded snapshot keeps only recent or active subagents.
             const subagentIds = rows.flatMap(({ sourceThreadId, item }) =>
               item.type === "subagent" && sourceThreadId === threadId ? [item.subagentId] : [],
@@ -11265,6 +11452,23 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE message.thread_id = ${threadId}
             ORDER BY message.created_at ASC, message.message_id ASC
           `.pipe(Effect.flatMap(decodeRows(decodeMessagePayload, threadId)));
+            const hydratedAutomationsByMessageId = new Map<
+              MessageId,
+              Record<string, AutomationDisplayMetadata>
+            >();
+            for (const row of rows) {
+              if (row.item.type === "assistant_message" && row.item.automations !== undefined) {
+                hydratedAutomationsByMessageId.set(row.item.messageId, row.item.automations);
+              }
+            }
+            const hydratedMessages =
+              hydratedAutomationsByMessageId.size === 0
+                ? messages
+                : messages.map((message) => {
+                    if (message.role !== "assistant") return message;
+                    const automations = hydratedAutomationsByMessageId.get(message.id);
+                    return automations === undefined ? message : { ...message, automations };
+                  });
             return {
               snapshotSequence,
               items: rows,
@@ -11273,7 +11477,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ...(hasEarlierUserMessage === true ? { hasEarlierUserMessage: true as const } : {}),
               ...(isDeferredTurnWork ? { deferredTurn: true as const } : {}),
               ...(subagents.length === 0 ? {} : { subagents }),
-              ...(messages.length === 0 ? {} : { messages }),
+              ...(hydratedMessages.length === 0 ? {} : { messages: hydratedMessages }),
             };
           }),
         )

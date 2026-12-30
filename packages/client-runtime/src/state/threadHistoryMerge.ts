@@ -349,6 +349,7 @@ function messageFromHistoryTurnItem(
       text: item.text,
       attachments: item.attachments ?? [],
       ...(item.mediaSizes === undefined ? {} : { mediaSizes: item.mediaSizes }),
+      ...(item.automations === undefined ? {} : { automations: item.automations }),
       streaming: item.streaming,
       createdBy: "agent",
       creationSource: "provider",

@@ -11,6 +11,11 @@ import remarkParse from "remark-parse";
 import { unified, type Processor } from "unified";
 
 import {
+  renderCodexGenUiAutomationsForCopy,
+  type AutomationCopyFormatLabels,
+  type AutomationDisplayMetadata,
+} from "./codexGenUiAutomations.ts";
+import {
   codexArtifactTemplatePresentationLabel,
   resolveCodexArtifactTemplate,
   type CodexArtifactTemplate,
@@ -370,20 +375,28 @@ export function renderCodexInlineDirectivesAsMarkdown(
   );
 }
 
-export function renderCodexDirectivesForCopy(markdown: string): string {
-  if (
+export function renderCodexDirectivesForCopy(
+  markdown: string,
+  options?: {
+    readonly automations?: Readonly<Record<string, AutomationDisplayMetadata>> | null | undefined;
+    readonly automationLabels?: AutomationCopyFormatLabels | undefined;
+  },
+): string {
+  const withDirectives =
     !markdown.includes(`:${CODEX_FILE_CITATION_NAME}`) &&
     !markdown.includes(`:${CODEX_FOLLOW_UP_NAME}`) &&
     !markdown.includes(`::${CODEX_ARTIFACT_TEMPLATE_NAME}`)
-  ) {
-    return markdown;
-  }
-
-  return renderDirectiveMatches(markdown, (match) => {
-    if (match.markdown !== undefined) return match.markdown;
-    if (match.template === undefined) return undefined;
-    return `${match.template.displayName} (${codexArtifactTemplatePresentationLabel(match.template.artifactKind)})`;
-  });
+      ? markdown
+      : renderDirectiveMatches(markdown, (match) => {
+          if (match.markdown !== undefined) return match.markdown;
+          if (match.template === undefined) return undefined;
+          return `${match.template.displayName} (${codexArtifactTemplatePresentationLabel(match.template.artifactKind)})`;
+        });
+  return renderCodexGenUiAutomationsForCopy(
+    withDirectives,
+    options?.automations,
+    options?.automationLabels,
+  );
 }
 
 export function splitCodexArtifactTemplateMarkdown(

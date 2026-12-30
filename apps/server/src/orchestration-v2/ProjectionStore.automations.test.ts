@@ -1,0 +1,379 @@
+import { assert, it } from "@effect/vitest";
+import {
+  EventId,
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type ModelSelection,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectionStore from "./ProjectionStore.ts";
+import { encodeThreadHistoryCursor } from "./threadHistoryPaging.ts";
+import {
+  makeRun,
+  makeThread,
+  runEvent,
+  threadCreatedEvent,
+} from "../../testkit/PersistenceFixtures.ts";
+
+const layerTest = Layer.mergeAll(
+  ProjectionStore.layer.pipe(
+    Layer.provide(NodeCrypto.layerDigest),
+    Layer.provideMerge(SqlitePersistence.layerMemory),
+  ),
+  SqlitePersistence.layerMemory,
+);
+
+const modelSelection = {
+  instanceId: ProviderInstanceId.make("codex"),
+  model: "gpt-6.3-astra",
+} satisfies ModelSelection;
+const driver = ProviderDriverKind.make("codex");
+const providerInstanceId = modelSelection.instanceId;
+
+const AUTOMATION_ID = "Automation_7497aa75ebe481918c0504650c7c60a8";
+const OTHER_THREAD_AUTOMATION_ID = "Automation_99999999999999999999999999999999";
+
+const GENUI_MARKER = `\uE200genui\uE202{"display_automation":{"automation_id":"${AUTOMATION_ID}"}}\uE201`;
+const OTHER_MARKER = `\uE200genui\uE202{"display_automation":{"automation_id":"${OTHER_THREAD_AUTOMATION_ID}"}}\uE201`;
+
+function turnItemEvent(input: {
+  readonly id: string;
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly nodeId: NodeId;
+  readonly occurredAt: DateTime.Utc;
+  readonly payload: Extract<
+    OrchestrationV2DomainEvent,
+    { readonly type: "turn-item.updated" }
+  >["payload"];
+}): Extract<OrchestrationV2DomainEvent, { readonly type: "turn-item.updated" }> {
+  return {
+    id: EventId.make(input.id),
+    type: "turn-item.updated",
+    threadId: input.threadId,
+    runId: input.runId,
+    nodeId: input.nodeId,
+    driver,
+    providerInstanceId,
+    occurredAt: input.occurredAt,
+    payload: input.payload,
+  };
+}
+
+it.layer(layerTest)("ProjectionStore assistant automation metadata hydration", (it) => {
+  it.effect(
+    "hydrates read-only automation metadata onto historical folded assistant messages without leaking prompts or crossing threads",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const t0 = DateTime.makeUnsafe("2026-12-30T12:40:00.000Z");
+        const t1 = DateTime.makeUnsafe("2026-12-30T12:41:26.000Z");
+        const t2 = DateTime.makeUnsafe("2026-12-30T12:41:37.000Z");
+        const t3 = DateTime.makeUnsafe("2026-12-30T12:42:00.000Z");
+
+        const projectId = ProjectId.make("project-automations");
+        const threadA = ThreadId.make("thread-a");
+        const threadB = ThreadId.make("thread-b");
+        const runA1 = RunId.make("run-a-1");
+        const runA2 = RunId.make("run-a-2");
+        const runB1 = RunId.make("run-b-1");
+        const rootNodeA1 = NodeId.make("node-a-1");
+        const rootNodeA2 = NodeId.make("node-a-2");
+        const rootNodeB1 = NodeId.make("node-b-1");
+
+        const events: OrchestrationV2DomainEvent[] = [
+          threadCreatedEvent(
+            "evt-1",
+            makeThread(threadA, t0, {
+              projectId,
+              title: "小米粥",
+            }),
+            t0,
+          ),
+          runEvent(
+            "evt-2",
+            "run.created",
+            makeRun(threadA, runA1, t0, {
+              ordinal: 1,
+              status: "completed",
+              rootNodeId: rootNodeA1,
+              modelSelection,
+              completedAt: t2,
+            }),
+            t2,
+          ),
+          turnItemEvent({
+            id: "evt-3",
+            threadId: threadA,
+            runId: runA1,
+            nodeId: rootNodeA1,
+            occurredAt: t0,
+            payload: {
+              id: TurnItemId.make("item-a-user-1"),
+              threadId: threadA,
+              runId: runA1,
+              nodeId: rootNodeA1,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1000001,
+              status: "completed",
+              title: null,
+              startedAt: t0,
+              completedAt: t0,
+              updatedAt: t0,
+              type: "user_message",
+              createdBy: "user",
+              creationSource: "web",
+              inputIntent: "turn_start",
+              messageId: MessageId.make("msg-a-user-1"),
+              text: "明早八点帮我核验",
+              attachments: [],
+            },
+          }),
+          turnItemEvent({
+            id: "evt-4",
+            threadId: threadA,
+            runId: runA1,
+            nodeId: rootNodeA1,
+            occurredAt: t1,
+            payload: {
+              id: TurnItemId.make("item-a-tool-create"),
+              threadId: threadA,
+              runId: runA1,
+              nodeId: rootNodeA1,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1000002,
+              status: "completed",
+              title: "create",
+              startedAt: t1,
+              completedAt: t1,
+              updatedAt: t1,
+              type: "dynamic_tool",
+              toolName: "codex_apps.automations.create",
+              input: { title: "核验 Compose 聊天交付" },
+              output: {
+                meta: null,
+                content: [],
+                structuredContent: {
+                  success: true,
+                  automation_id: AUTOMATION_ID,
+                  automation: {
+                    id: AUTOMATION_ID,
+                    title: "核验 Compose 聊天交付",
+                    prompt: "SECRET INTERNAL PROMPT MUST NEVER LEAK",
+                    schedule:
+                      "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
+                    timing_mode: "flexible_schedule",
+                    display_schedule: null,
+                    is_enabled: true,
+                    schedule_status: "active",
+                    default_timezone: "Asia/Shanghai",
+                    next_run_time: "2026-12-31T08:00:00+08:00",
+                    last_run_time: null,
+                    updated_at: "2026-12-30T12:41:26.278884+00:00",
+                  },
+                },
+                isError: false,
+              },
+            },
+          }),
+          turnItemEvent({
+            id: "evt-5",
+            threadId: threadA,
+            runId: runA1,
+            nodeId: rootNodeA1,
+            occurredAt: t2,
+            payload: {
+              id: TurnItemId.make("item-a-assistant-1"),
+              threadId: threadA,
+              runId: runA1,
+              nodeId: rootNodeA1,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1000003,
+              status: "completed",
+              title: null,
+              startedAt: t2,
+              completedAt: t2,
+              updatedAt: t2,
+              type: "assistant_message",
+              phase: "final_answer",
+              messageId: MessageId.make("msg-a-assistant-1"),
+              text: `明早我会核对交付结果。\n\n${GENUI_MARKER}`,
+              streaming: false,
+            },
+          }),
+          threadCreatedEvent(
+            "evt-6",
+            makeThread(threadB, t0, {
+              projectId,
+              title: "Other Thread",
+            }),
+            t0,
+          ),
+          runEvent(
+            "evt-7",
+            "run.created",
+            makeRun(threadB, runB1, t0, {
+              ordinal: 1,
+              status: "completed",
+              rootNodeId: rootNodeB1,
+              modelSelection,
+              completedAt: t2,
+            }),
+            t2,
+          ),
+          turnItemEvent({
+            id: "evt-8",
+            threadId: threadB,
+            runId: runB1,
+            nodeId: rootNodeB1,
+            occurredAt: t1,
+            payload: {
+              id: TurnItemId.make("item-b-tool-create"),
+              threadId: threadB,
+              runId: runB1,
+              nodeId: rootNodeB1,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1000001,
+              status: "completed",
+              title: "create",
+              startedAt: t1,
+              completedAt: t1,
+              updatedAt: t1,
+              type: "dynamic_tool",
+              toolName: "codex_apps.automations.create",
+              input: { title: "Secret Other Thread Task" },
+              output: {
+                structuredContent: {
+                  success: true,
+                  automation: {
+                    id: OTHER_THREAD_AUTOMATION_ID,
+                    title: "Secret Other Thread Task",
+                    is_enabled: true,
+                    schedule_status: "active",
+                  },
+                },
+              },
+            },
+          }),
+          runEvent(
+            "evt-9",
+            "run.created",
+            makeRun(threadA, runA2, t3, {
+              ordinal: 2,
+              status: "completed",
+              rootNodeId: rootNodeA2,
+              modelSelection,
+            }),
+            t3,
+          ),
+          turnItemEvent({
+            id: "evt-10",
+            threadId: threadA,
+            runId: runA2,
+            nodeId: rootNodeA2,
+            occurredAt: t3,
+            payload: {
+              id: TurnItemId.make("item-a-assistant-2"),
+              threadId: threadA,
+              runId: runA2,
+              nodeId: rootNodeA2,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 2000001,
+              status: "completed",
+              title: null,
+              startedAt: t3,
+              completedAt: t3,
+              updatedAt: t3,
+              type: "assistant_message",
+              phase: "final_answer",
+              messageId: MessageId.make("msg-a-assistant-2"),
+              text: `${GENUI_MARKER}\n\n${OTHER_MARKER}`,
+              streaming: false,
+            },
+          }),
+        ];
+
+        for (const event of events) {
+          yield* store.apply(event);
+        }
+
+        // Historical page with conversationOnly=true omits dynamic_tool rows yet still hydrates automations.
+        const cursor = encodeThreadHistoryCursor({
+          snapshotSequence: 10,
+          sourceThreadId: threadA,
+          sourceItemId: TurnItemId.make("item-a-tail"),
+          position: 10,
+          ordinal: 3000000,
+        });
+        const page = yield* store.getThreadHistoryPage(threadA, cursor, undefined, true);
+        assert.isFalse(page.items.some((row) => row.item.type === "dynamic_tool"));
+        const firstAssistant = page.items.find(
+          (row) => row.item.type === "assistant_message" && row.item.id === "item-a-assistant-1",
+        );
+        assert.isDefined(firstAssistant);
+        assert.isTrue(firstAssistant.item.type === "assistant_message");
+        if (firstAssistant.item.type === "assistant_message") {
+          const meta = firstAssistant.item.automations?.[AUTOMATION_ID];
+          assert.deepEqual(meta, {
+            id: AUTOMATION_ID,
+            title: "核验 Compose 聊天交付",
+            schedule: "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
+            timingMode: "flexible_schedule",
+            isEnabled: true,
+            scheduleStatus: "active",
+            defaultTimezone: "Asia/Shanghai",
+            nextRunTime: "2026-12-31T08:00:00+08:00",
+            updatedAt: "2026-12-30T12:41:26.278884+00:00",
+          });
+          assert.isFalse(JSON.stringify(firstAssistant.item).includes("SECRET INTERNAL PROMPT"));
+        }
+
+        // Follow-up turn resolves same-thread earlier automation, but NEVER crosses into threadB.
+        const secondAssistant = page.items.find(
+          (row) => row.item.type === "assistant_message" && row.item.id === "item-a-assistant-2",
+        );
+        assert.isDefined(secondAssistant);
+        if (secondAssistant.item.type === "assistant_message") {
+          assert.isDefined(secondAssistant.item.automations?.[AUTOMATION_ID]);
+          assert.isUndefined(secondAssistant.item.automations?.[OTHER_THREAD_AUTOMATION_ID]);
+        }
+
+        // Full projection also hydrates automations on visibleTurnItems and turnItems.
+        const projection = yield* store.getThreadProjection(threadA);
+        const projItem = projection.visibleTurnItems.find(
+          (row) => row.item.type === "assistant_message" && row.item.id === "item-a-assistant-1",
+        );
+        assert.isDefined(projItem);
+        if (projItem.item.type === "assistant_message") {
+          assert.equal(projItem.item.automations?.[AUTOMATION_ID]?.title, "核验 Compose 聊天交付");
+        }
+      }),
+  );
+});

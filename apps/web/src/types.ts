@@ -79,6 +79,7 @@ export interface ChatMessage {
   readonly text: string;
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
   readonly mediaSizes?: import("@t3tools/contracts").OrchestrationV2MessageMediaSizes | undefined;
+  readonly automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations | undefined;
   readonly runId: RunId | null;
   readonly streaming: boolean;
   readonly createdBy?: OrchestrationV2Actor;

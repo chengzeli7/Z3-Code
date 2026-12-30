@@ -9,6 +9,10 @@ import {
   readAloudHighlightRoot,
 } from "../../speech/readAloudHighlight";
 import { shouldPreserveAssistantLineBreaks } from "@t3tools/shared/assistantInsights";
+import {
+  hasCodexGenUiAutomationCandidate,
+  renderCodexGenUiAutomationsForCopy,
+} from "@t3tools/shared/codexGenUiAutomations";
 import { MessageId, type TurnItemId } from "@t3tools/contracts";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
 import {
@@ -29,6 +33,7 @@ import { McpAppFrame } from "./McpAppFrame";
 import { readResponseSubagents, useAssistantMessageText } from "../../state/entities";
 import { MANAGER_AVATAR_CLASS_NAME } from "./chatAvatar.logic";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { resolveMessageAutomationMetadata, useAutomationCopyLabels } from "./AutomationDisplayCard";
 import { AssistantCitationSource } from "./AssistantCitationSource";
 import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
 import { cn } from "~/lib/utils";
@@ -69,6 +74,17 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     !row.message.streaming && !row.suppressEmptyResponse && text.trim().length === 0
       ? gt`(empty response)`
       : text;
+  const automationMetadata = hasCodexGenUiAutomationCandidate(messageText)
+    ? resolveMessageAutomationMetadata(
+        row.message.automations,
+        ctx.automationMetadataIndex,
+        row.message.runId,
+      )
+    : undefined;
+  const automationCopyLabels = useAutomationCopyLabels();
+  const readAloudSourceText = hasCodexGenUiAutomationCandidate(text)
+    ? renderCodexGenUiAutomationsForCopy(text, automationMetadata, automationCopyLabels)
+    : text;
 
   return (
     <>
@@ -83,7 +99,11 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             onMouseMove={(event) => hoverReadAloudWord(readAloudId, event.nativeEvent)}
             onMouseLeave={() => clearReadAloudHover(readAloudId)}
             onClick={(event) => {
-              const reading = jumpReadAloudOnClick(readAloudId, text, event.nativeEvent);
+              const reading = jumpReadAloudOnClick(
+                readAloudId,
+                readAloudSourceText,
+                event.nativeEvent,
+              );
               if (reading)
                 void reading.then(() => toastReadAloudError(readAloudId, gt`Could not read aloud`));
             }}
@@ -98,6 +118,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               <ChatMarkdown
                 text={messageText}
                 renderInsights
+                renderAutomations
+                automationMetadata={automationMetadata}
+                timestampFormat={ctx.timestampFormat}
                 previewMarkdownFences
                 cwd={ctx.markdownCwd}
                 agentDirectories={() => {
@@ -178,6 +201,9 @@ export function SentMessageTimelineRow({
   row: Extract<TimelineRow, { kind: "sent-message" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const automationMetadata = hasCodexGenUiAutomationCandidate(row.text)
+    ? resolveMessageAutomationMetadata(undefined, ctx.automationMetadataIndex, null)
+    : undefined;
 
   return (
     <div className="min-w-0 px-1 py-0.5">
@@ -192,6 +218,9 @@ export function SentMessageTimelineRow({
       >
         <ChatMarkdown
           text={row.text}
+          renderAutomations
+          automationMetadata={automationMetadata}
+          timestampFormat={ctx.timestampFormat}
           previewMarkdownFences
           cwd={ctx.markdownCwd}
           threadRef={ctx.threadRef ?? undefined}
@@ -293,6 +322,19 @@ function AssistantMessageMeta({
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
+  const automationCopyLabels = useAutomationCopyLabels();
+  const messageAutomations =
+    message.text && hasCodexGenUiAutomationCandidate(message.text)
+      ? resolveMessageAutomationMetadata(
+          message.automations,
+          ctx.automationMetadataIndex,
+          message.runId,
+        )
+      : undefined;
+  const readAloudText =
+    message.text && hasCodexGenUiAutomationCandidate(message.text)
+      ? renderCodexGenUiAutomationsForCopy(message.text, messageAutomations, automationCopyLabels)
+      : message.text;
 
   return (
     <div
@@ -322,6 +364,8 @@ function AssistantMessageMeta({
           message={message}
           showCopyButton={showCopyButton}
           streaming={copyStreaming}
+          automations={messageAutomations}
+          automationLabels={automationCopyLabels}
         />
         {projectedItem?.item.type === "assistant_message" ? (
           <AssistantForkButton projectedItem={projectedItem} />
@@ -329,8 +373,8 @@ function AssistantMessageMeta({
         {!message.streaming && projectedItem ? (
           <AssistantReplyButton message={message} itemId={projectedItem.sourceItemId} />
         ) : null}
-        {!copyStreaming && message.text?.trim() && (
-          <ReadAloudButton id={`${ctx.routeThreadKey}:${message.id}`} text={message.text} />
+        {!copyStreaming && readAloudText?.trim() && (
+          <ReadAloudButton id={`${ctx.routeThreadKey}:${message.id}`} text={readAloudText} />
         )}
       </div>
       {!message.streaming && (
@@ -443,15 +487,27 @@ function AssistantCopyButton({
   message,
   showCopyButton,
   streaming,
+  automations,
+  automationLabels,
 }: {
   message: ChatMessage;
   showCopyButton: boolean;
   streaming: boolean;
+  automations?:
+    | Readonly<
+        Record<string, import("@t3tools/shared/codexGenUiAutomations").AutomationDisplayMetadata>
+      >
+    | undefined;
+  automationLabels?:
+    | import("@t3tools/shared/codexGenUiAutomations").AutomationCopyFormatLabels
+    | undefined;
 }) {
   const assistantCopyState = resolveAssistantMessageCopyState({
     text: message.text ?? null,
     showCopyButton,
     streaming,
+    automations,
+    automationLabels,
   });
 
   if (!assistantCopyState.visible) {

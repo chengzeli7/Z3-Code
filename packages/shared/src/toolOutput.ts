@@ -5,6 +5,11 @@ import {
 import * as Predicate from "effect/Predicate";
 
 import {
+  extractAutomationsFromToolOutput,
+  isCodexAutomationToolName,
+  type AutomationDisplayMetadata,
+} from "./codexGenUiAutomations.ts";
+import {
   HTML_RENDER_TOOL_NAME,
   readHtmlRenderReference,
   type HtmlRenderReference,
@@ -66,6 +71,7 @@ interface CompactToolOutput {
   checks?: Array<{ rerun: boolean }>;
   sentMessage?: string;
   homeWidgetId?: string;
+  automations?: Array<AutomationDisplayMetadata>;
 }
 
 function readResult(value: unknown, budget: ResultReadBudget, depth = 0): ResultEnvelope {
@@ -157,9 +163,10 @@ export function compactDynamicToolOutput(
   toolName?: string | null,
 ): CompactToolOutput | undefined {
   const readsThread = resolveT3McpToolId(toolName) === "t3_thread_read";
+  const isAutomationTool = isCodexAutomationToolName(toolName);
   const budget: ResultReadBudget = {
-    // Thread-read pages can exceed the generic envelope budget before JSON escaping.
-    remainingBytes: readsThread ? 128 * 1024 : MAX_PARSED_BYTES,
+    // Thread-read pages and automation receipts can exceed the generic envelope budget before JSON escaping.
+    remainingBytes: readsThread ? 128 * 1024 : isAutomationTool ? 64 * 1024 : MAX_PARSED_BYTES,
     remainingNodes: MAX_ENVELOPE_NODES,
     exceeded: false,
   };
@@ -206,6 +213,18 @@ export function compactDynamicToolOutput(
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
     const mcpApp = readMcpAppReference(data[MCP_APP_OUTPUT_KEY]);
     if (mcpApp !== undefined) output[MCP_APP_OUTPUT_KEY] = mcpApp;
+    if (
+      !result.failed &&
+      (isAutomationTool || (toolName == null && Array.isArray(data.automations)))
+    ) {
+      const automations = extractAutomationsFromToolOutput(
+        data,
+        isAutomationTool ? toolName : undefined,
+      );
+      if (automations.length > 0) {
+        output.automations = [...automations];
+      }
+    }
     const thread = Predicate.isObject(data.thread) ? data.thread : undefined;
     const nestedThreadId = boundedId(thread?.threadId);
     if (nestedThreadId !== undefined) {
@@ -267,7 +286,24 @@ export function compactDynamicToolOutput(
   if (readsThread && output.thread && oversized()) {
     output.thread = { threadId: output.thread.threadId };
   }
+  while (output.automations && output.automations.length > 0 && oversized()) {
+    output.automations.pop();
+  }
+  if (output.automations && output.automations.length === 0) {
+    delete output.automations;
+  }
   return Object.keys(output).length === 0 ? undefined : output;
+}
+
+export function automationsFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): ReadonlyArray<AutomationDisplayMetadata> {
+  if (!isCodexAutomationToolName(item.toolName)) return [];
+  const extracted = extractAutomationsFromToolOutput(item.output, item.toolName);
+  if (extracted.length > 0) return extracted;
+  const compact = compactDynamicToolOutput(item.output, item.toolName);
+  return compact?.isError ? [] : (compact?.automations ?? []);
 }
 
 // OpenCode 2 Code Mode reports a script's nested T3 tool calls as one item with the script's result.

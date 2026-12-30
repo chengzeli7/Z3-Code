@@ -1,0 +1,417 @@
+import type { AutomationDisplayMetadata } from "@t3tools/shared/codexGenUiAutomations";
+import { chatMarkdownClipboardPayload } from "@t3tools/shared/markdownClipboard";
+import {
+  MessageId,
+  NodeId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2ProjectedTurnItem,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import { describe, expect, it } from "vite-plus/test";
+
+import { render } from "../../../test/render";
+import "../../index.css";
+
+import { deriveTimelineEntriesFromVisibleTurnItems } from "../../session-logic";
+import ChatMarkdown from "../ChatMarkdown";
+import {
+  collectAutomationMetadataFromTimelineEntries,
+  resolveMessageAutomationMetadata,
+} from "./AutomationDisplayCard";
+import { resolveAssistantMessageCopyState } from "./MessagesTimeline.logic";
+
+const REAL_MARKER =
+  '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497aa75ebe481918c0504650c7c60a8"}}\uE201';
+const PAUSED_MARKER =
+  '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_2f22cb2e84d881918e23e7d1d8117d21"}}\uE201';
+const UNKNOWN_MARKER =
+  '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_00000000000000000000000000000000"}}\uE201';
+
+const REAL_METADATA: Record<string, AutomationDisplayMetadata> = {
+  Automation_7497aa75ebe481918c0504650c7c60a8: {
+    id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+    title: "核验 Compose 聊天交付",
+    schedule: "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
+    timingMode: "flexible_schedule",
+    isEnabled: true,
+    scheduleStatus: "active",
+    defaultTimezone: "Asia/Shanghai",
+    nextRunTime: "2026-12-31T08:00:00+08:00",
+    updatedAt: "2026-12-30T12:41:26.278884+00:00",
+  },
+  Automation_2f22cb2e84d881918e23e7d1d8117d21: {
+    id: "Automation_2f22cb2e84d881918e23e7d1d8117d21",
+    title: "五项验收后重启 Z3",
+    schedule:
+      "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261230T201000\nRRULE:FREQ=HOURLY;COUNT=24\nEND:VEVENT",
+    timingMode: "condition_watch",
+    isEnabled: false,
+    scheduleStatus: "paused",
+    defaultTimezone: "Asia/Shanghai",
+    nextRunTime: "2026-12-30T21:10:00+08:00",
+    lastRunTime: "2026-12-30T11:55:18.009714+00:00",
+    updatedAt: "2026-12-30T12:37:08.862313+00:00",
+  },
+};
+
+const REAL_MANAGER_REPLY = `今晚由 Compose 专项会话 全权负责，已启动开发。
+
+- **模型**：Astra XHigh + Priority 倍速，已回读确认。
+- **交付**：完成独审、真机复验，将最终版本装到手机上。
+
+明早我会核对交付结果，未完成的项目和性能差距会明确列出，不拿单测通过代替实际验收。
+
+${REAL_MARKER}`;
+
+const USER_MESSAGE_EXTENSIONS = { userMessage: true } as const;
+
+describe("AutomationDisplayCard in ChatMarkdown", () => {
+  it("renders real manager assistant message with readable automation card in zh locale and hides all raw control tokens", async () => {
+    document.documentElement.classList.add("dark");
+    try {
+      await using screen = await render(
+        <div
+          data-manager-chat=""
+          className="bg-background p-6 text-foreground"
+          style={{ width: 640 }}
+        >
+          <div data-message-role="assistant">
+            <div data-thread-find-text="true">
+              <ChatMarkdown
+                text={REAL_MANAGER_REPLY}
+                renderAutomations
+                automationMetadata={REAL_METADATA}
+                timestampFormat="24-hour"
+                cwd={undefined}
+              />
+            </div>
+          </div>
+        </div>,
+        { locale: "zh" },
+      );
+
+      const card = screen.container.querySelector<HTMLElement>(
+        "[data-chat-markdown-automation-card]",
+      );
+      expect(card).not.toBeNull();
+      expect(card?.dataset.automationResolved).toBe("true");
+      expect(card?.dataset.automationStatus).toBe("active");
+
+      const visibleText = screen.container.textContent ?? "";
+      expect(visibleText).toContain("核验 Compose 聊天交付");
+      expect(visibleText).toContain("12/31 08:00");
+      expect(visibleText).toContain("Asia/Shanghai");
+      expect(visibleText).toContain("已启用");
+      expect(visibleText).not.toContain("\uE200");
+      expect(visibleText).not.toContain("\uE201");
+      expect(visibleText).not.toContain("\uE202");
+      expect(visibleText).not.toContain("genui");
+      expect(visibleText).not.toContain("display_automation");
+      expect(visibleText).not.toContain("Automation_7497aa75ebe481918c0504650c7c60a8");
+      // Never renders fabricated action buttons.
+      expect(card?.querySelectorAll("button").length).toBe(0);
+
+      // Copy payload (both drag-selection data-markdown-copy and copy button state) exposes no control markers.
+      const copyAttr = card?.getAttribute("data-markdown-copy") ?? "";
+      expect(copyAttr).toContain("核验 Compose 聊天交付");
+      expect(copyAttr).toContain("12/31 08:00");
+      expect(copyAttr).not.toContain("\uE200");
+      expect(copyAttr).not.toContain("display_automation");
+
+      const selection = window.getSelection();
+      expect(selection).not.toBeNull();
+      selection!.removeAllRanges();
+      const range = document.createRange();
+      range.selectNodeContents(screen.container.querySelector(".chat-markdown")!);
+      selection!.addRange(range);
+      const clipboard = chatMarkdownClipboardPayload(selection!);
+      expect(clipboard?.text).toContain("明早我会核对交付结果");
+      expect(clipboard?.text).toContain("核验 Compose 聊天交付");
+      expect(clipboard?.text).not.toContain("\uE200");
+      expect(clipboard?.text).not.toContain("genui");
+      expect(clipboard?.text).not.toContain("display_automation");
+      selection!.removeAllRanges();
+
+      const buttonCopy = resolveAssistantMessageCopyState({
+        text: REAL_MANAGER_REPLY,
+        showCopyButton: true,
+        streaming: false,
+        automations: REAL_METADATA,
+      });
+      expect(buttonCopy.visible).toBe(true);
+      expect(buttonCopy.text).toContain("核验 Compose 聊天交付");
+      expect(buttonCopy.text).not.toContain("\uE200");
+      expect(buttonCopy.text).not.toContain("display_automation");
+
+      const rect = card!.getBoundingClientRect();
+      expect(rect.width).toBeGreaterThan(200);
+      expect(rect.height).toBeGreaterThan(40);
+    } finally {
+      document.documentElement.classList.remove("dark");
+    }
+  });
+
+  it("renders paused recurring card, multiple markers, and degraded fallback cleanly in light mode", async () => {
+    const multiText = `已同步两条任务状态：\n\n${REAL_MARKER}\n\n第二条已暂停：\n\n${PAUSED_MARKER}\n\n未查到元数据的历史标记：\n\n${UNKNOWN_MARKER}`;
+    await using screen = await render(
+      <div className="bg-background p-6 text-foreground" style={{ width: 640 }}>
+        <ChatMarkdown
+          text={multiText}
+          renderAutomations
+          automationMetadata={REAL_METADATA}
+          timestampFormat="24-hour"
+          cwd={undefined}
+        />
+      </div>,
+      { locale: "zh" },
+    );
+
+    const cards = Array.from(
+      screen.container.querySelectorAll<HTMLElement>("[data-chat-markdown-automation-card]"),
+    );
+    expect(cards).toHaveLength(3);
+    expect(cards[0]?.dataset.automationStatus).toBe("active");
+    expect(cards[1]?.dataset.automationStatus).toBe("paused");
+    expect(cards[1]?.textContent).toContain("五项验收后重启 Z3");
+    expect(cards[1]?.textContent).toContain("每小时");
+    expect(cards[1]?.textContent).toContain("已暂停");
+    // Paused card should not claim an upcoming active next run.
+    expect(cards[1]?.textContent).not.toContain("下次执行");
+
+    expect(cards[2]?.dataset.automationResolved).toBe("false");
+    expect(cards[2]?.dataset.automationStatus).toBeUndefined();
+    expect(cards[2]?.textContent).toContain("未获取到该任务的详细安排与状态");
+    expect(cards[2]?.querySelector("[data-slot='badge']")).toBeNull();
+
+    const fullText = screen.container.textContent ?? "";
+    expect(fullText).not.toContain("\uE200");
+    expect(fullText).not.toContain("display_automation");
+  });
+
+  it("derives live automation metadata from same-run dynamic_tool timeline entries and ignores failed receipts", async () => {
+    const threadId = ThreadId.make("thread-live-auto");
+    const runId = RunId.make("run-live-1");
+    const nodeId = NodeId.make("node-live-1");
+    const t0 = DateTime.makeUnsafe("2026-12-30T12:41:21.000Z");
+    const t1 = DateTime.makeUnsafe("2026-12-30T12:41:37.000Z");
+
+    const visibleTurnItems: OrchestrationV2ProjectedTurnItem[] = [
+      {
+        position: 0,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make("tool-failed"),
+        item: {
+          id: TurnItemId.make("tool-failed"),
+          threadId,
+          runId,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: "create",
+          startedAt: t0,
+          completedAt: t0,
+          updatedAt: t0,
+          type: "dynamic_tool",
+          toolName: "codex_apps.automations.create",
+          input: {},
+          output: {
+            structuredContent: {
+              status: "ERROR",
+              automation: { id: "Automation_bad", title: "Should Be Ignored" },
+            },
+          },
+        },
+      },
+      {
+        position: 1,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make("tool-ok"),
+        item: {
+          id: TurnItemId.make("tool-ok"),
+          threadId,
+          runId,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: "create",
+          startedAt: t0,
+          completedAt: t0,
+          updatedAt: t0,
+          type: "dynamic_tool",
+          toolName: "codex_apps.automations.create",
+          input: {},
+          output: {
+            structuredContent: {
+              success: true,
+              automation_id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+              automation: {
+                id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+                title: "核验 Compose 聊天交付",
+                schedule: "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
+                is_enabled: true,
+                schedule_status: "active",
+                default_timezone: "Asia/Shanghai",
+                next_run_time: "2026-12-31T08:00:00+08:00",
+              },
+            },
+          },
+        },
+      },
+      {
+        position: 2,
+        visibility: "local",
+        sourceThreadId: threadId,
+        sourceItemId: TurnItemId.make("assistant-live"),
+        item: {
+          id: TurnItemId.make("assistant-live"),
+          threadId,
+          runId,
+          nodeId,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 3,
+          status: "completed",
+          title: null,
+          startedAt: t1,
+          completedAt: t1,
+          updatedAt: t1,
+          type: "assistant_message",
+          phase: "final_answer",
+          messageId: MessageId.make("msg-live-1"),
+          text: `已创建。\n\n${REAL_MARKER}`,
+          streaming: false,
+        },
+      },
+    ];
+
+    const entries = deriveTimelineEntriesFromVisibleTurnItems({
+      visibleTurnItems,
+      optimisticMessages: [],
+      attempts: [],
+      nodes: [],
+      plans: [],
+    });
+    const index = collectAutomationMetadataFromTimelineEntries(entries);
+    const resolved = resolveMessageAutomationMetadata(undefined, index, runId);
+    expect(resolved?.Automation_7497aa75ebe481918c0504650c7c60a8?.title).toBe(
+      "核验 Compose 聊天交付",
+    );
+    expect(resolved?.Automation_bad).toBeUndefined();
+
+    await using screen = await render(
+      <ChatMarkdown
+        text={`已创建。\n\n${REAL_MARKER}`}
+        renderAutomations
+        automationMetadata={resolved}
+        timestampFormat="24-hour"
+        cwd={undefined}
+      />,
+      { locale: "zh" },
+    );
+    expect(screen.container.textContent).toContain("核验 Compose 聊天交付");
+    expect(screen.container.textContent).toContain("12/31 08:00");
+    expect(screen.container.textContent).not.toContain("display_automation");
+  });
+
+  it("prevents raw control markers from flashing across streaming chunks and renders card upon completion", async () => {
+    const prefix = "已创建提醒：\n\n";
+    const full = `${prefix}${REAL_MARKER}`;
+    const chunks = [
+      `${prefix}\uE200`,
+      `${prefix}\uE200gen`,
+      `${prefix}\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497aa`,
+      `${prefix}\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497aa75ebe481918c0504650c7c60a8"}}`,
+    ];
+
+    await using screen = await render(
+      <ChatMarkdown
+        text={chunks[0]!}
+        renderAutomations
+        automationMetadata={REAL_METADATA}
+        isStreaming
+        streamingId="stream-auto-1"
+        cwd={undefined}
+      />,
+      { locale: "zh" },
+    );
+
+    for (const chunk of chunks) {
+      await screen.rerender(
+        <ChatMarkdown
+          text={chunk}
+          renderAutomations
+          automationMetadata={REAL_METADATA}
+          isStreaming
+          streamingId="stream-auto-1"
+          cwd={undefined}
+        />,
+      );
+      const text = screen.container.textContent ?? "";
+      expect(text).toContain("已创建提醒");
+      expect(text).not.toContain("\uE200");
+      expect(text).not.toContain("\uE202");
+      expect(text).not.toContain("genui");
+      expect(text).not.toContain("display_automation");
+      expect(screen.container.querySelector("[data-chat-markdown-automation-card]")).toBeNull();
+    }
+
+    await screen.rerender(
+      <ChatMarkdown
+        text={full}
+        renderAutomations
+        automationMetadata={REAL_METADATA}
+        isStreaming={false}
+        streamingId="stream-auto-1"
+        cwd={undefined}
+      />,
+    );
+    const card = screen.container.querySelector<HTMLElement>(
+      "[data-chat-markdown-automation-card]",
+    );
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain("核验 Compose 聊天交付");
+  });
+
+  it("never transforms markers in code blocks, inline code, user messages, or malformed text", async () => {
+    const codeAndMalformed = `代码块：\n\`\`\`json\n${REAL_MARKER}\n\`\`\`\n\n行内代码：\`${REAL_MARKER}\`\n\n畸形文本：\uE200genui\uE202{invalid}\uE201`;
+    await using assistantScreen = await render(
+      <ChatMarkdown
+        text={codeAndMalformed}
+        renderAutomations
+        automationMetadata={REAL_METADATA}
+        cwd={undefined}
+      />,
+      { locale: "zh" },
+    );
+    expect(
+      assistantScreen.container.querySelector("[data-chat-markdown-automation-card]"),
+    ).toBeNull();
+    expect(assistantScreen.container.textContent).toContain("display_automation");
+
+    await using userScreen = await render(
+      <ChatMarkdown
+        text={REAL_MARKER}
+        extensions={USER_MESSAGE_EXTENSIONS}
+        automationMetadata={REAL_METADATA}
+        cwd={undefined}
+      />,
+      { locale: "zh" },
+    );
+    expect(userScreen.container.querySelector("[data-chat-markdown-automation-card]")).toBeNull();
+    expect(userScreen.container.textContent).toContain("display_automation");
+  });
+});

@@ -631,6 +631,10 @@
       "types": "./src/codexArtifactTemplates.ts",
       "import": "./src/codexArtifactTemplates.ts"
     },
+    "./codexGenUiAutomations": {
+      "types": "./src/codexGenUiAutomations.ts",
+      "import": "./src/codexGenUiAutomations.ts"
+    },
     "./codexFileCitations": {
       "types": "./src/codexFileCitations.ts",
       "import": "./src/codexFileCitations.ts"

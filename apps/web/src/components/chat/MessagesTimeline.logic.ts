@@ -33,6 +33,10 @@ import {
   IDLE_COMPACTION_TITLES,
 } from "@t3tools/client-runtime/user-message";
 import type { HandoffTimelineRun } from "@t3tools/client-runtime/handoff";
+import type {
+  AutomationCopyFormatLabels,
+  AutomationDisplayMetadata,
+} from "@t3tools/shared/codexGenUiAutomations";
 import { renderCodexDirectivesForCopy } from "~/markdown/markdownText";
 import {
   commandDisplayText,
@@ -857,15 +861,23 @@ export function resolveAssistantMessageCopyState({
   text,
   showCopyButton,
   streaming,
+  automations,
+  automationLabels,
 }: {
   text: string | null;
   showCopyButton: boolean;
   streaming: boolean;
+  automations?: Readonly<Record<string, AutomationDisplayMetadata>> | null | undefined;
+  automationLabels?: AutomationCopyFormatLabels | undefined;
 }) {
   const hasText = text !== null && text.trim().length > 0;
   const visible = showCopyButton && hasText && !streaming;
   return {
-    text: hasText ? (visible ? renderCodexDirectivesForCopy(text) : text) : null,
+    text: hasText
+      ? visible
+        ? renderCodexDirectivesForCopy(text, { automations, automationLabels })
+        : text
+      : null,
     visible,
   };
 }

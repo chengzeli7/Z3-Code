@@ -1810,6 +1810,31 @@ export type OrchestrationV2IdleCompaction = typeof OrchestrationV2IdleCompaction
 export const OrchestrationV2MessageMediaSizes = Schema.Record(Schema.String, AssetImageDimensions);
 export type OrchestrationV2MessageMediaSizes = typeof OrchestrationV2MessageMediaSizes.Type;
 
+/**
+ * Compact read-only automation metadata hydrated from trusted automation tool receipts in the
+ * same thread for `display_automation` markers in an assistant message.
+ */
+export const OrchestrationV2AutomationMetadata = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  title: Schema.optional(Schema.String),
+  schedule: Schema.optional(Schema.String),
+  displaySchedule: Schema.optional(Schema.String),
+  timingMode: Schema.optional(Schema.String),
+  isEnabled: Schema.optional(Schema.Boolean),
+  scheduleStatus: Schema.optional(Schema.String),
+  defaultTimezone: Schema.optional(Schema.String),
+  nextRunTime: Schema.optional(Schema.String),
+  lastRunTime: Schema.optional(Schema.String),
+  updatedAt: Schema.optional(Schema.String),
+});
+export type OrchestrationV2AutomationMetadata = typeof OrchestrationV2AutomationMetadata.Type;
+
+export const OrchestrationV2MessageAutomations = Schema.Record(
+  Schema.String,
+  OrchestrationV2AutomationMetadata,
+);
+export type OrchestrationV2MessageAutomations = typeof OrchestrationV2MessageAutomations.Type;
+
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
@@ -1833,6 +1858,7 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(ChatAttachment),
   mediaSizes: Schema.optional(OrchestrationV2MessageMediaSizes),
+  automations: Schema.optional(OrchestrationV2MessageAutomations),
   streaming: Schema.Boolean,
   createdAt: Schema.DateTimeUtc,
   updatedAt: Schema.DateTimeUtc,
@@ -2323,6 +2349,7 @@ function turnItemSchema<T extends Schema.DateTimeUtc | Schema.DateTimeUtcFromStr
       textOmitted: DedupedBodyMarker,
       attachments: Schema.optional(Schema.Array(ChatAttachment)),
       mediaSizes: OrchestrationV2ConversationMessage.fields.mediaSizes,
+      automations: OrchestrationV2ConversationMessage.fields.automations,
       streaming: Schema.Boolean,
     }),
     Schema.Struct({

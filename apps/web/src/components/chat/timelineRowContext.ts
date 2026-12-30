@@ -33,6 +33,7 @@ import { type TimestampFormat } from "@t3tools/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
 import { type ChatAvatarDisplayConfig } from "./chatAvatar.logic";
+import { type TimelineAutomationMetadataIndex } from "./AutomationDisplayCard";
 
 /**
  * Where an expanded row reads an item's detail and a command's output. The owner's rows read them
@@ -116,6 +117,7 @@ export interface TimelineRowSharedState {
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
   chatAvatars: ChatAvatarDisplayConfig | null;
+  automationMetadataIndex?: TimelineAutomationMetadataIndex | undefined;
   isGuaguaManager?: boolean;
   managerChat?: boolean;
 }

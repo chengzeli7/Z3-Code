@@ -175,6 +175,7 @@ import {
   HomeWidgetTimelineRow,
   McpAppTimelineRow,
 } from "./TimelineAssistantRows";
+import { collectAutomationMetadataFromTimelineEntries } from "./AutomationDisplayCard";
 import { V2EventTimelineRow } from "./TimelineV2EventRow";
 import {
   lastUserMessageRowIndex,
@@ -1651,6 +1652,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
+  const automationMetadataIndex = collectAutomationMetadataFromTimelineEntries(timelineEntries);
   const sharedState: TimelineRowSharedState = {
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,
@@ -1699,6 +1701,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
     chatAvatars: chatAvatarSettings.enabled ? chatAvatarSettings : null,
+    automationMetadataIndex,
     isGuaguaManager: hideBackgroundRelayTurns,
     managerChat,
   };
