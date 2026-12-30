@@ -5348,8 +5348,9 @@ it.each([false, true])(
         facts: [],
       },
     }));
+    let frame = { items, orderRevision: 0 };
     using _todos = answerRpc(WS_METHODS.managerTodos, () =>
-      Stream.make({ items, orderRevision: 0 }).pipe(Stream.concat(Stream.never)),
+      Stream.make(frame).pipe(Stream.concat(Stream.never)),
     );
     using _workflows = answerRpc(WS_METHODS.workflowsSubscribe, () =>
       Stream.make({ runs: [], workflows: [], questions: [] }).pipe(Stream.concat(Stream.never)),
@@ -5415,10 +5416,26 @@ it.each([false, true])(
     await update(9, nested.id);
     await update(9, nested.id);
     check([...titles, title]);
-    await act(() => rows()[3]!.querySelector<HTMLButtonElement>("[data-work-to-top]")!.click());
-    await vi.waitFor(() => check([title, ...titles]));
-    expect(writes).toEqual([]);
-    expect(rows()[1]).toBe(first);
+    // Reordering ledger rows must not give the untouched standalone task a fixed slot.
+    await act(() => rows()[1]!.querySelector<HTMLButtonElement>("[data-work-to-top]")!.click());
+    const reorder = { action: "reorder", ids: ["T472", "T471", "T473"], orderRevision: 0 };
+    await vi.waitFor(() => expect(writes).toEqual([reorder]));
+    const added = "Later ledger task";
+    frame = {
+      items: [items[1]!, items[0]!, items[2]!, { ...items[2]!, id: "T474", title: added }],
+      orderRevision: 1,
+    };
+    await act(() => {
+      appAtomRegistry.refresh(
+        serverEnvironment.managerTodos({ environmentId: ENVIRONMENT_ID, input: {} }),
+      );
+    });
+    const updated = [titles[1]!, title, titles[2]!, added];
+    await vi.waitFor(() => check([...updated, title]));
+    await act(() => rows()[4]!.querySelector<HTMLButtonElement>("[data-work-to-top]")!.click());
+    await vi.waitFor(() => check([title, ...updated]));
+    expect(writes).toEqual([reorder]);
+    expect(rows()[2]).toBe(first);
     const link = first.querySelector<HTMLButtonElement>("[data-work-destination]")!;
     expect(link.dataset.workDestination).toBe(comic.id);
     await userEvent.click(link);

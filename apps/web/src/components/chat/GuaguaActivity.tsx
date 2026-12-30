@@ -1374,8 +1374,13 @@ function WorkPanel({
           const ledgerIds = active.filter(ledgerOf).map((goal) => goal.key);
           const tracked = new Set(ledgerIds);
           const ids = order.filter((key) => tracked.has(key));
-          if (order.length !== ids.length)
-            setSlots(order.map((key) => (tracked.has(key) ? "" : key)));
+          if (order.length !== ids.length) {
+            // Leave the untouched tail free to follow future ledger additions.
+            const lastPlaced = order.findLastIndex(
+              (key) => tracked.has(key) || key === id || slots.includes(key),
+            );
+            setSlots(order.slice(0, lastPlaced + 1).map((key) => (tracked.has(key) ? "" : key)));
+          }
           if (ids.every((key, index) => key === ledgerIds[index])) return;
           setMoved({ ids, settledAt: null });
           void writeOrder(ids, orderRevision);
