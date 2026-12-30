@@ -282,6 +282,58 @@ describe("codexGenUiAutomations", () => {
         { type: "text", text: JSON.stringify({ error: "rate limited" }) },
         { type: "text", text: JSON.stringify(REAL_CREATE_OUTPUT.structuredContent) },
       ],
+      // Nested structuredContent failure in a content array (both orderings and ok=false/FAILED).
+      [
+        {
+          type: "text",
+          text: JSON.stringify({
+            structuredContent: {
+              success: false,
+              automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+            },
+          }),
+        },
+        {
+          type: "text",
+          text: JSON.stringify({
+            automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+          }),
+        },
+      ],
+      [
+        {
+          type: "text",
+          text: JSON.stringify({
+            automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+          }),
+        },
+        {
+          type: "text",
+          text: JSON.stringify({
+            structuredContent: {
+              ok: false,
+              automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+            },
+          }),
+        },
+      ],
+      [
+        {
+          type: "text",
+          text: JSON.stringify({
+            automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+          }),
+        },
+        {
+          type: "text",
+          text: JSON.stringify({
+            structuredContent: {
+              status: "FAILED",
+              automation: REAL_CREATE_OUTPUT.structuredContent.automation,
+            },
+          }),
+        },
+      ],
     ];
     for (const innerErr of innerErrorCases) {
       expect(extractAutomationsFromToolOutput(innerErr, "codex_apps.automations.peek")).toEqual([]);
@@ -289,6 +341,37 @@ describe("codexGenUiAutomations", () => {
         compactDynamicToolOutput(innerErr, "codex_apps.automations.peek")?.automations,
       ).toBeUndefined();
     }
+
+    // Preserve genuine valid sibling entries inside a successful tool output's automations array.
+    const mixedSiblingOutput = {
+      structuredContent: {
+        success: true,
+        automations: [
+          {
+            id: "Automation_failed_sibling",
+            title: "失败项",
+            success: false,
+            error: "denied",
+          },
+          {
+            id: "Automation_valid_sibling",
+            title: "早报",
+            is_enabled: true,
+            schedule_status: "active",
+          },
+        ],
+      },
+    };
+    expect(
+      extractAutomationsFromToolOutput(mixedSiblingOutput, "codex_apps.automations.list"),
+    ).toEqual([
+      {
+        id: "Automation_valid_sibling",
+        title: "早报",
+        isEnabled: true,
+        scheduleStatus: "active",
+      },
+    ]);
 
     expect(extractAutomationsFromToolOutput(REAL_CREATE_OUTPUT, undefined)).toEqual([]);
     expect(extractAutomationsFromToolOutput(REAL_CREATE_OUTPUT, null)).toEqual([]);
@@ -320,6 +403,20 @@ describe("codexGenUiAutomations", () => {
         (seg) => seg.kind === "display_automation",
       ),
     ).toBe(true);
+
+    // Lazy blockquote continuation keeps the paragraph open inside the blockquote (not indented code).
+    const lazyBqContinuation = `> Outer quote\ncontinued\n>     ${REAL_MARKER}`;
+    expect(
+      splitCodexGenUiAutomationMarkdown(lazyBqContinuation).some(
+        (seg) => seg.kind === "display_automation",
+      ),
+    ).toBe(true);
+
+    // Blockquote indented code nested inside a list item is genuine code and must stay literal.
+    const listNestedBqCode = `- >     ${REAL_MARKER}`;
+    expect(splitCodexGenUiAutomationMarkdown(listNestedBqCode)).toEqual([
+      { kind: "markdown", markdown: listNestedBqCode, sourceOffset: 0 },
+    ]);
 
     // Multiline valid JSON with blank line + 4-space indent is held back while streaming AND parsed once closed.
     const multilineBlankIndentedJson = `\uE200genui\uE202{\n  "display_automation": {\n\n    "automation_id": "Automation_123"\n  }\n}\uE201`;

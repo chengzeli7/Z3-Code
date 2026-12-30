@@ -7,6 +7,7 @@ import zhCatalog from "../../i18n/translations/zh.json";
 import {
   buildMobileAutomationCopyLabels,
   formatMobileAssistantAutomationTexts,
+  resolveMobileThinkingRowLabel,
 } from "./automationDisplayText";
 
 const REAL_MARKER =
@@ -153,5 +154,53 @@ describe("mobile automation display, copy, sent-message, and read-aloud formatti
     const codeExample = `\`\`\`json\n${REAL_MARKER}\n\`\`\``;
     const codeResult = formatMobileAssistantAutomationTexts(codeExample, AUTOMATIONS, zhLabels);
     expect(codeResult.displayMarkdown).toBe(codeExample);
+  });
+
+  it("sanitizes mobile Zen thinking row labels and accessibility labels for streaming and completed replies", () => {
+    const zhLabels = buildMobileAutomationCopyLabels(makeZhResolver(), "zh-CN");
+
+    // Streaming commentary with an unclosed marker strips the marker tail.
+    const unclosedLabel = resolveMobileThinkingRowLabel({
+      liveText: `正在核对交付：\n\n\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497`,
+      defaultThinkingLabel: "Thinking",
+      automations: AUTOMATIONS,
+      labels: zhLabels,
+    });
+    expect(unclosedLabel).toBe("正在核对交付：");
+    expect(unclosedLabel).not.toContain("\uE200");
+    expect(unclosedLabel).not.toContain("Automation_7497");
+
+    // Streaming commentary with only an unclosed marker falls back cleanly to default Thinking label.
+    const markerOnlyLabel = resolveMobileThinkingRowLabel({
+      liveText: `\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497`,
+      defaultThinkingLabel: "Thinking",
+      automations: AUTOMATIONS,
+      labels: zhLabels,
+    });
+    expect(markerOnlyLabel).toBe("Thinking");
+
+    // Streaming commentary with a completed marker formats localized title/status and hides raw ID.
+    const completedStreamLabel = resolveMobileThinkingRowLabel({
+      liveText: `已创建任务：\n\n${REAL_MARKER}`,
+      defaultThinkingLabel: "Thinking",
+      automations: AUTOMATIONS,
+      labels: zhLabels,
+    });
+    expect(completedStreamLabel).toContain("核验 Compose 聊天交付");
+    expect(completedStreamLabel).toContain("已启用");
+    expect(completedStreamLabel).not.toContain("\uE200");
+    expect(completedStreamLabel).not.toContain("display_automation");
+    expect(completedStreamLabel).not.toContain("Automation_7497aa");
+
+    // Defensively sanitizes fallbackLabel even if a caller passes raw marker text.
+    const rawFallbackLabel = resolveMobileThinkingRowLabel({
+      liveText: null,
+      fallbackLabel: `已完成：\n\n${REAL_MARKER}`,
+      defaultThinkingLabel: "Thinking",
+      automations: AUTOMATIONS,
+      labels: zhLabels,
+    });
+    expect(rawFallbackLabel).toContain("核验 Compose 聊天交付");
+    expect(rawFallbackLabel).not.toContain("Automation_7497aa");
   });
 });

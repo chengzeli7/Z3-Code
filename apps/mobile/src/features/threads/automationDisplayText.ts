@@ -1,3 +1,4 @@
+import { formatLiveThoughtPreview } from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   hasCodexGenUiAutomationCandidate,
   parseAutomationVEventSchedule,
@@ -222,4 +223,36 @@ export function formatMobileAssistantAutomationTexts(
       isStreaming: options?.isStreaming,
     }),
   };
+}
+
+/**
+ * Resolves the sanitized, localized label (used for both visible text and accessibilityLabel) of
+ * mobile Zen-mode thinking rows so streaming commentary and completed-in-active-run previews never
+ * expose raw `display_automation` markers or internal IDs.
+ */
+export function resolveMobileThinkingRowLabel(options: {
+  readonly providerStartingLabel?: string | undefined;
+  readonly liveText: string | null;
+  readonly fallbackLabel?: string | undefined;
+  readonly defaultThinkingLabel: string;
+  readonly automations?: Readonly<Record<string, AutomationDisplayMetadata>> | undefined;
+  readonly labels: AutomationCopyFormatLabels;
+}): string {
+  const previewOptions = {
+    automations: options.automations,
+    labels: options.labels,
+  };
+  const liveLabel =
+    options.liveText !== null
+      ? formatLiveThoughtPreview(options.liveText, previewOptions) || undefined
+      : undefined;
+  const sanitizedFallback =
+    options.fallbackLabel !== undefined
+      ? hasCodexGenUiAutomationCandidate(options.fallbackLabel)
+        ? formatLiveThoughtPreview(options.fallbackLabel, previewOptions) || undefined
+        : options.fallbackLabel
+      : undefined;
+  return (
+    options.providerStartingLabel ?? liveLabel ?? sanitizedFallback ?? options.defaultThinkingLabel
+  );
 }

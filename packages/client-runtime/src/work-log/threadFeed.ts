@@ -93,6 +93,8 @@ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
   hasCodexGenUiAutomationCandidate,
+  renderCodexGenUiAutomationsForCopy,
+  type AutomationCopyFormatLabels,
   type AutomationDisplayMetadata,
 } from "@t3tools/shared/codexGenUiAutomations";
 import {
@@ -331,6 +333,9 @@ type ThreadFeedEntryContent =
       /** The starting provider's driver, whose logo replaces the thinking icon. */
       readonly providerStartingDriver?: string;
       readonly streamingSource?: ThreadFeedStreamingTextSource;
+      readonly automations?:
+        | import("@t3tools/contracts").OrchestrationV2MessageAutomations
+        | undefined;
     };
 
 export interface ThreadFeedLatestRun {
@@ -351,8 +356,19 @@ function compactWorkEntryText(value: string): string {
   return truncate(value.replace(/\s+/gu, " "), WORK_LOG_LABEL_MAX_LENGTH);
 }
 
-export function formatLiveThoughtPreview(markdown: string): string {
-  return compactWorkEntryText(liveThoughtLine(markdown));
+export function formatLiveThoughtPreview(
+  markdown: string,
+  options?: {
+    readonly automations?: Readonly<Record<string, AutomationDisplayMetadata>> | undefined;
+    readonly labels?: AutomationCopyFormatLabels | undefined;
+  },
+): string {
+  const sanitized = hasCodexGenUiAutomationCandidate(markdown)
+    ? renderCodexGenUiAutomationsForCopy(markdown, options?.automations, options?.labels, {
+        isStreaming: true,
+      })
+    : markdown;
+  return compactWorkEntryText(liveThoughtLine(sanitized));
 }
 
 export function workEntryRowLabel(
@@ -2241,14 +2257,22 @@ function zenAnswerMessageIds(
 function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
   readonly line: string | null;
   readonly streamingSource?: ThreadFeedStreamingTextSource;
+  readonly automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations | undefined;
 } | null {
   let pendingStreamingSource: ThreadFeedStreamingTextSource | undefined;
+  let pendingAutomations:
+    | import("@t3tools/contracts").OrchestrationV2MessageAutomations
+    | undefined;
   for (let index = feed.length - 1; index >= 0; index -= 1) {
     const entry = feed[index]!;
     if (startsResponse(feed, index)) {
       return pendingStreamingSource === undefined
         ? null
-        : { line: null, streamingSource: pendingStreamingSource };
+        : {
+            line: null,
+            streamingSource: pendingStreamingSource,
+            ...(pendingAutomations === undefined ? {} : { automations: pendingAutomations }),
+          };
     }
     if (entry.type === "message") {
       if (entry.message.role !== "assistant") continue;
@@ -2260,15 +2284,20 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
               itemId: projected.item.id,
             }
           : undefined;
-      const line = formatLiveThoughtPreview(entry.message.text);
+      const line = formatLiveThoughtPreview(entry.message.text, {
+        automations: entry.message.automations,
+      });
       if (line === "") {
         pendingStreamingSource ??= streamingSource;
+        pendingAutomations ??= entry.message.automations;
         continue;
       }
       const effectiveSource = pendingStreamingSource ?? streamingSource;
+      const effectiveAutomations = pendingAutomations ?? entry.message.automations;
       return {
         line,
         ...(effectiveSource === undefined ? {} : { streamingSource: effectiveSource }),
+        ...(effectiveAutomations === undefined ? {} : { automations: effectiveAutomations }),
       };
     }
     if (entry.type !== "activity-group") continue;
@@ -2292,12 +2321,17 @@ function liveAnswerPreview(feed: ReadonlyArray<ThreadFeedEntry>): {
       return {
         line,
         ...(effectiveSource === undefined ? {} : { streamingSource: effectiveSource }),
+        ...(pendingAutomations === undefined ? {} : { automations: pendingAutomations }),
       };
     }
   }
   return pendingStreamingSource === undefined
     ? null
-    : { line: null, streamingSource: pendingStreamingSource };
+    : {
+        line: null,
+        streamingSource: pendingStreamingSource,
+        ...(pendingAutomations === undefined ? {} : { automations: pendingAutomations }),
+      };
 }
 
 export interface ThreadFeedDisplay {
@@ -2793,6 +2827,7 @@ export function deriveThreadFeedPresentation(
           providerStartingLabel,
           latestRun?.providerStarting?.driver,
           zenPreview?.streamingSource,
+          zenPreview?.automations,
         ),
       );
     }
@@ -2933,6 +2968,7 @@ function thinkingRow(
   providerStartingLabel: string | undefined,
   providerStartingDriver: string | undefined,
   streamingSource?: ThreadFeedStreamingTextSource,
+  automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations,
 ) {
   if (
     cachedThinkingRow?.createdAt !== createdAt ||
@@ -2941,7 +2977,8 @@ function thinkingRow(
     cachedThinkingRow.providerStartingLabel !== providerStartingLabel ||
     cachedThinkingRow.providerStartingDriver !== providerStartingDriver ||
     cachedThinkingRow.streamingSource?.type !== streamingSource?.type ||
-    cachedThinkingRow.streamingSource?.itemId !== streamingSource?.itemId
+    cachedThinkingRow.streamingSource?.itemId !== streamingSource?.itemId ||
+    cachedThinkingRow.automations !== automations
   ) {
     cachedThinkingRow = {
       type: "thinking",
@@ -2954,6 +2991,7 @@ function thinkingRow(
         ? {}
         : { providerStartingDriver }),
       ...(streamingSource === undefined ? {} : { streamingSource }),
+      ...(automations === undefined ? {} : { automations }),
     };
   }
   return cachedThinkingRow;

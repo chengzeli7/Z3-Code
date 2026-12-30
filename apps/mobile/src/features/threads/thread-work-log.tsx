@@ -99,6 +99,10 @@ import {
 } from "@t3tools/client-runtime/work-log/item-detail";
 import { useTurnItemDetail } from "../../state/queries";
 import {
+  resolveMobileThinkingRowLabel,
+  useMobileAutomationCopyLabels,
+} from "./automationDisplayText";
+import {
   resolveThreadWorkGroupInitialScroll,
   type ThreadWorkGroupScrollPosition,
 } from "./thread-feed-scroll-position";
@@ -1840,8 +1844,10 @@ export function ThreadThinkingRow(props: {
   /** The starting provider, whose logo replaces the thinking icon. */
   readonly providerStartingDriver?: string | undefined;
   readonly streamingSource?: ThreadFeedStreamingTextSource | undefined;
+  readonly automations?: import("@t3tools/contracts").OrchestrationV2MessageAutomations | undefined;
 }) {
   const gt = useGT();
+  const automationCopyLabels = useMobileAutomationCopyLabels();
   const liveText = useAtomValue(
     props.detailRef != null && props.streamingSource !== undefined
       ? props.streamingSource.type === "reasoning"
@@ -1852,8 +1858,14 @@ export function ThreadThinkingRow(props: {
           )
       : NO_STREAMING_TEXT,
   );
-  const liveLabel = liveText !== null ? formatLiveThoughtPreview(liveText) || undefined : undefined;
-  const label = props.providerStartingLabel ?? liveLabel ?? props.label ?? gt`Thinking`;
+  const label = resolveMobileThinkingRowLabel({
+    providerStartingLabel: props.providerStartingLabel,
+    liveText,
+    fallbackLabel: props.label,
+    defaultThinkingLabel: gt`Thinking`,
+    automations: props.automations,
+    labels: automationCopyLabels,
+  });
   const driver = props.providerStartingDriver;
   return (
     <View

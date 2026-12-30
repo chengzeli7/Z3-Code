@@ -561,11 +561,35 @@ describe("AutomationDisplayCard in ChatMarkdown", () => {
     expect(streamingPreview?.userText).toContain("display_automation");
     expect(streamingPreview?.assistantText).toBe("正在确认。");
 
-    // Words parity: paragraph immediately followed by blockquote indented code is code in both Words and splitter.
+    // Words parity: paragraph immediately followed by blockquote indented code, lazy blockquote
+    // continuation, and list-nested blockquote indented code all match Words rendering semantics.
     const paraBqCode = `Normal paragraph\n>     ${REAL_MARKER}`;
     expect(JSON.stringify(markdownTree(paraBqCode))).toContain('"tagName":"code"');
     expect(splitCodexGenUiAutomationMarkdown(paraBqCode)).toEqual([
       { kind: "markdown", markdown: paraBqCode, sourceOffset: 0 },
+    ]);
+
+    const lazyBqCont = `> Outer\ncontinued\n>     ${REAL_MARKER}`;
+    expect(JSON.stringify(markdownTree(lazyBqCont))).not.toContain('"tagName":"code"');
+    expect(
+      splitCodexGenUiAutomationMarkdown(lazyBqCont).some(
+        (segment) => segment.kind === "display_automation",
+      ),
+    ).toBe(true);
+    const lazyPreview = resolveTimelineMinimapPreview({
+      id: "turn-lazy-bq",
+      rowIndex: 2,
+      userText: "hi",
+      assistantText: lazyBqCont,
+    });
+    expect(lazyPreview?.assistantText).not.toContain("\uE200");
+    expect(lazyPreview?.assistantText).not.toContain("display_automation");
+    expect(lazyPreview?.assistantText).not.toContain("Automation_7497aa");
+
+    const listBqCode = `- >     ${REAL_MARKER}`;
+    expect(JSON.stringify(markdownTree(listBqCode))).toContain('"tagName":"code"');
+    expect(splitCodexGenUiAutomationMarkdown(listBqCode)).toEqual([
+      { kind: "markdown", markdown: listBqCode, sourceOffset: 0 },
     ]);
   });
 

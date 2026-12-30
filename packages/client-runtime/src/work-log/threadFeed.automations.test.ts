@@ -10,7 +10,11 @@ import {
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildThreadFeed } from "./threadFeed.ts";
+import {
+  buildThreadFeed,
+  deriveThreadFeedPresentation,
+  formatLiveThoughtPreview,
+} from "./threadFeed.ts";
 
 const REAL_MARKER =
   '\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497aa75ebe481918c0504650c7c60a8"}}\uE201';
@@ -211,5 +215,163 @@ describe("buildThreadFeed automation metadata boundaries", () => {
         secondMsg.message.automations?.Automation_7497aa75ebe481918c0504650c7c60a8?.title,
       ).toBe("后续改名任务");
     }
+  });
+
+  it("sanitizes Zen-mode thinking row labels for streaming commentary and completed replies in active runs", () => {
+    const toolCreateItem: OrchestrationV2ProjectedTurnItem = projected(
+      {
+        id: TurnItemId.make("tool-zen-create"),
+        threadId,
+        runId: run1,
+        nodeId: node1,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "completed",
+        title: "create",
+        startedAt: t0,
+        completedAt: t0,
+        updatedAt: t0,
+        type: "dynamic_tool",
+        toolName: "codex_apps.automations.create",
+        input: {},
+        output: {
+          structuredContent: {
+            success: true,
+            automation_id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+            automation: {
+              id: "Automation_7497aa75ebe481918c0504650c7c60a8",
+              title: "核验 Compose 聊天交付",
+              schedule: "BEGIN:VEVENT\nDTSTART;TZID=Asia/Shanghai:20261231T080000\nEND:VEVENT",
+              is_enabled: true,
+              schedule_status: "active",
+              default_timezone: "Asia/Shanghai",
+              next_run_time: "2026-12-31T08:00:00+08:00",
+            },
+          },
+        },
+      },
+      0,
+    );
+
+    const activeRun = {
+      runId: run1,
+      status: "running" as const,
+      startedAt: "2026-12-30T11:30:00.000Z",
+      completedAt: null,
+      turnEnded: false,
+    };
+
+    // Case A: Completed assistant reply in a still-running turn under Zen mode.
+    const completedInRunningFeed = buildThreadFeed([
+      toolCreateItem,
+      projected(
+        {
+          id: TurnItemId.make("assistant-zen-completed"),
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "completed",
+          title: null,
+          startedAt: t1,
+          completedAt: t1,
+          updatedAt: t1,
+          type: "assistant_message",
+          phase: "commentary",
+          messageId: MessageId.make("msg-zen-completed"),
+          text: `已创建任务：\n\n${REAL_MARKER}`,
+          streaming: false,
+        },
+        1,
+      ),
+    ]);
+    const completedZen = deriveThreadFeedPresentation(
+      completedInRunningFeed,
+      activeRun,
+      new Set(),
+      new Set(),
+      activeRun.startedAt,
+      false,
+      undefined,
+      {
+        toolCallVisibility: "zen",
+        revealedMessageId: null,
+      },
+    );
+    const completedThinking = completedZen.find((entry) => entry.type === "thinking");
+    expect(completedThinking?.type).toBe("thinking");
+    if (completedThinking?.type === "thinking") {
+      expect(completedThinking.label).toContain("核验 Compose 聊天交付");
+      expect(completedThinking.label).not.toContain("\uE200");
+      expect(completedThinking.label).not.toContain("genui");
+      expect(completedThinking.label).not.toContain("display_automation");
+      expect(completedThinking.label).not.toContain("Automation_7497aa");
+    }
+
+    // Case B: Streaming commentary with both unclosed and closed automation markers under Zen mode.
+    const unclosedChunk = `正在同步提醒：\n\n\uE200genui\uE202{"display_automation":{"automation_id":"Automation_7497`;
+    const streamingFeed = buildThreadFeed([
+      toolCreateItem,
+      projected(
+        {
+          id: TurnItemId.make("assistant-zen-streaming"),
+          threadId,
+          runId: run1,
+          nodeId: node1,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 2,
+          status: "running",
+          title: null,
+          startedAt: t1,
+          completedAt: null,
+          updatedAt: t1,
+          type: "assistant_message",
+          phase: "commentary",
+          messageId: MessageId.make("msg-zen-streaming"),
+          text: unclosedChunk,
+          streaming: true,
+        },
+        1,
+      ),
+    ]);
+    const streamingZen = deriveThreadFeedPresentation(
+      streamingFeed,
+      activeRun,
+      new Set(),
+      new Set(),
+      activeRun.startedAt,
+      false,
+      undefined,
+      {
+        toolCallVisibility: "zen",
+        revealedMessageId: null,
+      },
+    );
+    const streamingThinking = streamingZen.find((entry) => entry.type === "thinking");
+    expect(streamingThinking?.type).toBe("thinking");
+    if (streamingThinking?.type === "thinking") {
+      expect(streamingThinking.label).toBe("正在同步提醒：");
+      expect(streamingThinking.label).not.toContain("\uE200");
+      expect(streamingThinking.label).not.toContain("display_automation");
+      expect(streamingThinking.label).not.toContain("Automation_7497");
+    }
+
+    // Direct formatLiveThoughtPreview sanitization for ThreadThinkingRow live streaming atom text.
+    const livePreview = formatLiveThoughtPreview(unclosedChunk);
+    expect(livePreview).toBe("正在同步提醒：");
+    const closedPreview = formatLiveThoughtPreview(`已创建：\n\n${REAL_MARKER}`);
+    expect(closedPreview).not.toContain("\uE200");
+    expect(closedPreview).not.toContain("display_automation");
+    expect(closedPreview).not.toContain("Automation_7497aa");
   });
 });

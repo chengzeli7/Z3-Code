@@ -2492,6 +2492,7 @@ function renderFeedEntry(
         providerStartingLabel={entry.providerStartingLabel}
         providerStartingDriver={entry.providerStartingDriver}
         streamingSource={entry.streamingSource}
+        automations={entry.automations}
       />
     );
   }
