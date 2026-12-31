@@ -283,6 +283,7 @@ import {
   type ComposerStopHandle,
 } from "./ComposerPrimaryActions";
 import { ComposerFooterPrimaryActions } from "./ComposerFooterControls";
+import { ComposerQuickReportButton } from "./ComposerQuickReportButton";
 import { ComposerPendingUserInputPanel } from "./ComposerPendingUserInputPanel";
 import { resolveComposerMenuActiveItemId } from "./composerMenuHighlight";
 import { buildPullRequestReferenceContext } from "../pullRequest/pullRequestDetail.logic";
@@ -531,6 +532,8 @@ export interface ChatComposerProps {
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
   isGuaguaManager?: boolean;
+  onSendQuickReport?: (() => void) | undefined;
+  isQuickReportBusy?: boolean;
   managerSteering?: ManagerSteering | null;
   hasGuaguaCardQuote?: boolean;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
@@ -4836,6 +4839,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
       />
     ) : null;
+  const quickReportDisabled =
+    !canOperateThread ||
+    isSendBusy ||
+    props.isQuickReportBusy === true ||
+    composerSendHeld ||
+    sendDisabledReason !== null ||
+    noProviderAvailable ||
+    providerSendBlockReason !== null ||
+    projectSelectionRequired ||
+    isEditingQueuedMessage ||
+    activePendingProgress !== null ||
+    pendingApprovals.length > 0 ||
+    speechInput.preparing;
+  const composerQuickReportButton =
+    props.onSendQuickReport !== undefined && !speechInput.freezesEditor ? (
+      <ComposerQuickReportButton
+        disabled={quickReportDisabled}
+        busy={props.isQuickReportBusy === true}
+        onQuickReport={props.onSendQuickReport}
+      />
+    ) : null;
   // Resolved outside the footer's JSX: inline, the prompt becomes a dependency of the whole footer and every typed character rebuilds it.
   const alternateSendShortcutLabel = shortcutLabelForCommand(
     keybindings,
@@ -5314,7 +5338,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     "hidden sm:flex",
                 )}
               >
-                {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                {composerAttachButton || composerQuickReportButton ? (
+                  <div
+                    className={cn(
+                      "me-2",
+                      composerQuickReportButton && "flex shrink-0 items-center gap-1",
+                    )}
+                  >
+                    {composerAttachButton}
+                    {composerQuickReportButton}
+                  </div>
+                ) : null}
                 {keys.length > 0 ? (
                   <Button
                     type="button"

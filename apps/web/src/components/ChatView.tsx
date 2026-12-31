@@ -525,7 +525,12 @@ import {
 } from "./chat/useSystemComposerBanners";
 import { useDraftHeroLayoutTransition } from "./chat/useDraftHeroLayoutTransition";
 import { useLocalDispatchState } from "./chat/useLocalDispatchState";
-import { draftFanoutSelectionsAtom, draftSendState } from "./chat/chatViewSend";
+import {
+  draftFanoutSelectionsAtom,
+  draftSendState,
+  quickSendInFlightAtom,
+} from "./chat/chatViewSend";
+import { GUAGUA_QUICK_REPORT_MESSAGE } from "./chat/ComposerQuickReportButton";
 import {
   isCompactCommandMessage,
   type LocalThreadErrorEntry,
@@ -4197,12 +4202,37 @@ export default function ChatView(props: ChatViewProps) {
     scrollToEnd,
     setThreadError,
   });
-  const { onSend, captureDetachedSend } = useComposerSend({
+  const composerSendDisabledReason = !canOperateThread
+    ? gt`This connection cannot change threads.`
+    : ((missingWorkspace && !queuedRunEdit.isEditing ? gt`Workspace folder missing` : null) ??
+      threadHandoffSendBlockReason(activeThreadShell, messages) ??
+      (isEnvironmentChanging
+        ? gt`Preparing machine`
+        : isRevertingCheckpoint
+          ? gt`Rewinding conversation`
+          : feedbackUploading
+            ? gt`Sending feedback`
+            : threadDetailLoading
+              ? gt`Messages loading`
+              : worktreeSetupBlocksSend
+                ? gt`Preparing worktree`
+                : projectCloneSendBlockReason));
+  const isQuickReportSending = useAtomValue(quickSendInFlightAtom(routeThreadKey));
+  const isQuickMessageQueued = (text: string) =>
+    serverProjection != null &&
+    queuedManagerTurnItems(serverProjection).some(
+      ({ item }) => item.type === "user_message" && item.text.trim() === text,
+    );
+  const hasQueuedQuickReport =
+    isIdentifiedManager && isQuickMessageQueued(GUAGUA_QUICK_REPORT_MESSAGE);
+  const { onSend, onSendQuickMessage, captureDetachedSend } = useComposerSend({
     restoredDraftModel: keepDraftModel ? restoredDraft.source : null,
     initialFallback:
       multipleModelSelections === null ? draftFallback?.fallback?.initialFallback : undefined,
     environmentId,
     workspaceMissing: missingWorkspace !== null,
+    sendDisabledReason: composerSendDisabledReason,
+    isQuickMessageQueued,
     routeThreadKey,
     currentRouteThreadKeyRef,
     draftId,
@@ -4296,6 +4326,9 @@ export default function ChatView(props: ChatViewProps) {
   };
   const onWorktreeSetupWorkLocallyStable = useStableCallback(onWorktreeSetupWorkLocally);
   const onComposerSendStable = useStableCallback(onSend);
+  const onComposerQuickReportStable = useStableCallback(() => {
+    void onSendQuickMessage(GUAGUA_QUICK_REPORT_MESSAGE);
+  });
   const sendPreviewAnnotation = (
     annotation: PreviewAnnotationPayload,
     image: ComposerImageAttachment | null,
@@ -5256,25 +5289,7 @@ export default function ChatView(props: ChatViewProps) {
                                 }
                                 canResume={canResume && missingWorkspace === null}
                                 isRevertingCheckpoint={isRevertingCheckpoint}
-                                sendDisabledReason={
-                                  !canOperateThread
-                                    ? gt`This connection cannot change threads.`
-                                    : ((missingWorkspace && !queuedRunEdit.isEditing
-                                        ? gt`Workspace folder missing`
-                                        : null) ??
-                                      threadHandoffSendBlockReason(activeThreadShell, messages) ??
-                                      (isEnvironmentChanging
-                                        ? gt`Preparing machine`
-                                        : isRevertingCheckpoint
-                                          ? gt`Rewinding conversation`
-                                          : feedbackUploading
-                                            ? gt`Sending feedback`
-                                            : threadDetailLoading
-                                              ? gt`Messages loading`
-                                              : worktreeSetupBlocksSend
-                                                ? gt`Preparing worktree`
-                                                : projectCloneSendBlockReason))
-                                }
+                                sendDisabledReason={composerSendDisabledReason}
                                 isPreparingWorktree={isPreparingWorktree && !sendQueuesBehindSetup}
                                 scrollToEndShown={showScrollToBottom && !isThreadFindActive}
                                 bannerItems={
@@ -5283,6 +5298,10 @@ export default function ChatView(props: ChatViewProps) {
                                     : composerBannerItems
                                 }
                                 isGuaguaManager={hideBackgroundRelayTurns}
+                                onSendQuickReport={
+                                  isIdentifiedManager ? onComposerQuickReportStable : undefined
+                                }
+                                isQuickReportBusy={isQuickReportSending || hasQueuedQuickReport}
                                 managerSteering={managerSteering}
                                 hasGuaguaCardQuote={quotedGuaguaCard !== null}
                                 resumeCompactionTokens={resumeCompactionTokens}

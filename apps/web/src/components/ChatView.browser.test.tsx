@@ -1,9 +1,13 @@
 import {
+  AuthOrchestrationReadScope,
+  ComposerContextId,
   MessageId,
   NodeId,
   TurnItemId,
   RuntimeRequestId,
+  type OrchestrationV2Command,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
   type OrchestrationV2TurnItem,
   ProjectId,
   PlanId,
@@ -40,7 +44,7 @@ import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, page, userEvent } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
@@ -48,6 +52,7 @@ import stylesheet from "~/index.css?inline";
 // The route loads ChatView lazily, and its first transform (React Compiler over ~4k lines)
 // takes 6-11s; importing it here keeps that out of the test's timeout.
 import "~/components/ChatView";
+import { useGuaguaRailStore } from "~/backgroundRelayStore";
 import { DraftId, readComposerDraftPrompt, useComposerDraftStore } from "~/composerDraftStore";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -55,6 +60,7 @@ import { getRouter } from "~/router";
 import { readLastDesktopThread } from "~/lastDesktopThread";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { serverEnvironment } from "~/state/server";
+import { environmentSession } from "~/state/session";
 import { environmentThreadDetails } from "~/state/threads";
 import { buildAskAboutPullRequestHandoff } from "~/components/pullRequest/pullRequestDetail.logic";
 import { writeHandoffToComposer } from "~/components/pullRequest/usePullRequestActions";
@@ -5914,3 +5920,508 @@ it.each([false, true])(
     expect(router.state.location.pathname).toContain(manager.id);
   },
 );
+
+describe("guagua quick report", () => {
+  const QUICK_REPORT_AT = DateTime.makeUnsafe("2026-03-17T19:12:28.000Z");
+
+  const mountStylesheet = (): Disposable => {
+    const style = document.createElement("style");
+    style.textContent = stylesheet;
+    document.head.append(style);
+    return { [Symbol.dispose]: () => style.remove() };
+  };
+
+  const quickSentMessages = () =>
+    dispatchedCommands().filter(
+      (command): command is Extract<OrchestrationV2Command, { type: "message.dispatch" }> =>
+        command.type === "message.dispatch",
+    );
+
+  const quickReportButton = () =>
+    document.querySelector<HTMLButtonElement>('[data-composer-quick-report="true"]');
+
+  function makeManagerFixture(prefix: string) {
+    const projectId = ProjectId.make(`${prefix}-dot`);
+    const manager = {
+      ...threadWithHistory(`${prefix}-manager`, 2),
+      projectId,
+      title: "总管",
+      pinned: true as const,
+    };
+    const titleOnlyImpostor = {
+      ...threadWithHistory(`${prefix}-impostor`, 1),
+      projectId,
+      title: "小米粥总管",
+      pinned: true as const,
+    };
+    const normal = {
+      ...threadWithHistory(`${prefix}-normal`, 1),
+      title: "普通开发会话",
+    };
+    return { projectId, manager, titleOnlyImpostor, normal };
+  }
+
+  it("shows the 18px wireframe quick-report icon only on the identified manager thread with hover tooltip", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager, titleOnlyImpostor, normal } = makeManagerFixture("qr-identity");
+    using _environment = installFakeEnvironment([manager, titleOnlyImpostor, normal], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    const button = quickReportButton()!;
+    expect(button.getAttribute("aria-label")).toBe("汇报");
+    expect(button.textContent).toBe("");
+    expect(button.disabled).toBe(false);
+
+    const svg = button.querySelector("svg")!;
+    expect(svg).toBeTruthy();
+    const paths = [...svg.querySelectorAll("path")].map((path) => path.getAttribute("d"));
+    expect(paths).toEqual([
+      "M7 3.5h10a4.5 4.5 0 0 1 4.5 4.5v6a4.5 4.5 0 0 1-4.5 4.5H10l-5.5 3V18a4.5 4.5 0 0 1-2-4V8A4.5 4.5 0 0 1 7 3.5Z",
+      "M7.5 9h9m-9 4h5.8",
+    ]);
+    expect(svg.getAttribute("fill")).toBe("none");
+    expect(svg.getAttribute("stroke")).toBe("currentColor");
+    const svgRect = svg.getBoundingClientRect();
+    expect(Math.round(svgRect.width)).toBe(18);
+    expect(Math.round(svgRect.height)).toBe(18);
+
+    const attachButton = button.previousElementSibling as HTMLButtonElement | null;
+    expect(attachButton?.tagName).toBe("BUTTON");
+    const attachSvg = attachButton!.querySelector("svg")!;
+    expect(attachSvg).toBeTruthy();
+    expect(getComputedStyle(svg).color).toBe(getComputedStyle(attachSvg).color);
+    expect(getComputedStyle(button).backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(getComputedStyle(button).borderColor).toBe("rgba(0, 0, 0, 0)");
+
+    const attachRect = attachButton!.getBoundingClientRect();
+    const reportRect = button.getBoundingClientRect();
+    expect(reportRect.left).toBeGreaterThanOrEqual(attachRect.right + 2);
+    expect(reportRect.left - attachRect.right).toBeLessThanOrEqual(8);
+    expect(Math.abs(reportRect.top - attachRect.top)).toBeLessThanOrEqual(2);
+
+    await userEvent.hover(button);
+    await vi.waitFor(() => {
+      const tooltip = document.querySelector('[data-slot="tooltip-popup"]');
+      expect(tooltip?.textContent?.trim()).toBe("汇报");
+    });
+
+    // Title-only pinned thread in the control project must NOT show the quick-report button.
+    await act(async () => {
+      await router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: ENVIRONMENT_ID, threadId: titleOnlyImpostor.id },
+      });
+    });
+    await vi.waitFor(() => expect(quickReportButton()).toBeNull());
+
+    // Normal thread in a regular project must NOT show the quick-report button.
+    await act(async () => {
+      await router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId: ENVIRONMENT_ID, threadId: normal.id },
+      });
+    });
+    await vi.waitFor(() => expect(quickReportButton()).toBeNull());
+  });
+
+  it("sends strictly '汇报' while preserving text draft, image attachment, reply-to, and quoted card", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager, normal } = makeManagerFixture("qr-preserve");
+    using _environment = installFakeEnvironment([manager, normal], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    const threadRef = scopeThreadRef(ENVIRONMENT_ID, manager.id);
+    const threadKey = scopedThreadKey(threadRef);
+
+    const editor = page.getByTestId("composer-editor");
+    await editor.click();
+    await insertText("未发送草稿内容，绝对不能拼进汇报");
+
+    await act(async () => {
+      const file = new File(["png"], "draft-screenshot.png", { type: "image/png" });
+      useComposerDraftStore.getState().addImage(threadRef, {
+        type: "image",
+        id: "draft-img-1",
+        name: "draft-screenshot.png",
+        mimeType: "image/png",
+        sizeBytes: 3,
+        previewUrl: "data:image/png;base64,AAAA",
+        file,
+      });
+      useComposerDraftStore.getState().setReplyTo(threadRef, {
+        version: 1,
+        kind: "response",
+        contextId: ComposerContextId.make("reply-1"),
+        label: "上一条回复",
+        itemId: TurnItemId.make("item-reply-1"),
+        citation: {
+          version: 1,
+          environmentId: ENVIRONMENT_ID,
+          threadId: manager.id,
+          messageId: MessageId.make("msg-reply-1"),
+          text: "引用正文",
+          start: 0,
+          end: 4,
+          prefix: "",
+          suffix: "",
+        },
+      });
+      useGuaguaRailStore.getState().setQuotedCard(threadKey, {
+        code: "T520",
+        title: "小米粥一键汇报按钮",
+        runId: "run:manager-todo/T520",
+        questionName: "todo-T520",
+        statusSummary: "进行中",
+      });
+    });
+
+    await page.elementLocator(quickReportButton()!).click();
+
+    const dispatched = await vi.waitFor(() => {
+      const list = quickSentMessages();
+      expect(list).toHaveLength(1);
+      return list[0]!;
+    });
+    expect(dispatched.threadId).toBe(manager.id);
+    expect(dispatched.text).toBe("汇报");
+    expect(dispatched.attachments).toEqual([]);
+    expect(dispatched.context).toBeUndefined();
+
+    // Draft text, staged image, reply-to, and quoted card must all remain intact.
+    const draft = useComposerDraftStore.getState().getComposerDraft(threadRef);
+    expect(draft?.prompt).toBe("未发送草稿内容，绝对不能拼进汇报");
+    expect(draft?.images.map((image) => image.id)).toEqual(["draft-img-1"]);
+    expect(draft?.replyTo?.contextId).toBe("reply-1");
+    expect(useGuaguaRailStore.getState().quotedCardByThreadKey[threadKey]?.code).toBe("T520");
+    await expect.element(editor).toHaveTextContent("未发送草稿内容，绝对不能拼进汇报");
+  });
+
+  it("activates via keyboard and keeps clean non-overlapping layout at 360px narrow width", async () => {
+    await page.viewport(360, 720);
+    using _style = mountStylesheet();
+    const { projectId, manager } = makeManagerFixture("qr-narrow");
+    using _environment = installFakeEnvironment([manager], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    const expandButton = await vi.waitFor(() => {
+      const el = document.querySelector<HTMLButtonElement>(
+        "[data-chat-composer-transition-prompt]",
+      );
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    await page.elementLocator(expandButton).click();
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    const button = quickReportButton()!;
+    const footer = document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]')!;
+    const rightActions = document.querySelector<HTMLElement>(
+      '[data-chat-composer-actions="right"]',
+    )!;
+    const attachButton = button.previousElementSibling as HTMLButtonElement | null;
+    expect(attachButton?.tagName).toBe("BUTTON");
+
+    const footerRect = footer.getBoundingClientRect();
+    const attachRect = attachButton!.getBoundingClientRect();
+    const reportRect = button.getBoundingClientRect();
+    const rightRect = rightActions.getBoundingClientRect();
+    const svgRect = button.querySelector("svg")!.getBoundingClientRect();
+
+    expect(Math.round(svgRect.width)).toBe(18);
+    expect(Math.round(svgRect.height)).toBe(18);
+    expect(reportRect.left).toBeGreaterThanOrEqual(attachRect.right);
+    expect(reportRect.right).toBeLessThanOrEqual(rightRect.left + 1);
+    expect(footerRect.right).toBeLessThanOrEqual(360);
+
+    await act(async () => button.focus());
+    expect(document.activeElement).toBe(button);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(quickSentMessages()).toHaveLength(1));
+    expect(quickSentMessages()[0]!.text).toBe("汇报");
+
+    await act(async () => button.focus());
+    await userEvent.keyboard(" ");
+    await vi.waitFor(() => expect(quickSentMessages()).toHaveLength(2));
+    expect(quickSentMessages()[1]!.text).toBe("汇报");
+  });
+
+  it("prevents duplicate sends while in flight and preserves draft on failure", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager } = makeManagerFixture("qr-dedupe");
+    using _environment = installFakeEnvironment([manager], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+      holdCommand: (command) => command.type === "message.dispatch",
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    const threadRef = scopeThreadRef(ENVIRONMENT_ID, manager.id);
+    const editor = page.getByTestId("composer-editor");
+    await editor.click();
+    await insertText("失败时仍要保留这份草稿");
+
+    const button = quickReportButton()!;
+    await page.elementLocator(button).click();
+
+    await vi.waitFor(() => {
+      expect(quickSentMessages()).toHaveLength(1);
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute("aria-busy")).toBe("true");
+    });
+
+    await act(async () => button.click());
+    expect(quickSentMessages()).toHaveLength(1);
+
+    await act(async () => {
+      await rejectPendingCommand("temporary dispatch failure");
+    });
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    expect(useComposerDraftStore.getState().getComposerDraft(threadRef)?.prompt).toBe(
+      "失败时仍要保留这份草稿",
+    );
+    await expect.element(editor).toHaveTextContent("失败时仍要保留这份草稿");
+  });
+
+  it("blocks quick report when a pending approval is active", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager } = makeManagerFixture("qr-approval");
+    const activeRun = runningRun(manager.id, "active-approval-run", 3, "user-msg-3");
+    const approvalRequest: OrchestrationV2ThreadProjection["runtimeRequests"][number] = {
+      id: RuntimeRequestId.make("req-approval-1"),
+      nodeId: NodeId.make("node-approval-1"),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "command",
+      status: "pending",
+      responseCapability: {
+        type: "live",
+        providerSessionId: ProviderSessionId.make("session-1"),
+      },
+      createdAt: QUICK_REPORT_AT,
+      resolvedAt: null,
+    };
+    const managerWithApproval = {
+      ...manager,
+      runs: [...manager.runs, activeRun],
+      runtimeRequests: [approvalRequest],
+      pendingRuntimeRequest: {
+        id: approvalRequest.id,
+        kind: "permission" as const,
+        createdAt: QUICK_REPORT_AT,
+      },
+      shellRun: {
+        status: "waiting" as const,
+        activeRunId: activeRun.id,
+        latestRunCompletedAt: null,
+      },
+    };
+    using _environment = installFakeEnvironment([managerWithApproval], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    expect(quickReportButton()!.disabled).toBe(true);
+    await act(async () => quickReportButton()!.click());
+    expect(quickSentMessages()).toHaveLength(0);
+  });
+
+  it("blocks quick report when the session is read-only", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager } = makeManagerFixture("qr-readonly");
+    using _environment = installFakeEnvironment([manager], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+    });
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(
+        input instanceof Request ? input.url : String(input),
+        window.location.href,
+      );
+      if (url.pathname === "/api/auth/session") {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            auth: {
+              policy: "loopback-browser",
+              bootstrapMethods: ["one-time-token"],
+              sessionMethods: ["browser-session-cookie"],
+              sessionCookieName: "t3_session",
+            },
+            scopes: [AuthOrchestrationReadScope],
+            sessionMethod: "browser-session-cookie",
+            expiresAt: "2099-01-01T00:00:00.000Z",
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return originalFetch(input, init);
+    };
+    appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
+    using _restoreFetch = {
+      [Symbol.dispose]: () => {
+        globalThis.fetch = originalFetch;
+        appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
+      },
+    };
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    await vi.waitFor(() => expect(quickReportButton()!.disabled).toBe(true));
+    await act(async () => quickReportButton()!.click());
+    expect(quickSentMessages()).toHaveLength(0);
+  });
+
+  it("follows existing manager queue dispatch while busy", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager } = makeManagerFixture("qr-busy");
+    const activeRun = runningRun(manager.id, "busy-run", 3, "busy-user-msg");
+    const busyManager = {
+      ...manager,
+      runs: [...manager.runs, activeRun],
+      shellRun: {
+        status: "running" as const,
+        activeRunId: activeRun.id,
+        latestRunCompletedAt: null,
+      },
+    };
+    using _environment = installFakeEnvironment([busyManager], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    expect(quickReportButton()!.disabled).toBe(false);
+    await page.elementLocator(quickReportButton()!).click();
+
+    const dispatched = await vi.waitFor(() => {
+      const list = quickSentMessages();
+      expect(list).toHaveLength(1);
+      return list[0]!;
+    });
+    expect(dispatched.threadId).toBe(manager.id);
+    expect(dispatched.text).toBe("汇报");
+    expect(dispatched.attachments).toEqual([]);
+    expect(dispatched.dispatchMode).toEqual({ type: "queue_after_active" });
+    expect(dispatched.modelSelection).toEqual(manager.modelSelection);
+    expect(
+      dispatchedCommands().filter(
+        (command) =>
+          command.type === "thread.runtime-mode.set" || command.type === "thread.metadata.update",
+      ),
+    ).toHaveLength(0);
+  });
+
+  it("ignores browser double-click repeated detail events", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager } = makeManagerFixture("qr-dblclick");
+    using _environment = installFakeEnvironment([manager], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    const button = quickReportButton()!;
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 }));
+    });
+    await vi.waitFor(() => expect(quickSentMessages()).toHaveLength(1));
+    expect(quickSentMessages()[0]!.text).toBe("汇报");
+  });
+});

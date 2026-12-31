@@ -167,13 +167,14 @@ import {
 import {
   draftFanoutSelectionsAtom,
   draftSendState,
+  quickSendInFlightAtom,
   type MultipleModelTarget,
   resolveMultipleModelTargets,
   prepareTurnAttachments,
   restoreComposerDraft,
 } from "./chatViewSend";
 import { managerDraftCanSteer, type ManagerSteering } from "./managerSteering";
-import { environmentReconnection, trackOutgoingMessage } from "./instantSend";
+import { environmentReconnection, outgoingMessages, trackOutgoingMessage } from "./instantSend";
 import type {
   EnvironmentProject,
   EnvironmentThreadShell,
@@ -289,6 +290,8 @@ interface ComposerSendInput {
   readonly threadDetailLoading: boolean;
   readonly activeEnvironmentUnavailable: boolean;
   readonly isSendBusy: boolean;
+  readonly sendDisabledReason?: string | null;
+  readonly isQuickMessageQueued?: ((text: string) => boolean) | undefined;
   readonly sendQueuesBehindSetup: boolean;
   /** Messages show as sent at once and never wait for you: a manager chat reads like a messenger. */
   readonly sendsInstantly: boolean;
@@ -2217,8 +2220,220 @@ export function useComposerSend(input: ComposerSendInput) {
     if (result === false || result === "moved" || !draftReady || !sameRoute) return;
     return sendWithEnvironmentRefreshLatest(...args);
   };
+  const onSendQuickMessage = async (rawText: string) => {
+    const messageText = rawText.trim();
+    if (messageText.length === 0) return;
+    const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
+    const sendCtx = composerRef.current?.getSendContext();
+    const quickInFlightAtom = quickSendInFlightAtom(routeThreadKey);
+    const instant = sendsInstantly && isServerThread && !queuedRunEdit.isEditing;
+    if (
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      !activeThread ||
+      !activeProject ||
+      !isServerThread ||
+      input.workspaceMissing ||
+      input.sendDisabledReason != null ||
+      isRevertingCheckpoint ||
+      !clientSettingsHydrated ||
+      threadDetailLoading ||
+      readPendingEnvironmentChange() !== null ||
+      feedbackUploadsInFlightRef.current.has(routeThreadKey) ||
+      queuedRunEdit.isEditing ||
+      Boolean(activePendingUserInput) ||
+      pendingApprovalsRef.current.length > 0 ||
+      needsLoadBalancing ||
+      !sendCtx?.providerAvailable ||
+      appAtomRegistry.get(quickInFlightAtom) ||
+      (isSendBusy && !sendQueuesBehindSetup && !instant) ||
+      sendInFlightRef.current ||
+      (activeEnvironmentUnavailable && !instant) ||
+      outgoingMessages(activeThread.id).some((entry) => entry.text.trim() === messageText) ||
+      input.isQuickMessageQueued?.(messageText) === true
+    ) {
+      return;
+    }
+    const ctxSelectedModelSelection = sendCtx.selectedModelSelection;
+    const modelSelectionExplicit = useComposerDraftStore
+      .getState()
+      .getComposerDraft(composerDraftTarget)?.modelSelectionExplicit;
+    const threadIdForSend = activeThread.id;
+    const inPlace =
+      instant &&
+      managerSteering !== null &&
+      !sendCtx.shownPendingApprovalIds.length &&
+      !activeEnvironmentUnavailable &&
+      managerDraftCanSteer(managerSteering, ctxSelectedModelSelection, messageText, false, false);
+    const { compactBeforeSend, turnDispatchMode, shouldQueueBehindActiveRun } = planComposerTurn({
+      messageText,
+      sendQueuesBehindSetup,
+      isServerThread,
+      activeMessageCount,
+      sendEnvMode: "local",
+      worktreePath: activeThread.worktreePath,
+      activeThreadBranch,
+      projectIsGitRepo: knownIsGitRepo,
+      plainProjectBaseBranch: readWorktreeBaseBranch(activeProject),
+      isScratchProject: activeProjectIsScratch,
+      resumeCompactionTokens,
+      keepFullHistory,
+      phase,
+      dispatchMode:
+        instant && !sendCtx.shownPendingApprovalIds.length ? (inPlace ? "steer" : "queue") : "auto",
+      freshContext: false,
+    });
+    const messageIdForSend = newMessageId();
+    const messageCreatedAt = new Date().toISOString();
+    appAtomRegistry.set(quickInFlightAtom, true);
+    if (!instant) sendInFlightRef.current = true;
+    const reconnection = instant ? environmentReconnection(environmentId) : null;
+    let outgoing: ReturnType<typeof trackOutgoingMessage> | undefined;
+    let turnStartSucceeded = false;
+    let failure: AtomCommandResult<unknown, unknown> | null = null;
+    try {
+      if (sendQueuesBehindSetup) {
+        if (!instant) setSetupQueueSendThreadKey(activeThreadKey);
+      } else if (reconnection === null && isCurrentRouteThread()) {
+        beginLocalDispatch({
+          providerInstanceId: ctxSelectedModelSelection.instanceId,
+          preparingWorktree: false,
+          submissionIntent: "foreground",
+        });
+      }
+      anchorNewTurn(
+        scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
+        messageIdForSend,
+        shouldQueueBehindActiveRun && !instant,
+      );
+      const optimisticMessage: ChatMessage = {
+        id: messageIdForSend,
+        role: "user",
+        text: messageText,
+        runId: null,
+        createdAt: messageCreatedAt,
+        updatedAt: messageCreatedAt,
+        streaming: false,
+        ...(shouldQueueBehindActiveRun ||
+        (instant && isSendBusy && turnDispatchMode === "queue" && !activeEnvironmentUnavailable)
+          ? { inputIntent: "queued_turn" as const }
+          : turnDispatchMode === "steer" && (phase === "running" || instant)
+            ? { inputIntent: "steer" as const }
+            : {}),
+      };
+      outgoing = instant ? trackOutgoingMessage(threadIdForSend, optimisticMessage) : undefined;
+      setOptimisticUserMessages((existing) => [...existing, optimisticMessage]);
+      setThreadError(threadIdForSend, null);
+      if (reconnection !== null) await reconnection;
+      if (outgoing?.turn) await outgoing.turn;
+      // Re-verify operate permission after an offline reconnect before dispatching.
+      if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+        setOptimisticUserMessages((existing) => {
+          const next = existing.filter((message) => message.id !== messageIdForSend);
+          return next.length === existing.length ? existing : next;
+        });
+        setThreadError(threadIdForSend, m(msg("This connection cannot change threads.")));
+        return;
+      }
+
+      const settingsResult = await persistThreadSettingsForNextTurn({
+        threadId: threadIdForSend,
+        createdAt: messageCreatedAt,
+        ...(localCheckoutBranchMismatch
+          ? { branch: localCheckoutBranchMismatch.currentBranch }
+          : {}),
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+      });
+      if (settingsResult._tag === "Failure") {
+        failure = settingsResult;
+      }
+      if (failure === null && compactBeforeSend) {
+        const compactResult = await startThreadTurn({
+          environmentId,
+          input: {
+            threadId: threadIdForSend,
+            message: {
+              messageId: newMessageId(),
+              role: "user",
+              text: "/compact",
+              attachments: [],
+              idleCompaction: "onReturn",
+            },
+            modelSelection: ctxSelectedModelSelection,
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+          },
+        });
+        if (compactResult._tag === "Failure") {
+          failure = compactResult;
+        }
+      }
+      if (failure === null) {
+        const startResult = await startThreadTurn({
+          environmentId,
+          input: {
+            threadId: threadIdForSend,
+            message: {
+              messageId: messageIdForSend,
+              role: "user",
+              attachments: [],
+              text: messageText,
+            },
+            modelSelection: ctxSelectedModelSelection,
+            titleSeed: messageText,
+            ...(modelSelectionExplicit ? { modelSelectionExplicit: true } : {}),
+            runtimeMode,
+            interactionMode: DEFAULT_INTERACTION_MODE,
+            dispatchMode: turnDispatchMode,
+            ...(instant ? { resendUntilAnswered: true } : {}),
+            ...(inPlace && turnDispatchMode === "steer"
+              ? { steerInPlace: true, inPlaceTargetMessageId }
+              : {}),
+            createdAt: messageCreatedAt,
+          },
+        });
+        if (startResult._tag === "Failure") {
+          failure = startResult;
+        } else {
+          turnStartSucceeded = true;
+          setKeepFullHistory(routeThreadKey, false);
+          clearUsageLimitsFor(routeThreadKey);
+          acknowledgeActiveThreadWoke();
+        }
+      }
+    } finally {
+      outgoing?.settle();
+      if (failure !== null) {
+        setOptimisticUserMessages((existing) => {
+          const next = existing.filter((message) => message.id !== messageIdForSend);
+          return next.length === existing.length ? existing : next;
+        });
+        if (isAtomCommandInterrupted(failure)) {
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: m(msg("Message may not have been sent")),
+            }),
+          );
+        } else {
+          const error = squashAtomCommandFailure(failure);
+          setThreadError(
+            threadIdForSend,
+            thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
+          );
+        }
+      }
+      appAtomRegistry.set(quickInFlightAtom, false);
+      if (!instant) sendInFlightRef.current = false;
+      setSetupQueueSendThreadKey((current) => (current === activeThreadKey ? null : current));
+      if (!turnStartSucceeded && !sendQueuesBehindSetup && isCurrentRouteThread()) {
+        resetLocalDispatch();
+      }
+    }
+  };
+
   // No load-balancing refresh: it bails once the draft is no longer displayed, which is the
   // only time a detached send runs, so the draft keeps the environment it was dictated for.
   const captureDetachedSend = useStableCallback(() => onSend);
-  return { onSend: onSendWithRouting, captureDetachedSend };
+  return { onSend: onSendWithRouting, onSendQuickMessage, captureDetachedSend };
 }
