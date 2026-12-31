@@ -54,7 +54,11 @@ import {
   resolveDraftHeroState,
   resolveThreadErrorBanner,
 } from "./ChatView.logic";
-import { queuedManagerTurnItems, useManagerQueueDelivery } from "./chat/useManagerQueueDelivery";
+import {
+  hasQueuedManagerUserMessage,
+  queuedManagerTurnItems,
+  useManagerQueueDelivery,
+} from "./chat/useManagerQueueDelivery";
 import { useQueuedRunEdit } from "./chat/useQueuedRunEdit";
 import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
@@ -528,9 +532,11 @@ import { useLocalDispatchState } from "./chat/useLocalDispatchState";
 import {
   draftFanoutSelectionsAtom,
   draftSendState,
+  EMPTY_QUICK_SEND_THREAD_STATE_ATOM,
   quickSendInFlightAtom,
-  quickSendPendingMessageIdAtom,
+  quickSendPendingWriteAtom,
 } from "./chat/chatViewSend";
+import { threadHasCaughtUpTo } from "@t3tools/client-runtime/state/threads";
 import { GUAGUA_QUICK_REPORT_MESSAGE } from "./chat/ComposerQuickReportButton";
 import {
   isCompactCommandMessage,
@@ -4219,26 +4225,33 @@ export default function ChatView(props: ChatViewProps) {
                 ? gt`Preparing worktree`
                 : projectCloneSendBlockReason));
   const isQuickReportSending = useAtomValue(quickSendInFlightAtom(routeThreadKey));
-  const pendingQuickReportMessageId = useAtomValue(quickSendPendingMessageIdAtom(routeThreadKey));
+  const pendingQuickReportWrite = useAtomValue(quickSendPendingWriteAtom(routeThreadKey));
+  const quickReportThreadSequence = useAtomValue(
+    isServerThread && pendingQuickReportWrite !== null
+      ? environmentThreadDetails.stateAtom(routeThreadRef)
+      : EMPTY_QUICK_SEND_THREAD_STATE_ATOM,
+    (state) => state.sequence,
+  );
   const pendingQuickReportAcked =
-    pendingQuickReportMessageId !== null &&
-    serverAcknowledgedUserMessageIds.has(pendingQuickReportMessageId);
-  const hasUnackedQuickReport = pendingQuickReportMessageId !== null && !pendingQuickReportAcked;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the per-route pending quick-report id once the server projection acknowledges it
+    pendingQuickReportWrite !== null &&
+    (serverAcknowledgedUserMessageIds.has(pendingQuickReportWrite.messageId) ||
+      threadHasCaughtUpTo(pendingQuickReportWrite, {
+        sequence: quickReportThreadSequence,
+        messages: serverProjection?.messages,
+      }));
+  const hasUnackedQuickReport = pendingQuickReportWrite !== null && !pendingQuickReportAcked;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the per-route pending quick-report write once the thread catches up by message id or committed sequence
   useEffect(() => {
-    if (!pendingQuickReportAcked) return;
+    if (!pendingQuickReportAcked || pendingQuickReportWrite === null) return;
     if (
-      appAtomRegistry.get(quickSendPendingMessageIdAtom(routeThreadKey)) ===
-      pendingQuickReportMessageId
+      appAtomRegistry.get(quickSendPendingWriteAtom(routeThreadKey))?.messageId ===
+      pendingQuickReportWrite.messageId
     ) {
-      appAtomRegistry.set(quickSendPendingMessageIdAtom(routeThreadKey), null);
+      appAtomRegistry.set(quickSendPendingWriteAtom(routeThreadKey), null);
     }
-  }, [pendingQuickReportAcked, pendingQuickReportMessageId, routeThreadKey]);
+  }, [pendingQuickReportAcked, pendingQuickReportWrite, routeThreadKey]);
   const isQuickMessageQueued = (text: string) =>
-    serverProjection != null &&
-    queuedManagerTurnItems(serverProjection).some(
-      ({ item }) => item.type === "user_message" && item.text.trim() === text,
-    );
+    hasQueuedManagerUserMessage(serverProjection, text);
   const hasQueuedQuickReport =
     isIdentifiedManager && isQuickMessageQueued(GUAGUA_QUICK_REPORT_MESSAGE);
   const hasPendingQuickReportRequest =

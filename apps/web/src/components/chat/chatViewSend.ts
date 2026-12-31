@@ -12,7 +12,13 @@ import {
   wasBootstrapThreadNotCreated,
 } from "@t3tools/client-runtime/errors";
 import { Atom } from "effect/reactivity";
+import * as Option from "effect/Option";
 import { type M, getMessages, msg, plural, part } from "gt-react";
+import {
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+  threadHasCaughtUpTo,
+  type EnvironmentThreadState,
+} from "@t3tools/client-runtime/state/threads";
 import {
   squashAtomCommandFailure,
   type AtomCommandResult,
@@ -69,12 +75,41 @@ import { formatInlineContextReference } from "@t3tools/client-runtime/composer-e
 export const draftFanoutSelectionsAtom = Atom.family((_routeKey: string) =>
   Atom.make<ReadonlyArray<ModelSelection> | null>(null).pipe(Atom.keepAlive),
 );
+export interface PendingQuickSendWrite {
+  readonly messageId: MessageId;
+  readonly sequence?: number | undefined;
+}
+
+export const EMPTY_QUICK_SEND_THREAD_STATE_ATOM = Atom.make<EnvironmentThreadState>(
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+).pipe(Atom.keepAlive);
+
 export const quickSendInFlightAtom = Atom.family((_routeKey: string) =>
   Atom.make(false).pipe(Atom.keepAlive),
 );
-export const quickSendPendingMessageIdAtom = Atom.family((_routeKey: string) =>
-  Atom.make<MessageId | null>(null).pipe(Atom.keepAlive),
+export const quickSendPendingWriteAtom = Atom.family((_routeKey: string) =>
+  Atom.make<PendingQuickSendWrite | null>(null).pipe(Atom.keepAlive),
 );
+
+export function isPendingQuickSendCaughtUp(
+  write: PendingQuickSendWrite,
+  threadState: Pick<EnvironmentThreadState, "sequence" | "data">,
+): boolean {
+  const projection = Option.getOrUndefined(threadState.data);
+  if (
+    threadHasCaughtUpTo(write, {
+      sequence: threadState.sequence,
+      messages: projection?.messages,
+    })
+  ) {
+    return true;
+  }
+  return (
+    projection?.visibleTurnItems.some(
+      ({ item }) => item.type === "user_message" && item.messageId === write.messageId,
+    ) ?? false
+  );
+}
 const draftSendStateByRouteKey = new Map<
   string,
   {

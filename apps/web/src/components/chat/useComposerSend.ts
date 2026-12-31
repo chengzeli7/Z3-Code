@@ -1,4 +1,5 @@
 import * as Equal from "effect/Equal";
+import * as Option from "effect/Option";
 import { type M, useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
@@ -117,7 +118,7 @@ import {
   startComposerTurn,
   threadEnvironment,
 } from "../../state/threads";
-import { queuedManagerTurnItems } from "./useManagerQueueDelivery";
+import { hasQueuedManagerUserMessage } from "./useManagerQueueDelivery";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
@@ -172,8 +173,9 @@ import {
 import {
   draftFanoutSelectionsAtom,
   draftSendState,
+  isPendingQuickSendCaughtUp,
   quickSendInFlightAtom,
-  quickSendPendingMessageIdAtom,
+  quickSendPendingWriteAtom,
   type MultipleModelTarget,
   resolveMultipleModelTargets,
   prepareTurnAttachments,
@@ -2261,28 +2263,9 @@ export function useComposerSend(input: ComposerSendInput) {
     if (result === false || result === "moved" || !draftReady || !sameRoute) return;
     return sendWithEnvironmentRefreshLatest(...args);
   };
-  const readTargetProjection = (targetEnvId: EnvironmentId, targetThreadId: ThreadId) =>
+  const readTargetThreadState = (targetEnvId: EnvironmentId, targetThreadId: ThreadId) =>
     appAtomRegistry.get(
-      environmentThreadDetails.quietThreadAtom(scopeThreadRef(targetEnvId, targetThreadId)),
-    )?.projection ?? null;
-
-  const isMessageAcknowledgedInProjection = (
-    projection: ReturnType<typeof readTargetProjection>,
-    messageId: MessageId,
-  ) =>
-    projection !== null &&
-    (projection.messages.some((entry) => entry.role === "user" && entry.id === messageId) ||
-      projection.visibleTurnItems.some(
-        ({ item }) => item.type === "user_message" && item.messageId === messageId,
-      ));
-
-  const isMessageQueuedInProjection = (
-    projection: ReturnType<typeof readTargetProjection>,
-    messageText: string,
-  ) =>
-    projection !== null &&
-    queuedManagerTurnItems(projection).some(
-      ({ item }) => item.type === "user_message" && item.text.trim() === messageText,
+      environmentThreadDetails.stateAtom(scopeThreadRef(targetEnvId, targetThreadId)),
     );
 
   const onSendQuickMessage = async (rawText: string) => {
@@ -2291,23 +2274,37 @@ export function useComposerSend(input: ComposerSendInput) {
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
     const sendCtx = composerRef.current?.getSendContext();
     const quickInFlightAtom = quickSendInFlightAtom(routeThreadKey);
-    const quickPendingMessageIdAtom = quickSendPendingMessageIdAtom(routeThreadKey);
+    const quickPendingWriteAtom = quickSendPendingWriteAtom(routeThreadKey);
     const instant = sendsInstantly && isServerThread && !queuedRunEdit.isEditing;
     if (!activeThread || !activeProject || !isServerThread) return;
     const threadIdForSend = activeThread.id;
-    const outgoingThreadKey = scopedThreadKey(
-      scopeThreadRef(activeThread.environmentId, threadIdForSend),
-    );
-    const initialProjection = readTargetProjection(activeThread.environmentId, threadIdForSend);
-    const pendingQuickMessageId = appAtomRegistry.get(quickPendingMessageIdAtom);
-    if (pendingQuickMessageId !== null) {
-      if (!isMessageAcknowledgedInProjection(initialProjection, pendingQuickMessageId)) {
+    const targetEnvironmentId = activeThread.environmentId;
+    const outgoingThreadKey = scopedThreadKey(scopeThreadRef(targetEnvironmentId, threadIdForSend));
+    const initialThreadState = readTargetThreadState(targetEnvironmentId, threadIdForSend);
+    const initialProjection = Option.getOrUndefined(initialThreadState.data) ?? null;
+    const pendingQuickWrite = appAtomRegistry.get(quickPendingWriteAtom);
+    if (pendingQuickWrite !== null) {
+      if (!isPendingQuickSendCaughtUp(pendingQuickWrite, initialThreadState)) {
         return;
       }
-      appAtomRegistry.set(quickPendingMessageIdAtom, null);
+      appAtomRegistry.set(quickPendingWriteAtom, null);
     }
+    const isTargetAuthoritativeManager = (
+      projection: NonNullable<typeof initialProjection>,
+    ): boolean => {
+      const identity =
+        appAtomRegistry.get(environmentServerConfigsAtom).get(targetEnvironmentId)
+          ?.guaguaManagerIdentity ?? null;
+      return (
+        identity !== null &&
+        identity.threadId === threadIdForSend &&
+        identity.projectId === projection.thread.projectId
+      );
+    };
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      initialProjection === null ||
+      !isTargetAuthoritativeManager(initialProjection) ||
       input.workspaceMissing ||
       input.sendDisabledReason != null ||
       isRevertingCheckpoint ||
@@ -2318,7 +2315,7 @@ export function useComposerSend(input: ComposerSendInput) {
       queuedRunEdit.isEditing ||
       Boolean(activePendingUserInput) ||
       pendingApprovalsRef.current.length > 0 ||
-      initialProjection?.runtimeRequests.some((request) => request.status === "pending") === true ||
+      initialProjection.runtimeRequests.some((request) => request.status === "pending") ||
       needsLoadBalancing ||
       !sendCtx?.providerAvailable ||
       appAtomRegistry.get(quickInFlightAtom) ||
@@ -2326,7 +2323,7 @@ export function useComposerSend(input: ComposerSendInput) {
       sendInFlightRef.current ||
       (activeEnvironmentUnavailable && !instant) ||
       outgoingMessages(outgoingThreadKey).some((entry) => entry.text.trim() === messageText) ||
-      isMessageQueuedInProjection(initialProjection, messageText) ||
+      hasQueuedManagerUserMessage(initialProjection, messageText) ||
       input.isQuickMessageQueued?.(messageText) === true
     ) {
       return;
@@ -2363,17 +2360,51 @@ export function useComposerSend(input: ComposerSendInput) {
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
     appAtomRegistry.set(quickInFlightAtom, true);
-    appAtomRegistry.set(quickPendingMessageIdAtom, messageIdForSend);
+    appAtomRegistry.set(quickPendingWriteAtom, { messageId: messageIdForSend });
     if (!instant) sendInFlightRef.current = true;
     const reconnection = instant ? environmentReconnection(environmentId) : null;
     let outgoing: ReturnType<typeof trackOutgoingMessage> | undefined;
     let turnStartSucceeded = false;
+    let committedSequence: number | undefined;
     let failure: AtomCommandResult<unknown, unknown> | null = null;
     const removeOptimisticQuickMessage = () => {
       setOptimisticUserMessages((existing) => {
         const next = existing.filter((message) => message.id !== messageIdForSend);
         return next.length === existing.length ? existing : next;
       });
+    };
+    const recheckBeforeDispatch = (): "ok" | "permission-denied" | "blocked" => {
+      if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+        return "permission-denied";
+      }
+      // Fail closed if the target thread projection was evicted after navigating away or
+      // authoritative manager identity no longer matches.
+      const liveThreadState = readTargetThreadState(targetEnvironmentId, threadIdForSend);
+      const liveProjection = Option.getOrUndefined(liveThreadState.data) ?? null;
+      if (liveProjection === null || !isTargetAuthoritativeManager(liveProjection)) {
+        return "blocked";
+      }
+      const liveGuards = quickSendLiveGuardRef.current;
+      const blockedOnCurrentRoute =
+        isCurrentRouteThread() &&
+        (liveGuards.sendDisabledReason != null ||
+          liveGuards.workspaceMissing ||
+          liveGuards.isRevertingCheckpoint ||
+          liveGuards.threadDetailLoading ||
+          liveGuards.queuedRunEditIsEditing ||
+          liveGuards.hasPendingUserInput ||
+          liveGuards.hasPendingApprovals ||
+          liveGuards.needsLoadBalancing ||
+          readPendingEnvironmentChange() !== null ||
+          feedbackUploadsInFlightRef.current.has(routeThreadKey) ||
+          composerRef.current?.getSendContext()?.providerAvailable === false);
+      const blockedOnTargetProjection =
+        liveProjection.runtimeRequests.some((request) => request.status === "pending") ||
+        hasQueuedManagerUserMessage(liveProjection, messageText) ||
+        outgoingMessages(outgoingThreadKey).some(
+          (entry) => entry.id !== messageIdForSend && entry.text.trim() === messageText,
+        );
+      return blockedOnCurrentRoute || blockedOnTargetProjection ? "blocked" : "ok";
     };
     try {
       if (sendQueuesBehindSetup) {
@@ -2404,42 +2435,15 @@ export function useComposerSend(input: ComposerSendInput) {
       outgoing = instant ? trackOutgoingMessage(outgoingThreadKey, optimisticMessage) : undefined;
       setOptimisticUserMessages((existing) => [...existing, optimisticMessage]);
       setThreadError(threadIdForSend, null);
-      const waitedBeforeDispatch = reconnection !== null || outgoing?.turn != null;
       if (reconnection !== null) await reconnection;
       if (outgoing?.turn) await outgoing.turn;
-      // Re-verify operate permission, live target thread requests, and queue dedupe after waiting.
-      if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
+      const preSettingsCheck = recheckBeforeDispatch();
+      if (preSettingsCheck !== "ok") {
         removeOptimisticQuickMessage();
-        setThreadError(threadIdForSend, m(msg("This connection cannot change threads.")));
-        return;
-      }
-      if (waitedBeforeDispatch) {
-        const liveProjection = readTargetProjection(activeThread.environmentId, threadIdForSend);
-        const liveGuards = quickSendLiveGuardRef.current;
-        const blockedOnCurrentRoute =
-          isCurrentRouteThread() &&
-          (liveGuards.sendDisabledReason != null ||
-            liveGuards.workspaceMissing ||
-            liveGuards.isRevertingCheckpoint ||
-            liveGuards.threadDetailLoading ||
-            liveGuards.queuedRunEditIsEditing ||
-            liveGuards.hasPendingUserInput ||
-            liveGuards.hasPendingApprovals ||
-            liveGuards.needsLoadBalancing ||
-            readPendingEnvironmentChange() !== null ||
-            feedbackUploadsInFlightRef.current.has(routeThreadKey) ||
-            composerRef.current?.getSendContext()?.providerAvailable === false);
-        const blockedOnTargetProjection =
-          liveProjection?.runtimeRequests.some((request) => request.status === "pending") ===
-            true ||
-          isMessageQueuedInProjection(liveProjection, messageText) ||
-          outgoingMessages(outgoingThreadKey).some(
-            (entry) => entry.id !== messageIdForSend && entry.text.trim() === messageText,
-          );
-        if (blockedOnCurrentRoute || blockedOnTargetProjection) {
-          removeOptimisticQuickMessage();
-          return;
+        if (preSettingsCheck === "permission-denied") {
+          setThreadError(threadIdForSend, m(msg("This connection cannot change threads.")));
         }
+        return;
       }
 
       const settingsResult = await persistThreadSettingsForNextTurn({
@@ -2455,6 +2459,16 @@ export function useComposerSend(input: ComposerSendInput) {
         failure = settingsResult;
       }
       if (failure === null) {
+        // Re-check live target state again right before dispatch in case approvals,
+        // queued edits, duplicate reports, or thread eviction happened while saving settings.
+        const postSettingsCheck = recheckBeforeDispatch();
+        if (postSettingsCheck !== "ok") {
+          removeOptimisticQuickMessage();
+          if (postSettingsCheck === "permission-denied") {
+            setThreadError(threadIdForSend, m(msg("This connection cannot change threads.")));
+          }
+          return;
+        }
         const startResult = await startThreadTurn({
           environmentId,
           input: {
@@ -2482,6 +2496,13 @@ export function useComposerSend(input: ComposerSendInput) {
           failure = startResult;
         } else {
           turnStartSucceeded = true;
+          const resultValue = startResult.value as { readonly sequence?: number } | undefined;
+          committedSequence =
+            typeof resultValue?.sequence === "number" ? resultValue.sequence : undefined;
+          appAtomRegistry.set(quickPendingWriteAtom, {
+            messageId: messageIdForSend,
+            ...(committedSequence !== undefined ? { sequence: committedSequence } : {}),
+          });
           clearUsageLimitsFor(routeThreadKey);
           acknowledgeActiveThreadWoke();
         }
@@ -2505,17 +2526,21 @@ export function useComposerSend(input: ComposerSendInput) {
           );
         }
       }
-      // Keep the pending message id locked until the server projection acknowledges it,
-      // releasing immediately if dispatch failed/aborted or the projection already caught up.
+      // Keep the pending write locked until the thread projection catches up (by message id
+      // or committed sequence), releasing immediately on failure/abort or if already caught up.
+      const latestPendingWrite = {
+        messageId: messageIdForSend,
+        ...(committedSequence !== undefined ? { sequence: committedSequence } : {}),
+      };
       if (
         !turnStartSucceeded ||
-        isMessageAcknowledgedInProjection(
-          readTargetProjection(activeThread.environmentId, threadIdForSend),
-          messageIdForSend,
+        isPendingQuickSendCaughtUp(
+          latestPendingWrite,
+          readTargetThreadState(targetEnvironmentId, threadIdForSend),
         )
       ) {
-        if (appAtomRegistry.get(quickPendingMessageIdAtom) === messageIdForSend) {
-          appAtomRegistry.set(quickPendingMessageIdAtom, null);
+        if (appAtomRegistry.get(quickPendingWriteAtom)?.messageId === messageIdForSend) {
+          appAtomRegistry.set(quickPendingWriteAtom, null);
         }
       }
       appAtomRegistry.set(quickInFlightAtom, false);

@@ -6664,4 +6664,57 @@ describe("guagua quick report", () => {
       deliveryIntent: "steer",
     });
   });
+
+  it("blocks duplicate quick report even when a queued report already has a visible timeline row", async () => {
+    await using opened = await openMessenger("qr-queued-visible", true);
+    const { manager } = opened;
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+
+    const queuedMessageId = MessageId.make("queued-visible-report-msg");
+    const queuedRun: OrchestrationV2Run = {
+      ...runningRun(manager.id, "queued-visible-report-run", 4, queuedMessageId),
+      status: "queued",
+      startedAt: null,
+      queuePosition: 1,
+    };
+    const visibleQueuedItem = sentItem(
+      manager.id,
+      { messageId: queuedMessageId, text: "汇报" },
+      queuedRun.id,
+      20,
+      {
+        inputIntent: "queued_turn",
+        status: "pending",
+        startedAt: null,
+        completedAt: null,
+      },
+    );
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "message.updated",
+        payload: {
+          id: queuedMessageId,
+          threadId: manager.id,
+          runId: queuedRun.id,
+          nodeId: null,
+          role: "user",
+          text: "汇报",
+          attachments: [],
+          streaming: false,
+          createdBy: "user",
+          creationSource: "web",
+          createdAt: QUICK_REPORT_AT,
+          updatedAt: QUICK_REPORT_AT,
+        },
+      }),
+    );
+    await act(() => emitThreadEvent(manager.id, { type: "run.updated", payload: queuedRun }));
+    await act(() =>
+      emitThreadEvent(manager.id, { type: "turn-item.updated", payload: visibleQueuedItem }),
+    );
+
+    await vi.waitFor(() => expect(quickReportButton()!.disabled).toBe(true));
+    await act(async () => quickReportButton()!.click());
+    expect(quickSentMessages()).toHaveLength(0);
+  });
 });

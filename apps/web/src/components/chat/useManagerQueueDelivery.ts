@@ -20,6 +20,21 @@ import { isManagerUserMessage } from "./guaguaActivity.logic";
 type Projection = Parameters<typeof deriveThreadQueueWorkflowState>[0];
 
 /**
+ * Checks all queued manager user runs for a matching prompt, including runs whose message
+ * already has a visible timeline row (which `queuedManagerTurnItems` omits to avoid duplicate rows).
+ */
+export function hasQueuedManagerUserMessage(
+  projection: Projection | null,
+  messageText: string,
+): boolean {
+  if (projection === null || !projection.runs.some((run) => run.status === "queued")) return false;
+  return deriveThreadQueueWorkflowState(projection).queuedRuns.some(
+    ({ message }) =>
+      message !== undefined && isManagerUserMessage(message) && message.text.trim() === messageText,
+  );
+}
+
+/**
  * Messages you sent that wait for a turn of their own, as items for the conversation. The thread
  * keeps such an item out of its timeline until the run starts, and shows a queue instead.
  */
