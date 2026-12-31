@@ -1,6 +1,7 @@
 import {
   CommandId,
   type EnvironmentId,
+  type MessageId,
   type ModelSelection,
   type ScopedThreadRef,
   type ThreadId,
@@ -70,6 +71,9 @@ export const draftFanoutSelectionsAtom = Atom.family((_routeKey: string) =>
 );
 export const quickSendInFlightAtom = Atom.family((_routeKey: string) =>
   Atom.make(false).pipe(Atom.keepAlive),
+);
+export const quickSendPendingMessageIdAtom = Atom.family((_routeKey: string) =>
+  Atom.make<MessageId | null>(null).pipe(Atom.keepAlive),
 );
 const draftSendStateByRouteKey = new Map<
   string,

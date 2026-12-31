@@ -1,7 +1,9 @@
-import { MessageId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { describe, expect, it } from "vite-plus/test";
 
 import type { ChatMessage } from "../../types";
+import { outgoingMessages, trackOutgoingMessage } from "./instantSend";
 import {
   applyOptimisticUserMessagesAction,
   dropOptimisticHandoff,
@@ -77,5 +79,25 @@ describe("optimistic user messages", () => {
       ids(),
     );
     expect(applyOptimisticUserMessagesAction(state, threadA, [message("a2")])).toBe(state);
+  });
+
+  it("isolates outgoing instant sends across environments sharing the same thread id", () => {
+    const sharedThreadId = ThreadId.make("shared-manager-thread");
+    const envAKey = scopedThreadKey(scopeThreadRef(EnvironmentId.make("env-a"), sharedThreadId));
+    const envBKey = scopedThreadKey(scopeThreadRef(EnvironmentId.make("env-b"), sharedThreadId));
+    const tracked = trackOutgoingMessage(envAKey, {
+      ...message("m-report"),
+      text: "汇报",
+    });
+    try {
+      expect(outgoingMessages(envAKey).map((entry) => entry.text)).toEqual(["汇报"]);
+      expect(outgoingMessages(envBKey)).toEqual([]);
+      expect(emptyOptimisticUserMessages(envAKey).messages.map((entry) => entry.text)).toEqual([
+        "汇报",
+      ]);
+      expect(emptyOptimisticUserMessages(envBKey).messages).toEqual([]);
+    } finally {
+      tracked.settle();
+    }
   });
 });

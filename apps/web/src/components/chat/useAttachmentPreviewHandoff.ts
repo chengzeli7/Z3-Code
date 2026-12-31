@@ -1,4 +1,5 @@
 import { type EnvironmentId, type MessageId, type ThreadId } from "@t3tools/contracts";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useAtomValue } from "@effect/atom-react";
 import { type Dispatch, type SetStateAction, useEffect } from "react";
 import { selectHandoffImageResources } from "../../session-logic";
@@ -34,11 +35,12 @@ export function useAttachmentPreviewHandoff(input: AttachmentPreviewHandoffInput
     blobPreviews,
     setOptimisticUserMessages,
   } = input;
+  const threadKey = scopedThreadKey(scopeThreadRef(environmentId, threadId));
   const handoffByMessageId = input.handoff;
 
   // Blob URLs are a browser resource owned per thread; leaving the thread or the view ends them.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- revokes the thread's blob preview URLs when the thread changes or the view unmounts
-  useEffect(() => () => blobPreviews.revokeThread(threadId), [blobPreviews, threadId]);
+  useEffect(() => () => blobPreviews.revokeThread(threadKey), [blobPreviews, threadKey]);
 
   const serverAttachmentResources = selectHandoffImageResources(
     Object.keys(handoffByMessageId).length === 0
@@ -85,7 +87,7 @@ export function useAttachmentPreviewHandoff(input: AttachmentPreviewHandoffInput
   if (loadedHandoffMessageIds.length > 0) {
     setOptimisticUserMessages((state) =>
       loadedHandoffMessageIds.reduce(
-        (next, messageId) => dropOptimisticHandoff(next, threadId, messageId),
+        (next, messageId) => dropOptimisticHandoff(next, threadKey, messageId),
         state,
       ),
     );

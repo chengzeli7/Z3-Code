@@ -534,6 +534,7 @@ export interface ChatComposerProps {
   isGuaguaManager?: boolean;
   onSendQuickReport?: (() => void) | undefined;
   isQuickReportBusy?: boolean;
+  isQuickReportBlocked?: boolean;
   managerSteering?: ManagerSteering | null;
   hasGuaguaCardQuote?: boolean;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
@@ -4843,6 +4844,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     !canOperateThread ||
     isSendBusy ||
     props.isQuickReportBusy === true ||
+    props.isQuickReportBlocked === true ||
     composerSendHeld ||
     sendDisabledReason !== null ||
     noProviderAvailable ||

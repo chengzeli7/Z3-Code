@@ -112,7 +112,12 @@ import {
 } from "../../lib/composerContextRecords";
 import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { startComposerTurn, threadEnvironment } from "../../state/threads";
+import {
+  environmentThreadDetails,
+  startComposerTurn,
+  threadEnvironment,
+} from "../../state/threads";
+import { queuedManagerTurnItems } from "./useManagerQueueDelivery";
 import { vcsEnvironment } from "../../state/vcs";
 import { runMobileComposerTransition } from "./draftHeroTransition";
 import { useClientSettingsHydrated } from "../../hooks/useSettings";
@@ -168,6 +173,7 @@ import {
   draftFanoutSelectionsAtom,
   draftSendState,
   quickSendInFlightAtom,
+  quickSendPendingMessageIdAtom,
   type MultipleModelTarget,
   resolveMultipleModelTargets,
   prepareTurnAttachments,
@@ -479,14 +485,44 @@ export function useComposerSend(input: ComposerSendInput) {
   const { sendInFlight: sendInFlightRef } = draftSendState(routeThreadKey);
   const composerSendGenerationRef = useRef(0);
   const environmentUnavailableSendToastSlotRef = useRef(0);
-  // A send awaits uploads before it declines, so it reads the approvals pending by then.
+  // A send awaits uploads or reconnects before dispatching, so it reads the latest guard state by then.
   const pendingApprovalsRef = useRef(pendingApprovals);
   const respondingRequestIdsRef = useRef(respondingRequestIds);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors approvals into refs that an async send reads after awaiting uploads
+  const quickSendLiveGuardRef = useRef({
+    sendDisabledReason: input.sendDisabledReason ?? null,
+    workspaceMissing: Boolean(input.workspaceMissing),
+    isRevertingCheckpoint,
+    threadDetailLoading,
+    queuedRunEditIsEditing: queuedRunEdit.isEditing,
+    hasPendingUserInput: Boolean(activePendingUserInput),
+    hasPendingApprovals: pendingApprovals.length > 0,
+    needsLoadBalancing,
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors approvals and send guards into refs read by async sends after awaiting uploads or reconnects
   useLayoutEffect(() => {
     pendingApprovalsRef.current = pendingApprovals;
     respondingRequestIdsRef.current = respondingRequestIds;
-  }, [pendingApprovals, respondingRequestIds]);
+    quickSendLiveGuardRef.current = {
+      sendDisabledReason: input.sendDisabledReason ?? null,
+      workspaceMissing: Boolean(input.workspaceMissing),
+      isRevertingCheckpoint,
+      threadDetailLoading,
+      queuedRunEditIsEditing: queuedRunEdit.isEditing,
+      hasPendingUserInput: Boolean(activePendingUserInput),
+      hasPendingApprovals: pendingApprovals.length > 0,
+      needsLoadBalancing,
+    };
+  }, [
+    pendingApprovals,
+    respondingRequestIds,
+    input.sendDisabledReason,
+    input.workspaceMissing,
+    isRevertingCheckpoint,
+    threadDetailLoading,
+    queuedRunEdit.isEditing,
+    activePendingUserInput,
+    needsLoadBalancing,
+  ]);
 
   const onSend = async (
     e?: { preventDefault: () => void },
@@ -1691,7 +1727,12 @@ export function useComposerSend(input: ComposerSendInput) {
           ? { inputIntent: "steer" as const }
           : {}),
     };
-    const outgoing = instant ? trackOutgoingMessage(threadIdForSend, optimisticMessage) : undefined;
+    const outgoingThreadKey = scopedThreadKey(
+      scopeThreadRef(activeThread.environmentId, threadIdForSend),
+    );
+    const outgoing = instant
+      ? trackOutgoingMessage(outgoingThreadKey, optimisticMessage)
+      : undefined;
     // After leaving the thread during an upload, its previews were already released and the
     // message is never shown, so tracking them would keep them alive past the thread.
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
@@ -2220,18 +2261,53 @@ export function useComposerSend(input: ComposerSendInput) {
     if (result === false || result === "moved" || !draftReady || !sameRoute) return;
     return sendWithEnvironmentRefreshLatest(...args);
   };
+  const readTargetProjection = (targetEnvId: EnvironmentId, targetThreadId: ThreadId) =>
+    appAtomRegistry.get(
+      environmentThreadDetails.quietThreadAtom(scopeThreadRef(targetEnvId, targetThreadId)),
+    )?.projection ?? null;
+
+  const isMessageAcknowledgedInProjection = (
+    projection: ReturnType<typeof readTargetProjection>,
+    messageId: MessageId,
+  ) =>
+    projection !== null &&
+    (projection.messages.some((entry) => entry.role === "user" && entry.id === messageId) ||
+      projection.visibleTurnItems.some(
+        ({ item }) => item.type === "user_message" && item.messageId === messageId,
+      ));
+
+  const isMessageQueuedInProjection = (
+    projection: ReturnType<typeof readTargetProjection>,
+    messageText: string,
+  ) =>
+    projection !== null &&
+    queuedManagerTurnItems(projection).some(
+      ({ item }) => item.type === "user_message" && item.text.trim() === messageText,
+    );
+
   const onSendQuickMessage = async (rawText: string) => {
     const messageText = rawText.trim();
     if (messageText.length === 0) return;
     const isCurrentRouteThread = () => currentRouteThreadKeyRef.current === routeThreadKey;
     const sendCtx = composerRef.current?.getSendContext();
     const quickInFlightAtom = quickSendInFlightAtom(routeThreadKey);
+    const quickPendingMessageIdAtom = quickSendPendingMessageIdAtom(routeThreadKey);
     const instant = sendsInstantly && isServerThread && !queuedRunEdit.isEditing;
+    if (!activeThread || !activeProject || !isServerThread) return;
+    const threadIdForSend = activeThread.id;
+    const outgoingThreadKey = scopedThreadKey(
+      scopeThreadRef(activeThread.environmentId, threadIdForSend),
+    );
+    const initialProjection = readTargetProjection(activeThread.environmentId, threadIdForSend);
+    const pendingQuickMessageId = appAtomRegistry.get(quickPendingMessageIdAtom);
+    if (pendingQuickMessageId !== null) {
+      if (!isMessageAcknowledgedInProjection(initialProjection, pendingQuickMessageId)) {
+        return;
+      }
+      appAtomRegistry.set(quickPendingMessageIdAtom, null);
+    }
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
-      !activeThread ||
-      !activeProject ||
-      !isServerThread ||
       input.workspaceMissing ||
       input.sendDisabledReason != null ||
       isRevertingCheckpoint ||
@@ -2242,13 +2318,15 @@ export function useComposerSend(input: ComposerSendInput) {
       queuedRunEdit.isEditing ||
       Boolean(activePendingUserInput) ||
       pendingApprovalsRef.current.length > 0 ||
+      initialProjection?.runtimeRequests.some((request) => request.status === "pending") === true ||
       needsLoadBalancing ||
       !sendCtx?.providerAvailable ||
       appAtomRegistry.get(quickInFlightAtom) ||
       (isSendBusy && !sendQueuesBehindSetup && !instant) ||
       sendInFlightRef.current ||
       (activeEnvironmentUnavailable && !instant) ||
-      outgoingMessages(activeThread.id).some((entry) => entry.text.trim() === messageText) ||
+      outgoingMessages(outgoingThreadKey).some((entry) => entry.text.trim() === messageText) ||
+      isMessageQueuedInProjection(initialProjection, messageText) ||
       input.isQuickMessageQueued?.(messageText) === true
     ) {
       return;
@@ -2257,14 +2335,13 @@ export function useComposerSend(input: ComposerSendInput) {
     const modelSelectionExplicit = useComposerDraftStore
       .getState()
       .getComposerDraft(composerDraftTarget)?.modelSelectionExplicit;
-    const threadIdForSend = activeThread.id;
     const inPlace =
       instant &&
       managerSteering !== null &&
       !sendCtx.shownPendingApprovalIds.length &&
       !activeEnvironmentUnavailable &&
       managerDraftCanSteer(managerSteering, ctxSelectedModelSelection, messageText, false, false);
-    const { compactBeforeSend, turnDispatchMode, shouldQueueBehindActiveRun } = planComposerTurn({
+    const { turnDispatchMode, shouldQueueBehindActiveRun } = planComposerTurn({
       messageText,
       sendQueuesBehindSetup,
       isServerThread,
@@ -2275,7 +2352,8 @@ export function useComposerSend(input: ComposerSendInput) {
       projectIsGitRepo: knownIsGitRepo,
       plainProjectBaseBranch: readWorktreeBaseBranch(activeProject),
       isScratchProject: activeProjectIsScratch,
-      resumeCompactionTokens,
+      // Quick report must send strictly one message and never prepend a /compact turn.
+      resumeCompactionTokens: null,
       keepFullHistory,
       phase,
       dispatchMode:
@@ -2285,11 +2363,18 @@ export function useComposerSend(input: ComposerSendInput) {
     const messageIdForSend = newMessageId();
     const messageCreatedAt = new Date().toISOString();
     appAtomRegistry.set(quickInFlightAtom, true);
+    appAtomRegistry.set(quickPendingMessageIdAtom, messageIdForSend);
     if (!instant) sendInFlightRef.current = true;
     const reconnection = instant ? environmentReconnection(environmentId) : null;
     let outgoing: ReturnType<typeof trackOutgoingMessage> | undefined;
     let turnStartSucceeded = false;
     let failure: AtomCommandResult<unknown, unknown> | null = null;
+    const removeOptimisticQuickMessage = () => {
+      setOptimisticUserMessages((existing) => {
+        const next = existing.filter((message) => message.id !== messageIdForSend);
+        return next.length === existing.length ? existing : next;
+      });
+    };
     try {
       if (sendQueuesBehindSetup) {
         if (!instant) setSetupQueueSendThreadKey(activeThreadKey);
@@ -2300,11 +2385,7 @@ export function useComposerSend(input: ComposerSendInput) {
           submissionIntent: "foreground",
         });
       }
-      anchorNewTurn(
-        scopedThreadKey(scopeThreadRef(activeThread.environmentId, threadIdForSend)),
-        messageIdForSend,
-        shouldQueueBehindActiveRun && !instant,
-      );
+      anchorNewTurn(outgoingThreadKey, messageIdForSend, shouldQueueBehindActiveRun && !instant);
       const optimisticMessage: ChatMessage = {
         id: messageIdForSend,
         role: "user",
@@ -2320,19 +2401,45 @@ export function useComposerSend(input: ComposerSendInput) {
             ? { inputIntent: "steer" as const }
             : {}),
       };
-      outgoing = instant ? trackOutgoingMessage(threadIdForSend, optimisticMessage) : undefined;
+      outgoing = instant ? trackOutgoingMessage(outgoingThreadKey, optimisticMessage) : undefined;
       setOptimisticUserMessages((existing) => [...existing, optimisticMessage]);
       setThreadError(threadIdForSend, null);
+      const waitedBeforeDispatch = reconnection !== null || outgoing?.turn != null;
       if (reconnection !== null) await reconnection;
       if (outgoing?.turn) await outgoing.turn;
-      // Re-verify operate permission after an offline reconnect before dispatching.
+      // Re-verify operate permission, live target thread requests, and queue dedupe after waiting.
       if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
-        setOptimisticUserMessages((existing) => {
-          const next = existing.filter((message) => message.id !== messageIdForSend);
-          return next.length === existing.length ? existing : next;
-        });
+        removeOptimisticQuickMessage();
         setThreadError(threadIdForSend, m(msg("This connection cannot change threads.")));
         return;
+      }
+      if (waitedBeforeDispatch) {
+        const liveProjection = readTargetProjection(activeThread.environmentId, threadIdForSend);
+        const liveGuards = quickSendLiveGuardRef.current;
+        const blockedOnCurrentRoute =
+          isCurrentRouteThread() &&
+          (liveGuards.sendDisabledReason != null ||
+            liveGuards.workspaceMissing ||
+            liveGuards.isRevertingCheckpoint ||
+            liveGuards.threadDetailLoading ||
+            liveGuards.queuedRunEditIsEditing ||
+            liveGuards.hasPendingUserInput ||
+            liveGuards.hasPendingApprovals ||
+            liveGuards.needsLoadBalancing ||
+            readPendingEnvironmentChange() !== null ||
+            feedbackUploadsInFlightRef.current.has(routeThreadKey) ||
+            composerRef.current?.getSendContext()?.providerAvailable === false);
+        const blockedOnTargetProjection =
+          liveProjection?.runtimeRequests.some((request) => request.status === "pending") ===
+            true ||
+          isMessageQueuedInProjection(liveProjection, messageText) ||
+          outgoingMessages(outgoingThreadKey).some(
+            (entry) => entry.id !== messageIdForSend && entry.text.trim() === messageText,
+          );
+        if (blockedOnCurrentRoute || blockedOnTargetProjection) {
+          removeOptimisticQuickMessage();
+          return;
+        }
       }
 
       const settingsResult = await persistThreadSettingsForNextTurn({
@@ -2346,27 +2453,6 @@ export function useComposerSend(input: ComposerSendInput) {
       });
       if (settingsResult._tag === "Failure") {
         failure = settingsResult;
-      }
-      if (failure === null && compactBeforeSend) {
-        const compactResult = await startThreadTurn({
-          environmentId,
-          input: {
-            threadId: threadIdForSend,
-            message: {
-              messageId: newMessageId(),
-              role: "user",
-              text: "/compact",
-              attachments: [],
-              idleCompaction: "onReturn",
-            },
-            modelSelection: ctxSelectedModelSelection,
-            runtimeMode,
-            interactionMode: DEFAULT_INTERACTION_MODE,
-          },
-        });
-        if (compactResult._tag === "Failure") {
-          failure = compactResult;
-        }
       }
       if (failure === null) {
         const startResult = await startThreadTurn({
@@ -2396,7 +2482,6 @@ export function useComposerSend(input: ComposerSendInput) {
           failure = startResult;
         } else {
           turnStartSucceeded = true;
-          setKeepFullHistory(routeThreadKey, false);
           clearUsageLimitsFor(routeThreadKey);
           acknowledgeActiveThreadWoke();
         }
@@ -2404,10 +2489,7 @@ export function useComposerSend(input: ComposerSendInput) {
     } finally {
       outgoing?.settle();
       if (failure !== null) {
-        setOptimisticUserMessages((existing) => {
-          const next = existing.filter((message) => message.id !== messageIdForSend);
-          return next.length === existing.length ? existing : next;
-        });
+        removeOptimisticQuickMessage();
         if (isAtomCommandInterrupted(failure)) {
           toastManager.add(
             stackedThreadToast({
@@ -2421,6 +2503,19 @@ export function useComposerSend(input: ComposerSendInput) {
             threadIdForSend,
             thrownErrorMessage(error, m) ?? m(msg("Failed to send message.")),
           );
+        }
+      }
+      // Keep the pending message id locked until the server projection acknowledges it,
+      // releasing immediately if dispatch failed/aborted or the projection already caught up.
+      if (
+        !turnStartSucceeded ||
+        isMessageAcknowledgedInProjection(
+          readTargetProjection(activeThread.environmentId, threadIdForSend),
+          messageIdForSend,
+        )
+      ) {
+        if (appAtomRegistry.get(quickPendingMessageIdAtom) === messageIdForSend) {
+          appAtomRegistry.set(quickPendingMessageIdAtom, null);
         }
       }
       appAtomRegistry.set(quickInFlightAtom, false);

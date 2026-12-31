@@ -6176,10 +6176,47 @@ describe("guagua quick report", () => {
     await act(async () => button.focus());
     expect(document.activeElement).toBe(button);
     await userEvent.keyboard("{Enter}");
-    await vi.waitFor(() => expect(quickSentMessages()).toHaveLength(1));
-    expect(quickSentMessages()[0]!.text).toBe("汇报");
+    const first = await vi.waitFor(() => {
+      const list = quickSentMessages();
+      expect(list).toHaveLength(1);
+      return list[0]!;
+    });
+    expect(first.text).toBe("汇报");
 
-    await act(async () => button.focus());
+    // Acknowledge the first quick report via run + turn-item projection events.
+    const ackRun = runningRun(manager.id, "narrow-ack-run", 3, first.messageId);
+    await act(() => emitThreadEvent(manager.id, { type: "run.updated", payload: ackRun }));
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "turn-item.updated",
+        payload: sentItem(
+          manager.id,
+          { messageId: first.messageId, text: first.text },
+          ackRun.id,
+          6,
+        ),
+      }),
+    );
+
+    // At 360px, disabling a focused button blurs it and collapses the mobile composer; re-expand to test Space.
+    if (!quickReportButton()) {
+      const reExpand = await vi.waitFor(() => {
+        const el = document.querySelector<HTMLButtonElement>(
+          "[data-chat-composer-transition-prompt]",
+        );
+        expect(el).toBeTruthy();
+        return el!;
+      });
+      await page.elementLocator(reExpand).click();
+    }
+    const buttonAfterAck = await vi.waitFor(() => {
+      const el = quickReportButton();
+      expect(el).toBeTruthy();
+      expect(el!.disabled).toBe(false);
+      return el!;
+    });
+
+    await act(async () => buttonAfterAck.focus());
     await userEvent.keyboard(" ");
     await vi.waitFor(() => expect(quickSentMessages()).toHaveLength(2));
     expect(quickSentMessages()[1]!.text).toBe("汇报");
@@ -6421,7 +6458,210 @@ describe("guagua quick report", () => {
       button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
       button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 2 }));
     });
+    const first = await vi.waitFor(() => {
+      const list = quickSentMessages();
+      expect(list).toHaveLength(1);
+      return list[0]!;
+    });
+    expect(first.text).toBe("汇报");
+
+    // Even after RPC resolves, the button stays locked until the server projection acknowledges it.
+    await vi.waitFor(() => expect(button.disabled).toBe(true));
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+    });
+    expect(quickSentMessages()).toHaveLength(1);
+
+    const ackRun = runningRun(manager.id, "dblclick-ack-run", 3, first.messageId);
+    await act(() => emitThreadEvent(manager.id, { type: "run.updated", payload: ackRun }));
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "turn-item.updated",
+        payload: sentItem(
+          manager.id,
+          { messageId: first.messageId, text: first.text },
+          ackRun.id,
+          6,
+        ),
+      }),
+    );
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+  });
+
+  it("hides quick report when serverConfig omits authoritative guaguaManagerIdentity", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager } = makeManagerFixture("qr-no-identity");
+    using _environment = installFakeEnvironment([manager], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      acceptCommands: true,
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() =>
+      expect(document.querySelector('[data-chat-composer-footer="true"]')).toBeTruthy(),
+    );
+    expect(quickReportButton()).toBeNull();
+  });
+
+  it("blocks quick report when a pending user input question is active", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager } = makeManagerFixture("qr-question");
+    const activeRun = runningRun(manager.id, "active-question-run", 3, "user-q-3");
+    const questionRequest: OrchestrationV2ThreadProjection["runtimeRequests"][number] = {
+      id: RuntimeRequestId.make("req-question-1"),
+      nodeId: NodeId.make("node-question-1"),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "user_input",
+      status: "pending",
+      responseCapability: {
+        type: "live",
+        providerSessionId: ProviderSessionId.make("session-q-1"),
+      },
+      createdAt: QUICK_REPORT_AT,
+      resolvedAt: null,
+    };
+    const questionItem: OrchestrationV2TurnItem = {
+      ...assistantItem(manager.id, activeRun.id, "item-question-1", 4, ""),
+      type: "user_input_request",
+      requestId: questionRequest.id,
+      questions: [
+        {
+          id: "q-1",
+          header: "确认项",
+          question: "是否继续执行？",
+          options: [
+            { label: "继续", description: "继续执行当前步骤" },
+            { label: "取消", description: "暂停等待确认" },
+          ],
+          multiSelect: false,
+        },
+      ],
+    };
+    const managerWithQuestion = {
+      ...manager,
+      runs: [...manager.runs, activeRun],
+      items: [...manager.items, questionItem],
+      runtimeRequests: [questionRequest],
+      pendingRuntimeRequest: {
+        id: questionRequest.id,
+        kind: "user_input" as const,
+        createdAt: QUICK_REPORT_AT,
+      },
+      shellRun: {
+        status: "waiting" as const,
+        activeRunId: activeRun.id,
+        latestRunCompletedAt: null,
+      },
+    };
+    using _environment = installFakeEnvironment([managerWithQuestion], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    expect(quickReportButton()!.disabled).toBe(true);
+    await act(async () => quickReportButton()!.click());
+    expect(quickSentMessages()).toHaveLength(0);
+  });
+
+  it("aborts a waiting quick report if a pending approval arrives before dispatch", async () => {
+    await page.viewport(1440, 900);
+    using _style = mountStylesheet();
+    const { projectId, manager } = makeManagerFixture("qr-wait-approval");
+    using _environment = installFakeEnvironment([manager], {
+      extraProjects: [{ id: projectId, title: "Z3 Dot", workspaceRoot: "/workspace/.z3-code-dot" }],
+      guaguaManagerIdentity: { projectId, threadId: manager.id, silentReceipts: true },
+      acceptCommands: true,
+      holdCommand: (command) => command.type === "message.dispatch" && command.text === "前置消息",
+    });
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${manager.id}`] }),
+    );
+    await router.load();
+    await using _app = await render(<AppRoot router={router} />, { router: false, locale: "zh" });
+
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    const button = quickReportButton()!;
+
+    // Start an earlier instant message and hold it in flight so the quick report waits on outgoing.turn.
+    const editor = page.getByTestId("composer-editor");
+    await editor.click();
+    await sendText("前置消息");
     await vi.waitFor(() => expect(quickSentMessages()).toHaveLength(1));
-    expect(quickSentMessages()[0]!.text).toBe("汇报");
+
+    await page.elementLocator(button).click();
+    await vi.waitFor(() => expect(button.disabled).toBe(true));
+
+    // While quick report is waiting behind the earlier instant send, a pending approval arrives.
+    const approvalRequest: OrchestrationV2ThreadProjection["runtimeRequests"][number] = {
+      id: RuntimeRequestId.make("req-wait-approval-1"),
+      nodeId: NodeId.make("node-wait-approval-1"),
+      providerTurnId: null,
+      nativeRequestRef: null,
+      kind: "command",
+      status: "pending",
+      responseCapability: {
+        type: "live",
+        providerSessionId: ProviderSessionId.make("session-wait-1"),
+      },
+      createdAt: QUICK_REPORT_AT,
+      resolvedAt: null,
+    };
+    await act(() =>
+      emitThreadEvent(manager.id, {
+        type: "runtime-request.updated",
+        payload: approvalRequest,
+      }),
+    );
+
+    // Release the held earlier message so quick report wakes up, re-checks live guards, and aborts.
+    await act(async () => {
+      await rejectPendingCommand("release earlier send");
+    });
+    await vi.waitFor(() => expect(button.getAttribute("aria-busy")).toBeNull());
+    expect(quickSentMessages().map((entry) => entry.text)).toEqual(["前置消息"]);
+  });
+
+  it("steers an active steerable manager run when quick report is clicked", async () => {
+    await using _opened = await openMessenger("qr-steer", true);
+    await vi.waitFor(() => expect(quickReportButton()).toBeTruthy());
+    await page.elementLocator(quickReportButton()!).click();
+
+    const dispatched = await vi.waitFor(() => {
+      const list = quickSentMessages();
+      expect(list).toHaveLength(1);
+      return list[0]!;
+    });
+    expect(dispatched).toMatchObject({
+      text: "汇报",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+      deliveryIntent: "steer",
+    });
   });
 });

@@ -529,6 +529,7 @@ import {
   draftFanoutSelectionsAtom,
   draftSendState,
   quickSendInFlightAtom,
+  quickSendPendingMessageIdAtom,
 } from "./chat/chatViewSend";
 import { GUAGUA_QUICK_REPORT_MESSAGE } from "./chat/ComposerQuickReportButton";
 import {
@@ -934,12 +935,12 @@ export default function ChatView(props: ChatViewProps) {
   const [isWorkspaceFileDragActive, setIsWorkspaceFileDragActive] = useState(false);
   const [optimisticBlobPreviews] = useState(createOptimisticBlobPreviews);
   const [heldOptimisticUserMessages, setHeldOptimisticUserMessages] = useState(() =>
-    emptyOptimisticUserMessages(threadId),
+    emptyOptimisticUserMessages(routeThreadKey),
   );
   // Acknowledged messages leave the timeline in the same render the server's copy enters it.
   const optimisticState = reconcileOptimisticUserMessages(
     heldOptimisticUserMessages,
-    threadId,
+    routeThreadKey,
     serverAcknowledgedUserMessageIds,
   );
   if (optimisticState !== heldOptimisticUserMessages) {
@@ -950,7 +951,7 @@ export default function ChatView(props: ChatViewProps) {
   const optimisticUserMessages = optimisticState.messages;
   const setOptimisticUserMessages = (action: SetStateAction<ChatMessage[]>) =>
     setHeldOptimisticUserMessages((state) =>
-      applyOptimisticUserMessagesAction(state, threadId, action),
+      applyOptimisticUserMessagesAction(state, routeThreadKey, action),
     );
   // Draft ids survive promotion and expire on navigation, keeping the pending resend scoped correctly.
   const [workLocallyResendDraftId, setWorkLocallyResendDraftId] = useState<DraftId | null>(null);
@@ -4218,6 +4219,21 @@ export default function ChatView(props: ChatViewProps) {
                 ? gt`Preparing worktree`
                 : projectCloneSendBlockReason));
   const isQuickReportSending = useAtomValue(quickSendInFlightAtom(routeThreadKey));
+  const pendingQuickReportMessageId = useAtomValue(quickSendPendingMessageIdAtom(routeThreadKey));
+  const pendingQuickReportAcked =
+    pendingQuickReportMessageId !== null &&
+    serverAcknowledgedUserMessageIds.has(pendingQuickReportMessageId);
+  const hasUnackedQuickReport = pendingQuickReportMessageId !== null && !pendingQuickReportAcked;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the per-route pending quick-report id once the server projection acknowledges it
+  useEffect(() => {
+    if (!pendingQuickReportAcked) return;
+    if (
+      appAtomRegistry.get(quickSendPendingMessageIdAtom(routeThreadKey)) ===
+      pendingQuickReportMessageId
+    ) {
+      appAtomRegistry.set(quickSendPendingMessageIdAtom(routeThreadKey), null);
+    }
+  }, [pendingQuickReportAcked, pendingQuickReportMessageId, routeThreadKey]);
   const isQuickMessageQueued = (text: string) =>
     serverProjection != null &&
     queuedManagerTurnItems(serverProjection).some(
@@ -4225,6 +4241,8 @@ export default function ChatView(props: ChatViewProps) {
     );
   const hasQueuedQuickReport =
     isIdentifiedManager && isQuickMessageQueued(GUAGUA_QUICK_REPORT_MESSAGE);
+  const hasPendingQuickReportRequest =
+    serverProjection?.runtimeRequests.some((request) => request.status === "pending") === true;
   const { onSend, onSendQuickMessage, captureDetachedSend } = useComposerSend({
     restoredDraftModel: keepDraftModel ? restoredDraft.source : null,
     initialFallback:
@@ -4300,8 +4318,8 @@ export default function ChatView(props: ChatViewProps) {
     setSetupQueueSendThreadKey,
     setOptimisticUserMessages,
     optimisticBlobPreviews: {
-      track: (message) => optimisticBlobPreviews.track(threadId, message),
-      release: (message) => optimisticBlobPreviews.release(threadId, message),
+      track: (message) => optimisticBlobPreviews.track(routeThreadKey, message),
+      release: (message) => optimisticBlobPreviews.release(routeThreadKey, message),
     },
     setFeedbackSubmissionsByThreadKey,
     setThreadError,
@@ -5301,7 +5319,12 @@ export default function ChatView(props: ChatViewProps) {
                                 onSendQuickReport={
                                   isIdentifiedManager ? onComposerQuickReportStable : undefined
                                 }
-                                isQuickReportBusy={isQuickReportSending || hasQueuedQuickReport}
+                                isQuickReportBusy={
+                                  isQuickReportSending ||
+                                  hasUnackedQuickReport ||
+                                  hasQueuedQuickReport
+                                }
+                                isQuickReportBlocked={hasPendingQuickReportRequest}
                                 managerSteering={managerSteering}
                                 hasGuaguaCardQuote={quotedGuaguaCard !== null}
                                 resumeCompactionTokens={resumeCompactionTokens}
